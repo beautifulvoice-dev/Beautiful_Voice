@@ -4,6 +4,7 @@ const { requestFingerprint } = require('../dist/common/idempotency.js');
 const {
   readCompletionResolveRequest,
   assertAutomaticDeductionConfirmed,
+  finishCompletionApproval,
 } = require('../dist/actions/completion-approval.js');
 
 const baseRequest = { action: 'approve', completionStep: 'all', cardVersion: 1, customerVersion: 2 };
@@ -120,4 +121,82 @@ test('잔액과 잔여 횟수만 달라지면 같은 차감안을 사용한다',
     { ...baseRequest, expectedDeduction: pass }, pass, { ...pass, passId: passId.toUpperCase(), remainingSessions: 2 },
   ));
   assert.doesNotThrow(() => assertAutomaticDeductionConfirmed(baseRequest, skipped, skipped));
+});
+
+function approvalOperations(message, customer = { outcome: 'applied' }, deduction = {
+  ...prepaid, prepaidBalance: 12000, remainingSessions: null,
+}) {
+  const client = {};
+  const calls = [];
+  const operations = {
+    applyCustomerChanges: async (tx) => {
+      assert.equal(tx, client);
+      calls.push('customer');
+      return customer;
+    },
+    completeAndDebit: async (tx, latest) => {
+      assert.equal(tx, client);
+      calls.push(['complete', latest]);
+      return { cardVersion: 2, deduction };
+    },
+    queuePostVisit: async (tx, applied) => {
+      assert.equal(tx, client);
+      calls.push(['queue', applied]);
+      return message;
+    },
+    createSmsFollowUp: async (tx, result, applied) => {
+      assert.equal(tx, client);
+      calls.push(['follow-up', result, applied]);
+      return 'follow-up-id';
+    },
+  };
+  return {
+    finish: (original, latest) => finishCompletionApproval(client, baseRequest, original, latest, operations),
+    operations, calls, deduction,
+  };
+}
+
+test('미리 보기 재확인이 필요하면 승인 중 쓰기를 호출하지 않는다', async () => {
+  const { finish, calls } = approvalOperations({ outcome: 'queued' });
+  await assert.rejects(finish(pass, prepaid), { code: 'COMPLETION_PREVIEW_REQUIRED' });
+  assert.deepEqual(calls, []);
+});
+
+test('고객 번호 충돌은 원본 카드를 대기에 두고 선택 카드만 반환한다', async () => {
+  const { finish, calls } = approvalOperations({ outcome: 'queued' }, { outcome: 'merge_required', choiceCardId: 'choice-id' });
+  assert.deepEqual(await finish(prepaid, prepaid), {
+    outcome: 'needs_input', cardStatus: 'pending', cardVersion: 1,
+    choiceCard: { id: 'choice-id', kind: 'choice', category: 'merge_customers' },
+  });
+  assert.deepEqual(calls, ['customer']);
+});
+
+test('번호나 필수 변수가 빠지면 완료 결과를 유지하고 확정 차감값으로 문자 보완 카드를 만든다', async () => {
+  for (const [message, plan, deduction] of [
+    [{ outcome: 'needs_input', reason: 'missing_phone' }, prepaid, { ...prepaid, prepaidBalance: 12000, remainingSessions: null }],
+    [{ outcome: 'needs_input', reason: 'invalid_template', templateCode: 'MISSING_VARIABLE' },
+      pass, { ...pass, prepaidBalance: null, remainingSessions: 4 }],
+  ]) {
+    const { finish, calls } = approvalOperations(message, undefined, deduction);
+    assert.deepEqual(await finish(plan, plan), {
+      outcome: 'resolved', cardStatus: 'resolved', appointmentStatus: 'completed',
+      cardVersion: 2, deduction, message: { status: 'needs_input', reason: message.reason, followUpCardId: 'follow-up-id' },
+    });
+    assert.deepEqual(calls, ['customer', ['complete', plan], ['queue', deduction], ['follow-up', message, deduction]]);
+  }
+});
+
+test('큐 등록·기존 등록·발송 생략은 문자 보완 카드를 만들지 않는다', async () => {
+  for (const message of [{ outcome: 'queued' }, { outcome: 'already_queued' }, { outcome: 'skipped', reason: 'opted_out' }]) {
+    const { finish, calls, deduction } = approvalOperations(message);
+    const result = await finish(prepaid, prepaid);
+    assert.deepEqual(result.message, { status: message.outcome, ...(message.reason && { reason: message.reason }) });
+    assert.deepEqual(calls, ['customer', ['complete', prepaid], ['queue', deduction]]);
+  }
+});
+
+test('문자 보완 카드 저장 오류는 호출자 트랜잭션으로 전파된다', async () => {
+  const { finish, operations } = approvalOperations({ outcome: 'needs_input', reason: 'missing_phone' });
+  operations.createSmsFollowUp = async () => { throw new Error('write failed'); };
+  await assert.rejects(finish(prepaid, prepaid), /write failed/);
 });

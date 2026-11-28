@@ -1,6 +1,8 @@
 import type {
-  CompletionConflict, CompletionDeduction, CompletionExpectedDeduction, CompletionResolveRequest, CompletionWalletOverride,
+  CompletionConflict, CompletionDeduction, CompletionExpectedDeduction, CompletionResolveRequest,
+  CompletionResolveResult, CompletionWalletOverride,
 } from '@bv/contracts';
+import type { PoolClient } from 'pg';
 import { invalid, UUID } from '../customers/customer.service';
 import { ApiError } from '../common/api-error';
 
@@ -44,6 +46,47 @@ export function assertAutomaticDeductionConfirmed(
     throw previewRequired('INSTRUMENT_CHANGED');
   }
   if (expected.quantity !== latestDeduction.quantity) throw previewRequired('AMOUNT_CHANGED');
+}
+
+type Resolved = Extract<CompletionResolveResult, { outcome: 'resolved' }>;
+type AppliedDeduction = Resolved['deduction'];
+type SmsNeedsInput = { outcome: 'needs_input'; reason: string; templateCode?: string };
+type PostVisitResult = SmsNeedsInput | { outcome: 'queued' | 'already_queued' } | { outcome: 'skipped'; reason: string };
+
+interface ApprovalOperations {
+  applyCustomerChanges(client: PoolClient, request: CompletionResolveRequest): Promise<
+    { outcome: 'applied' } | { outcome: 'merge_required'; choiceCardId: string }
+  >;
+  completeAndDebit(client: PoolClient, deduction: CompletionDeduction): Promise<{ cardVersion: number; deduction: AppliedDeduction }>;
+  queuePostVisit(client: PoolClient, deduction: AppliedDeduction): Promise<PostVisitResult>;
+  createSmsFollowUp(client: PoolClient, issue: SmsNeedsInput, deduction: AppliedDeduction): Promise<string>;
+}
+
+/** 호출자가 같은 매장 트랜잭션에서 대상·버전을 확인하고 최신 차감안(원장 지정 포함)을 검증한 뒤 호출한다. */
+export async function finishCompletionApproval(
+  client: PoolClient,
+  request: CompletionResolveRequest,
+  originalDeduction: CompletionDeduction,
+  latestDeduction: CompletionDeduction,
+  operations: ApprovalOperations,
+): Promise<Resolved | Extract<CompletionResolveResult, { outcome: 'needs_input' }>> {
+  assertAutomaticDeductionConfirmed(request, originalDeduction, latestDeduction);
+  const customer = await operations.applyCustomerChanges(client, request);
+  if (customer.outcome === 'merge_required') {
+    return {
+      outcome: 'needs_input', cardStatus: 'pending', cardVersion: request.cardVersion,
+      choiceCard: { id: customer.choiceCardId, kind: 'choice', category: 'merge_customers' },
+    };
+  }
+
+  const { cardVersion, deduction } = await operations.completeAndDebit(client, latestDeduction);
+  const sms = await operations.queuePostVisit(client, deduction);
+  const message: Resolved['message'] = { status: sms.outcome };
+  if ('reason' in sms) message.reason = sms.reason;
+  if (sms.outcome === 'needs_input') {
+    message.followUpCardId = await operations.createSmsFollowUp(client, sms, deduction);
+  }
+  return { outcome: 'resolved', cardStatus: 'resolved', appointmentStatus: 'completed', cardVersion, deduction, message };
 }
 
 type PreviewRequired = Extract<CompletionConflict, { code: 'COMPLETION_PREVIEW_REQUIRED' }>;
