@@ -1,5 +1,6 @@
 // 고객 목록·검색 (W5, BEA-172). 디자인(11/20 인계 w5.png): 제목 + 고객 수, "+ 고객"(등록 시트), SEED 검색 칸,
-// 줄마다 이름 첫 글자 동그라미 · 이름(같은 이름이면 "동명 n") · 전화.
+// rev.3.1(설계 2026-11-29 L1~L4): 768px 이상은 왼쪽 목록 | 오른쪽 칸(고객 상세 또는 안내), 폰은 목록 → 상세로 넘어감.
+// 줄은 시안대로 이름 · 번호 한 줄(같은 이름이면 "동명 n", 번호 없으면 "연락처 미등록"), 고른 고객은 연보라 표면(D-2).
 // 검색어(고객 이름·전화번호)는 주소에 넣지 않는다 — 복사·공유되는 URL에 개인정보가 남지 않게.
 // 대신 라우터 기록 상태(location.state)에 둬서 고객 카드에서 뒤로 오면 검색이 유지된다.
 // 거르기 칩 `활성 · 비활성`(결정 R30, 기본 활성, BEA-173): 서버 includeInactive는 비활성을 "포함"하는 뜻이라,
@@ -8,7 +9,7 @@
 import type { Customer } from '@/features/customers/model';
 import { ActionButton, Chip, RadioGroupItemHiddenInput, ResponsiveDialog, SearchInput } from '@seed-design/react';
 import { useCallback } from 'react';
-import { Link, useLocation, useMatch, useNavigate } from 'react-router';
+import { Link, Outlet, useLocation, useMatch, useNavigate, useParams } from 'react-router';
 import { PhoneShopName } from '@/components/layout/PhoneShopName';
 import { EmptyState, ErrorState } from '@/components/states/DataState';
 import { useCustomerApi } from '@/features/customers/api';
@@ -38,6 +39,8 @@ export function CustomersPage() {
   // 디자인(W5 "+ 고객: 시트"): /customers/new 는 목록 위에 등록 시트를 연다. 닫으면 목록(검색어 유지).
   // 라우터 매칭으로 판단한다 — `/customers/new/`(끝 슬래시)로 바로 들어와도 시트가 열리게(#79 리뷰).
   const adding = useMatch('/customers/new') !== null;
+  // 오른쪽 칸에 연 고객(/customers/:id). 폰에서는 상세만 보이도록 목록을 숨긴다(CSS만 — 칸이 다시 그려지지 않게).
+  const { id: openId } = useParams();
   const closeAdd = () => navigate('/customers', { replace: true, state: location.state });
 
   const addButton = (
@@ -50,11 +53,12 @@ export function CustomersPage() {
   );
 
   return (
-    <div className="flex flex-col gap-4 px-4 pt-6 md:max-w-2xl">
+    <div className="md:flex md:items-start md:gap-6 md:p-6">
+    <div data-testid="customer-list-column" className={`flex flex-col gap-4 px-4 pt-6 md:w-72 md:shrink-0 lg:w-80 md:px-0 md:pt-0 ${openId ? 'max-md:hidden' : ''}`}>
       <div className="flex items-start justify-between gap-3">
         <div className="flex flex-col">
           <PhoneShopName />
-          <h1 className="text-2xl font-bold text-ink">고객</h1>
+          <h1 className="text-lg font-bold text-ink">고객</h1>
           {state.status === 'ok' && (
             <p className="text-sm text-ink-soft">
               {q ? `찾은 고객 ${state.data.length}명` : `${show === 'inactive' ? '비활성' : '활성'} 고객 ${state.data.length}명`}
@@ -91,7 +95,8 @@ export function CustomersPage() {
         ) : (
           <EmptyState title="아직 고객이 없어요" description="직접 넣어 첫 고객을 등록해 보세요." action={addButton} />
         ))}
-      {state.status === 'ok' && state.data.length > 0 && <CustomerRows customers={state.data} />}
+      {state.status === 'ok' && state.data.length > 0 && <CustomerRows customers={state.data} openId={openId} />}
+    </div>
 
       <ResponsiveDialog.Root open={adding} onOpenChange={(open) => !open && closeAdd()}>
         <ResponsiveDialog.Positioner>
@@ -107,11 +112,17 @@ export function CustomersPage() {
           </ResponsiveDialog.Content>
         </ResponsiveDialog.Positioner>
       </ResponsiveDialog.Root>
+      {/* 오른쪽 칸: 고른 고객 상세, 아니면 안내(L2). 폰에서는 고객을 연 때만 보인다. */}
+      <div data-testid="customer-pane" className={`min-w-0 md:flex-1 ${openId ? '' : 'hidden md:block'}`}>
+        {openId ? <Outlet /> : <EmptyState title="왼쪽에서 고객을 골라 주세요" />}
+      </div>
     </div>
   );
 }
 
-function CustomerRows({ customers }: { customers: Customer[] }) {
+function CustomerRows({ customers, openId }: { customers: Customer[]; openId?: string }) {
+  // 검색어·거르기(기록 상태)를 들고 가서, 다른 고객을 눌러도 목록이 그대로다.
+  const location = useLocation();
   // 같은 이름 구별(결정 R22): 이름 옆 작은 글자 "동명 n" — 화면에 보이는 목록 안에서 센다.
   const sameName = new Map<string, number>();
   for (const c of customers) sameName.set(c.name, (sameName.get(c.name) ?? 0) + 1);
@@ -120,22 +131,15 @@ function CustomerRows({ customers }: { customers: Customer[] }) {
     <ul aria-label="고객 목록" className="flex flex-col divide-y divide-line">
       {customers.map((c) => (
         <li key={c.id}>
-          <Link to={`/customers/${c.id}`} className="flex items-center gap-3 py-3 hover:bg-neutral-weak">
-            <span
-              aria-hidden
-              className="flex size-10 shrink-0 items-center justify-center rounded-full bg-brand-weak text-base font-semibold text-brand-text"
-            >
-              {c.name.slice(0, 1)}
-            </span>
-            <span className="flex min-w-0 flex-col">
-              <span className="text-base font-semibold text-ink">
-                {c.name}
-                {(sameName.get(c.name) ?? 0) > 1 && (
-                  <span className="pl-1.5 text-sm font-normal text-ink-soft">동명 {sameName.get(c.name)}</span>
-                )}
-              </span>
-              <span className="text-sm text-ink-soft">{c.phone ? formatPhone(c.phone) : '전화번호 없음'}</span>
-            </span>
+          <Link
+            to={`/customers/${c.id}`}
+            state={location.state}
+            aria-current={c.id === openId ? 'page' : undefined}
+            className={`flex items-baseline gap-2 px-2 py-3 hover:bg-neutral-weak ${c.id === openId ? 'bg-brand-weak' : ''}`}
+          >
+            <span className="shrink-0 text-base font-semibold text-ink">{c.name}</span>
+            {(sameName.get(c.name) ?? 0) > 1 && <span className="shrink-0 text-sm text-ink-soft">동명 {sameName.get(c.name)}</span>}
+            <span className="truncate text-sm text-ink-soft tabular-nums">{c.phone ? formatPhone(c.phone) : '연락처 미등록'}</span>
           </Link>
         </li>
       ))}

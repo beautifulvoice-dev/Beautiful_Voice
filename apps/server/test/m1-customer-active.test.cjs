@@ -13,6 +13,7 @@ const { ApiExceptionFilter } = require('../dist/common/api-exception.filter.js')
 const { CustomerController } = require('../dist/customers/customer.controller.js');
 const { CustomerService } = require('../dist/customers/customer.service.js');
 const { CustomerNoteService } = require('../dist/customers/customer-notes.service.js');
+const { CustomerSmsSync } = require('../dist/customers/customer-sms-sync.js');
 const { signCookie } = require('../dist/owner-session.js');
 
 const SECRET = 'd0'.repeat(32);
@@ -33,7 +34,7 @@ before(async () => {
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic A'), ($2, 'Synthetic B')", [shopA, shopB]);
   await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
   class TestModule {}
-  Module({ controllers: [CustomerController], providers: [DatabaseService, CustomerService, CustomerNoteService] })(TestModule);
+  Module({ controllers: [CustomerController], providers: [DatabaseService, CustomerService, CustomerNoteService, CustomerSmsSync] })(TestModule);
   app = await NestFactory.create(TestModule, { logger: false });
   app.useGlobalFilters(new ApiExceptionFilter());
   await app.listen(0, '127.0.0.1');
