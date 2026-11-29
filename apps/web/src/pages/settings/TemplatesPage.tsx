@@ -188,7 +188,8 @@ function TemplateEditor({
             {preview.byteLength === undefined ? '바이트 계산 준비 중' : `${preview.byteLength}B · ${preview.messageType}`}
           </span>
         </div>
-        <p className="border-l-2 border-line pl-3 text-sm whitespace-pre-line text-ink">{preview.text}</p>
+        {/* 문자 미리보기 인용 박스: 왼쪽 컬러 줄(네일팁) 없이 연한 표면 + 전체 테두리(디자인 D-2). */}
+        <p className="rounded-md border border-line bg-neutral-weak px-3 py-2 text-sm whitespace-pre-line text-ink">{preview.text}</p>
       </section>
     </section>
   );
