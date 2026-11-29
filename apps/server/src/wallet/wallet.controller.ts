@@ -17,7 +17,8 @@ export class WalletController {
   @Header('Cache-Control', 'no-store')
   summary(@Req() session: OwnerSessionRequest, @Param('customerId') customerId: string): Promise<WalletSummary> {
     const { shopId } = session.ownerSession;
-    return this.database.withShop(shopId, (client) => walletSummary(client, shopId, customerId));
+    // 고객 확인·선불 합계·횟수권 목록을 한 시점에서 읽는다(REPEATABLE READ READ ONLY).
+    return this.database.withShopSnapshot(shopId, (client) => walletSummary(client, shopId, customerId));
   }
 
   @Get('wallet-entries')

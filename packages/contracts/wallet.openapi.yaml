@@ -49,7 +49,8 @@ paths:
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/WalletEntryInput'}}}}
       responses:
         '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/WalletEntryRecorded'}}}}
-        '422': {$ref: '#/components/responses/Error'} # VALIDATION_FAILED
+        '400': {$ref: '#/components/responses/Error'} # INVALID_IDEMPOTENCY_KEY — Idempotency-Key 없음·형식 오류
+        '422': {$ref: '#/components/responses/Error'} # VALIDATION_FAILED · IDEMPOTENCY_KEY_REUSED — 같은 키로 다른 요청
         default: {$ref: '#/components/responses/Error'}
   /api/passes:
     post:
@@ -59,7 +60,8 @@ paths:
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PassInput'}}}}
       responses:
         '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/CustomerPass'}}}}
-        '422': {$ref: '#/components/responses/Error'} # VALIDATION_FAILED
+        '400': {$ref: '#/components/responses/Error'} # INVALID_IDEMPOTENCY_KEY — Idempotency-Key 없음·형식 오류
+        '422': {$ref: '#/components/responses/Error'} # VALIDATION_FAILED · IDEMPOTENCY_KEY_REUSED — 같은 키로 다른 요청
         default: {$ref: '#/components/responses/Error'}
 
 components:
