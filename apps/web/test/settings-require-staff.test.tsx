@@ -66,4 +66,17 @@ describe('담당자 필수 선택', () => {
     await screen.findByRole('list', { name: '담당자 목록' });
     expect(screen.queryByRole('switch', { name: '담당자 필수 선택' })).not.toBeInTheDocument();
   });
+
+  it('규칙을 읽지 못하면 "꺼짐"으로 보이지 않고, 불러오지 못했다는 안내와 다시 불러오기(#112 리뷰)', async () => {
+    const base = twoStaff({ requireStaffSelection: true });
+    let fail = true;
+    const api: SettingsApi = { ...base, getAppointmentRules: async () => { if (fail) throw new Error('boom'); return base.getAppointmentRules(); } };
+    renderAt(api);
+    expect(await screen.findByText('담당자 필수 선택을 불러오지 못했어요.')).toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: '담당자 필수 선택' })).not.toBeInTheDocument();
+    fail = false;
+    await userEvent.click(screen.getByRole('button', { name: '다시 불러오기' }));
+    expect(await toggle()).toBeChecked();
+  });
 });
+

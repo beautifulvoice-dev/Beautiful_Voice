@@ -85,15 +85,22 @@ export function StaffPage() {
 function RequireStaffSwitch() {
   const api = useSettingsApi();
   const [on, setOn] = useState<boolean | null>(null);
+  // 읽기 실패를 "꺼짐"으로 보이지 않는다 — 켜진 매장에서 원장이 잘못된 상태를 보게 되므로(#112 리뷰).
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const save = useSaveAction(() => {});
   useEffect(() => {
     let alive = true;
-    api.getAppointmentRules().then((r) => alive && setOn(r.requireStaffSelection), () => alive && setOn(false));
+    setLoadFailed(false);
+    api.getAppointmentRules().then(
+      (r) => alive && setOn(r.requireStaffSelection),
+      () => alive && setLoadFailed(true),
+    );
     return () => {
       alive = false;
     };
-  }, [api]);
+  }, [api, attempt]);
 
   async function change(next: boolean) {
     const before = on;
@@ -109,6 +116,16 @@ function RequireStaffSwitch() {
     }
   }
 
+  if (loadFailed) {
+    return (
+      <p role="alert" className="rounded-lg border border-line bg-neutral-weak px-4 py-3 text-sm text-ink">
+        담당자 필수 선택을 불러오지 못했어요.{' '}
+        <button type="button" className="underline" onClick={() => setAttempt((n) => n + 1)}>
+          다시 불러오기
+        </button>
+      </p>
+    );
+  }
   if (on === null) return null;
   return (
     <section aria-label="담당자 필수 선택" className="flex flex-col gap-1 rounded-lg border border-line bg-neutral-weak px-4 py-3">
