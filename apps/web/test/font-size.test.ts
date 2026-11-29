@@ -1,12 +1,13 @@
-// 화면 설계서 §9.1: 가장 작은 글자 14px(본문 16px, 배지는 SEED Badge large + 14px).
-// 화면 코드에 14px보다 작은 글자 지정이 다시 들어오지 않게 소스를 훑는다(Tailwind 글자 크기 클래스·CSS font-size).
+// rev.3.1 디자인 D-5(카본 11/29 "제일 최근 명세를 따른다"): 웹 본문 3단계 18·15·13px, 13px 미만 금지.
+// 예전 규칙(설계서 §9.1 최소 14px)을 대신한다. 예외: 캘린더 주간 블록 11~12px(WeekView 상수 줄), 워드마크·로그인 제목.
+// 화면 코드에 13px보다 작은 글자 지정이 다시 들어오지 않게 소스를 훑는다(Tailwind 글자 크기 클래스·CSS font-size).
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 // jsdom 환경이라 import.meta.url이 file:이 아니다 — vitest가 넣어 주는 __dirname을 쓴다.
 const SRC = join(__dirname, '../src');
-const MIN_PX = 14;
+const MIN_PX = 13;
 
 function files(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -17,7 +18,7 @@ function files(dir: string): string[] {
 }
 
 /**
- * 14px 예외는 이것 하나뿐(카본 11/22 B안 승인): 캘린더 주 보기의 작은 칸 12px.
+ * 13px 예외는 이것 하나뿐(D-5 캘린더 블록 예외, 카본 11/22 B안): 캘린더 주 보기의 작은 칸 12px.
  * WeekView.tsx의 SMALL_CARD_TEXT·SMALL_CARD_BADGE 두 상수 줄만 허용한다 — 같은 파일의 다른 줄이나 다른 파일의 12px는 계속 실패.
  */
 export const SMALL_FONT_EXCEPTIONS: readonly { file: string; line: RegExp }[] = [
@@ -41,10 +42,10 @@ export function smallFonts(text: string, file?: string): string[] {
   return found;
 }
 
-describe('가장 작은 글자 14px(설계서 §9.1)', () => {
-  it('검사 규칙: 12·13px·text-xs·0.75rem은 잡고 14px·text-sm은 통과', () => {
-    expect(smallFonts("cn('text-xs', 'text-[13px]', 'text-[14px] text-sm')")).toEqual(['1: text-xs', '1: text-[13px]']);
-    expect(smallFonts('.a { font-size: 12px; }\n.b { font-size: 0.75rem; }\n.c { font-size: 14px; }')).toEqual([
+describe('가장 작은 글자 13px(rev.3.1 D-5)', () => {
+  it('검사 규칙: 12px·text-xs·0.75rem은 잡고 13px·text-sm은 통과', () => {
+    expect(smallFonts("cn('text-xs', 'text-[12px]', 'text-[13px] text-sm')")).toEqual(['1: text-xs', '1: text-[12px]']);
+    expect(smallFonts('.a { font-size: 12px; }\n.b { font-size: 0.75rem; }\n.c { font-size: 13px; }')).toEqual([
       '1: font-size: 12px',
       '2: font-size: 0.75rem',
     ]);
@@ -58,10 +59,18 @@ describe('가장 작은 글자 14px(설계서 §9.1)', () => {
     expect(smallFonts(ok, join('pages', 'calendar', 'MonthView.tsx'))).toEqual(['1: text-xs', '2: text-xs']);
   });
 
-  it('apps/web/src에 14px보다 작은 글자 지정이 없다(위 예외 하나 빼고)', () => {
+  it('apps/web/src에 13px보다 작은 글자 지정이 없다(위 예외 하나 빼고)', () => {
     const all = files(SRC);
     expect(all.length).toBeGreaterThan(20); // 경로가 틀려 아무것도 안 훑는 일이 없게
     const bad = all.flatMap((f) => smallFonts(readFileSync(f, 'utf8'), relative(SRC, f)).map((hit) => `${relative(SRC, f)}:${hit}`));
     expect(bad).toEqual([]);
   });
+
+  it('테마의 본문 3단계: text-sm 13px · text-base 15px · text-lg 18px(D-5)', () => {
+    const css = readFileSync(join(SRC, 'index.css'), 'utf8');
+    expect(css).toMatch(/--text-sm:\s*13px/);
+    expect(css).toMatch(/--text-base:\s*15px/);
+    expect(css).toMatch(/--text-lg:\s*18px/);
+  });
 });
+
