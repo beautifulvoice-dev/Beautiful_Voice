@@ -24,11 +24,19 @@ CREATE TABLE crm.action_cards (
   appointment_id uuid NOT NULL,
   appointment_version integer NOT NULL CHECK (appointment_version >= 1),
   cycle_seq integer NOT NULL DEFAULT 1 CHECK (cycle_seq >= 1),
-  kind text NOT NULL DEFAULT 'completion_cycle' CHECK (kind IN ('completion_cycle')),
+  kind text NOT NULL DEFAULT 'completion_cycle' CHECK (kind IN ('completion_cycle', 'sms_follow_up', 'choice')),
+  appointment_start_at timestamptz,
+  appointment_duration_min integer CHECK (appointment_duration_min > 0),
+  appointment_menu_id uuid,
+  initial_deduction jsonb,
+  source_action_card_id uuid,
+  follow_up_reason text,
+  confirmed_deduction jsonb,
+  conflicting_customer_id uuid,
   priority_rank integer NOT NULL DEFAULT 100,
   status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'resolved', 'dismissed', 'failed')),
   failure_reason text CHECK (btrim(failure_reason) <> ''),
-  dismiss_reason text CHECK (dismiss_reason IN ('user', 'rescheduled', 'status_changed', 'recording_hidden', 'reverted')),
+  dismiss_reason text CHECK (dismiss_reason IN ('user', 'rescheduled', 'status_changed', 'recording_hidden', 'reverted', 'sms_opt_out', 'phone_changed')),
   available_at timestamptz NOT NULL,
   resolved_at timestamptz,
   version integer NOT NULL DEFAULT 1 CHECK (version >= 1),
@@ -39,9 +47,48 @@ CREATE TABLE crm.action_cards (
   CHECK ((status = 'pending') = (resolved_at IS NULL)),
   CHECK ((status = 'failed') = (failure_reason IS NOT NULL)),
   CHECK ((status = 'dismissed') = (dismiss_reason IS NOT NULL)),
+  CHECK ((CASE kind
+    WHEN 'completion_cycle' THEN appointment_start_at IS NOT NULL AND appointment_duration_min IS NOT NULL
+      AND source_action_card_id IS NULL AND follow_up_reason IS NULL AND confirmed_deduction IS NULL AND conflicting_customer_id IS NULL
+    WHEN 'sms_follow_up' THEN source_action_card_id IS NOT NULL AND follow_up_reason IN
+      ('missing_phone', 'invalid_phone', 'missing_template', 'invalid_template')
+      AND conflicting_customer_id IS NULL AND CASE confirmed_deduction->>'kind'
+        WHEN 'none' THEN true
+        WHEN 'amount' THEN confirmed_deduction->>'amount' ~ '^[1-9][0-9]*$' AND confirmed_deduction->>'walletBalance' ~ '^-?[0-9]+$'
+        WHEN 'sessions' THEN confirmed_deduction->>'sessions' ~ '^[1-9][0-9]*$'
+          AND confirmed_deduction->>'remainingSessions' ~ '^[0-9]+$' AND btrim(confirmed_deduction->>'passName') <> ''
+      END
+    WHEN 'choice' THEN source_action_card_id IS NOT NULL AND follow_up_reason = 'merge_customers'
+      AND conflicting_customer_id <> customer_id AND confirmed_deduction IS NULL
+  END) IS TRUE),
+  CHECK (kind = 'completion_cycle' OR (appointment_start_at IS NULL AND appointment_duration_min IS NULL
+    AND appointment_menu_id IS NULL AND initial_deduction IS NULL)),
+  CHECK (initial_deduction IS NULL OR ((CASE initial_deduction->>'instrument'
+    WHEN 'pass' THEN initial_deduction->>'quantity' ~ '^[1-9][0-9]*$'
+      AND initial_deduction->>'passId' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+    WHEN 'prepaid' THEN initial_deduction->>'quantity' ~ '^[1-9][0-9]*$' AND NOT (initial_deduction ? 'passId')
+    WHEN 'skipped' THEN initial_deduction->>'quantity' = '0' AND NOT (initial_deduction ? 'passId')
+  END) IS TRUE AND jsonb_typeof(initial_deduction->'quantity') = 'number')),
   FOREIGN KEY (shop_id, customer_id) REFERENCES crm.customer (shop_id, id),
-  FOREIGN KEY (shop_id, appointment_id) REFERENCES crm.appointment_m1 (shop_id, id)
+  FOREIGN KEY (shop_id, appointment_id) REFERENCES crm.appointment_m1 (shop_id, id),
+  FOREIGN KEY (shop_id, conflicting_customer_id) REFERENCES crm.customer (shop_id, id),
+  FOREIGN KEY (shop_id, customer_id, appointment_id, source_action_card_id)
+    REFERENCES crm.action_cards (shop_id, customer_id, appointment_id, id)
 );
+
+-- Materialize the booking snapshot on promotion and same-cycle re-promotion.
+CREATE FUNCTION crm.capture_completion_appointment() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.kind = 'completion_cycle' AND (TG_OP = 'INSERT' OR
+      (OLD.status = 'dismissed' AND OLD.dismiss_reason = 'rescheduled' AND NEW.status = 'pending')) THEN
+    SELECT start_at, duration_min, menu_id INTO NEW.appointment_start_at, NEW.appointment_duration_min, NEW.appointment_menu_id
+      FROM crm.appointment_m1 WHERE shop_id = NEW.shop_id AND id = NEW.appointment_id;
+  END IF;
+  RETURN NEW;
+END
+$$;
+CREATE TRIGGER capture_completion_appointment BEFORE INSERT OR UPDATE ON crm.action_cards
+  FOR EACH ROW EXECUTE FUNCTION crm.capture_completion_appointment();
 
 CREATE UNIQUE INDEX action_cards_one_active_completion_by_appointment
   ON crm.action_cards (shop_id, appointment_id)
@@ -73,6 +120,7 @@ CREATE TABLE crm.sms_messages (
   status text NOT NULL DEFAULT 'queued'
     CHECK (status IN ('scheduled', 'queued', 'sending', 'sent', 'failed', 'unknown', 'cancelled',
       'skipped_last_minute', 'blocked_missing_vars', 'blocked_rate_limited')),
+  cancel_reason text CHECK (status = 'cancelled' AND cancel_reason IN ('sms_opt_out', 'phone_changed', 'appointment_completed') OR cancel_reason IS NULL),
   scheduled_at timestamptz NOT NULL,
   appointment_start_at timestamptz,
   quiet_hour_adjusted boolean NOT NULL DEFAULT false,
@@ -158,15 +206,41 @@ $$;
 GRANT SELECT ON crm.action_cards,
   crm.sms_templates, crm.sms_messages, crm.action_logs TO bv_app;
 GRANT UPDATE (status, resolved_at, failure_reason, dismiss_reason, appointment_version, available_at) ON crm.action_cards TO bv_app;
+GRANT INSERT (shop_id, customer_id, appointment_id, appointment_version, cycle_seq, kind, available_at,
+  source_action_card_id, follow_up_reason, confirmed_deduction, conflicting_customer_id) ON crm.action_cards TO bv_app;
+CREATE POLICY app_insert_completion_follow_up ON crm.action_cards AS RESTRICTIVE FOR INSERT TO bv_app
+  WITH CHECK (kind IN ('sms_follow_up', 'choice') AND EXISTS (
+    SELECT 1 FROM crm.action_cards parent
+    WHERE parent.shop_id = action_cards.shop_id AND parent.id = action_cards.source_action_card_id
+      AND parent.customer_id = action_cards.customer_id AND parent.appointment_id = action_cards.appointment_id
+      AND parent.cycle_seq = action_cards.cycle_seq AND parent.kind = 'completion_cycle'
+      AND parent.status = CASE WHEN action_cards.kind = 'choice' THEN 'pending' ELSE 'resolved' END
+  ));
 GRANT UPDATE (body) ON crm.sms_templates TO bv_app;
 GRANT INSERT (shop_id, customer_id, appointment_id, action_card_id, operation_key, kind, status, scheduled_at,
   appointment_start_at, quiet_hour_adjusted, recipient_phone, rendered_body, byte_length, message_type, lms_title)
   ON crm.sms_messages TO bv_app;
-GRANT UPDATE (customer_id, status, scheduled_at, appointment_start_at, quiet_hour_adjusted,
+GRANT UPDATE (customer_id, status, cancel_reason, scheduled_at, appointment_start_at, quiet_hour_adjusted,
   recipient_phone, rendered_body, byte_length, message_type, lms_title) ON crm.sms_messages TO bv_app;
 CREATE POLICY reschedule_pre_visit_only ON crm.sms_messages AS RESTRICTIVE FOR UPDATE TO bv_app
-  USING (kind = 'pre_visit_auto' AND status IN ('scheduled', 'skipped_last_minute', 'cancelled', 'blocked_missing_vars'))
-  WITH CHECK (kind = 'pre_visit_auto' AND status IN ('scheduled', 'skipped_last_minute', 'cancelled', 'blocked_missing_vars'));
+  USING ((kind = 'pre_visit_auto' AND status IN ('scheduled', 'skipped_last_minute', 'cancelled', 'blocked_missing_vars'))
+    OR (kind = 'post_visit_approved' AND status = 'queued'))
+  WITH CHECK ((kind = 'pre_visit_auto' AND status IN ('scheduled', 'skipped_last_minute', 'cancelled', 'blocked_missing_vars'))
+    OR (kind = 'post_visit_approved' AND status = 'cancelled' AND cancel_reason IN ('sms_opt_out', 'phone_changed')));
+
+-- Cancellation must preserve the approved post-visit message and its recipient.
+CREATE FUNCTION crm.protect_approved_sms_content() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.kind = 'post_visit_approved' AND NEW.cancel_reason IN ('sms_opt_out', 'phone_changed')
+      AND to_jsonb(NEW) - ARRAY['status','cancel_reason','version','updated_at']
+        IS DISTINCT FROM to_jsonb(OLD) - ARRAY['status','cancel_reason','version','updated_at'] THEN
+    RAISE EXCEPTION 'The app can only cancel an approved post-visit message' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END
+$$;
+CREATE TRIGGER protect_approved_sms_content BEFORE UPDATE ON crm.sms_messages
+  FOR EACH ROW EXECUTE FUNCTION crm.protect_approved_sms_content();
 GRANT INSERT (shop_id, trace_id, causation_id, event_type, result_code) ON crm.action_logs TO bv_app;
 
 -- Provision templates for one new shop in the transaction that set app.shop_id.
@@ -180,14 +254,20 @@ GRANT SELECT (id, shop_id, phone, sms_opt_out, active) ON crm.customer TO bv_sys
 GRANT SELECT (id, shop_id, customer_id, menu_id, start_at, duration_min, status, version, cycle_seq)
   ON crm.appointment_m1 TO bv_system;
 GRANT SELECT ON crm.action_cards, crm.sms_messages TO bv_system;
-GRANT INSERT (shop_id, customer_id, appointment_id, appointment_version, cycle_seq, kind, available_at)
+GRANT INSERT (shop_id, customer_id, appointment_id, appointment_version, cycle_seq, kind, available_at, initial_deduction)
   ON crm.action_cards TO bv_system;
-GRANT UPDATE (customer_id, appointment_version, available_at, status, resolved_at, dismiss_reason)
+GRANT UPDATE (customer_id, appointment_version, available_at, status, resolved_at, dismiss_reason, initial_deduction)
   ON crm.action_cards TO bv_system;
+CREATE POLICY system_insert_completion ON crm.action_cards AS RESTRICTIVE FOR INSERT TO bv_system
+  WITH CHECK (kind = 'completion_cycle' AND initial_deduction IS NOT NULL AND EXISTS (
+    SELECT 1 FROM crm.appointment_m1 a
+    WHERE a.shop_id = action_cards.shop_id AND a.id = action_cards.appointment_id AND a.status = 'scheduled'
+      AND a.customer_id = action_cards.customer_id AND a.cycle_seq = action_cards.cycle_seq AND a.version = action_cards.appointment_version
+  ));
 CREATE POLICY system_resume_rescheduled_completion ON crm.action_cards AS RESTRICTIVE FOR UPDATE TO bv_system
   USING (kind = 'completion_cycle' AND status = 'dismissed' AND dismiss_reason = 'rescheduled')
   WITH CHECK (
-    kind = 'completion_cycle' AND status = 'pending' AND dismiss_reason IS NULL AND resolved_at IS NULL
+    kind = 'completion_cycle' AND initial_deduction IS NOT NULL AND status = 'pending' AND dismiss_reason IS NULL AND resolved_at IS NULL
     AND EXISTS (
       SELECT 1 FROM crm.appointment_m1 a
        WHERE a.shop_id = action_cards.shop_id AND a.id = action_cards.appointment_id

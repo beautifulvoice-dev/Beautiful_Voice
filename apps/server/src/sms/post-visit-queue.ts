@@ -1,6 +1,6 @@
 import { normalizePhone } from '@bv/customers';
+import { renderSmsTemplate, type SmsTemplateSlot } from '@bv/sms';
 import type { PoolClient } from 'pg';
-import { renderSmsTemplate, type SmsTemplateSlot } from './sms-template';
 
 type ConfirmedDeduction =
   | { kind: 'none' }

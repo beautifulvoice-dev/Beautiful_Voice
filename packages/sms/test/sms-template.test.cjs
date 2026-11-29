@@ -1,8 +1,8 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { renderSmsTemplate, validateSmsTemplate } = require('../dist/sms/sms-template.js');
-
+const { ALLOWED, renderSmsTemplate, validateSmsTemplate } = require('../src/index.ts');
 test('validates the four template slots and reports editor offsets', () => {
+  assert.ok(ALLOWED.post_session.includes('deductedSessions'));
   for (const slot of ['pre_visit', 'post_session', 'post_amount', 'post_general']) {
     assert.equal(validateSmsTemplate(slot, '{고객 이름} {매장 이름} {매장 위치·링크} {예약 날짜·시간} {메뉴}').ok, true);
   }
@@ -55,7 +55,8 @@ test('enforces KS X 1001 and checks the rendered result again', () => {
   }
   assert.deepEqual(renderSmsTemplate('pre_visit', '안녕 {고객 이름}', { customerName: '고객😀' }).error,
     { code: 'UNSUPPORTED_CHAR', field: 'body', index: 5 });
-  assert.equal(renderSmsTemplate('pre_visit', '{고객 이름}', { customerName: '가'.repeat(1001) }).error.code, 'BODY_TOO_LONG');
+  assert.deepEqual(renderSmsTemplate('pre_visit', '{고객 이름}', { customerName: '가'.repeat(1001) }).error,
+    { code: 'BODY_TOO_LONG', field: 'body', index: 1000, byteLength: 2002, maxBytes: 2000 });
 });
 
 test('uses 90B for SMS, 2000B as the body ceiling, and limits LMS titles to 40 bytes', () => {
@@ -68,6 +69,6 @@ test('uses 90B for SMS, 2000B as the body ceiling, and limits LMS titles to 40 b
   assert.deepEqual(renderSmsTemplate('post_general', 'A'.repeat(91), { shopName: '합성😀' }).error,
     { code: 'UNSUPPORTED_CHAR', field: 'title', index: 2 });
   assert.equal(renderSmsTemplate('post_general', '가'.repeat(1000), { shopName }).value.byteLength, 2000);
-  assert.deepEqual(validateSmsTemplate('post_general', '가'.repeat(1000) + 'A').error,
-    { code: 'BODY_TOO_LONG', maxBytes: 2000 });
+  assert.deepEqual(validateSmsTemplate('post_general', 'A' + '가'.repeat(1001)).error,
+    { code: 'BODY_TOO_LONG', field: 'body', index: 1000, byteLength: 2003, maxBytes: 2000 });
 });

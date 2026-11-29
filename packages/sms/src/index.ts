@@ -1,8 +1,6 @@
-import { decode, encode } from 'iconv-lite';
-
 export type SmsTemplateSlot = 'pre_visit' | 'post_session' | 'post_amount' | 'post_general';
 
-const VARIABLE_KEYS = {
+export const VARIABLE_KEYS = {
   '고객 이름': 'customerName',
   '매장 이름': 'shopName',
   '예약 날짜·시간': 'appointmentStart',
@@ -14,8 +12,8 @@ const VARIABLE_KEYS = {
   '오늘 차감 횟수': 'deductedSessions',
   '남은 횟수': 'remainingSessions',
 } as const;
-type VariableName = keyof typeof VARIABLE_KEYS;
-type VariableKey = (typeof VARIABLE_KEYS)[VariableName];
+export type VariableName = keyof typeof VARIABLE_KEYS;
+export type VariableKey = (typeof VARIABLE_KEYS)[VariableName];
 type NumericKey = 'deductedAmount' | 'walletBalance' | 'deductedSessions' | 'remainingSessions';
 export type SmsTemplateValues = Partial<
   Record<Exclude<VariableKey, NumericKey | 'appointmentStart'>, string | null>
@@ -25,7 +23,7 @@ export type SmsTemplateValues = Partial<
 
 const COMMON: readonly VariableKey[] = ['customerName', 'shopName', 'shopLocation', 'appointmentStart', 'menuName'];
 const BALANCES: readonly VariableKey[] = ['passName', 'walletBalance', 'remainingSessions'];
-const ALLOWED: Record<SmsTemplateSlot, readonly VariableKey[]> = {
+export const ALLOWED: Readonly<Record<SmsTemplateSlot, readonly VariableKey[]>> = {
   pre_visit: [...COMMON, ...BALANCES],
   post_session: [...COMMON, ...BALANCES, 'deductedSessions'],
   post_amount: [...COMMON, ...BALANCES, 'deductedAmount'],
@@ -41,12 +39,12 @@ const APPOINTMENT_TIME = new Intl.DateTimeFormat('ko-KR', {
   hour: 'numeric', minute: 'numeric', hour12: true,
 });
 
-type TemplateError =
+export type TemplateError =
   | { code: 'EMPTY_BODY' | 'MISSING_TITLE' }
   | { code: 'INVALID_BRACES' | 'UNSUPPORTED_CHAR'; index: number; field: 'body' | 'title' }
   | { code: 'UNKNOWN_VARIABLE' | 'DISALLOWED_VARIABLE' | 'MISSING_VARIABLE' | 'INVALID_VARIABLE_VALUE'; variable: string; index: number }
-  | { code: 'BODY_TOO_LONG'; maxBytes: number };
-type Result<T> = { ok: true; value: T } | { ok: false; error: TemplateError };
+  | { code: 'BODY_TOO_LONG'; field: 'body' | 'title'; index: number; byteLength: number; maxBytes: number };
+export type Result<T> = { ok: true; value: T } | { ok: false; error: TemplateError };
 type Token = { literal: string } | { key: VariableKey; name: VariableName; index: number };
 
 /** Errors identify UTF-16 offsets in the text the editor or preview displays. */
@@ -55,7 +53,7 @@ export function validateSmsTemplate(slot: SmsTemplateSlot, body: string): Result
   return parsed.ok ? { ok: true, value: { byteLength: parsed.value.byteLength } } : parsed;
 }
 
-type RenderedSms = {
+export type RenderedSms = {
   body: string;
   byteLength: number;
   negativeBalances: ('walletBalance' | 'remainingSessions')[];
@@ -95,10 +93,13 @@ export function renderSmsTemplate(slot: SmsTemplateSlot, body: string, values: S
   if (!shopName) {
     return { ok: false, error: { code: 'MISSING_TITLE' } };
   }
-  let title = Array.from(shopName).slice(0, LMS_TITLE_MAX_BYTES).join('');
-  const measuredTitle = measureText(title, 'title', BODY_MAX_BYTES);
-  if (!measuredTitle.ok) return measuredTitle;
-  while (encode(title, 'euc-kr').length > LMS_TITLE_MAX_BYTES) title = title.slice(0, -1);
+  const titleSample = Array.from(shopName).slice(0, LMS_TITLE_MAX_BYTES).join('');
+  const measuredTitle = measureText(titleSample, 'title', LMS_TITLE_MAX_BYTES);
+  let title = titleSample;
+  if (!measuredTitle.ok) {
+    if (measuredTitle.error.code !== 'BODY_TOO_LONG') return measuredTitle;
+    title = titleSample.slice(0, measuredTitle.error.index);
+  }
   return { ok: true, value: { ...result, messageType: 'LMS', title } };
 }
 
@@ -150,25 +151,45 @@ function formatValue(key: VariableKey, value: string | number | Date): string | 
   }
 }
 
+let koreanPlane: Set<string> | undefined;
+
+function ksX1001Characters(): Set<string> {
+  if (koreanPlane) return koreanPlane;
+  const decoder = new TextDecoder('euc-kr');
+  const pair = new Uint8Array(2);
+  // Preserve the existing codec's two registered characters absent from some ICU tables.
+  const characters = new Set(['€', '®']);
+  for (let lead = 0xa1; lead <= 0xfe; lead++) {
+    pair[0] = lead;
+    for (let trail = 0xa1; trail <= 0xfe; trail++) {
+      pair[1] = trail;
+      const character = decoder.decode(pair);
+      const code = character.charCodeAt(0);
+      if (character.length === 1 && code !== 0xfffd && !(code >= 0xe000 && code <= 0xf8ff)) characters.add(character);
+    }
+  }
+  koreanPlane = characters;
+  return characters;
+}
+
 function measureText(text: string, field: 'body' | 'title', maxBytes: number): Result<number> {
   let index = 0;
   let bytes = 0;
+  let overflow: number | undefined;
   for (const character of text) {
     const code = character.codePointAt(0)!;
     if (code > 0 && code <= 0x7f) {
       bytes += 1;
     } else {
-      // iconv-lite's Korean codec includes CP949. Keep ASCII and the KS X 1001 plane,
-      // and reject substitutions such as an unsupported character encoded as '?'.
-      const encoded = encode(character, 'euc-kr');
-      if (encoded.length !== 2 || !encoded.every((byte) => byte >= 0xa1 && byte <= 0xfe)
-          || decode(encoded, 'euc-kr') !== character) {
+      if (!ksX1001Characters().has(character)) {
         return { ok: false, error: { code: 'UNSUPPORTED_CHAR', index, field } };
       }
       bytes += 2;
     }
-    if (bytes > maxBytes) return { ok: false, error: { code: 'BODY_TOO_LONG', maxBytes } };
+    if (bytes > maxBytes && overflow === undefined) overflow = index;
     index += character.length;
   }
-  return { ok: true, value: bytes };
+  return overflow === undefined
+    ? { ok: true, value: bytes }
+    : { ok: false, error: { code: 'BODY_TOO_LONG', field, index: overflow, byteLength: bytes, maxBytes } };
 }
