@@ -18,7 +18,7 @@ type NumericKey = 'deductedAmount' | 'walletBalance' | 'deductedSessions' | 'rem
 export type SmsTemplateValues = Partial<
   Record<Exclude<VariableKey, NumericKey | 'appointmentStart'>, string | null>
   & Record<NumericKey, number | null>
-  & { appointmentStart: Date | null }
+  & { appointmentStart: Date | null; timezone: string }
 >;
 
 const COMMON: readonly VariableKey[] = ['customerName', 'shopName', 'shopLocation', 'appointmentStart', 'menuName'];
@@ -34,10 +34,6 @@ const SMS_MAX_BYTES = 90;
 const BODY_MAX_BYTES = 2000;
 const LMS_TITLE_MAX_BYTES = 40;
 const NUMBER = new Intl.NumberFormat('ko-KR');
-const APPOINTMENT_TIME = new Intl.DateTimeFormat('ko-KR', {
-  timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', weekday: 'short',
-  hour: 'numeric', minute: 'numeric', hour12: true,
-});
 
 export type TemplateError =
   | { code: 'EMPTY_BODY' | 'MISSING_TITLE' }
@@ -74,7 +70,7 @@ export function renderSmsTemplate(slot: SmsTemplateSlot, body: string, values: S
     if (value == null || (typeof value === 'string' && !value.trim())) {
       return { ok: false, error: { code: 'MISSING_VARIABLE', variable: token.name, index: token.index } };
     }
-    const formatted = formatValue(token.key, value);
+    const formatted = formatValue(token.key, value, values.timezone);
     if (formatted === null) {
       return { ok: false, error: { code: 'INVALID_VARIABLE_VALUE', variable: token.name, index: token.index } };
     }
@@ -88,7 +84,7 @@ export function renderSmsTemplate(slot: SmsTemplateSlot, body: string, values: S
   const result = { body: rendered, byteLength: measured.value, negativeBalances: [...negativeBalances] };
   if (result.byteLength <= SMS_MAX_BYTES) return { ok: true, value: { ...result, messageType: 'SMS' } };
 
-  // The provider's LMS title is the shop name, limited to 40 encoded bytes.
+  // ASSUMPTION: Keep the LMS title at 40 encoded bytes until the provider limit is confirmed.
   const shopName = values.shopName?.trim();
   if (!shopName) {
     return { ok: false, error: { code: 'MISSING_TITLE' } };
@@ -131,11 +127,21 @@ function readTemplate(slot: SmsTemplateSlot, body: string): Result<{ tokens: Tok
   return { ok: true, value: { tokens, byteLength: measured.value } };
 }
 
-function formatValue(key: VariableKey, value: string | number | Date): string | null {
+function formatValue(key: VariableKey, value: string | number | Date, timezone = 'Asia/Seoul'): string | null {
   switch (key) {
     case 'appointmentStart': {
       if (!(value instanceof Date) || !Number.isFinite(value.getTime())) return null;
-      const parts = Object.fromEntries(APPOINTMENT_TIME.formatToParts(value).map(({ type, value: part }) => [type, part]));
+      let time: Intl.DateTimeFormat;
+      try {
+        time = new Intl.DateTimeFormat('ko-KR', {
+          timeZone: timezone, month: 'numeric', day: 'numeric', weekday: 'short',
+          hour: 'numeric', minute: 'numeric', hour12: true,
+        });
+      } catch (error) {
+        if (error instanceof RangeError) return null;
+        throw error;
+      }
+      const parts = Object.fromEntries(time.formatToParts(value).map(({ type, value: part }) => [type, part]));
       return `${parts.month}월 ${parts.day}일(${parts.weekday}) ${parts.dayPeriod} ${parts.hour}시${Number(parts.minute) ? ` ${Number(parts.minute)}분` : ''}`;
     }
     case 'deductedAmount':
