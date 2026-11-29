@@ -68,13 +68,14 @@ export async function promoteCompletionCards(client: PoolClient, shopId: string,
 
     const deduction = JSON.stringify(await initialDeduction(client, shopId, appointment));
     if (sameCycle) {
-      await client.query(`
+      const { rowCount } = await client.query(`
         UPDATE crm.action_cards
            SET status = 'pending', dismiss_reason = NULL, resolved_at = NULL, customer_id = $3,
                appointment_version = $4, available_at = $5, initial_deduction = $6::jsonb
          WHERE shop_id = $1 AND id = $2 AND kind = 'completion_cycle' AND status = 'dismissed' AND dismiss_reason = 'rescheduled'`,
       [shopId, sameCycle.id, appointment.customerId, appointment.version, now, deduction]);
-      summary.reopened += 1;
+      // 예약 스냅샷 칸은 018 트리거(capture_completion_appointment)가 재활성화 때 현재 예약 값으로 채운다.
+      if (rowCount) summary.reopened += 1; else summary.skipped += 1;
     } else {
       await client.query(`
         INSERT INTO crm.action_cards
