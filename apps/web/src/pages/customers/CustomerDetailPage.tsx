@@ -32,8 +32,9 @@ export function CustomerDetailPage() {
   const { state, reload } = useLoad(load);
 
   return (
-    <div className="flex flex-col gap-4 px-4 pt-6 pb-8 md:max-w-5xl">
-      <Link to="/customers" className="text-sm text-ink-soft">
+    <div className="flex flex-col gap-4 px-4 pt-6 pb-8 md:px-0 md:pt-0">
+      {/* 웹은 왼쪽에 목록이 있어 숨긴다(2단 배치). */}
+      <Link to="/customers" className="text-sm text-ink-soft md:hidden">
         ‹ 고객 목록
       </Link>
       {state.status === 'loading' && <p className="py-8 text-center text-sm text-ink-soft">불러오는 중…</p>}
@@ -48,7 +49,8 @@ export function CustomerDetailPage() {
 const visitTime = (iso: string) => `${shortDate(shopDate(Date.parse(iso)))} ${shopTime(iso)}`;
 
 function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; onChanged: () => void }) {
-  const isWeb = useBreakpointValue({ base: false, md: true }) ?? false;
+  // 2단 배치에서 상세는 오른쪽 칸 폭만 쓴다 — 상세 안의 두 칸 나누기는 1280px부터, 그보다 좁으면 탭(768px에서 이름이 세로로 쪼개지던 문제).
+  const isWeb = useBreakpointValue({ base: false, lg: true }) ?? false;
   const api = useCustomerApi();
   const navigate = useNavigate();
   const inactive = c.active === false;
@@ -136,10 +138,10 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
 
   return (
     <>
-      <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
-        <div className="flex flex-col gap-0.5 md:flex-row md:items-baseline md:gap-3">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+        <div className="flex flex-col gap-0.5 lg:flex-row lg:items-baseline lg:gap-3">
           <div className="flex items-center gap-2">
-            <h1 className="text-2xl font-bold text-ink">{c.name}</h1>
+            <h1 className="text-lg font-bold whitespace-nowrap text-ink">{c.name}</h1>
             {inactive && (
               <Badge.Root tone="neutral" variant="weak" size="large">
                 <Badge.Label>비활성</Badge.Label>
@@ -168,7 +170,7 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
             </Badge.Root>
           )}
           {c.phone ? null : (
-            <p className="text-sm text-ink-soft">전화번호 없음</p>
+            <p className="text-sm text-ink-soft">연락처 미등록</p>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -176,7 +178,7 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
             checked={c.smsOptOut === true}
             disabled={busy}
             onCheckedChange={(on) => (on ? setConfirmingOptOut(true) : void setSmsOptOut(false))}
-            className="mr-1 shrink-0 max-md:basis-full"
+            className="mr-1 shrink-0 max-lg:basis-full"
           >
             <Switch.HiddenInput aria-label="문자 수신 거부" />
             <Switch.Label>수신 거부</Switch.Label>
@@ -184,7 +186,7 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
               <Switch.Thumb />
             </Switch.Control>
           </Switch.Root>
-          <ActionButton variant="brandSolid" size="medium" disabled={inactive} onClick={book} className="max-md:flex-1">
+          <ActionButton variant="brandSolid" size="medium" disabled={inactive} onClick={book} className="max-lg:flex-1">
             예약 넣기
           </ActionButton>
           <ActionButton asChild variant="neutralWeak" size="medium">
@@ -219,7 +221,7 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
             </Popover.Positioner>
           </Popover.Root>
         </div>
-        {inactive && <p className="text-sm text-ink-soft md:hidden">비활성 고객은 새 예약에 고를 수 없어요.</p>}
+        {inactive && <p className="text-sm text-ink-soft lg:hidden">비활성 고객은 새 예약에 고를 수 없어요.</p>}
         {error && !confirming && (
           <p role="alert" className="text-sm text-critical-text">
             {error}
