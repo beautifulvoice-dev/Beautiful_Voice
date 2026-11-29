@@ -1,6 +1,6 @@
 // 고객 상세 (W6, BEA-172·174). 디자인(11/20 인계 w5.png "W6 고객 상세"):
 // 머리(큰 이름 · 전화) · 버튼 · 폰은 탭 [정보 · 예약 · 지갑 · 문자], 웹은 두 칸(왼쪽 정보·예약, 오른쪽 지갑·문자).
-// 예약 칸: "다가오는 예약"(예정) 카드와 "지난 방문"(완료·노쇼·취소 배지). 되돌린(voided) 예약은 보이지 않는다(명세 1 §3.3).
+// 예약 칸: "다가오는 예약"(예정) 카드와 "지난 방문"(시각 옆 완료·취소·노쇼 글자, 노쇼 행은 연한 빨강 — 디자인 D-2). 되돌린(voided) 예약은 보이지 않는다(명세 1 §3.3).
 // M1에서는 지갑·문자 칸이 "준비 중" 자리만 있다(설계서 W6, 2A-2-B3).
 // 버튼(설계서 W6): 주 `예약 넣기`(캘린더의 예약 넣기 W3를 이 고객으로 채워 연다), `정보 고치기`, `문자 보내기`(M3라 꺼짐), ⋯(비활성으로 바꾸기·다시 활성으로).
 // 비활성(BEA-173, 결정 R30·S4): 배지 "비활성". 바꿀 때 확인 창 — 예약·지갑 기록은 그대로, 예약은 취소되지 않는다. 비활성 고객은 새 예약에 고를 수 없어 `예약 넣기`를 끈다(04 D3).
@@ -24,13 +24,6 @@ import {
 import { useLoad } from '@/lib/useLoad';
 
 type ShownStatus = keyof typeof VISIT_STATUS_TEXT;
-/** 배지 톤 — 디자인 캡처(W6): 완료 초록, 노쇼 빨강, 예정·취소 회색. */
-const STATUS_TONE: Record<ShownStatus, 'neutral' | 'positive' | 'critical'> = {
-  scheduled: 'neutral',
-  completed: 'positive',
-  no_show: 'critical',
-  cancelled: 'neutral',
-};
 
 export function CustomerDetailPage() {
   const { id = '' } = useParams();
@@ -493,9 +486,8 @@ function VisitsCard({ customer: c }: { customer: CustomerDetail }) {
           {upcoming.length > 0 && (
             <ul aria-label="다가오는 예약" className="flex flex-col gap-2">
               {upcoming.map((v) => (
-                <li key={v.id} className="flex items-center justify-between gap-2 rounded-lg border border-line p-3">
+                <li key={v.id} className="rounded-lg border border-line p-3">
                   <VisitText startsAt={v.startsAt} menu={v.menu} />
-                  <StatusBadge status={v.status} />
                 </li>
               ))}
             </ul>
@@ -505,9 +497,9 @@ function VisitsCard({ customer: c }: { customer: CustomerDetail }) {
               <h3 className="text-sm font-semibold text-ink-soft">지난 방문</h3>
               <ul aria-label="지난 방문" className="flex flex-col divide-y divide-line">
                 {past.map((v) => (
-                  <li key={v.id} className="flex items-center justify-between gap-2 py-2">
-                    <VisitText startsAt={v.startsAt} menu={v.menu} />
-                    <StatusBadge status={v.status} />
+                  // 디자인 D-2(카본 확정): 오른쪽 상태 배지 없이 시각 옆 글자로, 노쇼만 행 전체를 연한 빨강 표면으로. 취소는 흐린 글자.
+                  <li key={v.id} data-status={v.status} className={`py-2 ${v.status === 'no_show' ? 'rounded-md bg-cal-noshow px-2' : ''}`}>
+                    <VisitText startsAt={v.startsAt} menu={v.menu} status={v.status} />
                   </li>
                 ))}
               </ul>
@@ -519,20 +511,17 @@ function VisitsCard({ customer: c }: { customer: CustomerDetail }) {
   );
 }
 
-function VisitText({ startsAt, menu }: { startsAt: string; menu: string }) {
+/** 시각 · 메뉴. 지난 방문은 시각 옆에 상태 글자(완료·취소·노쇼)를 붙인다(D-2). 다가오는 예약은 모두 예정이라 붙이지 않는다. */
+function VisitText({ startsAt, menu, status }: { startsAt: string; menu: string; status?: ShownStatus }) {
+  const tone = status === 'no_show' ? 'text-critical-text' : status === 'cancelled' ? 'text-ink-soft' : 'text-ink';
   return (
     <span className="flex flex-col">
-      <span className="text-base font-semibold text-ink tabular-nums">{visitTime(startsAt)}</span>
-      <span className="text-sm text-ink-soft">{menu}</span>
+      <span className={`text-base font-semibold tabular-nums ${tone}`}>
+        {visitTime(startsAt)}
+        {status && <span className={status === 'no_show' ? '' : 'font-normal text-ink-soft'}> · {VISIT_STATUS_TEXT[status]}</span>}
+      </span>
+      <span className={`text-sm ${status === 'no_show' ? 'text-critical-text' : 'text-ink-soft'}`}>{menu}</span>
     </span>
-  );
-}
-
-function StatusBadge({ status }: { status: ShownStatus }) {
-  return (
-    <Badge.Root tone={STATUS_TONE[status]} variant="weak" size="large" className="shrink-0">
-      <Badge.Label>{VISIT_STATUS_TEXT[status]}</Badge.Label>
-    </Badge.Root>
   );
 }
 

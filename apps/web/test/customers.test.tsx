@@ -244,9 +244,11 @@ describe('고객 상세: 정보·예약·방문 이력 (명세 3 2A-2.4)', () =>
     setTestWidth(1280);
     renderAt('/customers/c1');
     const upcoming = within(await screen.findByRole('list', { name: '다가오는 예약' })).getAllByRole('listitem');
-    expect(upcoming.map((v) => v.lastChild?.textContent)).toEqual(['예정']);
+    expect(upcoming).toHaveLength(1);
     const past = within(screen.getByRole('list', { name: '지난 방문' })).getAllByRole('listitem');
-    expect(past.map((v) => v.lastChild?.textContent)).toEqual(['완료', '취소', '노쇼', '완료']);
+    // 디자인 D-2: 오른쪽 배지 없이 시각 옆 글자, 노쇼 행은 연한 빨강 표면
+    expect(past.map((v) => v.textContent?.match(/· (완료|취소|노쇼)/)?.[1])).toEqual(['완료', '취소', '노쇼', '완료']);
+    expect(past[2]).toHaveAttribute('data-status', 'no_show');
     expect(screen.getByRole('region', { name: '지갑' })).toHaveTextContent('준비 중');
     expect(screen.getByRole('region', { name: '문자' })).toHaveTextContent('준비 중');
     // 날짜는 캘린더와 같은 "11/24(화) 16:00" 형식
