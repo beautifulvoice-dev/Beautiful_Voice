@@ -13,6 +13,7 @@ import { MenusPage } from '@/pages/settings/MenusPage';
 import { StaffPage } from '@/pages/settings/StaffPage';
 import { SettingsLayout, SettingsPage } from '@/pages/settings/SettingsPage';
 import { ShopInfoPage } from '@/pages/settings/ShopInfoPage';
+import { TemplatesPage } from '@/pages/settings/TemplatesPage';
 
 export const routes: RouteObject[] = [
   { path: 'login', element: <LoginPage /> },
@@ -49,6 +50,7 @@ export const routes: RouteObject[] = [
           { path: 'closures', element: <ClosuresPage /> },
           { path: 'menus', element: <MenusPage /> },
           { path: 'staff', element: <StaffPage /> },
+          { path: 'templates', element: <TemplatesPage /> },
         ],
       },
       { path: '*', element: <EmptyState title="없는 화면이에요" /> },
