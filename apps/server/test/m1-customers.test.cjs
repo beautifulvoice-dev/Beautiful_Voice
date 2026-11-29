@@ -13,6 +13,8 @@ const { DatabaseService } = require('../dist/database.service.js');
 const { ApiExceptionFilter } = require('../dist/common/api-exception.filter.js');
 const { CustomerController } = require('../dist/customers/customer.controller.js');
 const { CustomerService } = require('../dist/customers/customer.service.js');
+const { CustomerNoteService } = require('../dist/customers/customer-notes.service.js');
+const { CustomerSmsSync } = require('../dist/customers/customer-sms-sync.js');
 const { signCookie } = require('../dist/owner-session.js');
 
 const SECRET = 'cf'.repeat(32);
@@ -33,7 +35,7 @@ before(async () => {
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic A'), ($2, 'Synthetic B')", [shopA, shopB]);
   await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
   class TestModule {}
-  Module({ controllers: [CustomerController], providers: [DatabaseService, CustomerService] })(TestModule);
+  Module({ controllers: [CustomerController], providers: [DatabaseService, CustomerService, CustomerNoteService, CustomerSmsSync] })(TestModule);
   app = await NestFactory.create(TestModule, { logger: false });
   app.useGlobalFilters(new ApiExceptionFilter());
   await app.listen(0, '127.0.0.1');
@@ -43,7 +45,7 @@ before(async () => {
 after(async () => {
   await app?.close();
   try {
-    for (const table of ['idempotency_key', 'customer', 'shop_settings', 'user_membership']) {
+    for (const table of ['idempotency_key', 'customer_notes', 'customer', 'shop_settings', 'user_membership']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
@@ -234,4 +236,62 @@ test('새 칸: 동네 저장·수정, 수신 거부 기본 false, 번호 종류�
   const listed = (await call('GET', `${C}?q=${encodeURIComponent('동네 합성')}`)).body.items[0];
   assert.deepEqual([listed.neighborhood, listed.phoneKind, listed.smsOptOut], ['가상동', 'mobile', false], '목록에도 같은 칸');
   assert.equal((await call('POST', C, { body: { name: '동네 오류', neighborhood: 3 } })).status, 422);
+});
+
+// ── rev.3.1 §4.1 누적 기록(BEA-227 ③, 설계 D2·D8) ──
+test('기록 추가: 내용은 앞뒤 공백만 정리, 출처 manual, 고객 version은 그대로, 같은 키 재전송은 한 번만', async () => {
+  const c = await add({ name: '기록 합성' });
+  const key = randomUUID();
+  const note = await call('POST', `${C}/${c.id}/notes`, { body: { content: '  민감성 피부\n재방문 희망 ' }, key });
+  assert.equal(note.status, 201);
+  assert.deepEqual({ ...note.body, id: undefined, createdAt: undefined },
+    { id: undefined, createdAt: undefined, customerId: c.id, content: '민감성 피부\n재방문 희망', createdSource: 'manual' });
+  const again = await call('POST', `${C}/${c.id}/notes`, { body: { content: '  민감성 피부\n재방문 희망 ' }, key });
+  assert.deepEqual([again.replayed, again.body.id], ['true', note.body.id]);
+  assert.equal((await call('GET', `${C}/${c.id}`)).body.version, 1, '기록은 고객 정보 수정이 아니다');
+
+  const blank = await call('POST', `${C}/${c.id}/notes`, { body: { content: '  ' } });
+  assert.deepEqual([blank.status, blank.body.details.fields], [422, [{ field: 'content', code: 'CONTENT_REQUIRED' }]]);
+  assert.equal((await call('POST', `${C}/${c.id}/notes`, { body: { content: 3 } })).status, 422);
+});
+
+test('기록 목록: 최신순, 커서로 넘겨도 빠짐·중복 없음, 숨김 고객도 기록을 쓰고 읽는다', async () => {
+  const c = await add({ name: '목록기록 합성' });
+  for (const n of [1, 2, 3, 4, 5]) await call('POST', `${C}/${c.id}/notes`, { body: { content: `기록 ${n}` } });
+  const seen = [];
+  let cursor = null;
+  do {
+    const page = await call('GET', `${C}/${c.id}/notes?limit=2${cursor ? '&cursor=' + cursor : ''}`);
+    assert.equal(page.status, 200);
+    seen.push(...page.body.items.map((x) => x.content));
+    cursor = page.body.nextCursor;
+  } while (cursor);
+  assert.deepEqual(seen, ['기록 5', '기록 4', '기록 3', '기록 2', '기록 1']);
+  assert.equal((await call('GET', `${C}/${c.id}/notes?cursor=bad!`)).status, 400);
+
+  await call('PUT', `${C}/${c.id}/active`, { body: { version: 1, active: false } });
+  assert.equal((await call('POST', `${C}/${c.id}/notes`, { body: { content: '숨긴 뒤 기록' } })).status, 201);
+});
+
+test('기록: 다른 매장·없는 고객은 404', async () => {
+  const c = await add({ name: '격리기록 합성' });
+  await call('POST', `${C}/${c.id}/notes`, { body: { content: '내 매장 기록' } });
+  const B = `/api/shops/${shopB}/customers/${c.id}/notes`;
+  assert.equal((await call('GET', B, { cookie: ownerB })).status, 404);
+  assert.equal((await call('POST', B, { cookie: ownerB, body: { content: '남의 고객' } })).status, 404);
+  assert.equal((await call('GET', `${C}/${randomUUID()}/notes`)).status, 404);
+  assert.equal((await call('POST', `${C}/not-a-uuid/notes`, { body: { content: 'x' } })).status, 404);
+});
+
+test('등록 때 firstNote는 같은 저장에서 첫 기록 1건, 비었으면 기록 없음, 같은 번호로 거부되면 기록도 없음', async () => {
+  const c = await add({ name: '첫기록 합성', phone: '01000000141', firstNote: ' 첫 방문 ' });
+  const notes = (await call('GET', `${C}/${c.id}/notes`)).body.items;
+  assert.deepEqual(notes.map((n) => [n.content, n.createdSource]), [['첫 방문', 'manual']]);
+  const none = await add({ name: '첫기록 없음', firstNote: '   ' });
+  assert.deepEqual((await call('GET', `${C}/${none.id}/notes`)).body.items, []);
+  const refused = await call('POST', C, { body: { name: '첫기록 중복', phone: '01000000141', firstNote: '남으면 안 됨' } });
+  assert.equal(refused.status, 409);
+  const { rows } = await admin.query("SELECT count(*)::int AS n FROM crm.customer_notes WHERE content = '남으면 안 됨'");
+  assert.equal(rows[0].n, 0, '등록이 거부되면 첫 기록도 남지 않는다');
+  assert.equal((await call('POST', C, { body: { name: '첫기록 타입', firstNote: 3 } })).status, 422);
 });

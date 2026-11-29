@@ -215,6 +215,35 @@ paths:
         '409': {$ref: '#/components/responses/Error'} # VERSION_CONFLICT · NO_CHANGE
         default: {$ref: '#/components/responses/Error'}
 
+  /api/shops/{shopId}/customers/{customerId}/sms-opt-out:
+    parameters: [{$ref: '#/components/parameters/ShopId'}, {$ref: '#/components/parameters/CustomerId'}]
+    put:
+      summary: 문자 수신 거부 켜기·끄기(rev.3.1 §4.1). 켜면 같은 저장 안에서 그 고객의 대기 문자 취소·미승인 문자 카드 무효, 끄면 앞으로 예약의 사전 안내 다시 만들기(설계 D5)
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [version, smsOptOut], properties: {version: {type: integer}, smsOptOut: {type: boolean}}}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Customer'}}}}
+        '409': {$ref: '#/components/responses/Error'} # VERSION_CONFLICT · NO_CHANGE
+        default: {$ref: '#/components/responses/Error'}
+  /api/shops/{shopId}/customers/{customerId}/notes:
+    parameters: [{$ref: '#/components/parameters/ShopId'}, {$ref: '#/components/parameters/CustomerId'}]
+    get:
+      summary: 고객 누적 기록 목록(최신순). 숨김 고객도 읽힌다
+      parameters:
+        - {in: query, name: cursor, schema: {type: string}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {type: object, required: [items, nextCursor], properties: {items: {type: array, items: {$ref: '#/components/schemas/CustomerNote'}}, nextCursor: {type: [string, 'null']}}}}}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      summary: 기록 추가(rev.3.1 §4.1). 덮어쓰지 않고 쌓는다. 고객 version은 그대로
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [content], properties: {content: {type: string}}}}}}
+      responses:
+        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/CustomerNote'}}}}
+        '422': {$ref: '#/components/responses/Error'} # VALIDATION_FAILED, fields [{field: content, code: CONTENT_REQUIRED}]
+        default: {$ref: '#/components/responses/Error'}
+
   # ── 캘린더·예약 (BEA-175·160·177·176·178·179, 2A-3) ─────
   /api/shops/{shopId}/calendar:
     parameters: [{$ref: '#/components/parameters/ShopId'}]
@@ -402,7 +431,16 @@ components:
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
     CustomerInput:
-      allOf: [{$ref: '#/components/schemas/CustomerFields'}, {type: object, required: [name]}]
+      allOf: [{$ref: '#/components/schemas/CustomerFields'}, {type: object, required: [name], properties: {firstNote: {type: [string, 'null'], description: '등록 화면 특이사항 → 같은 저장에서 첫 기록(설계 D8). 비었으면 기록 없음'}}}]
+    CustomerNote:
+      type: object
+      required: [id, customerId, content, createdSource, createdAt]
+      properties:
+        id: {type: string, format: uuid}
+        customerId: {type: string, format: uuid}
+        content: {type: string}
+        createdSource: {enum: [manual, voice_task, csv_import, migrated]}
+        createdAt: {type: string, format: date-time}
     CustomerFields:
       type: object
       properties:
@@ -419,7 +457,7 @@ components:
       allOf:
         - {$ref: '#/components/schemas/CustomerFields'}
         - {$ref: '#/components/schemas/RowMeta'}
-        - {type: object, required: [name, phone, memo, birthdate, address, neighborhood, active, deactivatedAt, smsOptOut, phoneKind], properties: {active: {type: boolean}, deactivatedAt: {type: [string, 'null'], format: date-time}, smsOptOut: {type: boolean, description: '문자 수신 거부'}, phoneKind: {enum: [mobile, landline, null], description: '서버가 번호로 계산(저장 안 함). landline이면 문자 수신 불가 번호'}}}
+        - {type: object, required: [name, phone, memo, birthdate, address, neighborhood, active, deactivatedAt, smsOptOut, phoneKind], properties: {active: {type: boolean}, deactivatedAt: {type: [string, 'null'], format: date-time}, smsOptOut: {type: boolean, description: '문자 수신 거부. 바꾸기는 PUT …/sms-opt-out'}, phoneKind: {enum: [mobile, landline, null], description: '서버가 번호로 계산(저장 안 함). landline이면 문자 수신 불가 번호'}}}
     AppointmentStatus: {enum: [scheduled, completed, cancelled, no_show, voided]}
     AppointmentInput:
       allOf: [{$ref: '#/components/schemas/AppointmentFields'}, {type: object, required: [customerId, startAt, durationMin]}]

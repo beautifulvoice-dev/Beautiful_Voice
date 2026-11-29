@@ -54,7 +54,7 @@ describe('고객 저장 — 응답 유실과 충돌', () => {
 
   it('409면 입력을 그대로 두고, 다시 불러온 최신 version으로 저장한다', async () => {
     const base = createMemoryCustomerApi(seed());
-    let current = { id: 'c1', name: '합성 하나', phone: '01000000001', memo: '다른 곳에서 고침', version: 2 };
+    let current = { id: 'c1', name: '합성 하나', phone: '01000000001', memo: null, birthdate: '1990-01-31', version: 2 };
     const versions: (number | undefined)[] = [];
     const api: CustomerApi = {
       ...base,
@@ -77,7 +77,7 @@ describe('고객 저장 — 응답 유실과 충돌', () => {
         const d = await api.get(id);
         if (first && d) {
           first = false;
-          return { ...d, memo: null, version: 1 };
+          return { ...d, birthdate: null, version: 1 };
         }
         return d;
       },
@@ -88,7 +88,7 @@ describe('고객 저장 — 응답 유실과 충돌', () => {
     await userEvent.click(screen.getByRole('button', { name: '저장' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('그사이 다른 곳에서 바뀌었어요');
     await userEvent.click(screen.getByRole('button', { name: '다시 불러오기' }));
-    expect(await screen.findByRole('status')).toHaveTextContent('특이사항: 다른 곳에서 고침');
+    expect(await screen.findByRole('status')).toHaveTextContent('생년월일: 1990-01-31');
     expect(screen.getByLabelText('거주지')).toHaveValue('합성동');
     await userEvent.click(screen.getByRole('button', { name: '저장' }));
     expect(versions).toEqual([1, 2]);
