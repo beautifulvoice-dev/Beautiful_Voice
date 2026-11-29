@@ -2,8 +2,8 @@
 // 담당자는 지우지 않고 숨긴다 — 지난 예약이 가리킨다(계약 StaffPatch.active). 숨기기는 되돌릴 수 있어 다시 묻지 않는다(디자인 정책).
 // 추가·고치기는 폰에서 아래 시트, 노트북에서 가운데 창(메뉴 화면과 같은 틀).
 import type { Staff } from '@bv/contracts';
-import { ActionButton, ResponsiveDialog } from '@seed-design/react';
-import { useCallback, useRef, useState, type FormEvent } from 'react';
+import { ActionButton, ResponsiveDialog, Switch } from '@seed-design/react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { EmptyState, ErrorState } from '@/components/states/DataState';
 import { useSettingsApi, VersionConflictError } from '@/features/settings/api';
@@ -61,6 +61,8 @@ export function StaffPage() {
       </div>
       {state.status === 'loading' && <p className="py-8 text-center text-sm text-ink-soft">불러오는 중…</p>}
       {state.status === 'error' && <ErrorState onRetry={reload} />}
+      {/* 담당자 필수 선택(설계 RS1·RS2): 활성 담당자 2명 이상일 때만 — 명세 §3.2 "0~1명이면 담당자 UI 숨김". */}
+      {staff && staff.filter((s) => s.active).length >= 2 && <RequireStaffSwitch />}
       {staff && <StaffList staff={staff} reload={reload} onEdit={(id) => openSheet({ kind: 'edit', id })} />}
       <StaffSheet
         key={`${target ? `${target.id}:${target.version}` : 'new'}:${session}`}
@@ -73,6 +75,58 @@ export function StaffPage() {
         reload={reload}
       />
     </div>
+  );
+}
+
+/**
+ * 담당자 필수 선택(rev.3.1 정책 §3.2, 서버 #91 appointment-rules). 켜면 웹 수동 예약에서 담당자를 꼭 고른다(예약 창이 미지정을 막음).
+ * 누르면 바로 저장(설계 RS3) — 실패하면 스위치를 원래대로 되돌린다. 같은 바꾸기 재시도는 같은 키(useSaveAction).
+ */
+function RequireStaffSwitch() {
+  const api = useSettingsApi();
+  const [on, setOn] = useState<boolean | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const save = useSaveAction(() => {});
+  useEffect(() => {
+    let alive = true;
+    api.getAppointmentRules().then((r) => alive && setOn(r.requireStaffSelection), () => alive && setOn(false));
+    return () => {
+      alive = false;
+    };
+  }, [api]);
+
+  async function change(next: boolean) {
+    const before = on;
+    setOn(next);
+    setNotice(null);
+    save.clear();
+    const saved = await save.run((idempotencyKey) => api.saveAppointmentRules({ requireStaffSelection: next }, { idempotencyKey }));
+    if (saved) {
+      setOn(saved.requireStaffSelection);
+      setNotice(saved.requireStaffSelection ? '담당자 필수 선택이 켜졌어요.' : '담당자 필수 선택이 꺼졌어요.');
+    } else {
+      setOn(before);
+    }
+  }
+
+  if (on === null) return null;
+  return (
+    <section aria-label="담당자 필수 선택" className="flex flex-col gap-1 rounded-lg border border-line bg-neutral-weak px-4 py-3">
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex flex-col gap-0.5">
+          <span className="text-base font-semibold text-ink">담당자 필수 선택</span>
+          <span className="text-sm text-ink-soft">켜면 새 예약이나 시간·담당자를 바꿀 때 담당자를 꼭 골라야 해요. 이미 있는 미지정 예약은 그대로예요.</span>
+        </div>
+        <Switch.Root checked={on} disabled={save.saving} onCheckedChange={change} className="shrink-0">
+          <Switch.HiddenInput aria-label="담당자 필수 선택" />
+          <Switch.Control>
+            <Switch.Thumb />
+          </Switch.Control>
+        </Switch.Root>
+      </div>
+      {notice && <p role="status" className="text-sm text-ink-soft">{notice}</p>}
+      {save.problem && <p role="alert" className="text-sm text-critical-text">바꾸지 못했어요. 잠시 뒤 다시 해 주세요.</p>}
+    </section>
   );
 }
 
