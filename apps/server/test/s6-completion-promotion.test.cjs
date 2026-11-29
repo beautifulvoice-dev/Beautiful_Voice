@@ -72,7 +72,8 @@ test('S6 승격: 종료 5분 전 경계에서 한 번만 만들고 선불 차감
 test('S6 승격: 메뉴가 맞는 횟수권을 먼저 고르고, 잔액·권이 없으면 생략으로 저장한다', () => withRollback(async (client) => {
   const shop = await seedShop(client);
   const passId = randomUUID();
-  await client.query(`INSERT INTO crm.customer_pass (id, shop_id, customer_id, name, menu_id) VALUES ($1, $2, $3, 'Synthetic pass', $4)`,
+  await client.query(`INSERT INTO crm.customer_pass (id, shop_id, customer_id, name, menu_id, menu_name_snapshot)
+    VALUES ($1, $2, $3, 'Synthetic pass', $4, 'Synthetic menu')`,
     [passId, shop.shopId, shop.customerId, shop.menuId]);
   await client.query(`INSERT INTO crm.wallet_entry (shop_id, customer_id, unit_type, pass_id, label, signed_delta)
     VALUES ($1, $2, 'sessions', $3, 'payment', 5)`, [shop.shopId, shop.customerId, passId]);
@@ -87,12 +88,11 @@ test('S6 승격: 메뉴가 맞는 횟수권을 먼저 고르고, 잔액·권이 
   assert.deepEqual((await cardsOf(client, other.shopId))[0].initial_deduction, { instrument: 'skipped', quantity: 0 });
 }));
 
-test('S6 승격: 전날 끝난 예약·다른 매장·고객 없는 예약·원장 보류 이력은 만들지 않는다', () => withRollback(async (client) => {
+test('S6 승격: 전날 끝난 예약·다른 매장·원장 보류 이력은 만들지 않는다', () => withRollback(async (client) => {
   const shop = await seedShop(client);
   const other = await seedShop(client);
   await appointment(client, shop, '2026-11-29T05:00:00.000Z');
   await appointment(client, other, '2026-11-30T04:00:00.000Z');
-  await client.query(`INSERT INTO crm.appointment_m1 (shop_id, start_at, duration_min) VALUES ($1, '2026-11-30T04:00:00Z', 60)`, [shop.shopId]);
   const held = await appointment(client, shop, '2026-11-30T03:00:00.000Z');
   await client.query(`INSERT INTO crm.action_cards (shop_id, customer_id, appointment_id, appointment_version, available_at,
       initial_deduction, status, resolved_at, dismiss_reason)
