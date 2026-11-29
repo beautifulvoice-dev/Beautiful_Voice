@@ -3,6 +3,7 @@
 import {
   applyPatch,
   nameKey,
+  phoneKindOf,
   validateCustomerPatch,
   validateNewCustomer,
   type CustomerInput,
@@ -33,6 +34,23 @@ export class CustomerConflictError extends Error {
   }
 }
 
+/**
+ * 409 PHONE_IN_USE — 같은 매장에 같은 번호 고객이 있다(rev.3.1 1번호 1고객, 숨김 포함).
+ * customerId·active로 [그 고객 보기]/[복구하고 보기]를 띄운다. 동시 저장이 DB에서 막힌 경우엔 둘 다 null(설계 D11).
+ */
+export class CustomerPhoneInUseError extends Error {
+  readonly customerId: string | null;
+  readonly active: boolean | null;
+  constructor(customerId: string | null, active: boolean | null) {
+    super('PHONE_IN_USE');
+    this.customerId = customerId;
+    this.active = active;
+  }
+}
+
+/** 등록 입력. firstNote = 등록 창 "특이사항" → 같은 저장에서 첫 기록(설계 D8). */
+export type NewCustomerInput = CustomerInput & { firstNote?: string | null };
+
 /** 쓰기 요청 옵션. 실제 API는 Idempotency-Key 헤더와 읽은 version을 보낸다(절대 규칙 6, 계약 #42). */
 export interface CustomerWriteOptions {
   idempotencyKey?: string;
@@ -47,7 +65,7 @@ export interface CustomerApi {
   list(query: string, options?: { includeInactive?: boolean }): Promise<Customer[]>;
   get(id: string): Promise<CustomerDetail | null>;
   checkSameName(subject: Subject): Promise<SameNameCheck>;
-  create(input: CustomerInput, options?: CustomerWriteOptions): Promise<Customer>;
+  create(input: NewCustomerInput, options?: CustomerWriteOptions): Promise<Customer>;
   update(id: string, patch: CustomerPatch, options?: CustomerWriteOptions): Promise<Customer>;
   /**
    * 비활성화(삭제 대신)·재활성화(BEA-173, 서버 #48 PUT …/active). 예약·지갑 기록은 그대로, 예약은 취소되지 않는다(결정 R30·S4).
@@ -69,6 +87,14 @@ export function createMemoryCustomerApi(seed: MemorySeed = seedCustomers()): Cus
   const customers = seed.customers.map((c) => ({ ...c }));
   let nextId = customers.length + 1;
   const find = (id: string) => customers.find((c) => c.id === id);
+  const out = (c: Customer): Customer => ({ ...c, phoneKind: phoneKindOf(c.phone) });
+  // 실제 서버와 같은 1번호 1고객 규칙(숨김 포함). 자기 자신은 뺀다.
+  const refuseTakenPhone = (phone: string | null, selfId?: string) => {
+    const taken = phone && customers.find((c) => c.phone === phone && c.id !== selfId);
+    if (taken) throw new CustomerPhoneInUseError(taken.id, taken.active !== false);
+  };
+  /** 누적 기록(rev.3.1). 등록의 firstNote가 첫 기록이 된다. */
+  const notes: Record<string, { content: string; createdAt: string }[]> = {};
 
   return {
     async list(query, options) {
@@ -79,12 +105,12 @@ export function createMemoryCustomerApi(seed: MemorySeed = seedCustomers()): Cus
         .filter((c) => options?.includeInactive || c.active !== false)
         .filter((c) => !q || nameKey(c.name).includes(key) || (digits.length >= 3 && (c.phone ?? '').includes(digits)))
         .sort((a, b) => a.name.localeCompare(b.name, 'ko'))
-        .map((c) => ({ ...c }));
+        .map(out);
     },
     async get(id) {
       const c = find(id);
       if (!c) return null;
-      return { ...c, visits: [...(seed.visits[id] ?? [])] };
+      return { ...out(c), visits: [...(seed.visits[id] ?? [])] };
     },
     async checkSameName(subject) {
       return checkSameName(subject, customers);
@@ -92,23 +118,27 @@ export function createMemoryCustomerApi(seed: MemorySeed = seedCustomers()): Cus
     async create(input) {
       const r = validateNewCustomer(input);
       if (!r.ok) throw new CustomerValidationError(r.errors);
-      const created = { id: `c${nextId++}`, ...r.value };
+      refuseTakenPhone(r.value.phone);
+      const created = { id: `c${nextId++}`, ...r.value, active: true, smsOptOut: false };
       customers.push(created);
-      return { ...created };
+      const first = input.firstNote?.trim();
+      if (first) notes[created.id] = [{ content: first, createdAt: new Date().toISOString() }];
+      return out(created);
     },
     async update(id, patch) {
       const c = find(id);
       if (!c) throw new Error('CUSTOMER_NOT_FOUND');
       const r = validateCustomerPatch(patch);
       if (!r.ok) throw new CustomerValidationError(r.errors);
+      if (r.value.phone !== undefined && r.value.phone !== c.phone) refuseTakenPhone(r.value.phone, id);
       Object.assign(c, applyPatch(c, r.value));
-      return { ...c };
+      return out(c);
     },
     async setActive(id, active) {
       const c = find(id);
       if (!c) throw new Error('CUSTOMER_NOT_FOUND');
       c.active = active;
-      return { ...c };
+      return out(c);
     },
   };
 }

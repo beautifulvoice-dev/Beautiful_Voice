@@ -1,5 +1,6 @@
 // 고객 화면(C-03)이 쓰는 데이터 모양과 표시 규칙.
-// 고객 필드는 @bv/customers와 같다: 이름(필수)·전화·메모·생년월일·거주지(BEA-172, 명세 1 §2.3). 메모는 화면에서 "특이사항"으로 보여 준다.
+// 고객 필드는 @bv/customers와 같다: 이름(필수)·전화·메모·생년월일·거주지(BEA-172, 명세 1 §2.3).
+// rev.3.1: 거주지는 neighborhood(화면 이름 "거주지"), 특이사항은 누적 기록으로 — memo·address는 단계적 폐기(설계 D10).
 import type { CustomerValues } from '@bv/customers';
 
 export interface Customer extends CustomerValues {
@@ -8,6 +9,10 @@ export interface Customer extends CustomerValues {
   version?: number;
   /** false = 비활성(숨김) 고객. 새 예약에 고를 수 없다(설계 04 D3). */
   active?: boolean;
+  /** 문자 수신 거부(rev.3.1 §4.1). */
+  smsOptOut?: boolean;
+  /** 서버가 번호로 계산. landline이면 "문자 수신 불가 번호"(디자인 §3.3 배지). */
+  phoneKind?: 'mobile' | 'landline' | null;
 }
 
 /**

@@ -268,7 +268,7 @@ function InfoCard({ customer: c }: { customer: CustomerDetail }) {
         <dt className="text-ink-soft">생년월일</dt>
         <dd className="text-ink">{c.birthdate ? formatBirthdate(c.birthdate) : '없음'}</dd>
         <dt className="text-ink-soft">거주지</dt>
-        <dd className="text-ink">{c.address ?? '없음'}</dd>
+        <dd className="text-ink">{c.neighborhood ?? '없음'}</dd>
         <dt className="text-ink-soft">특이사항</dt>
         <dd className="whitespace-pre-line text-ink">{c.memo ?? '없음'}</dd>
       </dl>

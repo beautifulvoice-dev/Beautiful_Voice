@@ -3,7 +3,7 @@ import type { FieldError } from '@bv/customers';
 import type { Customer as ContractCustomer, SameNameCheckResponse } from '@bv/contracts';
 import { HttpError, shopPath, type Http } from '@/lib/http';
 import { randomKey } from '@/features/settings/useSaveAction';
-import { CustomerConflictError, CustomerValidationError, type CustomerApi } from './api';
+import { CustomerConflictError, CustomerPhoneInUseError, CustomerValidationError, type CustomerApi } from './api';
 import type { Customer } from './model';
 
 /** 목록을 끝까지 따라가는 상한. 1인 매장 M1 규모에서 100명 × 20쪽이면 충분하다. ASSUMPTION: 화면 쪽수 나누기는 후속. */
@@ -17,14 +17,21 @@ const toCustomer = (c: ContractCustomer): Customer => ({
   memo: c.memo ?? null,
   birthdate: c.birthdate ?? null,
   address: c.address ?? null,
+  neighborhood: c.neighborhood ?? null,
   version: c.version,
   active: c.active,
+  smsOptOut: c.smsOptOut ?? false,
+  phoneKind: c.phoneKind ?? null,
 });
 
 function toCustomerError(err: unknown): unknown {
   if (!(err instanceof HttpError)) return err;
   if (err.code === 'VALIDATION_FAILED' && Array.isArray(err.details.fields)) return new CustomerValidationError(err.details.fields as FieldError[]);
   if (err.code === 'VERSION_CONFLICT') return new CustomerConflictError();
+  if (err.code === 'PHONE_IN_USE') {
+    const { customerId, active } = err.details as { customerId?: unknown; active?: unknown };
+    return new CustomerPhoneInUseError(typeof customerId === 'string' ? customerId : null, typeof active === 'boolean' ? active : null);
+  }
   return err;
 }
 
