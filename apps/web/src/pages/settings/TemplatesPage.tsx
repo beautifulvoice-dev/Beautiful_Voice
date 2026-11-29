@@ -79,6 +79,9 @@ function TemplateEditor({
   const [base, setBase] = useState(template);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  // 409 뒤 [최신 내용 불러오기]: 입력은 두고, 다른 곳에서 저장한 내용을 보여 주며 다음 저장은 최신 version으로(#109 리뷰, 메뉴 화면과 같은 흐름).
+  const [conflict, setConflict] = useState(false);
+  const [latestBody, setLatestBody] = useState<string | null>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const pendingCaret = useRef<number | null>(null);
   // 응답을 못 받은 같은 내용 재시도는 같은 키 — 서버가 첫 결과를 돌려준다(절대 규칙 6).
@@ -115,13 +118,15 @@ function TemplateEditor({
       retry.current = null;
       setBase(next);
       onSaved(next);
+      setLatestBody(null);
       setMessage({ kind: 'ok', text: '저장했어요.' });
     } catch (err) {
       if (!(err instanceof NetworkError)) retry.current = null;
+      setConflict(err instanceof SmsTemplateConflictError);
       setMessage({
         kind: 'error',
         text: err instanceof SmsTemplateConflictError
-          ? '다른 곳에서 먼저 고쳤어요. 입력은 그대로 두었으니 새로 불러와 확인해 주세요.'
+          ? '다른 곳에서 먼저 고쳤어요. 입력은 그대로 두었어요.'
           : err instanceof NetworkError
             ? '저장 결과를 확인하지 못했어요. 같은 내용으로 다시 시도해 주세요.'
             : '저장하지 못했어요. 다시 시도해 주세요.',
@@ -130,6 +135,20 @@ function TemplateEditor({
       setSaving(false);
     }
   };
+
+  async function loadLatest() {
+    try {
+      const fresh = (await api.list()).find((t) => t.id === base.id);
+      if (!fresh) return setMessage({ kind: 'error', text: '양식을 찾지 못했어요. 화면을 새로 열어 주세요.' });
+      setBase(fresh);
+      onSaved(fresh);
+      setLatestBody(fresh.body);
+      setConflict(false);
+      setMessage(null);
+    } catch {
+      setMessage({ kind: 'error', text: '최신 내용을 불러오지 못했어요. 다시 시도해 주세요.' });
+    }
+  }
 
   return (
     <section className="flex min-w-0 flex-1 flex-col gap-4 rounded-xl border border-line bg-surface p-4">
@@ -177,6 +196,16 @@ function TemplateEditor({
         {message && (
           <p role={message.kind === 'ok' ? 'status' : 'alert'} className={`text-sm ${message.kind === 'ok' ? 'text-ink-soft' : 'text-critical-text'}`}>
             {message.text}
+            {conflict && (
+              <button type="button" className="ml-2 underline" onClick={loadLatest}>
+                최신 내용 불러오기
+              </button>
+            )}
+          </p>
+        )}
+        {latestBody !== null && (
+          <p className="rounded-md border border-line bg-neutral-weak px-3 py-2 text-sm whitespace-pre-line text-ink-soft">
+            {`다른 곳에서 저장한 내용: ${latestBody}`}
           </p>
         )}
       </div>

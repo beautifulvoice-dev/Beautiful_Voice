@@ -8,7 +8,6 @@ import { SessionLoaderProvider } from '@/features/auth/session';
 import {
   createMemorySmsTemplateApi,
   SmsTemplateApiProvider,
-  SmsTemplateConflictError,
   type SmsTemplateApi,
 } from '@/features/smsTemplates/api';
 import { routes } from '@/routes';
@@ -69,14 +68,22 @@ describe('문자 양식 — 목록과 편집', () => {
     expect(screen.getByRole('button', { name: '저장' })).toBeDisabled();
   });
 
-  it('다른 곳에서 먼저 고쳤으면(409) 입력은 두고 다시 불러오기를 안내한다', async () => {
-    const base = createMemorySmsTemplateApi();
-    const api: SmsTemplateApi = { ...base, update: async () => { throw new SmsTemplateConflictError(); } };
+  it('다른 곳에서 먼저 고쳤으면(409) 입력은 두고 [최신 내용 불러오기] → 다른 곳 내용을 보여 주고 최신 version으로 다시 저장(#109 리뷰)', async () => {
+    const api = createMemorySmsTemplateApi();
     renderAt('/settings/templates', api);
-    await userEvent.type(await editor(), ' 추가');
+    const body = await editor();
+    // 화면이 열린 뒤 다른 기기에서 먼저 저장(version 1 → 2)
+    await api.update('t-pre', '다른 기기 문구', { version: 1 });
+    await userEvent.type(body, ' 추가');
     await userEvent.click(screen.getByRole('button', { name: '저장' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('다른 곳에서 먼저 고쳤어요');
     expect(((await editor()) as HTMLTextAreaElement).value).toMatch(/ 추가$/);
+    await userEvent.click(screen.getByRole('button', { name: '최신 내용 불러오기' }));
+    expect(await screen.findByText('다른 곳에서 저장한 내용: 다른 기기 문구')).toBeInTheDocument();
+    expect(((await editor()) as HTMLTextAreaElement).value).toMatch(/ 추가$/);
+    await userEvent.click(screen.getByRole('button', { name: '저장' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('저장했어요');
+    expect((await api.list()).find((t) => t.id === 't-pre')?.version).toBe(3);
   });
 
   it('비어 있으면 저장을 막는다', async () => {
