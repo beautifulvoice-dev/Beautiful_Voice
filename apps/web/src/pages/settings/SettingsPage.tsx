@@ -37,8 +37,10 @@ function useEntries(): Entry[] {
     { title: '메뉴', to: '/settings/menus', detail: menus ? (menus.length ? `${menus.length}개` : '없음') : undefined },
     // W13 디자인 요약: 사용 중인 담당자 이름(예: "박원장, 이실장").
     { title: '담당자', to: '/settings/staff', detail: staff ? staff.map((s) => s.name).join(', ') || '없음' : undefined },
-    // ASSUMPTION: M1 밖 항목은 자리만(AI 반영 방식 M5·문자 양식 M3·마이크 Phase 1 연동·내 정보) — 이번 범위 밖, 다음 스프린트.
-    ...['AI 반영 방식', '문자 양식', '마이크', '내 정보'].map((title) => ({ title })),
+    // 문자 양식(BEA-169, 설계 D-T7). 시안은 상단 "문자·설정" 탭 — 탭 개편은 홈·디자인 작업 때.
+    { title: '문자 양식', to: '/settings/templates' },
+    // ASSUMPTION: 그 밖의 항목은 자리만(AI 반영 방식 M5·마이크 Phase 1 연동·내 정보) — 이번 범위 밖, 다음 스프린트.
+    ...['AI 반영 방식', '마이크', '내 정보'].map((title) => ({ title })),
   ];
 }
 
