@@ -1,151 +1,168 @@
-import type { CompletionAction, CompletionDeduction, CompletionPreview } from '@bv/contracts';
-import { ActionButton } from '@seed-design/react';
-import { ChevronRight, Clock3 } from 'lucide-react';
-import { useState } from 'react';
-import { EmptyState } from '@/components/states/DataState';
-import { cn } from '@/lib/utils';
+import type { CompletionAction, CompletionPreviewRequest, CompletionResolveRequest, CompletionWalletOverride } from '@bv/contracts';
+import { ActionButton, Badge } from '@seed-design/react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { EmptyState, ErrorState } from '@/components/states/DataState';
+import { createMockActions, deductionText, demoPassId, demoPhone, expectedDeduction, type ActionsApi } from '@/features/actions/mockApi';
+import { HttpError } from '@/lib/http';
+import { useRetryKey } from '@/lib/retryKey';
+import { useLoad } from '@/lib/useLoad';
 
-const won = new Intl.NumberFormat('ko-KR');
-const time = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hour12: false });
+const date = new Intl.DateTimeFormat('ko-KR', {
+  timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit',
+});
+const versionMessage = '그사이 다른 곳에서 내용이 바뀌었어요. 최신 상태를 다시 확인해 주세요.';
+const warningText: Record<string, string> = {
+  MENU_MISMATCH: '메뉴 불일치', INSUFFICIENT_BALANCE: '잔액 부족', INVALID_OVERRIDE: '차감 방법을 다시 골라 주세요',
+  missing_phone: '전화번호를 채워 주세요', missing_template: '사후 문자 문구가 없어요',
+};
+type Notice = { text: string; alert?: boolean };
 
-const SAMPLE_CARDS: CompletionAction[] = [
-  {
-    id: '00000000-0000-4000-8000-000000000001', kind: 'completion_cycle', status: 'pending',
-    appointmentId: '00000000-0000-4000-8000-000000000011', customerId: '00000000-0000-4000-8000-000000000021',
-    cardVersion: 1, customerVersion: 1, priorityRank: 100, appointmentStartAt: '2026-12-01T05:00:00Z',
-    customerName: '김서연', menuName: '윤곽 관리', deduction: {
-      rank: 1, instrument: 'pass', passId: '00000000-0000-4000-8000-000000000031', quantity: 1,
-    },
-    warnings: [],
-  },
-  {
-    id: '00000000-0000-4000-8000-000000000002', kind: 'completion_cycle', status: 'pending',
-    appointmentId: '00000000-0000-4000-8000-000000000012', customerId: '00000000-0000-4000-8000-000000000022',
-    cardVersion: 1, customerVersion: 1, priorityRank: 100, appointmentStartAt: '2026-12-01T06:30:00Z',
-    customerName: '박지민', menuName: '수분 관리', deduction: { rank: 2, instrument: 'prepaid', quantity: 30_000 },
-    warnings: [],
-  },
-];
-
-function deductionText(deduction: CompletionDeduction) {
-  if (deduction.instrument === 'pass') return `횟수권 ${deduction.quantity}회 차감`;
-  if (deduction.instrument === 'prepaid') return `선불금 ${won.format(deduction.quantity)}원 차감`;
-  return '차감 없음';
-}
-
-function mockPreview(card: CompletionAction): CompletionPreview {
-  const renderedPreview = `${card.customerName}님, 오늘 ${card.menuName}을 받으셨어요. ${deductionText(card.deduction)}이 반영될 예정이에요.`;
-  const byteLength = [...renderedPreview].reduce((size, char) => size + (char.charCodeAt(0) > 127 ? 2 : 1), 0);
-  return {
-    renderedPreview, templateId: null,
-    templateSlot: card.deduction.instrument === 'pass' ? 'post_session' : 'post_amount',
-    byteLength, messageType: byteLength > 90 ? 'LMS' : 'SMS',
-    valid: true, missingVariables: [], deduction: card.deduction, warnings: card.warnings,
-    cardVersion: card.cardVersion, customerVersion: card.customerVersion,
-  };
-}
-
-/** 개발 모드에서 시연용 카드 흐름을 확인한다. */
-export function CompletionHomePreview() {
-  const [cards, setCards] = useState(SAMPLE_CARDS);
-  const [selectedId, setSelectedId] = useState(SAMPLE_CARDS[0]!.id);
-  const [preview, setPreview] = useState<CompletionPreview | null>(null);
-  const [notice, setNotice] = useState<{ text: string; conflict?: true } | null>(null);
-  const selected = cards.find((card) => card.id === selectedId);
-
-  function select(cardId: string) {
-    setSelectedId(cardId);
-    setPreview(null);
-    setNotice(null);
-  }
-
-  function approve() {
-    if (!selected || !preview?.valid) return;
-    // 선불 카드의 첫 승인에는 차감액이 바뀐 409 상황을 재현한다.
-    if (selected.deduction.instrument === 'prepaid' && selected.deduction.quantity === 30_000) {
-      const refreshed = { ...selected, deduction: { ...selected.deduction, quantity: 40_000 } };
-      setCards(cards.map((card) => card.id === selected.id ? refreshed : card));
-      setPreview(null);
-      setNotice({ text: '차감액이 바뀌었어요. 새 차감액과 문자를 다시 확인해 주세요.', conflict: true });
-      return;
-    }
-    const remaining = cards.filter((card) => card.id !== selected.id);
-    setCards(remaining);
-    setSelectedId(remaining[0]?.id ?? '');
-    setPreview(null);
-    setNotice({ text: `${selected.customerName}님 예약을 완료하고 문자를 대기열에 등록했어요.` });
-  }
-
+export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
+  const [api] = useState(() => supplied ?? createMockActions());
+  const { state, reload } = useLoad(api.list);
+  const [selected, select] = useState<string>();
+  const [notice, notify] = useState<Notice>();
+  const cards = state.status === 'ok' ? state.data.items.filter((item) => item.kind === 'completion_cycle') : [];
+  const card = cards.find(({ id }) => id === selected);
   return (
-    <div className="px-4 py-6 md:px-6 md:py-8">
-      <p className="mb-3 text-sm text-ink-soft">목 데이터로 확인 중이에요. 승인해도 실제 예약·지갑·문자는 바뀌지 않아요.</p>
-      {notice && (
-        <p role={notice.conflict ? 'alert' : 'status'} className={cn(
-          'mb-4 rounded-lg border px-4 py-3 text-sm',
-          notice.conflict ? 'border-line bg-[var(--seed-color-bg-critical-weak)] text-critical-text' : 'border-line bg-neutral-weak text-ink',
-        )}>{notice.text}</p>
-      )}
-      <div className="grid overflow-hidden rounded-xl border border-line md:grid-cols-[minmax(16rem,24rem)_minmax(0,1fr)]">
-        <section aria-labelledby="completion-queue-heading" className="border-b border-line md:border-r md:border-b-0">
-          <header className="flex items-baseline justify-between gap-2 px-4 py-4 md:px-5">
-            <h1 id="completion-queue-heading" className="text-xl font-bold tracking-tight">내가 허가할 일</h1>
-            <span aria-label="대기 카드 수" className="text-sm font-semibold text-ink-soft">{cards.length}건</span>
-          </header>
-          {cards.length === 0 ? <EmptyState title="대기 중인 완료 카드가 없어요" /> : (
-            <ul className="divide-y divide-line border-t border-line">
-              {cards.map((card) => (
-                <li key={card.id}>
-                  <button type="button" aria-current={card.id === selectedId ? 'true' : undefined}
-                    onClick={() => select(card.id)}
-                    className={cn('flex w-full items-center justify-between gap-3 px-4 py-4 text-left hover:bg-neutral-weak md:px-5',
-                      card.id === selectedId && 'bg-cal-appt')}>
-                    <span className="min-w-0">
-                      <span className="block text-sm font-semibold text-brand-text">종료 5분 전 자동 준비</span>
-                      <span className="mt-1 block text-base font-bold">{card.customerName} · {card.menuName}</span>
-                      <span className="mt-1 block text-sm text-ink-soft">{deductionText(card.deduction)}</span>
+    <div className="px-4 py-6 md:px-6">
+      <div className="grid items-start border border-line md:grid-cols-[7fr_5fr]">
+        <section aria-labelledby="completion-queue-heading">
+          <h1 id="completion-queue-heading" className="border-b border-line bg-neutral-weak px-4 py-3 text-base font-bold">
+            내가 허가할 일 <span className="ml-2 tabular-nums text-brand-text">{cards.length}</span>
+          </h1>
+          {notice && <p role={notice.alert ? 'alert' : 'status'} className="border-b border-line px-4 py-3 text-sm">{notice.text}</p>}
+          {state.status === 'loading' && <p role="status" className="p-4 text-sm">불러오는 중이에요.</p>}
+          {state.status === 'error' && <ErrorState onRetry={reload} />}
+          {state.status === 'ok' && (cards.length === 0 ? <EmptyState title="대기 중인 완료 카드가 없어요" /> : (
+            <ul className="divide-y divide-line">
+              {cards.map((item) => (
+                <li key={item.id}>
+                  <button type="button" aria-expanded={item.id === selected} onClick={() => { select(item.id); notify(undefined); }}
+                    className={`block min-h-20 w-full px-4 py-3 text-left ${item.id === selected ? 'bg-brand-weak' : 'hover:bg-neutral-weak'}`}>
+                    <span className="flex flex-wrap items-center gap-x-2 text-sm">
+                      <strong className="text-base">{item.customerName}</strong> {item.menuName}
+                      <time dateTime={item.appointmentStartAt} className="tabular-nums text-ink-soft">{date.format(new Date(item.appointmentStartAt))}</time>
+                      <span className="hidden text-sm font-semibold text-brand-text lg:inline">종료 5분 전 자동 준비</span>
                     </span>
-                    <ChevronRight aria-hidden className="size-4 shrink-0 text-ink-soft" />
+                    <span className="mt-1 block text-sm text-ink-soft">{item.deduction.needsChoice ? '차감 방법을 골라 주세요' : deductionText(item.deduction)}</span>
                   </button>
                 </li>
               ))}
             </ul>
-          )}
+          ))}
         </section>
-
-        {selected && (
-          <section aria-labelledby="completion-detail-heading" className="min-w-0 px-4 py-5 md:px-7 md:py-6">
-            <h2 id="completion-detail-heading" className="text-2xl font-bold tracking-tight">{selected.customerName}</h2>
-            <p className="mt-1 flex items-center gap-2 text-sm text-ink-soft">
-              <Clock3 aria-hidden className="size-4" />
-              <time dateTime={selected.appointmentStartAt}>{time.format(new Date(selected.appointmentStartAt))}</time>
-              <span>{selected.menuName}</span>
-            </p>
-            <div className="mt-6 border-t border-line py-4">
-              <h3 className="text-sm font-bold">차감 내역</h3>
-              <p className="mt-1 text-lg font-semibold">{deductionText(preview?.deduction ?? selected.deduction)}</p>
-            </div>
-            <div className="border-t border-line py-4">
-              <h3 className="mb-3 text-sm font-bold">사후 문자</h3>
-              {preview ? (
-                <div className="rounded-lg bg-neutral-weak p-4">
-                  <p className="break-words text-sm leading-relaxed">{preview.renderedPreview}</p>
-                  <p className="mt-2 text-sm text-ink-soft">{preview.messageType} · {preview.byteLength}바이트</p>
-                </div>
-              ) : (
-                <ActionButton variant="neutralWeak" size="medium" onClick={() => {
-                  setPreview(mockPreview(selected));
-                  setNotice(null);
-                }}>문자 미리 보기</ActionButton>
-              )}
-            </div>
-            <div className="flex justify-start border-t border-line pt-4 md:justify-end">
-              <ActionButton variant="brandSolid" size="medium" disabled={!preview?.valid} onClick={approve}>
-                허가하고 문자 보내기
-              </ActionButton>
-            </div>
-          </section>
-        )}
+        {card && <Inspector key={card.id} api={api} card={card} report={(result, close) => {
+          notify(result);
+          if (close) { select((id) => id === card.id ? undefined : id); reload(); }
+        }} />}
       </div>
     </div>
+  );
+}
+
+function Inspector({ api, card, report }: { api: ActionsApi; card: CompletionAction; report: (notice: Notice, close?: boolean) => void }) {
+  const [name, setName] = useState<string>();
+  const [phone, setPhone] = useState<string>();
+  const [method, setMethod] = useState('');
+  const [quantity, setQuantity] = useState('1');
+  const [revision, refresh] = useState(0);
+  const [notice, notify] = useState<Notice>();
+  const [sending, setSending] = useState(false);
+  const busy = useRef(false);
+  const panel = useRef<HTMLElement>(null);
+  const retryKey = useRetryKey();
+  useEffect(() => { panel.current?.focus(); }, []);
+  const input = useMemo<CompletionPreviewRequest>(() => {
+    let walletOverride: CompletionWalletOverride | undefined;
+    if (method === 'pass') walletOverride = { instrument: 'pass', passId: demoPassId, sessions: Number(quantity) };
+    if (method === 'prepaid') walletOverride = { instrument: 'prepaid', amount: Number(quantity) };
+    if (method === 'skipped') walletOverride = { instrument: 'skipped' };
+    return { cardVersion: card.cardVersion, customerVersion: card.customerVersion, customerName: name,
+      customerPhone: phone === '' ? null : phone, walletOverride };
+  }, [card.cardVersion, card.customerVersion, name, phone, method, quantity]);
+  const load = useCallback(async () => {
+    try { return { input, revision, preview: await api.preview(card.id, input) }; }
+    catch (error) {
+      if (error instanceof HttpError && error.code === 'VERSION_CONFLICT') return { input, revision, changed: true };
+      throw error;
+    }
+  }, [api, card.id, input, revision]);
+  const { state, reload } = useLoad(load);
+  const current = state.status === 'ok' && state.data.input === input && state.data.revision === revision ? state.data : undefined;
+  const preview = current?.preview;
+  const plan = preview?.deduction;
+  const expected = plan && expectedDeduction(plan);
+  const quantityValid = method === '' || method === 'skipped' || (quantity !== '' && Number.isSafeInteger(Number(quantity)) && Number(quantity) >= 0);
+  const canApprove = !!expected && !plan?.needsChoice && quantityValid && !sending;
+
+  async function approve() {
+    if (!canApprove || !preview || !expected || busy.current) return;
+    busy.current = true;
+    setSending(true);
+    notify(undefined);
+    const body: CompletionResolveRequest = { ...input, action: 'approve', completionStep: 'all', cardVersion: preview.cardVersion,
+      customerVersion: preview.customerVersion, expectedDeduction: expected };
+    try {
+      const result = await api.resolve(card.id, body, retryKey.keyFor(JSON.stringify([card.id, body])));
+      retryKey.settle();
+      if (result.outcome === 'needs_input') report({ alert: true, text: '같은 번호의 고객이 있어요. 전화번호를 다시 확인해 주세요.' });
+      else if (result.outcome === 'failed') report({ alert: true, text: '예약이 바뀌어 처리하지 못했어요.' }, true);
+      else report({ text: result.message.status === 'needs_input'
+        ? '예약을 완료했어요. 문자를 보내려면 빠진 정보를 채워 주세요.'
+        : result.message.status === 'skipped' ? '예약을 완료했어요. 문자는 보내지 않았어요.' : '예약을 완료하고 문자를 보낼 준비를 했어요.' }, true);
+    } catch (error) {
+      if (error instanceof HttpError && error.status < 500) retryKey.settle();
+      if (error instanceof HttpError && error.code === 'VERSION_CONFLICT') report({ alert: true, text: versionMessage }, true);
+      else if (error instanceof HttpError && error.code === 'COMPLETION_PREVIEW_REQUIRED') {
+        notify({ alert: true, text: '차감안이 바뀌었어요. 새 차감안과 문자를 확인한 뒤 다시 허가해 주세요.' });
+        refresh((value) => value + 1);
+      } else notify({ alert: true, text: '허가 결과를 확인하지 못했어요. 다시 시도해 주세요.' });
+    } finally { busy.current = false; setSending(false); }
+  }
+
+  return (
+    <aside ref={panel} tabIndex={-1} aria-label="완료 카드 상세" className="min-w-0 border-t border-line md:border-t-0 md:border-l">
+      <h2 className="border-b border-line bg-neutral-weak px-4 py-3 text-base font-bold">상세</h2>
+      <div className="space-y-4 p-4">
+        <Badge.Root tone="brand" variant="weak" size="large"><Badge.Label className="text-sm">종료 5분 전 자동 준비</Badge.Label></Badge.Root>
+        <p className="text-sm text-ink-soft">{date.format(new Date(card.appointmentStartAt))} · {card.menuName} · 관리 완료</p>
+        <fieldset disabled={sending} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3 text-sm">
+            <label>고객 이름<input className="mt-1 w-full border-b border-control-line px-1 py-2" value={name ?? card.customerName} onChange={(event) => setName(event.target.value)} /></label>
+            <label>전화번호<input type="tel" className="mt-1 w-full border-b border-control-line px-1 py-2" value={phone ?? demoPhone(card.id)} onChange={(event) => setPhone(event.target.value)} /></label>
+          </div>
+          <section className="border-t border-line pt-4">
+            <h3 className="font-bold">지갑 차감</h3>
+            <p className="mt-1 text-sm">{plan?.needsChoice ? '차감 방법을 골라 주세요.' : plan ? deductionText(plan) : deductionText(card.deduction)}</p>
+            <div className="mt-2 grid grid-cols-[minmax(0,1fr)_5rem] gap-3 text-sm">
+              <label>차감 방법<select className="mt-1 block w-full border border-control-line px-2 py-2" value={method} onChange={(event) => {
+                const next = event.target.value;
+                setMethod(next); setQuantity(next === 'prepaid' ? '30000' : '1');
+              }}><option value="">추천 차감안</option><option value="pass">횟수권</option><option value="prepaid">선불금</option><option value="skipped">차감 생략</option></select></label>
+              {method !== '' && method !== 'skipped' && <label>{method === 'pass' ? '횟수' : '금액'}<input className="mt-1 w-full border border-control-line px-2 py-2" min={0} step={1} type="number" value={quantity} onChange={(event) => setQuantity(event.target.value)} /></label>}
+            </div>
+          </section>
+        </fieldset>
+        <section className="border-t border-line pt-4" aria-label="사후 문자 미리 보기">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h3 className="font-bold">사후 문자 미리 보기</h3>
+            {preview?.messageType && <span className="text-sm tabular-nums text-brand-text">{preview.byteLength}바이트 · {preview.messageType}</span>}
+          </div>
+          {state.status === 'error' ? <ErrorState title="문자를 불러오지 못했어요" onRetry={reload} />
+            : current?.changed ? <ErrorState title={versionMessage} description="새로 불러온 뒤 다시 확인해 주세요." onRetry={() => report({ alert: true, text: versionMessage }, true)} />
+            : !preview ? <p role="status" className="mt-2 text-sm">미리 보기를 불러오는 중이에요.</p>
+            : <p className="mt-2 whitespace-pre-wrap border-l-2 border-line bg-neutral-weak px-3 py-2 text-sm leading-relaxed">{preview.renderedPreview || '지금은 문자 내용을 볼 수 없어요.'}</p>}
+          <div className="mt-2 flex flex-wrap gap-2">
+            {preview?.warnings.map(({ code, projectedBalance }) => <Badge.Root key={code} tone={code === 'INSUFFICIENT_BALANCE' ? 'critical' : 'warning'} variant="weak" size="large">
+              <Badge.Label className="text-sm">{warningText[code] ?? '문자 내용을 확인해 주세요'}{projectedBalance !== undefined && ` · 차감 후 ${projectedBalance.toLocaleString('ko-KR')}원`}</Badge.Label>
+            </Badge.Root>)}
+            {preview?.missingVariables.map((field) => <span key={field} className="text-sm text-critical-text">{field}을 채워 주세요.</span>)}
+          </div>
+        </section>
+        {notice && <p role={notice.alert ? 'alert' : 'status'} className="text-sm text-critical-text">{notice.text}</p>}
+        <ActionButton variant="brandSolid" size="large" className="w-full rounded-none" disabled={!canApprove} onClick={approve}>전부 허가</ActionButton>
+      </div>
+    </aside>
   );
 }
