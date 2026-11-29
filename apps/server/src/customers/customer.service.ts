@@ -10,6 +10,7 @@ import type { PoolClient } from 'pg';
 import { ApiError } from '../common/api-error';
 import { decodeCursor, parseLimit, toPage } from '../common/pagination';
 import { lockShopWrites } from '../common/shop-lock';
+import { contentOf, insertNote } from './customer-notes.service';
 
 // 고객 등록·검색·수정·동명이인(BEA-172). 검사·정규화는 @bv/customers(#38) — 웹·음성과 같은 규칙(절대 규칙 4).
 // 모든 쿼리는 withShop 트랜잭션 안 + shop_id 조건(절대 규칙 5). version·updated_at은 DB 트리거가 올린다(#43 010).
@@ -66,6 +67,9 @@ export class CustomerService {
       birthdate: textOf(body, 'birthdate', typeErrors), address: textOf(body, 'address', typeErrors),
       neighborhood: textOf(body, 'neighborhood', typeErrors),
     });
+    // 등록 화면 "특이사항"은 첫 기록(설계 D8). 비었거나 없으면 기록을 만들지 않는다.
+    const firstNote = body.firstNote === undefined || body.firstNote === null
+      || (typeof body.firstNote === 'string' && body.firstNote.trim() === '') ? null : contentOf(body, 'firstNote');
     if (typeErrors.length > 0 || !checked.ok) throw invalid([...typeErrors, ...(checked.ok ? [] : checked.errors)]);
     const v = checked.value;
     if (v.phone !== null) await this.refuseTakenPhone(client, shopId, v.phone, null);
@@ -74,6 +78,8 @@ export class CustomerService {
       `INSERT INTO crm.customer (shop_id, name, phone, notes, birthdate, address, neighborhood, created_source)
        VALUES ($1, $2, $3, $4, $5, $6, $7, 'manual') RETURNING ${COLUMNS}`,
       [shopId, v.name, v.phone, v.memo, v.birthdate ?? null, v.address ?? null, v.neighborhood ?? null]).catch(phoneRace);
+    // 같은 트랜잭션: 등록이 거부되면 첫 기록도 남지 않는다.
+    if (firstNote !== null) await insertNote(client, shopId, row!.id, firstNote);
     return toCustomer(row!);
   }
 
