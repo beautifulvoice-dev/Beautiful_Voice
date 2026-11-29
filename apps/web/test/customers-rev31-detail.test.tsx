@@ -1,0 +1,110 @@
+// F3 고객 상세 rev.3.1(BEA-227 ⑥, 설계 2026-11-29 G4~G7·F2): 기록 사항(쌓기), 수신 거부(켤 때만 확인), 배지 2종. 합성 데이터만.
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { createMemoryRouter } from 'react-router';
+import { RouterProvider } from 'react-router/dom';
+import { describe, expect, it } from 'vitest';
+import { SessionLoaderProvider } from '@/features/auth/session';
+import { createMemoryCustomerApi, CustomerApiProvider, type CustomerApi } from '@/features/customers/api';
+import { routes } from '@/routes';
+
+function renderAt(path: string, api: CustomerApi) {
+  const router = createMemoryRouter(routes, { initialEntries: [path] });
+  render(
+    <SessionLoaderProvider value={async () => ({ shopId: 'shop-1' })}>
+      <CustomerApiProvider value={api}>
+        <RouterProvider router={router} />
+      </CustomerApiProvider>
+    </SessionLoaderProvider>,
+  );
+  return router;
+}
+
+const seed = () => ({
+  customers: [
+    { id: 'c1', name: '합성 하나', phone: '01000000001', memo: null, version: 1, active: true, smsOptOut: false },
+    { id: 'c2', name: '합성 유선', phone: '0212345678', memo: null, version: 1, active: true, smsOptOut: true },
+  ],
+  visits: {},
+  notes: {
+    c1: [
+      { id: 'n1', content: '첫 상담 방문', createdSource: 'migrated' as const, createdAt: '2026-10-28T04:25:00Z' },
+      { id: 'n2', content: '건성·민감성 피부', createdSource: 'manual' as const, createdAt: '2026-11-11T06:10:00Z' },
+    ],
+  },
+});
+
+const notesRegion = () => screen.findByRole('region', { name: '기록 사항' });
+
+describe('고객 상세 — 기록 사항', () => {
+  it('최신순으로 내용과 쓴 날짜·시각(서울)을 보이고, 정보 칸에는 특이사항이 없다', async () => {
+    renderAt('/customers/c1', createMemoryCustomerApi(seed()));
+    const items = within(await notesRegion()).getAllByRole('listitem');
+    expect(items.map((li) => li.textContent)).toEqual([
+      expect.stringContaining('건성·민감성 피부'),
+      expect.stringContaining('첫 상담 방문'),
+    ]);
+    expect(items[0]).toHaveTextContent('11월 11일(수) 오후 3:10');
+    expect(screen.getByRole('region', { name: '정보' })).not.toHaveTextContent('특이사항');
+  });
+
+  it('[+ 추가]로 한 줄 쓰면 맨 위에 쌓이고, 빈 내용은 막는다', async () => {
+    const api = createMemoryCustomerApi(seed());
+    renderAt('/customers/c1', api);
+    const region = await notesRegion();
+    await userEvent.click(within(region).getByRole('button', { name: '+ 추가' }));
+    await userEvent.click(within(region).getByRole('button', { name: '저장' }));
+    expect(within(region).getByRole('alert')).toHaveTextContent('내용을 적어 주세요');
+    await userEvent.type(within(region).getByLabelText('새 기록'), '고주파 4단계 이하');
+    await userEvent.click(within(region).getByRole('button', { name: '저장' }));
+    expect(await within(region).findByText('고주파 4단계 이하')).toBeInTheDocument();
+    expect(within(region).getAllByRole('listitem')[0]).toHaveTextContent('고주파 4단계 이하');
+    expect((await api.listNotes('c1')).items[0]?.content).toBe('고주파 4단계 이하');
+  });
+
+  it('기록이 없으면 안내', async () => {
+    renderAt('/customers/c2', createMemoryCustomerApi(seed()));
+    expect(within(await notesRegion()).getByText('아직 기록이 없어요')).toBeInTheDocument();
+  });
+});
+
+describe('고객 상세 — 수신 거부·배지', () => {
+  it('켤 때는 확인을 받고(그만두면 그대로), 켜면 "수신 거부 고객" 배지', async () => {
+    const api = createMemoryCustomerApi(seed());
+    renderAt('/customers/c1', api);
+    const toggle = await screen.findByRole('switch', { name: '문자 수신 거부' });
+    expect(toggle).not.toBeChecked();
+    await userEvent.click(toggle);
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent('예약된 안내 문자가 취소돼요');
+    await userEvent.click(within(dialog).getByRole('button', { name: '그만두기' }));
+    expect((await api.get('c1'))?.smsOptOut).toBe(false);
+
+    await userEvent.click(screen.getByRole('switch', { name: '문자 수신 거부' }));
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '수신 거부 켜기' }));
+    expect(await screen.findByText('수신 거부 고객')).toBeInTheDocument();
+    expect((await api.get('c1'))?.smsOptOut).toBe(true);
+  });
+
+  it('끌 때는 확인 없이 바로, 배지가 사라진다', async () => {
+    const api = createMemoryCustomerApi(seed());
+    renderAt('/customers/c2', api);
+    expect(await screen.findByText('수신 거부 고객')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('switch', { name: '문자 수신 거부' }));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    await screen.findByRole('switch', { name: '문자 수신 거부', checked: false });
+    expect(screen.queryByText('수신 거부 고객')).not.toBeInTheDocument();
+    expect((await api.get('c2'))?.smsOptOut).toBe(false);
+  });
+
+  it('유선번호면 "문자 수신 불가 번호", 휴대폰이면 없음', async () => {
+    renderAt('/customers/c2', createMemoryCustomerApi(seed()));
+    expect(await screen.findByText('문자 수신 불가 번호')).toBeInTheDocument();
+  });
+
+  it('휴대폰 고객에게는 수신 불가 배지가 없다', async () => {
+    renderAt('/customers/c1', createMemoryCustomerApi(seed()));
+    await notesRegion();
+    expect(screen.queryByText('문자 수신 불가 번호')).not.toBeInTheDocument();
+  });
+});

@@ -11,12 +11,13 @@ import {
   type FieldError,
 } from '@bv/customers';
 import { checkSameName, type SameNameCheck, type Subject } from '@bv/customers/duplicates';
+import { validateNoteContent } from '@bv/customers/notes';
 import { createContext, useContext, useMemo } from 'react';
 import { useOptionalSession } from '@/features/auth/session';
 import { FAKE_API } from '@/lib/apiMode';
 import { http } from '@/lib/http';
 import { createHttpCustomerApi } from './httpApi';
-import type { Customer, CustomerDetail, Visit } from './model';
+import type { Customer, CustomerDetail, CustomerNote, Visit } from './model';
 import { seedCustomers, seedCustomersWithScene } from './mockData';
 
 export class CustomerValidationError extends Error {
@@ -48,6 +49,13 @@ export class CustomerPhoneInUseError extends Error {
   }
 }
 
+/** 422 — 기록 내용이 비었다(CONTENT_REQUIRED). */
+export class NoteContentError extends Error {
+  constructor() {
+    super('CONTENT_REQUIRED');
+  }
+}
+
 /** 등록 입력. firstNote = 등록 창 "특이사항" → 같은 저장에서 첫 기록(설계 D8). */
 export type NewCustomerInput = CustomerInput & { firstNote?: string | null };
 
@@ -72,11 +80,22 @@ export interface CustomerApi {
    * 이미 그 상태면(409 NO_CHANGE) 최신 행을 돌려준다 — 다른 기기에서 먼저 바꾼 경우.
    */
   setActive(id: string, active: boolean, options?: CustomerWriteOptions): Promise<Customer>;
+  /** 누적 기록, 최신순(서버 #105). nextCursor가 있으면 더 보기. */
+  listNotes(customerId: string, cursor?: string | null): Promise<{ items: CustomerNote[]; nextCursor: string | null }>;
+  /** 기록 한 줄 추가. 비었으면 NoteContentError. */
+  addNote(customerId: string, content: string, options?: CustomerWriteOptions): Promise<CustomerNote>;
+  /**
+   * 문자 수신 거부 켜기·끄기(서버 #106). 켜면 서버가 같은 저장 안에서 대기 문자·문자 카드를 정리한다.
+   * 이미 그 상태면(409 NO_CHANGE) 최신 행을 돌려준다.
+   */
+  setSmsOptOut(id: string, smsOptOut: boolean, options?: CustomerWriteOptions): Promise<Customer>;
 }
 
 export interface MemorySeed {
   customers: Customer[];
   visits: Record<string, Visit[]>;
+  /** 고객별 누적 기록(오래된 것부터 넣어도 된다 — 보여 줄 때 최신순). */
+  notes?: Record<string, CustomerNote[]>;
 }
 
 /**
@@ -94,7 +113,17 @@ export function createMemoryCustomerApi(seed: MemorySeed = seedCustomers()): Cus
     if (taken) throw new CustomerPhoneInUseError(taken.id, taken.active !== false);
   };
   /** 누적 기록(rev.3.1). 등록의 firstNote가 첫 기록이 된다. */
-  const notes: Record<string, { content: string; createdAt: string }[]> = {};
+  const notes: Record<string, CustomerNote[]> = Object.fromEntries(Object.entries(seed.notes ?? {}).map(([k, v]) => [k, [...v]]));
+  // 016과 같게: 예전 특이사항(memo)이 있고 기록이 없으면 첫 기록(migrated)으로 보인다.
+  for (const c of customers) {
+    if (c.memo && !notes[c.id]) notes[c.id] = [{ id: `n-mig-${c.id}`, content: c.memo, createdSource: 'migrated', createdAt: '2026-11-01T00:00:00Z' }];
+  }
+  let nextNote = 1;
+  const pushNote = (customerId: string, content: string) => {
+    const note: CustomerNote = { id: `n-mem-${nextNote++}`, content, createdSource: 'manual', createdAt: new Date().toISOString() };
+    (notes[customerId] ??= []).push(note);
+    return note;
+  };
 
   return {
     async list(query, options) {
@@ -122,7 +151,7 @@ export function createMemoryCustomerApi(seed: MemorySeed = seedCustomers()): Cus
       const created = { id: `c${nextId++}`, ...r.value, active: true, smsOptOut: false };
       customers.push(created);
       const first = input.firstNote?.trim();
-      if (first) notes[created.id] = [{ content: first, createdAt: new Date().toISOString() }];
+      if (first) pushNote(created.id, first);
       return out(created);
     },
     async update(id, patch) {
@@ -138,6 +167,23 @@ export function createMemoryCustomerApi(seed: MemorySeed = seedCustomers()): Cus
       const c = find(id);
       if (!c) throw new Error('CUSTOMER_NOT_FOUND');
       c.active = active;
+      return out(c);
+    },
+    async listNotes(customerId) {
+      if (!find(customerId)) throw new Error('CUSTOMER_NOT_FOUND');
+      const items = [...(notes[customerId] ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+      return { items, nextCursor: null };
+    },
+    async addNote(customerId, content) {
+      if (!find(customerId)) throw new Error('CUSTOMER_NOT_FOUND');
+      const checked = validateNoteContent(content);
+      if (!checked.ok) throw new NoteContentError();
+      return { ...pushNote(customerId, checked.value) };
+    },
+    async setSmsOptOut(id, smsOptOut) {
+      const c = find(id);
+      if (!c) throw new Error('CUSTOMER_NOT_FOUND');
+      c.smsOptOut = smsOptOut;
       return out(c);
     },
   };

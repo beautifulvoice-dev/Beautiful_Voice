@@ -45,6 +45,24 @@ export function visitHistory(visits: readonly Visit[]): (Visit & { status: Exclu
     .sort((a, b) => b.startsAt.localeCompare(a.startsAt));
 }
 
+/** 누적 기록 한 줄(rev.3.1 §4.1). 쓰기만 — 고치거나 지우지 않는다. */
+export interface CustomerNote {
+  id: string;
+  content: string;
+  /** manual(원장 웹) · voice_task · csv_import · migrated(M1 특이사항에서 옮김) */
+  createdSource: 'manual' | 'voice_task' | 'csv_import' | 'migrated';
+  createdAt: string;
+}
+
+const seoulNoteTime = new Intl.DateTimeFormat('ko-KR', {
+  timeZone: 'Asia/Seoul', month: 'long', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit', hour12: true,
+});
+/** 기록 시각 — 디자인 "11월 18일(수) 오후 4:15"(매장 시간대, 절대 규칙 7). */
+export function formatNoteTime(iso: string): string {
+  const parts = Object.fromEntries(seoulNoteTime.formatToParts(new Date(iso)).map((p) => [p.type, p.value]));
+  return `${parts.month} ${parts.day}일(${parts.weekday}) ${parts.dayPeriod} ${parts.hour}:${parts.minute}`;
+}
+
 export interface CustomerDetail extends Customer {
   /** null = 이력을 아직 받아 올 수 없음(실제 API에 고객별 이력 창구가 없다, #42). 빈 배열(이력 없음)과 구분한다. */
   visits: Visit[] | null;
