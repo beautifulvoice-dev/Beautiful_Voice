@@ -1,12 +1,13 @@
 // 고객 입력 검증·정규화 — BEA-172 (명세 1 §2.3, 명세 2 §2.4 customer). 처음 구현은 C-02(#26). 외부 의존성 없는 순수 함수.
-// - 고객은 이름만 필수. 전화·생년월일·거주지·특이사항은 선택 [명세 F-CRM 7]. 이름·전화가 같은 고객도 여러 명 둘 수 있다 [결정 R22].
+// - 고객은 이름만 필수. 전화·생년월일·거주지·특이사항·동네는 선택 [명세 F-CRM 7].
+// - rev.3.1 §4.1: 동명이인은 여러 명 가능, 같은 매장에서 같은 번호는 한 명(1번호 1고객) — 그 검사는 서버가 매장 잠금 안에서, DB UNIQUE가 마지막으로 한다(016).
 // - 웹·음성 업무 모두 같은 검증을 쓴다(절대 규칙 4).
 // - 필드 이름은 웹(apps/web)이 이미 쓰고 있어 유지한다: memo = 특이사항(명세 2의 notes 열). birthdate·address는 11/19에 추가했고
 //   예전 값과 호환되게 선택 필드로 둔다.
 
 export type PhoneKind = "mobile" | "landline";
 
-export type CustomerField = "name" | "phone" | "memo" | "birthdate" | "address";
+export type CustomerField = "name" | "phone" | "memo" | "birthdate" | "address" | "neighborhood";
 
 export type CustomerErrorCode =
   | "NAME_REQUIRED" // 이름이 없거나 공백뿐
@@ -27,6 +28,8 @@ export interface CustomerInput {
   /** "YYYY-MM-DD" */
   birthdate?: string | null;
   address?: string | null;
+  /** rev.3.1 동네(화면 이름 "거주지"). address는 단계적 폐기(설계 D10). */
+  neighborhood?: string | null;
 }
 
 /** 저장할 정규화된 값. 전화번호는 숫자만(예: "01000000000"). */
@@ -37,6 +40,7 @@ export interface CustomerValues {
   /** "YYYY-MM-DD". 예전 값과 호환되게 선택 필드다(없으면 null로 본다). */
   birthdate?: string | null;
   address?: string | null;
+  neighborhood?: string | null;
 }
 
 /** 수정 요청. undefined = 바꾸지 않음, null = 지움. 이름은 지울 수 없다. */
@@ -46,6 +50,7 @@ export interface CustomerPatch {
   memo?: string | null;
   birthdate?: string | null;
   address?: string | null;
+  neighborhood?: string | null;
 }
 
 export type ValidationResult<T> = { ok: true; value: T } | { ok: false; errors: FieldError[] };
@@ -97,6 +102,16 @@ export function normalizePhone(raw: string): PhoneResult {
   return { ok: false, code: "PHONE_INVALID_FORMAT" };
 }
 
+/**
+ * 저장된(정규화된) 번호의 종류. 화면이 landline이면 "문자 수신 불가 번호"로 표시한다(명세 §4.1). 저장하지 않고 응답 때 계산한다.
+ * 예전에 저장된 형식 밖 번호는 null(알 수 없음).
+ */
+export function phoneKindOf(phone: string | null): PhoneKind | null {
+  if (phone === null) return null;
+  const result = normalizePhone(phone);
+  return result.ok ? result.kind : null;
+}
+
 /** 새 고객 입력 검증. 오류는 필드별로 모두 모아 돌려준다(화면이 한 번에 표시). */
 export function validateNewCustomer(input: CustomerInput): ValidationResult<CustomerValues> {
   const errors: FieldError[] = [];
@@ -107,7 +122,10 @@ export function validateNewCustomer(input: CustomerInput): ValidationResult<Cust
   if (errors.length > 0 || name === null) return { ok: false, errors };
   return {
     ok: true,
-    value: { name, phone, memo: optionalText(input.memo), birthdate, address: optionalText(input.address) },
+    value: {
+      name, phone, memo: optionalText(input.memo), birthdate, address: optionalText(input.address),
+      neighborhood: optionalText(input.neighborhood),
+    },
   };
 }
 
@@ -124,6 +142,7 @@ export function validateCustomerPatch(patch: CustomerPatch): ValidationResult<Cu
   if (patch.memo !== undefined) value.memo = optionalText(patch.memo);
   if (patch.birthdate !== undefined) value.birthdate = optionalBirthdate(patch.birthdate, errors);
   if (patch.address !== undefined) value.address = optionalText(patch.address);
+  if (patch.neighborhood !== undefined) value.neighborhood = optionalText(patch.neighborhood);
   return errors.length > 0 ? { ok: false, errors } : { ok: true, value };
 }
 
@@ -135,6 +154,7 @@ export function applyPatch(current: CustomerValues, patch: CustomerPatch): Custo
     memo: patch.memo === undefined ? current.memo : patch.memo,
     birthdate: patch.birthdate === undefined ? (current.birthdate ?? null) : patch.birthdate,
     address: patch.address === undefined ? (current.address ?? null) : patch.address,
+    neighborhood: patch.neighborhood === undefined ? (current.neighborhood ?? null) : patch.neighborhood,
   };
 }
 

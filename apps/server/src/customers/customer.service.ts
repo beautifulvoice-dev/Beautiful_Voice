@@ -1,6 +1,7 @@
 import type { Customer, Page, SameNameCheckResponse } from '@bv/contracts';
 import {
-  applyPatch, type CustomerPatch as PatchValues, type CustomerValues, nameKey, normalizePhone, validateCustomerPatch, validateNewCustomer,
+  applyPatch, type CustomerPatch as PatchValues, type CustomerValues, nameKey, normalizePhone, phoneKindOf, validateCustomerPatch,
+  validateNewCustomer,
 } from '@bv/customers';
 import { changeActive } from '@bv/customers/activation';
 import { checkSameName } from '@bv/customers/duplicates';
@@ -8,10 +9,13 @@ import { Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { ApiError } from '../common/api-error';
 import { decodeCursor, parseLimit, toPage } from '../common/pagination';
+import { lockShopWrites } from '../common/shop-lock';
 
 // 고객 등록·검색·수정·동명이인(BEA-172). 검사·정규화는 @bv/customers(#38) — 웹·음성과 같은 규칙(절대 규칙 4).
 // 모든 쿼리는 withShop 트랜잭션 안 + shop_id 조건(절대 규칙 5). version·updated_at은 DB 트리거가 올린다(#43 010).
 // 고객 이름·전화는 개인정보다 — 오류 메시지·details·로그에 넣지 않는다(절대 규칙 8).
+// rev.3.1 §4.1 1번호 1고객: 번호를 쓰는 등록·수정은 매장 쓰기 잠금 안에서 같은 번호를 찾아 409 PHONE_IN_USE(설계 D3·D4·D11).
+// DB UNIQUE(016 customer_shop_phone_key)가 마지막 방어다.
 @Injectable()
 export class CustomerService {
   /**
@@ -32,7 +36,7 @@ export class CustomerService {
     const full = q === '' ? null : normalizePhone(q);
     const digits = full?.ok ? full.phone : q.normalize('NFKC').replace(/\D/g, '');
     const phone = digits.length >= 3 ? `%${digits}%` : null;
-    const { rows } = await client.query<Customer>(
+    const { rows } = await client.query<CustomerRow>(
       `SELECT ${COLUMNS} FROM crm.customer
         WHERE shop_id = $1
           AND (active OR $2)
@@ -41,18 +45,18 @@ export class CustomerService {
         ORDER BY name COLLATE "C", id
         LIMIT $7`,
       [shopId, query.includeInactive === 'true', key, phone, cursor?.v ?? null, cursor?.id ?? null, limit + 1]);
-    return toPage(rows, limit, (c) => ({ v: c.name, id: c.id }));
+    return toPage(rows.map(toCustomer), limit, (c) => ({ v: c.name, id: c.id }));
   }
 
   async get(client: PoolClient, shopId: string, customerId: string): Promise<Customer> {
     if (!UUID.test(customerId)) throw notFound();
     // 비활성 고객도 읽힌다 — 예약·지갑 기록은 남는다(결정 R30).
-    const { rows: [row] } = await client.query<Customer>(`SELECT ${COLUMNS} FROM crm.customer WHERE shop_id = $1 AND id = $2`, [shopId, customerId]);
+    const { rows: [row] } = await client.query<CustomerRow>(`SELECT ${COLUMNS} FROM crm.customer WHERE shop_id = $1 AND id = $2`, [shopId, customerId]);
     if (!row) throw notFound();
-    return row;
+    return toCustomer(row);
   }
 
-  /** 이름만 있어도 등록된다. 이름·전화가 같은 고객도 막지 않는다(AC-CRM-8) — 화면이 먼저 sameNameCheck로 묻는다. */
+  /** 이름만 있어도 등록된다. 동명이인은 막지 않는다 — 화면이 먼저 sameNameCheck로 묻는다. 같은 번호는 409(rev.3.1 AC-MS-09). */
   async create(client: PoolClient, shopId: string, input: unknown): Promise<Customer> {
     const body = objectOf(input);
     const typeErrors: FieldError[] = [];
@@ -60,15 +64,17 @@ export class CustomerService {
       name: textOf(body, 'name', typeErrors) ?? '',
       phone: textOf(body, 'phone', typeErrors), memo: textOf(body, 'memo', typeErrors),
       birthdate: textOf(body, 'birthdate', typeErrors), address: textOf(body, 'address', typeErrors),
+      neighborhood: textOf(body, 'neighborhood', typeErrors),
     });
     if (typeErrors.length > 0 || !checked.ok) throw invalid([...typeErrors, ...(checked.ok ? [] : checked.errors)]);
     const v = checked.value;
+    if (v.phone !== null) await this.refuseTakenPhone(client, shopId, v.phone, null);
     // created_source는 서버가 정한다: 원장 웹 등록 = manual(계약 #42).
-    const { rows: [row] } = await client.query<Customer>(
-      `INSERT INTO crm.customer (shop_id, name, phone, notes, birthdate, address, created_source)
-       VALUES ($1, $2, $3, $4, $5, $6, 'manual') RETURNING ${COLUMNS}`,
-      [shopId, v.name, v.phone, v.memo, v.birthdate ?? null, v.address ?? null]);
-    return row!;
+    const { rows: [row] } = await client.query<CustomerRow>(
+      `INSERT INTO crm.customer (shop_id, name, phone, notes, birthdate, address, neighborhood, created_source)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'manual') RETURNING ${COLUMNS}`,
+      [shopId, v.name, v.phone, v.memo, v.birthdate ?? null, v.address ?? null, v.neighborhood ?? null]).catch(phoneRace);
+    return toCustomer(row!);
   }
 
   /**
@@ -96,6 +102,8 @@ export class CustomerService {
    */
   async update(client: PoolClient, shopId: string, customerId: string, input: unknown): Promise<Customer> {
     const body = objectOf(input);
+    // 번호를 보낸 수정은 행 잠금 전에 매장 잠금부터(shop-lock 규칙). 거꾸로 잡으면 예약 저장(매장 잠금 → 고객 FK 잠금)과 서로 기다릴 수 있다.
+    if (body.phone !== undefined) await lockShopWrites(client, shopId);
     const current = await this.lock(client, shopId, customerId, body.version);
     const typeErrors: FieldError[] = [];
     const patch: PatchValues = {};
@@ -109,14 +117,18 @@ export class CustomerService {
     if (typeErrors.length > 0 || !checked.ok) throw invalid([...typeErrors, ...(checked.ok ? [] : checked.errors)]);
     const before: CustomerValues = {
       name: current.name, phone: current.phone, memo: current.memo, birthdate: current.birthdate, address: current.address,
+      neighborhood: current.neighborhood,
     };
     const after = applyPatch(before, checked.value);
-    if (FIELDS.every((f) => (after[f] ?? null) === (before[f] ?? null))) return current;
-    const { rows: [row] } = await client.query<Customer>(
-      `UPDATE crm.customer SET name = $3, phone = $4, notes = $5, birthdate = $6, address = $7
+    if (FIELDS.every((f) => (after[f] ?? null) === (before[f] ?? null))) return toCustomer(current);
+    // 번호가 바뀔 때만 검사한다 — 자기 번호 그대로이거나 비우는 수정은 걸리지 않는다.
+    if (after.phone !== null && after.phone !== before.phone) await this.refuseTakenPhone(client, shopId, after.phone, customerId);
+    const { rows: [row] } = await client.query<CustomerRow>(
+      `UPDATE crm.customer SET name = $3, phone = $4, notes = $5, birthdate = $6, address = $7, neighborhood = $8
         WHERE shop_id = $1 AND id = $2 RETURNING ${COLUMNS}`,
-      [shopId, customerId, after.name, after.phone, after.memo, after.birthdate ?? null, after.address ?? null]);
-    return row!;
+      [shopId, customerId, after.name, after.phone, after.memo, after.birthdate ?? null, after.address ?? null,
+        after.neighborhood ?? null]).catch(phoneRace);
+    return toCustomer(row!);
   }
 
   /**
@@ -131,18 +143,30 @@ export class CustomerService {
     const change = changeActive({ active: current.active, deactivatedAt }, body.active, new Date());
     if (!change.ok) throw new ApiError(409, 'NO_CHANGE', body.active ? '이미 활성 고객입니다.' : '이미 비활성 고객입니다.');
     // 시각은 DB 시계로 남긴다(서버마다 시계가 조금씩 달라도 created_at·updated_at과 같은 기준).
-    const { rows: [row] } = await client.query<Customer>(
+    const { rows: [row] } = await client.query<CustomerRow>(
       `UPDATE crm.customer SET active = $3, deactivated_at = CASE WHEN $3 THEN NULL ELSE now() END
         WHERE shop_id = $1 AND id = $2 RETURNING ${COLUMNS}`,
       [shopId, customerId, change.value.active]);
-    return row!;
+    return toCustomer(row!);
+  }
+
+  /**
+   * 같은 매장에 이 번호를 쓰는 다른 고객(숨김 포함)이 있으면 409 PHONE_IN_USE {customerId, active}.
+   * 매장 쓰기 잠금을 먼저 잡아, 동시에 온 두 요청 중 뒤의 것도 앞의 결과를 보고 기존 고객 id를 받는다(설계 D11).
+   */
+  protected async refuseTakenPhone(client: PoolClient, shopId: string, phone: string, selfId: string | null): Promise<void> {
+    await lockShopWrites(client, shopId);
+    const { rows: [taken] } = await client.query<{ id: string; active: boolean }>(
+      `SELECT id, active FROM crm.customer WHERE shop_id = $1 AND phone = $2 AND ($3::uuid IS NULL OR id <> $3::uuid)`,
+      [shopId, phone, selfId]);
+    if (taken) throw phoneInUse({ customerId: taken.id, active: taken.active });
   }
 
   /** 고칠 행을 잠그고(FOR UPDATE) 가져온다. 없으면 404, 받은 version이 지금 값과 다르면 409 {currentVersion}. */
-  protected async lock(client: PoolClient, shopId: string, customerId: string, version: unknown): Promise<Customer> {
+  protected async lock(client: PoolClient, shopId: string, customerId: string, version: unknown): Promise<CustomerRow> {
     if (!Number.isInteger(version) || (version as number) < 1) throw invalid([{ field: 'version', code: 'REQUIRED' }]);
     if (!UUID.test(customerId)) throw notFound();
-    const { rows: [row] } = await client.query<Customer>(
+    const { rows: [row] } = await client.query<CustomerRow>(
       `SELECT ${COLUMNS} FROM crm.customer WHERE shop_id = $1 AND id = $2 FOR UPDATE`, [shopId, customerId]);
     if (!row) throw notFound();
     if (row.version !== version) {
@@ -154,11 +178,17 @@ export class CustomerService {
 
 // 계약 memo ↔ DB notes. date는 ::text로(서버 시간대 때문에 하루 밀리지 않게).
 export const COLUMNS = `id, version, created_at AS "createdAt", updated_at AS "updatedAt", name, phone, notes AS memo,
-  birthdate::text AS birthdate, address, active, deactivated_at AS "deactivatedAt"`;
+  birthdate::text AS birthdate, address, neighborhood, active, deactivated_at AS "deactivatedAt", sms_opt_out AS "smsOptOut"`;
+
+/** DB 행 → 응답. phoneKind는 저장하지 않고 번호로 계산한다(@bv/customers phoneKindOf — 화면·음성과 같은 규칙). */
+type CustomerRow = Omit<Customer, 'phoneKind'>;
+function toCustomer(row: CustomerRow): Customer {
+  return { ...row, phoneKind: phoneKindOf(row.phone) };
+}
 // @bv/customers nameKey와 같은 규칙: 공백을 모두 지우고 소문자.
 const NAME_KEY_SQL = `regexp_replace(lower(name), '\\s', '', 'g')`;
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const FIELDS = ['name', 'phone', 'memo', 'birthdate', 'address'] as const;
+const FIELDS = ['name', 'phone', 'memo', 'birthdate', 'address', 'neighborhood'] as const;
 
 type FieldError = { field: string; code: string };
 
@@ -182,6 +212,17 @@ function escapeLike(text: string): string {
 
 export function invalid(errors: readonly FieldError[]): ApiError<'VALIDATION_FAILED'> {
   return new ApiError(422, 'VALIDATION_FAILED', '입력값을 확인해 주세요.', { fields: errors });
+}
+
+function phoneInUse(details: { customerId?: string; active?: boolean }): ApiError<'PHONE_IN_USE'> {
+  return new ApiError(409, 'PHONE_IN_USE', '이미 등록된 번호예요.', details);
+}
+
+/** 잠금을 우회한 쓰기(다른 경로)와 부딪혀 DB UNIQUE가 막은 경우 — 같은 409, 기존 고객은 알 수 없어 details 없음. */
+function phoneRace(error: unknown): never {
+  if ((error as { code?: string; constraint?: string }).code === '23505'
+    && (error as { constraint?: string }).constraint === 'customer_shop_phone_key') throw phoneInUse({});
+  throw error;
 }
 
 export function notFound(): ApiError<'NOT_FOUND'> {

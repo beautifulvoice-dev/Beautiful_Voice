@@ -3,14 +3,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { applyPatch, validateCustomerPatch, validateNewCustomer } from "../src/customer.ts";
+import { applyPatch, phoneKindOf, validateCustomerPatch, validateNewCustomer } from "../src/customer.ts";
 import { changeActive } from "../src/activation.ts";
 
 describe("새 필드: 생년월일·거주지", () => {
   it("이름만으로 등록되고 나머지는 null", () => {
     assert.deepEqual(validateNewCustomer({ name: "김하늘" }), {
       ok: true,
-      value: { name: "김하늘", phone: null, memo: null, birthdate: null, address: null },
+      value: { name: "김하늘", phone: null, memo: null, birthdate: null, address: null, neighborhood: null },
     });
   });
 
@@ -37,7 +37,7 @@ describe("새 필드: 생년월일·거주지", () => {
     const current = { name: "김하늘", phone: null, memo: null, birthdate: "1990-02-28", address: "합성시" };
     const patch = validateCustomerPatch({ birthdate: null, address: "가상시" });
     assert.ok(patch.ok);
-    assert.deepEqual(applyPatch(current, patch.value), { ...current, birthdate: null, address: "가상시" });
+    assert.deepEqual(applyPatch(current, patch.value), { ...current, birthdate: null, address: "가상시", neighborhood: null });
     assert.deepEqual(validateCustomerPatch({ birthdate: "1990-02-30" }), {
       ok: false, errors: [{ field: "birthdate", code: "BIRTHDATE_INVALID" }],
     });
@@ -45,7 +45,7 @@ describe("새 필드: 생년월일·거주지", () => {
 
   it("예전 값(생년월일·거주지 없음)에 수정해도 기존 필드는 그대로", () => {
     const legacy = { name: "김하늘", phone: "01000000000", memo: "합성 메모" };
-    assert.deepEqual(applyPatch(legacy, { name: "김하늘2" }), { ...legacy, name: "김하늘2", birthdate: null, address: null });
+    assert.deepEqual(applyPatch(legacy, { name: "김하늘2" }), { ...legacy, name: "김하늘2", birthdate: null, address: null, neighborhood: null });
   });
 });
 
@@ -74,12 +74,32 @@ describe("이력: 새 필드도 변경으로 남는다(DB 트리거로 바뀌기
   const { customerCreated, customerUpdated } = await import("../src/history.ts");
   const ctx = { actor: "owner" as const, source: "web" as const, now: new Date("2026-11-20T01:00:00Z") };
   it("생성·수정 이력에 생년월일·거주지가 포함된다", () => {
-    const before = { name: "김하늘", phone: null, memo: null, birthdate: "1990-02-28", address: null };
+    const before = { name: "김하늘", phone: null, memo: null, birthdate: "1990-02-28", address: null, neighborhood: null };
     const created = customerCreated(before, ctx);
     assert.ok(created.ok);
     assert.deepEqual(created.event.changes.map((c) => c.field), ["name", "birthdate"]);
     const updated = customerUpdated(before, { ...before, address: "합성시" }, ctx);
     assert.ok(updated.ok && updated.event);
     assert.deepEqual(updated.event.changes, [{ field: "address", from: null, to: "합성시" }]);
+  });
+});
+
+// rev.3.1 §4.1(BEA-227): 동네 칸, 1번호 1고객(서버·DB가 막음), 유선번호는 "문자 수신 불가" 표시용 종류.
+describe("rev.3.1: 동네·번호 종류", () => {
+  it("동네는 앞뒤 공백만 정리하고 빈 값은 null, 수정에서도 같다", () => {
+    const r = validateNewCustomer({ name: "김하늘", neighborhood: "  합성동 " });
+    assert.equal(r.ok && r.value.neighborhood, "합성동");
+    const p = validateCustomerPatch({ neighborhood: "  " });
+    assert.deepEqual(p, { ok: true, value: { neighborhood: null } });
+    const current = { name: "김하늘", phone: null, memo: null, neighborhood: "합성동" };
+    assert.equal(applyPatch(current, {}).neighborhood, "합성동", "보내지 않으면 그대로");
+  });
+
+  it("저장된 번호의 종류: 휴대폰 mobile, 유선·인터넷전화 landline, 없거나 알 수 없으면 null", () => {
+    assert.equal(phoneKindOf("01000000001"), "mobile");
+    assert.equal(phoneKindOf("0212345678"), "landline");
+    assert.equal(phoneKindOf("07012345678"), "landline");
+    assert.equal(phoneKindOf(null), null);
+    assert.equal(phoneKindOf("1588"), null);
   });
 });

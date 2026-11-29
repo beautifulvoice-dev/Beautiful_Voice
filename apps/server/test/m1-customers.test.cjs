@@ -1,5 +1,5 @@
 // BEA-172 고객 API — 실제 PostgreSQL + Nest 앱으로 계약 #42를 확인한다.
-// 수용 기준: 이름만으로 등록 / 이름·전화가 같은 고객 여러 명(AC-CRM-8) / 고치고, 이름이나 전화로 찾는다 /
+// 수용 기준: 이름만으로 등록 / 동명이인 여러 명, 같은 매장 같은 번호는 409(rev.3.1 AC-MS-09) / 고치고, 이름이나 전화로 찾는다 /
 // 두 곳에서 같은 고객을 고치면 뒤의 저장이 거부된다.
 // 합성 데이터만 쓴다(절대 규칙 8).
 require('reflect-metadata');
@@ -78,7 +78,7 @@ test('이름만으로 등록된다, 잘못된 값은 칸별로 422', async () =>
   assert.deepEqual(
     { ...only.body, id: undefined, createdAt: undefined, updatedAt: undefined },
     { id: undefined, createdAt: undefined, updatedAt: undefined, version: 1, name: '합성 고객', phone: null, memo: null,
-      birthdate: null, address: null, active: true, deactivatedAt: null });
+      birthdate: null, address: null, neighborhood: null, active: true, deactivatedAt: null, smsOptOut: false, phoneKind: null });
   const full = await call('POST', C, { body: { name: '합성 전체', phone: '010-0000-0009', memo: ' 메모\n둘째 줄 ', birthdate: '1990-02-28', address: '합성시' } });
   assert.deepEqual([full.body.phone, full.body.memo, full.body.birthdate], ['01000000009', '메모\n둘째 줄', '1990-02-28']);
 
@@ -182,4 +182,56 @@ test('전화 검색은 등록 때와 같은 정규화를 쓴다 — +82·하이�
   assert.deepEqual(await found('010-0000-4321'), [c.id]);
   assert.deepEqual(await found('０１０００００４３２１'), [c.id], '전각 숫자');
   assert.deepEqual(await found('4321'), [c.id], '부분 번호');
+});
+
+// ── rev.3.1 §4.1 1번호 1고객(BEA-227 ②, 설계 D3·D4·D11) ──
+test('같은 매장에 같은 번호(하이픈만 달라도)면 409 PHONE_IN_USE와 기존 고객 id만, 숨김 고객이면 active:false', async () => {
+  const kept = await add({ name: '번호 합성', phone: '01000000101' });
+  const dup = await call('POST', C, { body: { name: '다른 합성', phone: '010-0000-0101' } });
+  assert.equal(dup.status, 409);
+  assert.equal(dup.body.code, 'PHONE_IN_USE');
+  assert.deepEqual(dup.body.details, { customerId: kept.id, active: true });
+  assert.equal(JSON.stringify(dup.body).includes('0101'), false, '오류에 번호·이름을 넣지 않는다');
+
+  const hidden = await add({ name: '숨김 합성', phone: '01000000102' });
+  await call('PUT', `${C}/${hidden.id}/active`, { body: { version: 1, active: false } });
+  const again = await call('POST', C, { body: { name: '새 합성', phone: '01000000102' } });
+  assert.deepEqual([again.status, again.body.details], [409, { customerId: hidden.id, active: false }]);
+
+  assert.equal((await call('POST', `/api/shops/${shopB}/customers`, { cookie: ownerB, body: { name: '타 매장', phone: '01000000101' } })).status, 201, '다른 매장은 상관없음');
+  assert.equal((await call('POST', C, { body: { name: '번호 없음 1' } })).status, 201);
+  assert.equal((await call('POST', C, { body: { name: '번호 없음 2' } })).status, 201, '번호 없는 고객은 여러 명');
+});
+
+test('수정: 다른 고객 번호로 바꾸면 409, 내 번호 그대로·번호 비우기·새 번호는 저장', async () => {
+  const one = await add({ name: '수정번호 합성1', phone: '01000000111' });
+  const two = await add({ name: '수정번호 합성2', phone: '01000000112' });
+  const taken = await call('PATCH', `${C}/${two.id}`, { body: { version: 1, phone: '01000000111' } });
+  assert.deepEqual([taken.status, taken.body.code, taken.body.details], [409, 'PHONE_IN_USE', { customerId: one.id, active: true }]);
+  assert.equal((await call('GET', `${C}/${two.id}`)).body.phone, '01000000112', '거부된 수정은 반영되지 않는다');
+
+  const same = await call('PATCH', `${C}/${one.id}`, { body: { version: 1, phone: '010-0000-0111', name: '수정번호 합성1-1' } });
+  assert.deepEqual([same.status, same.body.version], [200, 2], '자기 번호는 걸리지 않는다');
+  const cleared = await call('PATCH', `${C}/${two.id}`, { body: { version: 1, phone: null } });
+  assert.deepEqual([cleared.status, cleared.body.phone], [200, null]);
+  const moved = await call('PATCH', `${C}/${one.id}`, { body: { version: 2, phone: '01000000112' } });
+  assert.deepEqual([moved.status, moved.body.phone], [200, '01000000112'], '비워진 번호는 다른 고객이 쓸 수 있다');
+});
+
+test('두 기기에서 같은 번호로 동시에 등록하면 한 명만 저장되고, 나머지도 기존 고객 id를 받는다', async () => {
+  const results = await Promise.all([1, 2, 3].map((n) => call('POST', C, { body: { name: `동시 합성 ${n}`, phone: '01000000121' } })));
+  const created = results.filter((r) => r.status === 201);
+  const refused = results.filter((r) => r.status === 409);
+  assert.deepEqual([created.length, refused.length], [1, 2]);
+  for (const r of refused) assert.deepEqual(r.body.details, { customerId: created[0].body.id, active: true });
+});
+
+test('새 칸: 동네 저장·수정, 수신 거부 기본 false, 번호 종류는 서버가 계산', async () => {
+  const c = await add({ name: '동네 합성', phone: '0212345601', neighborhood: '  합성동 ' });
+  assert.deepEqual([c.neighborhood, c.smsOptOut, c.phoneKind], ['합성동', false, 'landline']);
+  const moved = await call('PATCH', `${C}/${c.id}`, { body: { version: 1, neighborhood: '가상동', phone: '01000000131' } });
+  assert.deepEqual([moved.body.neighborhood, moved.body.phoneKind], ['가상동', 'mobile']);
+  const listed = (await call('GET', `${C}?q=${encodeURIComponent('동네 합성')}`)).body.items[0];
+  assert.deepEqual([listed.neighborhood, listed.phoneKind, listed.smsOptOut], ['가상동', 'mobile', false], '목록에도 같은 칸');
+  assert.equal((await call('POST', C, { body: { name: '동네 오류', neighborhood: 3 } })).status, 422);
 });
