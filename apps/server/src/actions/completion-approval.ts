@@ -1,34 +1,44 @@
 import type {
-  CompletionConflict, CompletionDeduction, CompletionExpectedDeduction, CompletionResolveRequest,
+  CompletionConflict, CompletionDeduction, CompletionExpectedDeduction, CompletionPreviewRequest, CompletionResolveRequest,
   CompletionResolveResult, CompletionWalletOverride,
 } from '@bv/contracts';
 import type { PoolClient } from 'pg';
 import { invalid, UUID } from '../customers/customer.service';
 import { ApiError } from '../common/api-error';
 
-const RESOLVE_FIELDS = [
-  'cardVersion', 'customerVersion', 'action', 'completionStep',
-  'customerName', 'customerPhone', 'walletOverride', 'expectedDeduction',
-];
+const PREVIEW_FIELDS = ['cardVersion', 'customerVersion', 'customerName', 'customerPhone', 'walletOverride'];
+const RESOLVE_FIELDS = [...PREVIEW_FIELDS, 'action', 'completionStep', 'expectedDeduction'];
+
+export function readCompletionPreviewRequest(input: unknown): CompletionPreviewRequest {
+  const body = readObject(input, '');
+  requireOnlyFields(body, PREVIEW_FIELDS, '');
+  return readPreviewFields(body);
+}
 
 export function readCompletionResolveRequest(input: unknown): CompletionResolveRequest {
   const body = readObject(input, '');
   requireOnlyFields(body, RESOLVE_FIELDS, '');
-  const cardVersion = readInteger(body.cardVersion, 'cardVersion', 1);
-  const customerVersion = readInteger(body.customerVersion, 'customerVersion', 1);
-  const { action, completionStep, customerName, customerPhone, walletOverride, expectedDeduction } = body;
+  const preview = readPreviewFields(body);
+  const { action, completionStep, expectedDeduction } = body;
   if (action !== 'approve') invalidValue('action', action);
   if (completionStep !== 'all') invalidValue('completionStep', completionStep);
+  return { ...preview, action, completionStep,
+    ...(expectedDeduction !== undefined && { expectedDeduction: readExpectedDeduction(expectedDeduction) }) };
+}
+
+function readPreviewFields(body: Record<string, unknown>): CompletionPreviewRequest {
+  const cardVersion = readInteger(body.cardVersion, 'cardVersion', 1);
+  const customerVersion = readInteger(body.customerVersion, 'customerVersion', 1);
+  const { customerName, customerPhone, walletOverride } = body;
   if (customerName !== undefined && typeof customerName !== 'string') fail('customerName', 'INVALID_TYPE');
   if (customerPhone !== undefined && customerPhone !== null && typeof customerPhone !== 'string') {
     fail('customerPhone', 'INVALID_TYPE');
   }
   return {
-    action, completionStep, cardVersion, customerVersion,
+    cardVersion, customerVersion,
     ...(customerName !== undefined && { customerName }),
     ...(customerPhone !== undefined && { customerPhone }),
     ...(walletOverride !== undefined && { walletOverride: readWalletOverride(walletOverride) }),
-    ...(expectedDeduction !== undefined && { expectedDeduction: readExpectedDeduction(expectedDeduction) }),
   };
 }
 
