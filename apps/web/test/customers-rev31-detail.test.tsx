@@ -6,6 +6,7 @@ import { RouterProvider } from 'react-router/dom';
 import { describe, expect, it } from 'vitest';
 import { SessionLoaderProvider } from '@/features/auth/session';
 import { createMemoryCustomerApi, CustomerApiProvider, type CustomerApi } from '@/features/customers/api';
+import { HttpError } from '@/lib/http';
 import { routes } from '@/routes';
 
 function renderAt(path: string, api: CustomerApi) {
@@ -60,6 +61,29 @@ describe('고객 상세 — 기록 사항', () => {
     expect(await within(region).findByText('고주파 4단계 이하')).toBeInTheDocument();
     expect(within(region).getAllByRole('listitem')[0]).toHaveTextContent('고주파 4단계 이하');
     expect((await api.listNotes('c1')).items[0]?.content).toBe('고주파 4단계 이하');
+  });
+
+  it('502·504처럼 결과를 모르는 실패 뒤 다시 저장하면 같은 키 — 두 번 쌓이지 않게(#108 리뷰)', async () => {
+    const base = createMemoryCustomerApi(seed());
+    const keys: (string | undefined)[] = [];
+    let fail = 1;
+    const api: CustomerApi = {
+      ...base,
+      addNote: async (id, content, o) => {
+        keys.push(o?.idempotencyKey);
+        if (fail-- > 0) throw new HttpError(502, 'BAD_GATEWAY');
+        return base.addNote(id, content, o);
+      },
+    };
+    renderAt('/customers/c1', api);
+    const region = await notesRegion();
+    await userEvent.click(within(region).getByRole('button', { name: '+ 추가' }));
+    await userEvent.type(within(region).getByLabelText('새 기록'), '합성 기록');
+    await userEvent.click(within(region).getByRole('button', { name: '저장' }));
+    expect(await within(region).findByRole('alert')).toHaveTextContent('저장 결과를 확인하지 못했어요');
+    await userEvent.click(within(region).getByRole('button', { name: '저장' }));
+    expect(await within(region).findByText('합성 기록')).toBeInTheDocument();
+    expect(keys[1]).toBe(keys[0]);
   });
 
   it('기록이 없으면 안내', async () => {

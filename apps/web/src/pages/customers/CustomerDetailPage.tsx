@@ -390,8 +390,10 @@ function NotesCard({ customerId }: { customerId: string }) {
       setDraft('');
       setWriting(false);
     } catch (err) {
-      if (!(err instanceof NetworkError)) retryKey.settle();
-      setFailed(err instanceof NoteContentError ? '내용을 적어 주세요.' : err instanceof NetworkError
+      // 연결이 끊기거나 5xx(502·504 프록시 시간 초과 등)면 서버가 이미 저장했을 수 있다 — 같은 키로 다시 보내 두 번 쌓이지 않게(수신 거부와 같은 기준, #108 리뷰).
+      const resultUnknown = err instanceof NetworkError || (err instanceof HttpError && err.status >= 500);
+      if (!resultUnknown) retryKey.settle();
+      setFailed(err instanceof NoteContentError ? '내용을 적어 주세요.' : resultUnknown
         ? '저장 결과를 확인하지 못했어요. 같은 내용으로 다시 시도해 주세요.' : '저장하지 못했어요. 다시 시도해 주세요.');
     } finally {
       setSaving(false);
