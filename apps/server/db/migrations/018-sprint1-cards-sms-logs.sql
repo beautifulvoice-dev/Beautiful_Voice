@@ -12,6 +12,7 @@
 ALTER TABLE crm.shop_settings
   ADD COLUMN pre_visit_hours integer NOT NULL DEFAULT 24 CHECK (pre_visit_hours BETWEEN 1 AND 168),
   ADD COLUMN sms_paused_at timestamptz;
+GRANT UPDATE (pre_visit_hours) ON crm.shop_settings TO bv_app;
 
 ALTER TABLE crm.appointment_m1
   ADD COLUMN cycle_seq integer NOT NULL DEFAULT 1 CHECK (cycle_seq >= 1);
