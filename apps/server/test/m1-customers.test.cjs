@@ -89,10 +89,11 @@ test('이름만으로 등록된다, 잘못된 값은 칸별로 422', async () =>
   assert.equal(JSON.stringify(bad.body).includes('1234'), false, '오류에 입력값(개인정보)을 되돌려 보내지 않는다');
 });
 
-test('이름·전화가 같은 고객도 여러 명 둘 수 있고, 동명이인 확인은 비활성 고객도 후보로 보여 준다', async () => {
+// rev.3.1 §4.1(AC-MS-09): 같은 이름은 여러 명 가능, 같은 매장 같은 번호는 한 명(016). 번호 중복 409 응답은 S2 서버 PR에서.
+test('이름이 같은 고객도 여러 명 둘 수 있고, 동명이인 확인은 비활성 고객도 후보로 보여 준다', async () => {
   const first = await add({ name: '동명 합성', phone: '01000000001' });
-  const second = await add({ name: '동명 합성', phone: '01000000001' });
-  assert.notEqual(first.id, second.id, 'AC-CRM-8');
+  const second = await add({ name: '동명 합성', phone: '01000000091' });
+  assert.notEqual(first.id, second.id, 'AC-MS-09 동명이인 허용');
   const third = await add({ name: '동명합성', phone: '01000000002' });
   await admin.query('UPDATE crm.customer SET active = false, deactivated_at = now() WHERE id = $1', [third.id]);
 
@@ -100,7 +101,7 @@ test('이름·전화가 같은 고객도 여러 명 둘 수 있고, 동명이인
   assert.equal(check.status, 200);
   assert.equal(check.body.needsReview, true);
   assert.deepEqual(check.body.candidates.map((c) => [c.customerId, c.hint, c.active]), [
-    [first.id, 'same_phone', true], [second.id, 'same_phone', true], [third.id, 'different_phone', false],
+    [first.id, 'same_phone', true], [second.id, 'different_phone', true], [third.id, 'different_phone', false],
   ]);
   const self = await call('POST', `${C}/same-name-check`, { body: { name: '동명 합성', phone: null, excludeId: first.id }, key: null });
   assert.ok(!self.body.candidates.some((c) => c.customerId === first.id), '수정 중인 자신은 빠진다');

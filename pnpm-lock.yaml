@@ -32,6 +32,9 @@ importers:
       '@bv/scheduling':
         specifier: workspace:*
         version: link:../../packages/scheduling
+      '@bv/sms':
+        specifier: workspace:*
+        version: link:../../packages/sms
       '@bv/wallet':
         specifier: workspace:*
         version: link:../../packages/wallet
@@ -166,6 +169,8 @@ importers:
       '@types/node':
         specifier: ^24.0.0
         version: 24.19.2
+
+  packages/sms: {}
 
   packages/wallet:
     devDependencies:
