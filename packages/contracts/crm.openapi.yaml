@@ -215,6 +215,16 @@ paths:
         '409': {$ref: '#/components/responses/Error'} # VERSION_CONFLICT · NO_CHANGE
         default: {$ref: '#/components/responses/Error'}
 
+  /api/shops/{shopId}/customers/{customerId}/sms-opt-out:
+    parameters: [{$ref: '#/components/parameters/ShopId'}, {$ref: '#/components/parameters/CustomerId'}]
+    put:
+      summary: 문자 수신 거부 켜기·끄기(rev.3.1 §4.1). 켜면 같은 저장 안에서 그 고객의 대기 문자 취소·미승인 문자 카드 무효, 끄면 앞으로 예약의 사전 안내 다시 만들기(설계 D5)
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [version, smsOptOut], properties: {version: {type: integer}, smsOptOut: {type: boolean}}}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Customer'}}}}
+        '409': {$ref: '#/components/responses/Error'} # VERSION_CONFLICT · NO_CHANGE
+        default: {$ref: '#/components/responses/Error'}
   /api/shops/{shopId}/customers/{customerId}/notes:
     parameters: [{$ref: '#/components/parameters/ShopId'}, {$ref: '#/components/parameters/CustomerId'}]
     get:
@@ -447,7 +457,7 @@ components:
       allOf:
         - {$ref: '#/components/schemas/CustomerFields'}
         - {$ref: '#/components/schemas/RowMeta'}
-        - {type: object, required: [name, phone, memo, birthdate, address, neighborhood, active, deactivatedAt, smsOptOut, phoneKind], properties: {active: {type: boolean}, deactivatedAt: {type: [string, 'null'], format: date-time}, smsOptOut: {type: boolean, description: '문자 수신 거부'}, phoneKind: {enum: [mobile, landline, null], description: '서버가 번호로 계산(저장 안 함). landline이면 문자 수신 불가 번호'}}}
+        - {type: object, required: [name, phone, memo, birthdate, address, neighborhood, active, deactivatedAt, smsOptOut, phoneKind], properties: {active: {type: boolean}, deactivatedAt: {type: [string, 'null'], format: date-time}, smsOptOut: {type: boolean, description: '문자 수신 거부. 바꾸기는 PUT …/sms-opt-out'}, phoneKind: {enum: [mobile, landline, null], description: '서버가 번호로 계산(저장 안 함). landline이면 문자 수신 불가 번호'}}}
     AppointmentStatus: {enum: [scheduled, completed, cancelled, no_show, voided]}
     AppointmentInput:
       allOf: [{$ref: '#/components/schemas/AppointmentFields'}, {type: object, required: [customerId, startAt, durationMin]}]
