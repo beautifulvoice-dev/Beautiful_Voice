@@ -53,7 +53,7 @@ export function CustomerFormPage() {
       <Link to={id ? `/customers/${id}` : '/customers'} className="text-sm text-ink-soft">
         ‹ {id ? '고객 상세' : '고객 목록'}
       </Link>
-      <h1 className="text-2xl font-bold text-ink">{state.data ? '정보 고치기' : '고객 등록'}</h1>
+      <h1 className="text-lg font-bold text-ink">{state.data ? '정보 고치기' : '고객 등록'}</h1>
       <CustomerForm key={id ?? 'new'} initial={state.data} cancelTo={id ? `/customers/${id}` : '/customers'} />
     </div>
   );

@@ -171,7 +171,7 @@ describe('생년월일·거주지 (BEA-172, 명세 1 §2.3)', () => {
 
     await router.navigate('/customers');
     await search('가람');
-    expect(names()).toEqual(['최가람전화번호 없음']);
+    expect(names()).toEqual(['최가람연락처 미등록']);
   });
 
   it('수정에서 지우면 "없음"으로 돌아간다', async () => {
@@ -326,11 +326,11 @@ describe('비활성 고객 (BEA-173, 결정 R30·S4)', () => {
     const confirm = await screen.findByRole('alertdialog');
     expect(confirm).toHaveTextContent('비활성으로 바꿔도 예약과 지갑 기록은 그대로 남아요. 예약도 취소되지 않아요.');
     await userEvent.click(within(confirm).getByRole('button', { name: '비활성으로 바꾸기' }));
-    expect(await screen.findByText('비활성')).toBeInTheDocument();
+    expect(await within(await screen.findByTestId('customer-pane')).findByText('비활성')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '예약 넣기' })).toBeDisabled();
     await userEvent.click(screen.getByRole('button', { name: '더보기' }));
     await userEvent.click(await screen.findByRole('button', { name: '다시 활성으로' }));
-    await waitFor(() => expect(screen.queryByText('비활성')).not.toBeInTheDocument());
+    await waitFor(() => expect(within(screen.getByTestId('customer-pane')).queryByText('비활성')).not.toBeInTheDocument());
     expect(screen.getByRole('button', { name: '예약 넣기' })).toBeEnabled();
   });
 });
@@ -368,7 +368,7 @@ describe('비활성 바꾸기 — 응답 유실·충돌 (#81 리뷰)', () => {
     await deactivate();
     expect(await screen.findByRole('alert')).toHaveTextContent('바꾸지 못했어요');
     await userEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '비활성으로 바꾸기' }));
-    expect(await screen.findByText('비활성')).toBeInTheDocument();
+    expect(await within(await screen.findByTestId('customer-pane')).findByText('비활성')).toBeInTheDocument();
     expect(keys).toHaveLength(2);
     expect(keys[0]).toBeTruthy();
     expect(keys[1]).toBe(keys[0]);
@@ -393,7 +393,7 @@ describe('비활성 바꾸기 — 응답 유실·충돌 (#81 리뷰)', () => {
     };
 
     renderAt('/customers/a', api);
-    await screen.findByText('비활성');
+    await within(await screen.findByTestId('customer-pane')).findByText('비활성');
     const menu = screen.getByRole('button', { name: '더보기' });
     await userEvent.click(menu);
     await userEvent.click(await screen.findByRole('button', { name: '다시 활성으로' }));
@@ -421,7 +421,7 @@ describe('비활성 바꾸기 — 응답 유실·충돌 (#81 리뷰)', () => {
     await screen.findByRole('heading', { level: 1, name: '합성가' });
     await deactivate();
     expect(await screen.findByRole('alert')).toHaveTextContent('다른 곳에서 이 고객이 바뀌어 최신 상태를 다시 불러왔어요');
-    expect(await screen.findByText('비활성')).toBeInTheDocument();
+    expect(await within(await screen.findByTestId('customer-pane')).findByText('비활성')).toBeInTheDocument();
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 });
