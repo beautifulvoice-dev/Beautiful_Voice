@@ -67,6 +67,16 @@ export class CustomerController {
       (client) => this.customers.setActive(client, shopId, customerId, body));
   }
 
+  // 문자 수신 거부(rev.3.1 §4.1, BEA-227 ④). 다른 기능(대기 문자·카드)에 영향이 있는 스위치라 PATCH와 따로 둔다(/active와 같은 이유).
+  @Put(':customerId/sms-opt-out')
+  setSmsOptOut(
+    @Param('shopId') shopId: string, @Param('customerId') customerId: string, @Body() body: unknown,
+    @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
+  ): Promise<Customer> {
+    return idempotentWrite(this.database, shopId, request, response, 200,
+      (client) => this.customers.setSmsOptOut(client, shopId, customerId, body));
+  }
+
   // 누적 기록(rev.3.1 §4.1, BEA-227 ③). 쓰기만 — 고치기·지우기 경로는 없다. 기록 내용이 있는 경로라 본문을 로그에 남기지 않는다.
   @Get(':customerId/notes')
   @Header('Cache-Control', 'no-store')

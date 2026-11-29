@@ -9,6 +9,7 @@ import { ApiExceptionFilter } from './common/api-exception.filter';
 import { CustomerController } from './customers/customer.controller';
 import { CustomerNoteService } from './customers/customer-notes.service';
 import { CustomerService } from './customers/customer.service';
+import { CustomerSmsSync } from './customers/customer-sms-sync';
 import { DatabaseService } from './database.service';
 import { OwnerAuthController } from './owner-auth.controller';
 import { CatalogController } from './settings/catalog.controller';
@@ -27,7 +28,7 @@ class HealthController {
 @Module({
   controllers: [HealthController, OwnerAuthController, SettingsController, CatalogController, CustomerController, AppointmentM1Controller, CalendarM1Controller, CalendarBlockController],
   providers: [
-    DatabaseService, SettingsService, CatalogService, CustomerService, CustomerNoteService, AppointmentM1Service, CalendarBlockService,
+    DatabaseService, SettingsService, CatalogService, CustomerService, CustomerNoteService, CustomerSmsSync, AppointmentM1Service, CalendarBlockService,
     { provide: APP_FILTER, useClass: ApiExceptionFilter },
   ],
 })

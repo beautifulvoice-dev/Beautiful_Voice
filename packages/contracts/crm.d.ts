@@ -102,7 +102,7 @@ export type CustomerPatch = PatchOf<CustomerFields>;
 export interface Customer extends CustomerFields, RowMeta {
   active: boolean;
   deactivatedAt: string | null;
-  /** 문자 수신 거부. 켜고 끄기는 별도 API(S2 ④). */
+  /** 문자 수신 거부. 바꾸기는 PUT …/customers/{id}/sms-opt-out(CustomerSmsOptOutBody). */
   smsOptOut: boolean;
   /** 서버가 번호로 계산(저장 안 함). landline이면 화면이 "문자 수신 불가 번호" 표시. 번호 없거나 알 수 없으면 null. */
   phoneKind: 'mobile' | 'landline' | null;
@@ -118,6 +118,11 @@ export interface CustomerNote {
 }
 export interface CustomerNoteInput {
   content: string;
+}
+/** 수신 거부 켜기·끄기. 켜면 대기 문자 취소·문자 카드 무효, 끄면 사전 안내 다시 만들기(같은 저장, 설계 D5). */
+export interface CustomerSmsOptOutBody {
+  version: number;
+  smsOptOut: boolean;
 }
 export interface CustomerActiveBody {
   version: number;

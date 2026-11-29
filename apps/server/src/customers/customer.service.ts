@@ -11,6 +11,7 @@ import { ApiError } from '../common/api-error';
 import { decodeCursor, parseLimit, toPage } from '../common/pagination';
 import { lockShopWrites } from '../common/shop-lock';
 import { contentOf, insertNote } from './customer-notes.service';
+import { CustomerSmsSync } from './customer-sms-sync';
 
 // 고객 등록·검색·수정·동명이인(BEA-172). 검사·정규화는 @bv/customers(#38) — 웹·음성과 같은 규칙(절대 규칙 4).
 // 모든 쿼리는 withShop 트랜잭션 안 + shop_id 조건(절대 규칙 5). version·updated_at은 DB 트리거가 올린다(#43 010).
@@ -19,6 +20,8 @@ import { contentOf, insertNote } from './customer-notes.service';
 // DB UNIQUE(016 customer_shop_phone_key)가 마지막 방어다.
 @Injectable()
 export class CustomerService {
+  constructor(private readonly smsSync: CustomerSmsSync) {}
+
   /**
    * 이름(띄어쓰기·대소문자 무시) 또는 전화번호 숫자 3자리 이상, 부분 일치. 이름순 + keyset 커서(설계 D1·D2).
    * 전화는 전체 번호면 등록과 같은 normalizePhone으로 맞춘다("+82 10-…"로 등록·검색해도 찾음).
@@ -134,6 +137,12 @@ export class CustomerService {
         WHERE shop_id = $1 AND id = $2 RETURNING ${COLUMNS}`,
       [shopId, customerId, after.name, after.phone, after.memo, after.birthdate ?? null, after.address ?? null,
         after.neighborhood ?? null]).catch(phoneRace);
+    // 번호가 바뀌면 옛 번호로 잡힌 문자·카드를 정리하고 사전 안내를 새 번호로 다시 만든다(명세 §4.1, 설계 D9). 같은 트랜잭션.
+    if (after.phone !== before.phone) {
+      await this.smsSync.cancelPendingSms(client, shopId, customerId, 'phone_changed');
+      await this.smsSync.invalidateSmsCards(client, shopId, customerId, 'phone_changed');
+      await this.smsSync.resyncPreVisit(client, shopId, customerId);
+    }
     return toCustomer(row!);
   }
 
@@ -153,6 +162,32 @@ export class CustomerService {
       `UPDATE crm.customer SET active = $3, deactivated_at = CASE WHEN $3 THEN NULL ELSE now() END
         WHERE shop_id = $1 AND id = $2 RETURNING ${COLUMNS}`,
       [shopId, customerId, change.value.active]);
+    return toCustomer(row!);
+  }
+
+  /**
+   * 문자 수신 거부 켜기·끄기(rev.3.1 §4.1, 설계 D5). 켜면 같은 저장 안에서 대기 문자 취소·미승인 문자 카드 무효,
+   * 끄면 앞으로 예약의 사전 안내를 다시 만든다 — 발송함·홈 카드에 "보낼 예정" 거짓 상태가 남지 않게.
+   * 문자 쪽이 실패하면 수신 거부 저장까지 되돌아간다. 이미 그 상태면 409 NO_CHANGE.
+   */
+  async setSmsOptOut(client: PoolClient, shopId: string, customerId: string, input: unknown): Promise<Customer> {
+    const body = objectOf(input);
+    // 문자·카드 행을 건드리므로 행 잠금 전에 매장 잠금부터(shop-lock 규칙).
+    await lockShopWrites(client, shopId);
+    const current = await this.lock(client, shopId, customerId, body.version);
+    if (typeof body.smsOptOut !== 'boolean') throw invalid([{ field: 'smsOptOut', code: 'INVALID_BOOLEAN' }]);
+    if (current.smsOptOut === body.smsOptOut) {
+      throw new ApiError(409, 'NO_CHANGE', body.smsOptOut ? '이미 수신 거부 고객입니다.' : '이미 수신 허용 고객입니다.');
+    }
+    const { rows: [row] } = await client.query<CustomerRow>(
+      `UPDATE crm.customer SET sms_opt_out = $3 WHERE shop_id = $1 AND id = $2 RETURNING ${COLUMNS}`,
+      [shopId, customerId, body.smsOptOut]);
+    if (body.smsOptOut) {
+      await this.smsSync.cancelPendingSms(client, shopId, customerId, 'sms_opt_out');
+      await this.smsSync.invalidateSmsCards(client, shopId, customerId, 'sms_opt_out');
+    } else {
+      await this.smsSync.resyncPreVisit(client, shopId, customerId);
+    }
     return toCustomer(row!);
   }
 
