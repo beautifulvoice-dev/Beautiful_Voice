@@ -262,3 +262,22 @@ test('예정 예약을 취소·노쇼·수동 완료하면 미승인 카드가 �
     assert.deepEqual(await completionCard(card), { status: 'dismissed', dismiss_reason: 'status_changed', version: 2 });
   }
 });
+
+test('시작·메뉴·담당자를 각각 바꿔도 해제되고, 같은 값만 다시 보내면 카드가 남는다', async () => {
+  const cases = [
+    ['startAt', { startAt: '2027-04-08T11:00:00+09:00' }, '2027-04-08T10:00:00+09:00'],
+    ['menuId', { menuId: menuA }, '2027-04-09T10:00:00+09:00'],
+    ['staffId', { staffId: staff2 }, '2027-04-12T10:00:00+09:00'],
+  ];
+  for (const [field, change, start] of cases) {
+    const id = await insert({ start });
+    const card = await seedCompletionCard(id);
+    assert.equal((await call('PATCH', `${A}/appointments/${id}`, { body: { version: 1, ...change } })).status, 200, field);
+    assert.deepEqual(await completionCard(card), { status: 'dismissed', dismiss_reason: 'rescheduled', version: 2 }, field);
+  }
+  const id = await insert({ start: '2027-04-13T10:00:00+09:00' });
+  const card = await seedCompletionCard(id);
+  const same = { version: 1, startAt: '2027-04-13T10:00:00+09:00', durationMin: 60, staffId: staff1, menuId: null };
+  assert.equal((await call('PATCH', `${A}/appointments/${id}`, { body: same })).status, 200);
+  assert.deepEqual(await completionCard(card), { status: 'pending', dismiss_reason: null, version: 1 });
+});
