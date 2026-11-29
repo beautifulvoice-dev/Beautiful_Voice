@@ -1,8 +1,9 @@
-import type { Customer, Page, SameNameCheckResponse } from '@bv/contracts';
+import type { Customer, CustomerNote, Page, SameNameCheckResponse } from '@bv/contracts';
 import { Body, Controller, Get, Header, HttpCode, Param, Patch, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
 import { OwnerShopGuard } from '../common/owner-shop.guard';
 import { DatabaseService } from '../database.service';
+import { CustomerNoteService } from './customer-notes.service';
 import { CustomerService } from './customer.service';
 
 // 계약 #42 "고객" 묶음: BEA-172(등록·검색·수정·동명이인) + BEA-173(비활성화·재활성화).
@@ -10,7 +11,11 @@ import { CustomerService } from './customer.service';
 @Controller('api/shops/:shopId/customers')
 @UseGuards(OwnerShopGuard)
 export class CustomerController {
-  constructor(private readonly database: DatabaseService, private readonly customers: CustomerService) {}
+  constructor(
+    private readonly database: DatabaseService,
+    private readonly customers: CustomerService,
+    private readonly notes: CustomerNoteService,
+  ) {}
 
   @Get()
   @Header('Cache-Control', 'no-store')
@@ -60,5 +65,33 @@ export class CustomerController {
   ): Promise<Customer> {
     return idempotentWrite(this.database, shopId, request, response, 200,
       (client) => this.customers.setActive(client, shopId, customerId, body));
+  }
+
+  // 문자 수신 거부(rev.3.1 §4.1, BEA-227 ④). 다른 기능(대기 문자·카드)에 영향이 있는 스위치라 PATCH와 따로 둔다(/active와 같은 이유).
+  @Put(':customerId/sms-opt-out')
+  setSmsOptOut(
+    @Param('shopId') shopId: string, @Param('customerId') customerId: string, @Body() body: unknown,
+    @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
+  ): Promise<Customer> {
+    return idempotentWrite(this.database, shopId, request, response, 200,
+      (client) => this.customers.setSmsOptOut(client, shopId, customerId, body));
+  }
+
+  // 누적 기록(rev.3.1 §4.1, BEA-227 ③). 쓰기만 — 고치기·지우기 경로는 없다. 기록 내용이 있는 경로라 본문을 로그에 남기지 않는다.
+  @Get(':customerId/notes')
+  @Header('Cache-Control', 'no-store')
+  listNotes(
+    @Param('shopId') shopId: string, @Param('customerId') customerId: string, @Query() query: { cursor?: string; limit?: string },
+  ): Promise<Page<CustomerNote>> {
+    return this.database.withShop(shopId, (client) => this.notes.list(client, shopId, customerId, query));
+  }
+
+  @Post(':customerId/notes')
+  addNote(
+    @Param('shopId') shopId: string, @Param('customerId') customerId: string, @Body() body: unknown,
+    @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
+  ): Promise<CustomerNote> {
+    return idempotentWrite(this.database, shopId, request, response, 201,
+      (client) => this.notes.add(client, shopId, customerId, body));
   }
 }
