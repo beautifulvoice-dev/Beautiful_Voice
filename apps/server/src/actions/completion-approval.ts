@@ -60,8 +60,8 @@ export function assertAutomaticDeductionConfirmed(
 
 type Resolved = Extract<CompletionResolveResult, { outcome: 'resolved' }>;
 type AppliedDeduction = Resolved['deduction'];
-type SmsNeedsInput = { outcome: 'needs_input'; reason: string; templateCode?: string };
-type PostVisitResult = SmsNeedsInput | { outcome: 'queued' | 'already_queued' } | { outcome: 'skipped'; reason: string };
+type SmsNeedsInput = { outcome: 'needs_input'; reason: 'missing_phone' | 'invalid_phone' | 'missing_template' | 'invalid_template'; templateCode?: string };
+export type PostVisitResult = SmsNeedsInput | { outcome: 'queued' | 'already_queued'; messageId?: string } | { outcome: 'skipped'; reason: string };
 
 interface ApprovalOperations {
   applyCustomerChanges(client: PoolClient, request: CompletionResolveRequest): Promise<
