@@ -103,13 +103,32 @@ test('같은 매장에 같은 번호(숨김 포함)나 빈 번호가 있으면 �
   const empty = await addCustomer(client, shopA, { phone: '' });
   await addCustomer(client, shopB, { phone: '01000000003' }); // 다른 매장은 상관없음
 
-  await assert.rejects(apply016(client), (error) => error.code === '23505' && /1 duplicate phone groups, 1 empty phones/.test(error.message));
+  await assert.rejects(apply016(client), (error) => error.code === '23505' && /1 duplicate phone groups, 1 empty phones, 0 unnormalized phones/.test(error.message));
   const table = await client.query("SELECT to_regclass('crm.customer_notes') AS t");
   assert.equal(table.rows[0].t, null, '실패하면 아무것도 바뀌지 않는다');
 
   await client.query("UPDATE crm.customer SET phone = '01000000004' WHERE id = $1", [hidden]);
   await client.query('UPDATE crm.customer SET phone = NULL WHERE id = $1', [empty]);
   await apply016(client);
+});
+
+test('정규화 안 된 번호나 정규화하면 같아지는 번호가 있으면 원본을 그대로 두고 멈춘다(#103 리뷰), 숫자로 정리하면 성공', async () => {
+  const client = await databaseAt015();
+  const plain = await addCustomer(client, shopA, { phone: '01000001111' });
+  const intl = await addCustomer(client, shopA, { phone: '+82 10 0000 1111' });
+  const dashed = await addCustomer(client, shopA, { phone: '010-0000-2222' });
+  await addCustomer(client, shopB, { phone: '+82 10 0000 1111' }); // 다른 매장은 중복 아님(그래도 정규화 안 됨으로 셈)
+
+  await assert.rejects(apply016(client), (error) => error.code === '23505'
+    && /1 duplicate phone groups, 0 empty phones, 3 unnormalized phones/.test(error.message));
+  const kept = (await client.query('SELECT phone FROM crm.customer WHERE id = $1', [intl])).rows[0].phone;
+  assert.equal(kept, '+82 10 0000 1111', '실패하면 원본을 고치지 않는다');
+
+  await client.query("UPDATE crm.customer SET phone = '01000003333' WHERE id = $1", [intl]);
+  await client.query("UPDATE crm.customer SET phone = '01000002222' WHERE id = $1", [dashed]);
+  await client.query("UPDATE crm.customer SET phone = '01000001111' WHERE shop_id = $1", [shopB]);
+  await apply016(client);
+  assert.equal((await client.query('SELECT count(*)::int AS n FROM crm.customer WHERE id = $1', [plain])).rows[0].n, 1);
 });
 
 test('적용 뒤: 같은 매장 같은 번호는 DB가 거부(숨김 포함), 번호 없음은 여러 명, 빈 번호 거부, CSV 출처 허용', async () => {
