@@ -1,6 +1,5 @@
 // 문자 양식(W-4, BEA-169, 설계 2026-11-29 D-T7~D-T10): 왼쪽 기본 4종 목록 → 오른쪽 종류·이름(고정)·변수 칩·본문·실시간 미리보기·저장.
 // 변수 칩은 누르면 본문 커서 자리에 넣는다. 그 종류에 못 쓰는 변수는 규칙 함수가 알려 주면 끈다(연결 전에는 모두 켜짐).
-// 바이트·SMS/LMS·저장 거부 위치는 문자 엔진 검사 함수가 공유 패키지로 오면 보인다(D-T8). 서버가 저장 때 최종 검사한다(T2).
 import { ActionButton } from '@seed-design/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
@@ -8,7 +7,7 @@ import { EmptyState, ErrorState } from '@/components/states/DataState';
 import { randomKey } from '@/features/settings/useSaveAction';
 import { SmsTemplateConflictError, useSmsTemplateApi, type SmsTemplateApi } from '@/features/smsTemplates/api';
 import { TEMPLATE_ORDER, TEMPLATE_TEXT, TEMPLATE_VARIABLES, type SmsTemplate } from '@/features/smsTemplates/model';
-import { sampleRules, type TemplateRules } from '@/features/smsTemplates/rules';
+import { smsTemplateRules, type TemplateRules } from '@/features/smsTemplates/rules';
 import { NetworkError } from '@/lib/http';
 import { useLoad } from '@/lib/useLoad';
 
@@ -20,7 +19,7 @@ export function TemplatesPage() {
         ‹ 설정
       </Link>
       <h1 className="text-xl font-semibold text-ink">문자 양식</h1>
-      {api ? <TemplatesView api={api} rules={sampleRules} /> : <EmptyState title="문자 양식은 준비 중이에요" />}
+      {api ? <TemplatesView api={api} rules={smsTemplateRules} /> : <EmptyState title="문자 양식은 준비 중이에요" />}
     </div>
   );
 }
@@ -85,7 +84,6 @@ function TemplateEditor({
   const retry = useRef<{ body: string; key: string } | null>(null);
   const allowed = rules.allowed(template.key);
   const preview = rules.preview(template.key, body);
-  const empty = body.trim() === '';
   const changed = body !== base.body;
 
   useEffect(() => {
@@ -138,7 +136,7 @@ function TemplateEditor({
           <span className="text-sm text-brand-text">{TEMPLATE_TEXT[template.key].kind}</span>
           <h2 className="text-lg font-semibold text-ink">{TEMPLATE_TEXT[template.key].name}</h2>
         </div>
-        <ActionButton variant="brandSolid" size="medium" loading={saving} disabled={!changed || empty} onClick={save}>
+        <ActionButton variant="brandSolid" size="medium" loading={saving} disabled={!changed || preview.invalidBody} onClick={save}>
           저장
         </ActionButton>
       </div>
@@ -150,7 +148,7 @@ function TemplateEditor({
             <button
               key={v}
               type="button"
-              disabled={allowed !== null && !allowed.includes(v)}
+              disabled={!allowed.includes(v)}
               onClick={() => insert(v)}
               className="rounded-md border border-control-line px-2 py-1 text-sm text-ink disabled:opacity-40"
             >
@@ -164,6 +162,8 @@ function TemplateEditor({
         <textarea
           ref={textarea}
           aria-label="본문"
+          aria-invalid={preview.invalidBody}
+          aria-describedby={preview.error ? 'sms-template-validation' : undefined}
           value={body}
           onChange={(e) => {
             setBody(e.target.value);
@@ -172,8 +172,7 @@ function TemplateEditor({
           rows={5}
           className="w-full rounded-lg border border-control-line bg-surface px-3 py-2 text-base text-ink"
         />
-        {empty && <p className="text-sm text-critical-text">본문을 적어 주세요.</p>}
-        {preview.error && <p className="text-sm text-critical-text">{preview.error.message}</p>}
+        {preview.error && <p id="sms-template-validation" className="text-sm text-critical-text">{preview.error}</p>}
         {message && (
           <p role={message.kind === 'ok' ? 'status' : 'alert'} className={`text-sm ${message.kind === 'ok' ? 'text-ink-soft' : 'text-critical-text'}`}>
             {message.text}
@@ -185,7 +184,8 @@ function TemplateEditor({
         <div className="flex items-baseline justify-between gap-2">
           <h3 className="text-sm font-semibold text-ink">실시간 미리보기</h3>
           <span className="text-sm text-brand-text tabular-nums">
-            {preview.byteLength === undefined ? '바이트 계산 준비 중' : `${preview.byteLength}B · ${preview.messageType}`}
+            {preview.byteLength !== undefined && `${preview.byteLength.toLocaleString('ko-KR')}B`}
+            {preview.messageType && ` · ${preview.messageType}`}
           </span>
         </div>
         {/* 문자 미리보기 인용 박스: 왼쪽 컬러 줄(네일팁) 없이 연한 표면 + 전체 테두리(디자인 D-2). */}

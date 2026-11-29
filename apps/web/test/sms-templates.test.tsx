@@ -1,5 +1,5 @@
-// F5 문자 양식 화면(BEA-169, 설계 2026-11-29 D-T7~D-T10). 가짜 API로 먼저 — 서버·검사 함수는 #98·#99 뒤. 합성 데이터만.
-import { render, screen, within } from '@testing-library/react';
+// F5 문자 양식 화면(BEA-169). 메모리 API와 서버 공용 문자 검사기를 사용한다.
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
@@ -87,11 +87,28 @@ describe('문자 양식 — 목록과 편집', () => {
   });
 });
 
-describe('문자 양식 — 연결 전', () => {
-  it('바이트·SMS/LMS는 검사 함수를 연결하기 전이라 준비 중으로 보인다', async () => {
+describe('문자 양식 — 공용 검사 연결', () => {
+  it('EUC-KR 바이트와 SMS/LMS를 표시하고 2,000B 초과 본문은 저장을 막는다', async () => {
     renderAt('/settings/templates', createMemorySmsTemplateApi());
-    await editor();
-    expect(screen.getByRole('region', { name: '실시간 미리보기' })).toHaveTextContent('바이트 계산 준비 중');
+    const body = await editor();
+    const preview = screen.getByRole('region', { name: '실시간 미리보기' });
+    fireEvent.change(body, { target: { value: '가'.repeat(45) } });
+    expect(preview).toHaveTextContent('90B · SMS');
+    fireEvent.change(body, { target: { value: '가'.repeat(45) + 'A' } });
+    expect(preview).toHaveTextContent('91B · LMS');
+    fireEvent.change(body, { target: { value: '가'.repeat(1001) } });
+    expect(screen.getByText(/2,002B.*1001번째 위치/)).toBeInTheDocument();
+    expect(body).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('button', { name: '저장' })).toBeDisabled();
+  });
+
+  it('타입에 허용되지 않는 변수 칩과 직접 입력한 토큰을 차단한다', async () => {
+    renderAt('/settings/templates', createMemorySmsTemplateApi());
+    const body = await editor();
+    expect(screen.getByRole('button', { name: '{오늘 차감 금액}' })).toBeDisabled();
+    fireEvent.change(body, { target: { value: '안내 {오늘 차감 금액}' } });
+    expect(screen.getByText(/4번째 위치.*쓸 수 없는 변수/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '저장' })).toBeDisabled();
   });
 
   it('실제 서버 API가 없으면(가짜 모드가 아님) 화면 대신 준비 중 안내', async () => {
