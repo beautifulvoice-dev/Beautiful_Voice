@@ -32,16 +32,27 @@ export async function queueApprovedPostVisit(
     sms_opt_out: boolean;
     active: boolean;
     start_at: Date;
+    timezone: string;
     menu_name_snapshot: string | null;
     shop_name: string;
     shop_location: string | null;
     template_body: string | null;
+    wallet_balance: string;
+    primary_pass_name: string | null;
+    primary_pass_remaining: string | null;
     already_queued: boolean;
   }>(`
-    SELECT a.customer_id, a.cycle_seq, a.start_at, a.menu_name_snapshot,
+    SELECT a.customer_id, a.cycle_seq, a.start_at, a.menu_name_snapshot, s.timezone,
       c.name AS customer_name, c.phone, c.sms_opt_out, c.active,
       s.name AS shop_name, template.body AS template_body,
       concat_ws(' ', nullif(btrim(settings.location_text), ''), nullif(btrim(settings.naver_place_url), '')) AS shop_location,
+      pass.name AS primary_pass_name,
+      (SELECT coalesce(sum(e.signed_delta), 0) FROM crm.wallet_entry e
+        WHERE e.shop_id = a.shop_id AND e.customer_id = a.customer_id
+          AND e.unit_type = 'amount' AND e.deleted_at IS NULL) AS wallet_balance,
+      CASE WHEN pass.id IS NOT NULL THEN (SELECT coalesce(sum(e.signed_delta), 0) FROM crm.wallet_entry e
+        WHERE e.shop_id = a.shop_id AND e.customer_id = a.customer_id AND e.pass_id = pass.id
+          AND e.unit_type = 'sessions' AND e.deleted_at IS NULL) END AS primary_pass_remaining,
       EXISTS (SELECT 1 FROM crm.sms_messages m WHERE m.shop_id = a.shop_id AND m.action_card_id = card.id) AS already_queued
     FROM crm.appointment_m1 a
     JOIN crm.action_cards card ON card.shop_id = a.shop_id AND card.appointment_id = a.id
@@ -50,6 +61,8 @@ export async function queueApprovedPostVisit(
     JOIN crm.shop s ON s.id = a.shop_id
     LEFT JOIN crm.shop_settings settings ON settings.shop_id = a.shop_id
     LEFT JOIN crm.sms_templates template ON template.shop_id = a.shop_id AND template.template_key = $4
+    LEFT JOIN crm.customer_pass pass ON pass.shop_id = a.shop_id AND pass.customer_id = a.customer_id
+      AND pass.is_primary AND pass.is_active
     WHERE a.shop_id = $1 AND a.id = $2 AND card.id = $3 AND a.status = 'completed'
       AND card.kind = 'completion_cycle' AND card.status = 'resolved'`, [shopId, appointmentId, cardId, slot]);
   if (!snapshot) throw new Error('Post-visit message requires the approved card for the completed appointment');
@@ -65,14 +78,16 @@ export async function queueApprovedPostVisit(
   const rendered = renderSmsTemplate(slot, snapshot.template_body, {
     customerName: snapshot.customer_name,
     appointmentStart: snapshot.start_at,
+    timezone: snapshot.timezone,
     menuName: snapshot.menu_name_snapshot,
     shopName: snapshot.shop_name,
     shopLocation: snapshot.shop_location,
-    walletBalance: deduction.kind !== 'none' ? deduction.walletBalance : undefined,
+    walletBalance: (deduction.kind !== 'none' ? deduction.walletBalance : undefined) ?? Number(snapshot.wallet_balance),
     deductedAmount: deduction.kind === 'amount' ? deduction.amount : undefined,
     deductedSessions: deduction.kind === 'sessions' ? deduction.sessions : undefined,
-    remainingSessions: deduction.kind === 'sessions' ? deduction.remainingSessions : undefined,
-    passName: deduction.kind === 'sessions' ? deduction.passName : undefined,
+    remainingSessions: deduction.kind === 'sessions' ? deduction.remainingSessions
+      : snapshot.primary_pass_remaining === null ? null : Number(snapshot.primary_pass_remaining),
+    passName: deduction.kind === 'sessions' ? deduction.passName : snapshot.primary_pass_name,
   });
   if (!rendered.ok) return { outcome: 'needs_input', reason: 'invalid_template', templateCode: rendered.error.code };
 
