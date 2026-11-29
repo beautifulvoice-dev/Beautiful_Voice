@@ -3,21 +3,33 @@
 -- 강제 RLS는 테이블 소유자에게도 걸린다 — 전 매장 행을 검사·이전하는 동안만 끄고 끝에서 다시 켠다(009·015와 같은 방식).
 ALTER TABLE crm.customer NO FORCE ROW LEVEL SECURITY;
 
--- 1. 같은 매장에 같은 번호 고객이 이미 있거나 빈 문자열 번호가 있으면 바꾸기 전에 멈춘다. 조용히 고치지 않는다.
---    숨김 고객도 센다(숨김 고객 번호로 새로 등록하면 [복구]를 안내해야 하므로 유일성에 포함). 손으로 정리한 뒤 다시 실행한다.
+-- 1. 바꾸기 전에 기존 번호를 검사하고, 하나라도 걸리면 원본을 그대로 둔 채 멈춘다. 조용히 고치지 않는다(손으로 정리 뒤 다시 실행).
+--    - 빈 문자열 번호
+--    - 정규화 안 된 번호: 고객 입력 규칙(@bv/customers normalizePhone)처럼 숫자만 남기고 "+82"는 국가번호를 떼고 0을 붙인 값과
+--      저장된 값이 다른 번호(예: "+82 10 0000 1111", "010-0000-1111"). 그대로 두면 API의 정규화된 번호로 찾을 수 없다(#103 리뷰).
+--    - 정규화하면 같은 매장에서 같아지는 번호(숨김 고객 포함 — 숨김 고객 번호로 새로 등록하면 [복구]를 안내해야 하므로)
 DO $$
 DECLARE
   duplicate_groups bigint;
   empty_phones bigint;
+  unnormalized_phones bigint;
 BEGIN
-  SELECT count(*) INTO duplicate_groups FROM (
-    SELECT 1 FROM crm.customer WHERE phone IS NOT NULL AND phone <> ''
-     GROUP BY shop_id, phone HAVING count(*) > 1
-  ) AS groups;
+  CREATE TEMP TABLE customer_phone_check ON COMMIT DROP AS
+    SELECT shop_id, phone,
+           CASE WHEN btrim(phone) LIKE '+%' THEN
+                  (SELECT CASE WHEN d LIKE '0%' THEN d ELSE '0' || d END
+                     FROM (SELECT CASE WHEN digits LIKE '82%' THEN substr(digits, 3) ELSE digits END AS d) AS stripped)
+                ELSE digits END AS normalized
+      FROM (SELECT shop_id, phone, regexp_replace(phone, '[^0-9]', '', 'g') AS digits
+              FROM crm.customer WHERE phone IS NOT NULL AND phone <> '') AS raw;
   SELECT count(*) INTO empty_phones FROM crm.customer WHERE phone = '';
-  IF duplicate_groups > 0 OR empty_phones > 0 THEN
-    RAISE EXCEPTION 'customer phone conflict: % duplicate phone groups, % empty phones (fix them and rerun)',
-      duplicate_groups, empty_phones USING ERRCODE = '23505';
+  SELECT count(*) INTO unnormalized_phones FROM customer_phone_check WHERE phone <> normalized;
+  SELECT count(*) INTO duplicate_groups FROM (
+    SELECT 1 FROM customer_phone_check GROUP BY shop_id, normalized HAVING count(*) > 1
+  ) AS groups;
+  IF duplicate_groups > 0 OR empty_phones > 0 OR unnormalized_phones > 0 THEN
+    RAISE EXCEPTION 'customer phone conflict: % duplicate phone groups, % empty phones, % unnormalized phones (fix them and rerun)',
+      duplicate_groups, empty_phones, unnormalized_phones USING ERRCODE = '23505';
   END IF;
 END
 $$;
