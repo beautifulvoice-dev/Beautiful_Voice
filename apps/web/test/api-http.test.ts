@@ -205,5 +205,25 @@ describe('고객 실제 어댑터', () => {
     const race = await api.update('c-1', { phone: '01000000002' }, { version: 2 }).catch((e: unknown) => e);
     expect(race).toMatchObject({ customerId: null, active: null });
   });
+
+  it('기록 목록·추가, 수신 거부는 각 경로로 보내고 이미 그 상태면 최신 행을 돌려준다', async () => {
+    const note = { id: 'n-1', customerId: 'c-1', content: '합성 기록', createdSource: 'manual', createdAt: '2026-11-29T01:00:00Z' };
+    const { fetcher, sent } = fakeFetch(
+      json(200, { items: [note], nextCursor: 'nx' }),
+      json(201, note),
+      json(200, row({ smsOptOut: true, version: 3 })),
+      fail(409, 'NO_CHANGE'),
+      json(200, row({ smsOptOut: true, version: 4 })),
+    );
+    const api = createHttpCustomerApi(createHttp(fetcher), 'shop-1');
+    expect(await api.listNotes('c-1', 'cur')).toEqual({ items: [{ id: 'n-1', content: '합성 기록', createdSource: 'manual', createdAt: '2026-11-29T01:00:00Z' }], nextCursor: 'nx' });
+    expect(sent[0]!.url).toBe('/api/shops/shop-1/customers/c-1/notes?limit=20&cursor=cur');
+    await api.addNote('c-1', '합성 기록', { idempotencyKey: 'k-n' });
+    expect(sent[1]).toMatchObject({ method: 'POST', url: '/api/shops/shop-1/customers/c-1/notes', body: { content: '합성 기록' } });
+    expect(sent[1]!.headers['Idempotency-Key']).toBe('k-n');
+    expect(await api.setSmsOptOut('c-1', true, { version: 2 })).toMatchObject({ smsOptOut: true, version: 3 });
+    expect(sent[2]).toMatchObject({ method: 'PUT', url: '/api/shops/shop-1/customers/c-1/sms-opt-out', body: { version: 2, smsOptOut: true } });
+    expect(await api.setSmsOptOut('c-1', true, { version: 3 })).toMatchObject({ version: 4 });
+  });
 });
 

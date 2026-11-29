@@ -1,10 +1,10 @@
 // 고객 창구의 실제 API 구현(#47·#48 서버, 계약 #42). 화면은 CustomerApi만 안다.
 import type { FieldError } from '@bv/customers';
-import type { Customer as ContractCustomer, SameNameCheckResponse } from '@bv/contracts';
+import type { Customer as ContractCustomer, CustomerNote as ContractNote, Page, SameNameCheckResponse } from '@bv/contracts';
 import { HttpError, shopPath, type Http } from '@/lib/http';
 import { randomKey } from '@/features/settings/useSaveAction';
-import { CustomerConflictError, CustomerPhoneInUseError, CustomerValidationError, type CustomerApi } from './api';
-import type { Customer } from './model';
+import { CustomerConflictError, CustomerPhoneInUseError, CustomerValidationError, NoteContentError, type CustomerApi } from './api';
+import type { Customer, CustomerNote } from './model';
 
 /** 목록을 끝까지 따라가는 상한. 1인 매장 M1 규모에서 100명 × 20쪽이면 충분하다. ASSUMPTION: 화면 쪽수 나누기는 후속. */
 const PAGE = 100;
@@ -24,9 +24,15 @@ const toCustomer = (c: ContractCustomer): Customer => ({
   phoneKind: c.phoneKind ?? null,
 });
 
+const toNote = (n: ContractNote): CustomerNote => ({ id: n.id, content: n.content, createdSource: n.createdSource, createdAt: n.createdAt });
+
 function toCustomerError(err: unknown): unknown {
   if (!(err instanceof HttpError)) return err;
-  if (err.code === 'VALIDATION_FAILED' && Array.isArray(err.details.fields)) return new CustomerValidationError(err.details.fields as FieldError[]);
+  if (err.code === 'VALIDATION_FAILED' && Array.isArray(err.details.fields)) {
+    const fields = err.details.fields as { field: string; code: string }[];
+    if (fields.some((f) => f.field === 'content')) return new NoteContentError();
+    return new CustomerValidationError(fields as FieldError[]);
+  }
   if (err.code === 'VERSION_CONFLICT') return new CustomerConflictError();
   if (err.code === 'PHONE_IN_USE') {
     const { customerId, active } = err.details as { customerId?: unknown; active?: unknown };
@@ -93,6 +99,29 @@ export function createHttpCustomerApi(http: Http, shopId: string): CustomerApi {
         return toCustomer(saved);
       } catch (err) {
         // 이미 그 상태(다른 기기에서 먼저 바꿈) — 실패로 보지 않고 최신 행을 돌려준다.
+        if (err instanceof HttpError && err.code === 'NO_CHANGE') return toCustomer(await http.get<ContractCustomer>(path(id)));
+        throw toCustomerError(err);
+      }
+    },
+    async listNotes(customerId, cursor) {
+      const page = await http.get<Page<ContractNote>>(path(customerId, 'notes'), { query: { limit: 20, cursor: cursor ?? null } });
+      return { items: page.items.map(toNote), nextCursor: page.nextCursor };
+    },
+    async addNote(customerId, content, options) {
+      const saved = await mapped(
+        http.send<ContractNote>('POST', path(customerId, 'notes'), { body: { content }, idempotencyKey: options?.idempotencyKey ?? randomKey() }),
+      );
+      return toNote(saved);
+    },
+    async setSmsOptOut(id, smsOptOut, options) {
+      if (options?.version === undefined) throw new Error('수신 거부 바꾸기에는 읽은 version이 필요하다');
+      try {
+        const saved = await http.send<ContractCustomer>('PUT', path(id, 'sms-opt-out'), {
+          body: { version: options.version, smsOptOut },
+          idempotencyKey: options.idempotencyKey ?? randomKey(),
+        });
+        return toCustomer(saved);
+      } catch (err) {
         if (err instanceof HttpError && err.code === 'NO_CHANGE') return toCustomer(await http.get<ContractCustomer>(path(id)));
         throw toCustomerError(err);
       }
