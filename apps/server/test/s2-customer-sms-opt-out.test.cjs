@@ -30,7 +30,7 @@ let base;
 /** 불린 함수 기록. fail에 이름을 넣으면 그 함수가 던진다. 같은 트랜잭션의 client로 불렸는지도 남긴다. */
 const calls = [];
 let fail = null;
-const spy = Object.fromEntries(['cancelPendingSms', 'invalidateSmsCards', 'resyncPreVisit'].map((name) => [name,
+const spy = Object.fromEntries(['cancelPendingSms', 'invalidateSmsCards', 'reissueApprovedPostVisit', 'resyncPreVisit'].map((name) => [name,
   async (client, shopId, customerId, reason) => {
     const { rows: [{ shop }] } = await client.query("SELECT current_setting('app.shop_id', true) AS shop");
     calls.push({ name, shopId, customerId, reason: reason ?? null, inShopTx: shop === shopId });
@@ -130,7 +130,7 @@ test('문자 쪽 함수가 실패하면 수신 거부 저장까지 전부 되돌
   assert.deepEqual([now.smsOptOut, now.version], [false, 1]);
 });
 
-test('번호를 바꾸면 수신 거부와 같은 정리 + 사전 안내 다시 만들기, 번호 외 칸만 바꾸면 불리지 않는다(D9)', async () => {
+test('번호를 바꾸면 취소 → 카드 무효 → 승인했지만 못 보낸 사후 문자의 [다시 보내기] 카드 → 사전 안내 다시 만들기(D9, §4.1-3 ②), 번호 외 칸만 바꾸면 불리지 않는다', async () => {
   const c = await add({ name: '번호변경 합성', phone: '01000000203' });
   calls.length = 0;
   await call('PATCH', `${C}/${c.id}`, { body: { version: 1, name: '번호변경 합성2', neighborhood: '합성동' } });
@@ -140,7 +140,7 @@ test('번호를 바꾸면 수신 거부와 같은 정리 + 사전 안내 다시 
 
   const moved = await call('PATCH', `${C}/${c.id}`, { body: { version: 2, phone: '01000000204' } });
   assert.equal(moved.status, 200);
-  assert.deepEqual(names(), ['cancelPendingSms', 'invalidateSmsCards', 'resyncPreVisit']);
+  assert.deepEqual(names(), ['cancelPendingSms', 'invalidateSmsCards', 'reissueApprovedPostVisit', 'resyncPreVisit']);
   assert.ok(calls.every((x) => x.customerId === c.id && x.inShopTx));
   assert.deepEqual(calls.slice(0, 2).map((x) => x.reason), ['phone_changed', 'phone_changed']);
 });

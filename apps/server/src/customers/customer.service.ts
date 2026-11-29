@@ -141,6 +141,7 @@ export class CustomerService {
     if (after.phone !== before.phone) {
       await this.smsSync.cancelPendingSms(client, shopId, customerId, 'phone_changed');
       await this.smsSync.invalidateSmsCards(client, shopId, customerId, 'phone_changed');
+      await this.smsSync.reissueApprovedPostVisit(client, shopId, customerId);
       await this.smsSync.resyncPreVisit(client, shopId, customerId);
     }
     return toCustomer(row!);
