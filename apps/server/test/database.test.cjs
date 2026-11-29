@@ -203,6 +203,15 @@ test('018: the worker can only resume a rescheduled completion card with a new s
     await client.query("UPDATE crm.action_cards SET status = 'resolved', resolved_at = now() WHERE id = $1", [cardId]);
     assert.deepEqual((await child('sms_follow_up', 'missing_phone', confirmed, null)).rows[0].confirmed_deduction, confirmed);
     await rejects(() => child('sms_follow_up', 'missing_phone', confirmed, null), '23505');
+    await client.query(`INSERT INTO crm.sms_messages (shop_id,customer_id,appointment_id,action_card_id,operation_key,rendered_body,scheduled_at)
+      VALUES ($1,$2,$3,$4,'synthetic-post','Synthetic SMS',now())`, [shopId, customerId, appointmentId, cardId]);
+    await rejects(() => client.query("UPDATE crm.sms_messages SET status='cancelled',cancel_reason='sms_opt_out',rendered_body='Changed'"), '42501');
+    assert.deepEqual((await client.query(`UPDATE crm.sms_messages SET status='cancelled',cancel_reason='sms_opt_out'
+      WHERE shop_id=$1 AND action_card_id=$2 RETURNING status,cancel_reason,rendered_body`, [shopId, cardId])).rows,
+    [{ status: 'cancelled', cancel_reason: 'sms_opt_out', rendered_body: 'Synthetic SMS' }]);
+    assert.equal((await client.query("UPDATE crm.sms_messages SET status='queued',cancel_reason=NULL")).rowCount, 0);
+    assert.equal((await client.query(`UPDATE crm.action_cards SET status='dismissed',dismiss_reason='phone_changed',resolved_at=now()
+      WHERE shop_id=$1 AND source_action_card_id=$2 AND kind='sms_follow_up'`, [shopId, cardId])).rowCount, 1);
   } finally {
     await client.query('ROLLBACK').catch(() => {});
     await client.end();

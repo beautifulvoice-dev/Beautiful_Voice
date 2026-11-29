@@ -36,7 +36,7 @@ CREATE TABLE crm.action_cards (
   priority_rank integer NOT NULL DEFAULT 100,
   status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'resolved', 'dismissed', 'failed')),
   failure_reason text CHECK (btrim(failure_reason) <> ''),
-  dismiss_reason text CHECK (dismiss_reason IN ('user', 'rescheduled', 'status_changed', 'recording_hidden', 'reverted')),
+  dismiss_reason text CHECK (dismiss_reason IN ('user', 'rescheduled', 'status_changed', 'recording_hidden', 'reverted', 'sms_opt_out', 'phone_changed')),
   available_at timestamptz NOT NULL,
   resolved_at timestamptz,
   version integer NOT NULL DEFAULT 1 CHECK (version >= 1),
@@ -120,6 +120,7 @@ CREATE TABLE crm.sms_messages (
   status text NOT NULL DEFAULT 'queued'
     CHECK (status IN ('scheduled', 'queued', 'sending', 'sent', 'failed', 'unknown', 'cancelled',
       'skipped_last_minute', 'blocked_missing_vars', 'blocked_rate_limited')),
+  cancel_reason text CHECK (status = 'cancelled' AND cancel_reason IN ('sms_opt_out', 'phone_changed', 'appointment_completed') OR cancel_reason IS NULL),
   scheduled_at timestamptz NOT NULL,
   appointment_start_at timestamptz,
   quiet_hour_adjusted boolean NOT NULL DEFAULT false,
@@ -219,11 +220,27 @@ GRANT UPDATE (body) ON crm.sms_templates TO bv_app;
 GRANT INSERT (shop_id, customer_id, appointment_id, action_card_id, operation_key, kind, status, scheduled_at,
   appointment_start_at, quiet_hour_adjusted, recipient_phone, rendered_body, byte_length, message_type, lms_title)
   ON crm.sms_messages TO bv_app;
-GRANT UPDATE (customer_id, status, scheduled_at, appointment_start_at, quiet_hour_adjusted,
+GRANT UPDATE (customer_id, status, cancel_reason, scheduled_at, appointment_start_at, quiet_hour_adjusted,
   recipient_phone, rendered_body, byte_length, message_type, lms_title) ON crm.sms_messages TO bv_app;
 CREATE POLICY reschedule_pre_visit_only ON crm.sms_messages AS RESTRICTIVE FOR UPDATE TO bv_app
-  USING (kind = 'pre_visit_auto' AND status IN ('scheduled', 'skipped_last_minute', 'cancelled', 'blocked_missing_vars'))
-  WITH CHECK (kind = 'pre_visit_auto' AND status IN ('scheduled', 'skipped_last_minute', 'cancelled', 'blocked_missing_vars'));
+  USING ((kind = 'pre_visit_auto' AND status IN ('scheduled', 'skipped_last_minute', 'cancelled', 'blocked_missing_vars'))
+    OR (kind = 'post_visit_approved' AND status = 'queued'))
+  WITH CHECK ((kind = 'pre_visit_auto' AND status IN ('scheduled', 'skipped_last_minute', 'cancelled', 'blocked_missing_vars'))
+    OR (kind = 'post_visit_approved' AND status = 'cancelled' AND cancel_reason IN ('sms_opt_out', 'phone_changed')));
+
+-- Cancellation must preserve the approved post-visit message and its recipient.
+CREATE FUNCTION crm.protect_approved_sms_content() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.kind = 'post_visit_approved' AND NEW.cancel_reason IN ('sms_opt_out', 'phone_changed')
+      AND to_jsonb(NEW) - ARRAY['status','cancel_reason','version','updated_at']
+        IS DISTINCT FROM to_jsonb(OLD) - ARRAY['status','cancel_reason','version','updated_at'] THEN
+    RAISE EXCEPTION 'The app can only cancel an approved post-visit message' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END
+$$;
+CREATE TRIGGER protect_approved_sms_content BEFORE UPDATE ON crm.sms_messages
+  FOR EACH ROW EXECUTE FUNCTION crm.protect_approved_sms_content();
 GRANT INSERT (shop_id, trace_id, causation_id, event_type, result_code) ON crm.action_logs TO bv_app;
 
 -- Provision templates for one new shop in the transaction that set app.shop_id.
