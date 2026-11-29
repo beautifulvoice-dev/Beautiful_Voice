@@ -128,3 +128,92 @@ test('startup rejects the migration account', async () => {
     process.env.DATABASE_URL = appUrl;
   }
 });
+
+
+test('018: the worker can only resume a rescheduled completion card with a new snapshot', async () => {
+  const client = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
+  const [shopId, otherShopId, customerId, appointmentId, secondId, cardId, userDismissedCardId] =
+    Array.from({ length: 7 }, () => randomUUID());
+  await client.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic S6'), ($2, 'Synthetic other')", [shopId, otherShopId]);
+    await client.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1,$2,'Synthetic','manual')", [customerId, shopId]);
+    const { rows: appointments } = await client.query(`
+      INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, start_at, duration_min)
+      VALUES ($1,$3,$4,now(),30), ($2,$3,$4,now(),30) RETURNING cycle_seq`, [appointmentId, secondId, shopId, customerId]);
+    assert.deepEqual(appointments, [{ cycle_seq: 1 }, { cycle_seq: 1 }]);
+    await client.query(`
+      INSERT INTO crm.action_cards (id, shop_id, customer_id, appointment_id, appointment_version, available_at, status, resolved_at, dismiss_reason)
+      VALUES ($1,$5,$6,$3,1,now(),'dismissed',now(),'rescheduled'), ($2,$5,$6,$4,1,now(),'dismissed',now(),'user')`,
+    [cardId, userDismissedCardId, appointmentId, secondId, shopId, customerId]);
+
+    const resume = (id, version) => client.query(`
+      UPDATE crm.action_cards SET appointment_version = $3, status = 'pending',
+        resolved_at = NULL, dismiss_reason = NULL, available_at = now(), initial_deduction = '{"instrument":"skipped","quantity":0}'
+      WHERE shop_id = $1 AND id = $2
+      RETURNING id, cycle_seq, appointment_version, version`, [shopId, id, version]);
+    await client.query('SET LOCAL ROLE bv_system');
+    await client.query("SELECT set_config('app.shop_id', $1, true)", [shopId]);
+    await client.query('SAVEPOINT stale_resume');
+    await assert.rejects(resume(cardId, 1), { code: '23514' });
+    await client.query('ROLLBACK TO SAVEPOINT stale_resume');
+    assert.equal((await resume(userDismissedCardId, 2)).rowCount, 0);
+
+    await client.query('RESET ROLE');
+    const { rows: [changed] } = await client.query(
+      "UPDATE crm.appointment_m1 SET start_at = start_at + interval '1 hour' WHERE id = $1 RETURNING version", [appointmentId]);
+    await client.query('SET LOCAL ROLE bv_system');
+    await client.query("SELECT set_config('app.shop_id', $1, true)", [otherShopId]);
+    assert.equal((await resume(cardId, changed.version)).rowCount, 0);
+    await client.query("SELECT set_config('app.shop_id', $1, true)", [shopId]);
+    assert.deepEqual((await resume(cardId, changed.version)).rows, [
+      { id: cardId, cycle_seq: 1, appointment_version: changed.version, version: 2 },
+    ]);
+    assert.equal((await resume(cardId, changed.version)).rowCount, 0);
+
+    assert.deepEqual((await client.query(`SELECT c.appointment_start_at = a.start_at AND
+      c.appointment_duration_min = a.duration_min AND c.appointment_menu_id IS NOT DISTINCT FROM a.menu_id AS current,
+      c.initial_deduction FROM crm.action_cards c JOIN crm.appointment_m1 a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
+      WHERE c.id = $1`, [cardId])).rows, [{ current: true, initial_deduction: { instrument: 'skipped', quantity: 0 } }]);
+    const rejects = async (query, code) => {
+      await client.query('SAVEPOINT denied');
+      await assert.rejects(query, { code });
+      await client.query('ROLLBACK TO SAVEPOINT denied');
+    };
+    const promote = (deduction) => client.query(`INSERT INTO crm.action_cards
+      (shop_id,customer_id,appointment_id,appointment_version,available_at,initial_deduction)
+      VALUES ($1,$2,$3,1,now(),$4) RETURNING appointment_duration_min`, [shopId, customerId, secondId, deduction]);
+    await rejects(() => promote(null), '42501');
+    await rejects(() => promote({ instrument: 'prepaid', quantity: 0 }), '23514');
+    const candidateId = randomUUID();
+    await client.query('RESET ROLE');
+    await client.query("INSERT INTO crm.customer (id,shop_id,name,created_source) VALUES ($1,$2,'Synthetic candidate','manual')", [candidateId, shopId]);
+    await client.query('SET LOCAL ROLE bv_app');
+    const child = (kind, reason, deduction, candidate, cycle = 1) => client.query(`
+      INSERT INTO crm.action_cards (shop_id,customer_id,appointment_id,appointment_version,cycle_seq,kind,available_at,
+        source_action_card_id,follow_up_reason,confirmed_deduction,conflicting_customer_id)
+      VALUES ($1,$2,$3,$4,$5,$6,now(),$7,$8,$9,$10) RETURNING kind, confirmed_deduction`,
+    [shopId, customerId, appointmentId, changed.version, cycle, kind, cardId, reason, deduction, candidate]);
+    const confirmed = { kind: 'amount', amount: 10000, walletBalance: 25000 };
+    await rejects(() => child('sms_follow_up', 'missing_phone', confirmed, null), '42501');
+    await rejects(() => child('choice', 'merge_customers', null, candidateId, 2), '42501');
+    assert.equal((await child('choice', 'merge_customers', null, candidateId)).rows[0].kind, 'choice');
+    await rejects(() => child('choice', 'merge_customers', null, candidateId), '23505');
+    await client.query("UPDATE crm.action_cards SET status = 'resolved', resolved_at = now() WHERE id = $1", [cardId]);
+    assert.deepEqual((await child('sms_follow_up', 'missing_phone', confirmed, null)).rows[0].confirmed_deduction, confirmed);
+    await rejects(() => child('sms_follow_up', 'missing_phone', confirmed, null), '23505');
+    await client.query(`INSERT INTO crm.sms_messages (shop_id,customer_id,appointment_id,action_card_id,operation_key,rendered_body,scheduled_at)
+      VALUES ($1,$2,$3,$4,'synthetic-post','Synthetic SMS',now())`, [shopId, customerId, appointmentId, cardId]);
+    await rejects(() => client.query("UPDATE crm.sms_messages SET status='cancelled',cancel_reason='sms_opt_out',rendered_body='Changed'"), '42501');
+    assert.deepEqual((await client.query(`UPDATE crm.sms_messages SET status='cancelled',cancel_reason='sms_opt_out'
+      WHERE shop_id=$1 AND action_card_id=$2 RETURNING status,cancel_reason,rendered_body`, [shopId, cardId])).rows,
+    [{ status: 'cancelled', cancel_reason: 'sms_opt_out', rendered_body: 'Synthetic SMS' }]);
+    assert.equal((await client.query("UPDATE crm.sms_messages SET status='queued',cancel_reason=NULL")).rowCount, 0);
+    assert.equal((await client.query(`UPDATE crm.action_cards SET status='dismissed',dismiss_reason='phone_changed',resolved_at=now()
+      WHERE shop_id=$1 AND source_action_card_id=$2 AND kind='sms_follow_up'`, [shopId, cardId])).rowCount, 1);
+  } finally {
+    await client.query('ROLLBACK').catch(() => {});
+    await client.end();
+  }
+});
