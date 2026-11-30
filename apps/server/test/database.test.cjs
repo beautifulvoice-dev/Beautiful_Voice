@@ -19,6 +19,7 @@ test('the app role can read and change only its current shop', async () => {
     await admin.query('INSERT INTO crm.shop (id, name) VALUES ($1, $3), ($2, $4)', [
       shopA, shopB, 'Synthetic A', 'Synthetic B',
     ]);
+    await admin.query('INSERT INTO crm.shop_settings (shop_id) VALUES ($1), ($2) ON CONFLICT DO NOTHING', [shopA, shopB]);
     await admin.query(
       "INSERT INTO crm.user_membership (shop_id, user_id, kakao_user_id) VALUES ($1, $3, '123'), ($2, $4, '456')",
       [shopA, shopB, memberA, memberB],
@@ -50,6 +51,10 @@ test('the app role can read and change only its current shop', async () => {
     assert.equal((await unscoped.query('SELECT id FROM crm.user_membership')).rowCount, 0);
 
     await db.withShop(shopA, async (client) => {
+      const setHours = (shop) => client.query(
+        'UPDATE crm.shop_settings SET pre_visit_hours = 12 WHERE shop_id = $1 RETURNING pre_visit_hours', [shop]);
+      assert.deepEqual((await setHours(shopA)).rows, [{ pre_visit_hours: 12 }]);
+      assert.equal((await setHours(shopB)).rowCount, 0);
       assert.deepEqual((await client.query('SELECT id FROM crm.shop')).rows, [{ id: shopA }]);
       assert.deepEqual((await client.query('SELECT user_id FROM crm.user_membership')).rows, [
         { user_id: memberA },
@@ -101,6 +106,7 @@ test('AI cannot write settings, supervisors cannot write CRM, and owners cannot 
     for (const [role, sql] of [
       ['bv_ai_executor', 'UPDATE crm.shop_settings SET business_hours = business_hours'],
       ['bv_ops', "UPDATE crm.customer SET name = 'Synthetic customer'"],
+      ['bv_app', 'UPDATE crm.shop_settings SET sms_paused_at = now()'],
       ['bv_app', 'INSERT INTO crm.appointment_event DEFAULT VALUES'],
     ]) {
       await db.query('BEGIN');

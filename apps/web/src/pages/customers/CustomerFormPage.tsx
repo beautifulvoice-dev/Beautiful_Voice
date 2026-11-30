@@ -1,13 +1,15 @@
 // 고객 등록·수정 (CUS-1·2, BEA-172). 이름만 필수, 전화번호는 권장.
 // 같은 이름 고객이 있으면 저장 전에 "같은 이름의 고객이 있어요"로 확인을 받는다. 자동으로 합치지 않는다(CUS-2).
 // 디자인(W5 "+ 고객: 시트"): 등록은 고객 목록 위 시트(CustomersPage)에서 이 폼을 쓰고, 수정("정보 고치기")은 이 화면.
+// rev.3.1(BEA-227 ⑤, 설계 F3·F4): 같은 매장 같은 번호는 409 → 전화번호 칸 아래 안내 + [그 고객 보기]/[복구하고 보기].
+// 등록 창 "특이사항"은 첫 기록(firstNote), 수정 창에는 없다(기록은 상세에서 쌓는다). "거주지"는 neighborhood로 저장(D1·D10).
 import { validateNewCustomer, type CustomerErrorCode, type CustomerField, type FieldError } from '@bv/customers';
 import type { Candidate } from '@bv/customers/duplicates';
 import { ActionButton, Callout } from '@seed-design/react';
 import { useCallback, useId, useRef, useState, type ReactNode, type SyntheticEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { EmptyState, ErrorState } from '@/components/states/DataState';
-import { CustomerConflictError, CustomerValidationError, useCustomerApi } from '@/features/customers/api';
+import { CustomerConflictError, CustomerPhoneInUseError, CustomerValidationError, useCustomerApi } from '@/features/customers/api';
 import { formatPhone, shopToday, type Customer } from '@/features/customers/model';
 import { NetworkError } from '@/lib/http';
 import { useRetryKey } from '@/lib/retryKey';
@@ -51,13 +53,13 @@ export function CustomerFormPage() {
       <Link to={id ? `/customers/${id}` : '/customers'} className="text-sm text-ink-soft">
         ‹ {id ? '고객 상세' : '고객 목록'}
       </Link>
-      <h1 className="text-2xl font-bold text-ink">{state.data ? '정보 고치기' : '고객 등록'}</h1>
+      <h1 className="text-lg font-bold text-ink">{state.data ? '정보 고치기' : '고객 등록'}</h1>
       <CustomerForm key={id ?? 'new'} initial={state.data} cancelTo={id ? `/customers/${id}` : '/customers'} />
     </div>
   );
 }
 
-const FIELD_LABEL = { name: '이름', phone: '전화번호', memo: '특이사항', birthdate: '생년월일', address: '거주지' } as const;
+const FIELD_LABEL = { name: '이름', phone: '전화번호', birthdate: '생년월일', neighborhood: '거주지' } as const;
 
 /**
  * 고객 입력 폼. 화면(수정)과 시트(등록)가 같이 쓴다.
@@ -79,9 +81,13 @@ export function CustomerForm({
   const navigate = useNavigate();
   const [name, setName] = useState(initial?.name ?? '');
   const [phone, setPhone] = useState(initial?.phone ? formatPhone(initial.phone) : '');
-  const [memo, setMemo] = useState(initial?.memo ?? '');
+  // 등록 창에서만 쓴다 — 첫 기록(firstNote).
+  const [memo, setMemo] = useState('');
   const [birthdate, setBirthdate] = useState(initial?.birthdate ?? '');
-  const [address, setAddress] = useState(initial?.address ?? '');
+  // 016이 예전 거주지(address)를 neighborhood로 옮겼다 — 화면은 neighborhood만 읽고 쓴다(D10).
+  const [neighborhood, setNeighborhood] = useState(initial?.neighborhood ?? '');
+  // 같은 번호 고객(409 PHONE_IN_USE). 번호를 고치면 지운다.
+  const [phoneTaken, setPhoneTaken] = useState<{ customerId: string | null; active: boolean | null } | null>(null);
   const [errors, setErrors] = useState<FieldError[]>([]);
   const birthdateInput = useRef<HTMLInputElement>(null);
   const [birthdateIncomplete, setBirthdateIncomplete] = useState(false);
@@ -101,7 +107,7 @@ export function CustomerForm({
       setFailed('conflict');
     }
   }
-  const draft = { name, phone: phone.replace(/\D/g, '') || null, memo: memo || null, birthdate: birthdate || null, address: address || null };
+  const draft = { name, phone: phone.replace(/\D/g, '') || null, birthdate: birthdate || null, neighborhood: neighborhood || null };
   const changedFields = latest
     ? (Object.keys(FIELD_LABEL) as (keyof typeof FIELD_LABEL)[]).filter((f) => (latest[f] ?? null) !== (draft[f] ?? null))
     : [];
@@ -116,7 +122,7 @@ export function CustomerForm({
     setFailed(null);
     const incomplete = birthdateInput.current?.validity.badInput ?? false;
     setBirthdateIncomplete(incomplete);
-    const checked = validateNewCustomer({ name, phone, memo, birthdate, address });
+    const checked = validateNewCustomer({ name, phone, birthdate, neighborhood });
     if (!checked.ok) return setErrors(checked.errors);
     if (incomplete) return setErrors([]);
     setErrors([]);
@@ -129,19 +135,35 @@ export function CustomerForm({
         const r = await api.checkSameName({ id: initial?.id, name: checkedName, phone: checkedPhone });
         if (r.needsReview) return setSameName({ candidates: r.candidates, name: checkedName, phone: checkedPhone });
       }
-      const values = { name, phone, memo, birthdate, address };
-      const idempotencyKey = retryKey.keyFor(JSON.stringify([initial?.id ?? null, initial?.version ?? null, values]));
+      const values = { name, phone, birthdate, neighborhood };
+      const firstNote = initial ? undefined : memo;
+      const idempotencyKey = retryKey.keyFor(JSON.stringify([initial?.id ?? null, initial?.version ?? null, values, firstNote ?? null]));
       const saved = initial
         ? await api.update(initial.id, values, { version: initial.version, idempotencyKey })
-        : await api.create(values, { idempotencyKey });
+        : await api.create({ ...values, firstNote }, { idempotencyKey });
       retryKey.settle();
       navigate(`/customers/${saved.id}`, { replace: !!initial });
     } catch (err) {
       // 응답을 못 받았을 때만 키를 남긴다 — 같은 내용으로 다시 보내면 서버가 처음 결과를 돌려준다.
       if (!(err instanceof NetworkError)) retryKey.settle();
       if (err instanceof CustomerValidationError) setErrors(err.errors);
+      else if (err instanceof CustomerPhoneInUseError) setPhoneTaken({ customerId: err.customerId, active: err.active });
       else if (err instanceof CustomerConflictError) setFailed('conflict');
       else setFailed(err instanceof NetworkError ? 'failed' : 'rejected');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  /** 숨김 고객 번호였을 때: 그 고객을 복구하고 상세로 간다. 이미 활성이면(다른 기기) 그대로 간다. */
+  async function restoreAndOpen(customerId: string) {
+    setSaving(true);
+    try {
+      const target = await api.get(customerId);
+      if (target && target.active === false) await api.setActive(customerId, true, { version: target.version });
+      navigate(`/customers/${customerId}`);
+    } catch {
+      setFailed('rejected');
     } finally {
       setSaving(false);
     }
@@ -165,7 +187,21 @@ export function CustomerForm({
             />
           )}
         </Field>
-        <Field label="전화번호" error={errorText('phone')}>
+        <Field
+          label="전화번호"
+          error={phoneTaken ? '이미 등록된 번호예요.' : errorText('phone')}
+          extra={phoneTaken?.customerId && (
+            phoneTaken.active === false ? (
+              <button type="button" className="self-start text-sm font-semibold text-brand-text underline" onClick={() => restoreAndOpen(phoneTaken.customerId!)}>
+                복구하고 보기
+              </button>
+            ) : (
+              <Link to={`/customers/${phoneTaken.customerId}`} className="self-start text-sm font-semibold text-brand-text underline">
+                그 고객 보기
+              </Link>
+            )
+          )}
+        >
           {(p) => (
             <input
               {...p}
@@ -173,6 +209,7 @@ export function CustomerForm({
               onChange={(e) => {
                 setPhone(e.target.value);
                 setSameName(null);
+                setPhoneTaken(null);
               }}
               type="tel"
               inputMode="tel"
@@ -187,11 +224,14 @@ export function CustomerForm({
           {(p) => <input {...p} ref={birthdateInput} value={birthdate} onChange={(e) => setBirthdate(e.target.value)} type="date" max={shopToday()} className={INPUT} />}
         </Field>
         <Field label="거주지">
-          {(p) => <input {...p} value={address} onChange={(e) => setAddress(e.target.value)} autoComplete="off" placeholder="예: 동네 이름" className={INPUT} />}
+          {(p) => <input {...p} value={neighborhood} onChange={(e) => setNeighborhood(e.target.value)} autoComplete="off" placeholder="예: 동네 이름" className={INPUT} />}
         </Field>
-        <Field label="특이사항">
-          {(p) => <textarea {...p} value={memo} onChange={(e) => setMemo(e.target.value)} rows={3} className={`${INPUT} py-2`} />}
-        </Field>
+        {/* 등록 때만 — 첫 기록으로 남는다(설계 D8). 수정 뒤의 기록은 고객 상세 "기록 사항"에서 쌓는다(F4). */}
+        {!loaded && (
+          <Field label="특이사항">
+            {(p) => <textarea {...p} value={memo} onChange={(e) => setMemo(e.target.value)} rows={3} className={`${INPUT} py-2`} />}
+          </Field>
+        )}
       </fieldset>
 
       {sameName && (
@@ -261,10 +301,13 @@ const INPUT = 'min-h-11 w-full rounded-lg border border-control-line bg-surface 
 function Field({
   label,
   error,
+  extra,
   children,
 }: {
   label: string;
   error?: string;
+  /** 오류 아래에 붙는 버튼·링크(예: 같은 번호 → [그 고객 보기]). */
+  extra?: ReactNode;
   children: (props: { id: string; 'aria-invalid'?: boolean; 'aria-describedby'?: string }) => ReactNode;
 }) {
   const id = useId();
@@ -279,6 +322,7 @@ function Field({
           {error}
         </p>
       )}
+      {extra}
     </div>
   );
 }
