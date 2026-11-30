@@ -7,6 +7,7 @@ const { CompletionResolveService } = require('../dist/actions/completion-resolve
 const { AppointmentM1Service } = require('../dist/appointments-m1/appointment-m1.service.js');
 const { CustomerService } = require('../dist/customers/customer.service.js');
 const { DatabaseService } = require('../dist/database.service.js');
+const { cancelPreVisit } = require('../dist/sms/cancel-pre-visit.js');
 const { queueApprovedPostVisit } = require('../dist/sms/post-visit-queue.js');
 const { WalletService } = require('../dist/wallet/wallet.service.js');
 
@@ -17,7 +18,7 @@ const shops = [randomUUID(), randomUUID()];
 const [shop, otherShop] = shops;
 const menu = randomUUID();
 const service = (queuePostVisit = queueApprovedPostVisit) =>
-  new CompletionResolveService(new AppointmentM1Service(), new CustomerService(), wallet, { queuePostVisit });
+  new CompletionResolveService(new AppointmentM1Service(), new CustomerService(), wallet, { cancelPreVisit, queuePostVisit });
 
 before(async () => {
   await admin.connect();
@@ -150,8 +151,20 @@ test('교차 매장과 구버전은 쓰기를 막고, 예약 변경은 200 faile
   assert.deepEqual(await state(card), { appointment: 'scheduled', card: 'failed', debit: 0, sms: 0, logs: 1 });
 });
 
-test('실제 큐 INSERT 뒤 오류가 나면 예약·카드·원장·문자·멱등키가 롤백된다', async () => {
+async function preVisit({ customerId, appointmentId }, claimed) {
+  const { rows: [row] } = await admin.query(`INSERT INTO crm.sms_messages (shop_id, customer_id, appointment_id, operation_key, kind,
+      rendered_body, status, scheduled_at, appointment_start_at, recipient_phone, byte_length, message_type, claimed_at)
+    VALUES ($1, $2, $3, $4, 'pre_visit_auto', 'Synthetic reminder', 'scheduled', now(), now(), '01000000012', 18, 'SMS', $5)
+    RETURNING id`, [shop, customerId, appointmentId, `pre_visit_${randomUUID()}`, claimed ? new Date() : null]);
+  return row.id;
+}
+
+const smsStatus = (id) => admin.query('SELECT status FROM crm.sms_messages WHERE id = $1', [id]).then(({ rows }) => rows[0].status);
+
+test('실제 큐 INSERT 뒤 오류가 나면 예약·카드·원장·문자·사전 문자 취소·멱등키가 롤백된다', async () => {
   const card = await fixture('01000000012');
+  const waiting = await preVisit(card, false);
+  const claimed = await preVisit(card, true);
   const key = randomUUID();
   const failing = service(async (...args) => {
     assert.equal((await queueApprovedPostVisit(...args)).outcome, 'queued');
@@ -159,5 +172,9 @@ test('실제 큐 INSERT 뒤 오류가 나면 예약·카드·원장·문자·멱
   });
   await assert.rejects(approve(card, {}, key, shop, failing), { code: '22012' });
   assert.deepEqual(await state(card), { appointment: 'scheduled', card: 'pending', debit: 0, sms: 0, logs: 0 });
+  assert.equal(await smsStatus(waiting), 'scheduled');
   assert.equal((await approve(card, {}, key)).result.message.status, 'queued');
+  // 발송 전 대기만 취소하고, 발송을 위해 확보된 건은 그대로 둔다.
+  assert.equal(await smsStatus(waiting), 'cancelled');
+  assert.equal(await smsStatus(claimed), 'scheduled');
 });

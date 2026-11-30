@@ -85,7 +85,8 @@ export class CompletionResolveService {
     });
     if (latest.needsChoice) throw invalid([{ field: 'walletOverride', code: 'INVALID_VALUE' }]);
     const original = card.initial_deduction ?? request.expectedDeduction;
-    if (!original && !request.walletOverride) throw new Error('Completion card has no initial deduction');
+    // 시스템 승격은 최초 차감안을 반드시 저장한다(018 정책). 없으면 500 대신 다시 조회를 요구한다.
+    if (!original && !request.walletOverride) throw invalidTransition();
     const rawDeduction = { instrument: latest.instrument, quantity: latest.quantity, ...(latest.passId && { passId: latest.passId }) };
     const passName = passes.find((pass) => pass.id === latest.passId)?.name;
 

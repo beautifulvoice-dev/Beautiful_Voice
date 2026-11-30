@@ -4,6 +4,7 @@ import type { WriteRequest, WriteResponse } from '../common/idempotent-write';
 import { OwnerSessionGuard, type OwnerSessionRequest } from '../common/owner-shop.guard';
 import { CustomerService } from '../customers/customer.service';
 import { DatabaseService } from '../database.service';
+import { cancelPreVisit } from '../sms/cancel-pre-visit';
 import { queueApprovedPostVisit } from '../sms/post-visit-queue';
 import { WalletService } from '../wallet/wallet.service';
 import { CompletionResolveService } from './completion-resolve.service';
@@ -14,7 +15,7 @@ export class CompletionResolveController {
   private readonly resolver: CompletionResolveService;
 
   constructor(private readonly database: DatabaseService, appointments: AppointmentM1Service, customers: CustomerService, wallet: WalletService) {
-    this.resolver = new CompletionResolveService(appointments, customers, wallet, { queuePostVisit: queueApprovedPostVisit });
+    this.resolver = new CompletionResolveService(appointments, customers, wallet, { cancelPreVisit, queuePostVisit: queueApprovedPostVisit });
   }
 
   @Post(':id/resolve')
