@@ -148,7 +148,7 @@ test('자동 차감이 선택 필요로 바뀌면 쓰기 없이 409 재확인, �
 });
 
 test('원장이 고른 횟수권은 잔여보다 많이 차감해 음수로 기록하고 음수 {남은 횟수}로 사후 문자를 쌓는다', async () => {
-  const card = await fixture('01000000011');
+  const card = await fixture('01000000021');
   const passId = randomUUID();
   await admin.query(`INSERT INTO crm.customer_pass (id, shop_id, customer_id, name, menu_id, menu_name_snapshot)
     VALUES ($1, $2, $3, 'Synthetic pass', $4, 'Synthetic menu')`, [passId, shop, card.customerId, menu]);
