@@ -71,7 +71,8 @@ describe('고객 2단 배치', () => {
   it('등록 창(L3 지금처럼)은 /customers/new 에서 목록 위 창으로 열린다', async () => {
     renderAt('/customers/new');
     expect(await screen.findByRole('dialog', { name: '고객 등록' })).toBeInTheDocument();
-    // 창이 열리면 뒤 화면은 보조기기에서 숨는다 — DOM으로 목록이 뒤에 있는지만 본다.
-    expect(document.querySelector('ul[aria-label="고객 목록"]')).not.toBeNull();
+    // 창이 열리면 뒤 화면은 보조기기에서 숨는다(hidden: true로 찾는다). 목록은 창보다 늦게(비동기로) 불러오므로
+    // 바로 확인하지 않고 나타날 때까지 기다린다 — 바로 확인하면 느린 CI에서 가끔 null이 나왔다.
+    expect(await screen.findByRole('list', { name: '고객 목록', hidden: true })).toBeInTheDocument();
   });
 });
