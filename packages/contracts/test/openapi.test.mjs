@@ -14,7 +14,7 @@ const ops = (doc) =>
   );
 
 test('모든 $ref가 풀린다', () => {
-  for (const f of ['crm.openapi.yaml', 'auth.openapi.yaml', 'actions.openapi.yaml', 'wallet.openapi.yaml']) {
+  for (const f of ['crm.openapi.yaml', 'auth.openapi.yaml', 'actions.openapi.yaml', 'wallet.openapi.yaml', 'imports.openapi.yaml']) {
     const doc = load(f);
     const refs = [];
     (function walk(o) {
@@ -146,4 +146,35 @@ test('완료 카드 승인은 업무 결과와 재확인 충돌을 구분한다'
     ['INSTRUMENT_CHANGED', 'AMOUNT_CHANGED']);
   assert.ok(schemas.CompletionPreview.properties.deduction);
   assert.ok(!schemas.CompletionPreview.required.includes('deduction'));
+});
+
+test('장부 가져오기 계약: 세션 기준, 미리 보기는 저장 안 해 멱등키 없음, 가져오기는 멱등키 필수', () => {
+  const imports = load('imports.openapi.yaml');
+  assert.deepEqual(imports.security, [{ SessionCookie: [] }, { AppBearer: [] }]);
+  assert.deepEqual(ops(imports).map(({ method, path }) => `${method} ${path}`),
+    ['post /api/customer-imports/preview', 'post /api/customer-imports']);
+  const preview = imports.paths['/api/customer-imports/preview'].post;
+  const run = imports.paths['/api/customer-imports'].post;
+  assert.equal(preview.parameters, undefined);
+  assert.deepEqual(run.parameters, [{ $ref: '#/components/parameters/IdempotencyKey' }]);
+  assert.equal(imports.components.parameters.IdempotencyKey.required, true);
+  for (const { op } of ops(imports)) assert.equal(op.responses.default.$ref, '#/components/responses/Error');
+  assert.equal(run.responses['201'].content['application/json'].schema.$ref, '#/components/schemas/ImportJob');
+  assert.equal(run.responses['200'].content['application/json'].schema.$ref, '#/components/schemas/ImportJob', '같은 파일 재업로드');
+});
+
+test('장부 가져오기 계약: 명세 §9의 지원 칸 8개와 엣지 규칙 코드', () => {
+  const { schemas } = load('imports.openapi.yaml').components;
+  assert.deepEqual(schemas.ImportColumn.enum, ['이름', '전화번호', '선불잔액', '횟수권명', '잔여횟수', '기록사항', '생년월일', '거주동네']);
+  assert.deepEqual(schemas.ImportRowStatus.enum, ['created', 'merged', 'skipped_existing', 'error']);
+  const codes = schemas.ImportIssue.properties.code.enum;
+  for (const code of ['MERGE_CONFLICT', 'DUPLICATE_PASS', 'PHONE_EXISTS', 'SAME_PERSON_SUSPECTED', 'EXISTING_SIMILAR']) {
+    assert.ok(codes.includes(code), code);
+  }
+  assert.deepEqual(schemas.ImportIssue.properties.severity.enum, ['error', 'skip', 'warning']);
+  const totals = schemas.ImportTotals;
+  assert.deepEqual([...totals.required].sort(), Object.keys(totals.properties).sort(), '건수는 모든 칸을 보낸다');
+  assert.deepEqual(schemas.ImportFile.required, ['fileName', 'content']);
+  assert.equal(schemas.ImportFile.additionalProperties, false);
+  assert.deepEqual(schemas.CsvInvalid.allOf[1].properties.code.enum, ['CSV_INVALID']);
 });
