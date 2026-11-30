@@ -14,7 +14,7 @@ const ops = (doc) =>
   );
 
 test('모든 $ref가 풀린다', () => {
-  for (const f of ['crm.openapi.yaml', 'auth.openapi.yaml', 'actions.openapi.yaml']) {
+  for (const f of ['crm.openapi.yaml', 'auth.openapi.yaml', 'actions.openapi.yaml', 'sms.openapi.yaml']) {
     const doc = load(f);
     const refs = [];
     (function walk(o) {
@@ -142,4 +142,36 @@ test('완료 카드 승인은 업무 결과와 재확인 충돌을 구분한다'
     ['INSTRUMENT_CHANGED', 'AMOUNT_CHANGED']);
   assert.ok(schemas.CompletionPreview.properties.deduction);
   assert.ok(!schemas.CompletionPreview.required.includes('deduction'));
+});
+
+test('문자 양식 계약은 세션 기준이고, 고치기만 version·멱등키를 받는다(만들기·지우기 없음)', () => {
+  const sms = load('sms.openapi.yaml');
+  assert.deepEqual(sms.security, [{ SessionCookie: [] }, { AppBearer: [] }]);
+  assert.deepEqual(Object.keys(sms.paths), ['/api/sms-templates', '/api/sms-templates/{templateId}']);
+  assert.deepEqual(ops(sms).map(({ method, path }) => `${method} ${path}`),
+    ['get /api/sms-templates', 'patch /api/sms-templates/{templateId}']);
+  const patch = sms.paths['/api/sms-templates/{templateId}'].patch;
+  assert.deepEqual(patch.parameters, [{ $ref: '#/components/parameters/IdempotencyKey' }]);
+  assert.equal(sms.components.parameters.IdempotencyKey.required, true);
+  for (const { op } of ops(sms)) assert.equal(op.responses.default.$ref, '#/components/responses/Error');
+  const { schemas } = sms.components;
+  assert.deepEqual(schemas.SmsTemplatePatch.required, ['body', 'version']);
+  assert.equal(schemas.SmsTemplatePatch.additionalProperties, false, '본문 말고는 못 고친다(종류·이름 고정)');
+  assert.deepEqual(schemas.SmsTemplateKey.enum, ['pre_visit', 'post_session', 'post_amount', 'post_general']);
+  const res = schemas.SmsTemplate;
+  assert.deepEqual([...res.required].sort(), Object.keys(res.properties).sort(), '응답은 모든 칸을 보낸다');
+});
+
+test('문자 양식 오류: 본문 위반은 @bv/sms 코드와 위치, 동시 수정은 최신 양식을 준다', () => {
+  const sms = load('sms.openapi.yaml');
+  const { schemas } = sms.components;
+  const invalid = schemas.TemplateInvalid.allOf[1].properties;
+  assert.deepEqual(invalid.code.enum, ['TEMPLATE_INVALID']);
+  assert.deepEqual(invalid.details.properties.reason.enum,
+    ['EMPTY_BODY', 'INVALID_BRACES', 'UNSUPPORTED_CHAR', 'UNKNOWN_VARIABLE', 'DISALLOWED_VARIABLE', 'BODY_TOO_LONG']);
+  const conflict = schemas.TemplateConflict.allOf[1].properties;
+  assert.deepEqual(conflict.code.enum, ['VERSION_CONFLICT']);
+  assert.equal(conflict.details.properties.current.$ref, '#/components/schemas/SmsTemplate');
+  const patch = sms.paths['/api/sms-templates/{templateId}'].patch;
+  assert.equal(patch.responses['409'].content['application/json'].schema.$ref, '#/components/schemas/TemplateConflict');
 });
