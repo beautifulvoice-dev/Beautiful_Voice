@@ -32,6 +32,9 @@ importers:
       '@bv/scheduling':
         specifier: workspace:*
         version: link:../../packages/scheduling
+      '@bv/sms':
+        specifier: workspace:*
+        version: link:../../packages/sms
       '@bv/wallet':
         specifier: workspace:*
         version: link:../../packages/wallet

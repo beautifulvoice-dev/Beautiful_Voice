@@ -1,0 +1,105 @@
+import type { SmsTemplate, SmsTemplateInvalidReason, SmsTemplateKey } from '@bv/contracts';
+import { validateSmsTemplate } from '@bv/sms';
+import { Injectable } from '@nestjs/common';
+import type { PoolClient } from 'pg';
+import { ApiError } from '../common/api-error';
+import { invalid, UUID } from '../customers/customer.service';
+
+// 문자 양식(BEA-169, sms.openapi.yaml, 설계 2026-11-30 F5 서버). 기본 4종만 다룬다 — 만들기·지우기는 없다(앱 권한 UPDATE body만).
+// 본문 검사는 화면과 같은 @bv/sms validateSmsTemplate. 서버 검사가 최종이다(§7.2).
+
+/** 명세 §7.1 순서. 화면 목록도 이 순서로 보인다. */
+export const TEMPLATE_KEYS: readonly SmsTemplateKey[] = ['pre_visit', 'post_session', 'post_amount', 'post_general'];
+const SMS_MAX_BYTES = 90;
+
+const COLUMNS = `id, template_key AS key, body, version, updated_at AS "updatedAt"`;
+interface TemplateRow {
+  id: string;
+  key: SmsTemplateKey;
+  body: string;
+  version: number;
+  updatedAt: Date;
+}
+
+@Injectable()
+export class SmsTemplateService {
+  async list(client: PoolClient, shopId: string): Promise<SmsTemplate[]> {
+    const { rows } = await client.query<TemplateRow>(
+      `SELECT ${COLUMNS} FROM crm.sms_templates
+        WHERE shop_id = $1 AND template_key = ANY($2::text[])
+        ORDER BY array_position($2::text[], template_key)`,
+      [shopId, TEMPLATE_KEYS],
+    );
+    return rows.map(toTemplate);
+  }
+
+  /** 본문만 고친다. 순서: 없음(404) → 본문 규칙(422) → 읽은 version(409). */
+  async update(client: PoolClient, shopId: string, templateId: string, input: unknown): Promise<SmsTemplate> {
+    const { body, version } = parsePatch(input);
+    if (!UUID.test(templateId)) throw templateNotFound();
+    const { rows: [row] } = await client.query<TemplateRow>(
+      `SELECT ${COLUMNS} FROM crm.sms_templates
+        WHERE shop_id = $1 AND id = $2 AND template_key = ANY($3::text[]) FOR UPDATE`,
+      [shopId, templateId, TEMPLATE_KEYS],
+    );
+    if (!row) throw templateNotFound();
+
+    const checked = validateSmsTemplate(row.key, body);
+    if (!checked.ok) {
+      // field(body/title)는 양식에선 늘 body라 빼고, 나머지는 @bv/sms 오류 그대로 돌려준다.
+      const { code, ...rest } = checked.error;
+      // 저장 검사(validate)가 내는 코드는 계약의 SmsTemplateInvalidReason 6종뿐이다(렌더 전용 코드는 나오지 않음).
+      const details: Record<string, unknown> = { reason: code as SmsTemplateInvalidReason };
+      for (const [k, v] of Object.entries(rest)) if (k !== 'field') details[k] = v;
+      throw new ApiError(422, 'TEMPLATE_INVALID', '보낼 수 없는 문구가 있어요.', details);
+    }
+    if (row.version !== version) {
+      throw new ApiError(409, 'VERSION_CONFLICT', '다른 곳에서 먼저 고쳤어요. 새로 불러와 주세요.', { current: toTemplate(row) });
+    }
+
+    const { rows: [saved] } = await client.query<TemplateRow>(
+      `UPDATE crm.sms_templates SET body = $3
+        WHERE shop_id = $1 AND id = $2 AND version = $4
+        RETURNING ${COLUMNS}`,
+      [shopId, templateId, body, version],
+    );
+    return toTemplate(saved!);
+  }
+}
+
+function parsePatch(input: unknown): { body: string; version: number } {
+  const fields: { field: string; code: string }[] = [];
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) throw invalid([{ field: 'body', code: 'REQUIRED' }]);
+  const record = input as Record<string, unknown>;
+  for (const key of Object.keys(record)) if (key !== 'body' && key !== 'version') fields.push({ field: key, code: 'NOT_ALLOWED' });
+  if (typeof record.body !== 'string') fields.push({ field: 'body', code: 'REQUIRED' });
+  if (!Number.isSafeInteger(record.version) || (record.version as number) < 1) fields.push({ field: 'version', code: 'REQUIRED' });
+  if (fields.length) throw invalid(fields);
+  return { body: record.body as string, version: record.version as number };
+}
+
+function toTemplate(row: TemplateRow): SmsTemplate {
+  const byteLength = bytesOf(row);
+  return {
+    id: row.id,
+    key: row.key,
+    body: row.body,
+    byteLength,
+    messageType: byteLength <= SMS_MAX_BYTES ? 'SMS' : 'LMS',
+    version: row.version,
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+/** 저장된 본문은 검사를 거쳐 들어오므로 보통 validate가 길이를 준다. 다른 경로로 들어온 행이면 같은 셈법(1·2바이트)으로 어림한다. */
+function bytesOf(row: TemplateRow): number {
+  const checked = validateSmsTemplate(row.key, row.body);
+  if (checked.ok) return checked.value.byteLength;
+  let bytes = 0;
+  for (const character of row.body) bytes += character.codePointAt(0)! <= 0x7f ? 1 : 2;
+  return Math.min(Math.max(bytes, 1), 2000);
+}
+
+function templateNotFound(): ApiError<'TEMPLATE_NOT_FOUND'> {
+  return new ApiError(404, 'TEMPLATE_NOT_FOUND', '문자 양식을 찾을 수 없어요.');
+}
