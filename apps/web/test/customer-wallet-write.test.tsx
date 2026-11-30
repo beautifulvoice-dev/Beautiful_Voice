@@ -1,5 +1,5 @@
 // F3 고객 상세 지갑 쓰기(S4, 설계 13 §3·§5): 결제·차감 기록, 횟수권 발급, 409·422·결과 모름 처리. 합성 데이터만.
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
@@ -119,6 +119,25 @@ describe('지갑 — 저장 실패', () => {
     const keys = record.mock.calls.map(([, o]) => o.idempotencyKey);
     expect(keys[1]).toBe(keys[0]);
     expect(keys[2]).not.toBe(keys[1]);
+  });
+});
+
+describe('지갑 — 결과 모름 뒤 창 닫기', () => {
+  it('응답을 못 받고 창을 닫았다 다시 열어 같은 내용을 보내도 같은 키를 쓰고, 요약을 다시 읽는다(#126 리뷰)', async () => {
+    const api = createMemoryWalletApi();
+    const record = vi.spyOn(api, 'record').mockRejectedValueOnce(new NetworkError());
+    const summary = vi.spyOn(api, 'summary');
+    const region = await renderWallet(api);
+    await fillEntry(await openEntry(region), '1000');
+    expect(await screen.findByRole('alert')).toHaveTextContent('저장 결과를 확인하지 못했어요');
+    expect(summary).toHaveBeenCalledTimes(2);
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await fillEntry(await openEntry(region), '1000');
+    expect(await within(region).findByRole('button', { name: '선불금 잔액 321,000원' })).toBeInTheDocument();
+    const keys = record.mock.calls.map(([, o]) => o.idempotencyKey);
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
   });
 });
 

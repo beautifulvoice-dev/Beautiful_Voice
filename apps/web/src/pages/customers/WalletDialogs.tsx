@@ -9,7 +9,7 @@ import { createPortal } from 'react-dom';
 import { useSettingsApi } from '@/features/settings/api';
 import { toWalletProblem, useWalletApi } from '@/features/wallet/api';
 import { formatValue, itemKey, type WalletItem, type WalletSummary } from '@/features/wallet/model';
-import { useRetryKey } from '@/lib/retryKey';
+import type { RetryKey } from '@/lib/retryKey';
 
 const FIELD = 'flex h-11 w-full items-center justify-between gap-2 rounded-lg border border-control-line bg-surface px-3 text-left text-base text-ink';
 const MAX = 2_147_483_647;
@@ -20,8 +20,11 @@ const parseValue = (raw: string) => {
 };
 
 /** 저장 한 번: 저장 중·문구·같은 키 재전송. 성공하면 true. */
-function useWalletSave(onReload: () => void) {
-  const retryKey = useRetryKey();
+/**
+ * retryKey는 창 밖(WalletPanel)에서 받는다 — 결과를 모르는 채로 창을 닫았다 다시 열어 같은 내용을 보내도
+ * 같은 키가 가야 서버가 두 번 기록하지 않는다(#126 리뷰). 결과를 모르면 요약도 다시 읽어 실제 잔액을 보인다.
+ */
+function useWalletSave(onReload: () => void, retryKey: RetryKey) {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const run = async (request: unknown, send: (key: string) => Promise<unknown>) => {
@@ -34,7 +37,7 @@ function useWalletSave(onReload: () => void) {
     } catch (err) {
       const problem = toWalletProblem(err);
       if (!problem.resultUnknown) retryKey.settle();
-      if (problem.reload) onReload();
+      if (problem.reload || problem.resultUnknown) onReload();
       setMessage(problem.message);
       return false;
     } finally {
@@ -44,8 +47,8 @@ function useWalletSave(onReload: () => void) {
   return { saving, message, setMessage, run };
 }
 
-export function RecordEntryDialog({ summary, initial, onClose, onReload, onSaved }: {
-  summary: WalletSummary; initial: WalletItem | null; onClose: () => void; onReload: () => void; onSaved: (item: WalletItem) => void;
+export function RecordEntryDialog({ summary, initial, retryKey, onClose, onReload, onSaved }: {
+  summary: WalletSummary; initial: WalletItem | null; retryKey: RetryKey; onClose: () => void; onReload: () => void; onSaved: (item: WalletItem) => void;
 }) {
   const api = useWalletApi();
   const items: { item: WalletItem; text: string }[] = [
@@ -56,7 +59,7 @@ export function RecordEntryDialog({ summary, initial, onClose, onReload, onSaved
   const [label, setLabel] = useState<'payment' | 'deduct'>('payment');
   const [raw, setRaw] = useState('');
   const [memo, setMemo] = useState('');
-  const save = useWalletSave(onReload);
+  const save = useWalletSave(onReload, retryKey);
   const item = (items.find((i) => itemKey(i.item) === key) ?? items[0]!).item;
   const unit = item.unitType === 'amount' ? '원' : '회';
 
@@ -93,8 +96,8 @@ export function RecordEntryDialog({ summary, initial, onClose, onReload, onSaved
   );
 }
 
-export function IssuePassDialog({ summary, onClose, onReload, onSaved }: {
-  summary: WalletSummary; onClose: () => void; onReload: () => void; onSaved: () => void;
+export function IssuePassDialog({ summary, retryKey, onClose, onReload, onSaved }: {
+  summary: WalletSummary; retryKey: RetryKey; onClose: () => void; onReload: () => void; onSaved: () => void;
 }) {
   const api = useWalletApi();
   const settings = useSettingsApi();
@@ -105,7 +108,7 @@ export function IssuePassDialog({ summary, onClose, onReload, onSaved }: {
   const hasPrimary = summary.passes.some((p) => p.isPrimary);
   const [isPrimary, setPrimary] = useState(!hasPrimary);
   const [menusFailed, setMenusFailed] = useState(false);
-  const save = useWalletSave(onReload);
+  const save = useWalletSave(onReload, retryKey);
   useEffect(() => {
     // 숨긴 메뉴는 빠진다(설정 기본 목록).
     settings.listMenus().then(setMenus, () => setMenusFailed(true));

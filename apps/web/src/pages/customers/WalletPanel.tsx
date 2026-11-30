@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatNoteTime } from '@/features/customers/model';
 import { useWalletApi } from '@/features/wallet/api';
 import { formatDelta, formatValue, itemKey, LABEL_TEXT, type WalletEntry, type WalletItem, type WalletSummary } from '@/features/wallet/model';
+import { useRetryKey } from '@/lib/retryKey';
 import { useLoad } from '@/lib/useLoad';
 import { cn } from '@/lib/utils';
 import { IssuePassDialog, RecordEntryDialog } from './WalletDialogs';
@@ -17,6 +18,9 @@ export function WalletPanel({ customerId }: { customerId: string }) {
   const { state, reload } = useLoad(load);
   const [open, setOpen] = useState<WalletItem | null>(null);
   const [writing, setWriting] = useState<'entry' | 'pass' | null>(null);
+  // 창보다 오래 사는 저장 키(결과 모름 → 창을 닫고 다시 보내도 같은 키). 결제·차감과 발급은 따로.
+  const entryKey = useRetryKey();
+  const passKey = useRetryKey();
   // 저장 뒤 열린 내역을 새로 읽게 key를 바꾼다.
   const [saved, setSaved] = useState(0);
   const after = (item: WalletItem | null) => {
@@ -54,10 +58,10 @@ export function WalletPanel({ customerId }: { customerId: string }) {
         <WalletCards summary={state.data} open={open} saved={saved} onToggle={(item) => setOpen((o) => (o && itemKey(o) === itemKey(item) ? null : item))} />
       )}
       {summary && writing === 'entry' && (
-        <RecordEntryDialog summary={summary} initial={open} onClose={() => setWriting(null)} onReload={reload} onSaved={after} />
+        <RecordEntryDialog summary={summary} initial={open} retryKey={entryKey} onClose={() => setWriting(null)} onReload={reload} onSaved={after} />
       )}
       {summary && writing === 'pass' && (
-        <IssuePassDialog summary={summary} onClose={() => setWriting(null)} onReload={reload} onSaved={() => after(null)} />
+        <IssuePassDialog summary={summary} retryKey={passKey} onClose={() => setWriting(null)} onReload={reload} onSaved={() => after(null)} />
       )}
     </section>
   );
