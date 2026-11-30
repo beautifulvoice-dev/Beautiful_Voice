@@ -60,8 +60,8 @@ export function assertAutomaticDeductionConfirmed(
 
 type Resolved = Extract<CompletionResolveResult, { outcome: 'resolved' }>;
 type AppliedDeduction = Resolved['deduction'];
-type SmsNeedsInput = { outcome: 'needs_input'; reason: string; templateCode?: string };
-type PostVisitResult = SmsNeedsInput | { outcome: 'queued' | 'already_queued' } | { outcome: 'skipped'; reason: string };
+type SmsNeedsInput = { outcome: 'needs_input'; reason: 'missing_phone' | 'invalid_phone' | 'missing_template' | 'invalid_template'; templateCode?: string };
+export type PostVisitResult = SmsNeedsInput | { outcome: 'queued' | 'already_queued'; messageId?: string } | { outcome: 'skipped'; reason: string };
 
 interface ApprovalOperations {
   applyCustomerChanges(client: PoolClient, request: CompletionResolveRequest): Promise<
@@ -101,7 +101,7 @@ export async function finishCompletionApproval(
 
 type PreviewRequired = Extract<CompletionConflict, { code: 'COMPLETION_PREVIEW_REQUIRED' }>;
 
-function previewRequired(reason: PreviewRequired['details']['reason']): ApiError<PreviewRequired['code']> {
+export function previewRequired(reason: PreviewRequired['details']['reason']): ApiError<PreviewRequired['code']> {
   return new ApiError(409, 'COMPLETION_PREVIEW_REQUIRED', '새 차감안을 미리 보고 다시 확인해 주세요.', { reason });
 }
 
