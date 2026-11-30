@@ -61,7 +61,7 @@ it('409 뒤 새 차감안을 보여 주고 두 번째 허가를 새 키로 보�
 });
 
 it('선택이 필요한 카드는 차감 방법을 정한 뒤에만 허가할 수 있다', async () => {
-  render(<CompletionHomePreview />);
+  render(<CompletionHomePreview api={createMockActions()} />);
   const user = await open('고객C');
   expect(button()).toBeDisabled();
   await user.click(screen.getByLabelText('차감 방법'));
@@ -83,7 +83,7 @@ it('버전 충돌은 목록을 다시 읽고 변경 안내를 남긴다', async 
 });
 
 it('번호 충돌은 카드를 유지하고 예약이 바뀐 카드는 실패 안내 후 뺀다', async () => {
-  render(<CompletionHomePreview />);
+  render(<CompletionHomePreview api={createMockActions()} />);
   const user = await open('고객A');
   const phone = screen.getByLabelText('전화번호');
   await user.clear(phone);
@@ -118,7 +118,7 @@ it('번호 칸을 비우면 번호를 지우지 않도록 customerPhone을 보�
 });
 
 it('평소엔 [변경]만 보이고, 펼쳐서 고른 금액이 1보다 작으면 허가할 수 없다', async () => {
-  render(<CompletionHomePreview />);
+  render(<CompletionHomePreview api={createMockActions()} />);
   const user = await open('고객B');
   expect(screen.queryByLabelText('차감 방법')).not.toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: '변경' }));
@@ -132,7 +132,7 @@ it('평소엔 [변경]만 보이고, 펼쳐서 고른 금액이 1보다 작으�
 });
 
 it('메뉴가 없는 예약은 "null" 없이 시각과 관리 완료만 보인다', async () => {
-  render(<CompletionHomePreview />);
+  render(<CompletionHomePreview api={createMockActions()} />);
   await open('고객F');
   expect(await screen.findByText(/고객F님, 오늘 받으신 관리 안내예요/)).toBeInTheDocument();
   expect(screen.queryByText(/null/)).not.toBeInTheDocument();

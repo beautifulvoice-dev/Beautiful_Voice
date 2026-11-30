@@ -4,6 +4,8 @@ import { CustomerConflictError, CustomerPhoneInUseError, CustomerValidationError
 import { createHttpCustomerApi } from '@/features/customers/httpApi';
 import { FieldsInvalidError, SettingsInvalidError, SettingsNotFoundError, VersionConflictError } from '@/features/settings/api';
 import { createHttpSettingsApi } from '@/features/settings/httpApi';
+import { SmsTemplateConflictError, SmsTemplateInvalidError } from '@/features/smsTemplates/api';
+import { createHttpSmsTemplateApi } from '@/features/smsTemplates/httpApi';
 import { createHttp, HttpError, NetworkError, sessionPath, shopPath, type Fetcher } from '@/lib/http';
 import { createRetryKey } from '@/lib/retryKey';
 
@@ -228,3 +230,34 @@ describe('고객 실제 어댑터', () => {
   });
 });
 
+
+describe('문자 양식 실제 API(계약 #116, 서버 #118)', () => {
+  const row = { id: 'tpl-1', key: 'pre_visit', body: '{고객 이름}님 안내', byteLength: 18, messageType: 'SMS', version: 2, updatedAt: '2026-11-30T07:00:00.000Z' };
+
+  it('세션 주소(매장 ID 없음)로 목록을 읽고, 고치기는 PATCH + 키 + version, 화면 모델만 돌려준다', async () => {
+    const { fetcher, sent } = fakeFetch(json(200, { items: [row] }), json(200, { ...row, body: '새 문구', version: 3 }));
+    const api = createHttpSmsTemplateApi(createHttp(fetcher));
+    expect(await api.list()).toEqual([{ id: 'tpl-1', key: 'pre_visit', body: '{고객 이름}님 안내', version: 2 }]);
+    expect(await api.update('tpl-1', '새 문구', { version: 2, idempotencyKey: 'k-1' })).toEqual({ id: 'tpl-1', key: 'pre_visit', body: '새 문구', version: 3 });
+    expect(sent.map((s) => [s.method, s.url])).toEqual([['GET', '/api/sms-templates'], ['PATCH', '/api/sms-templates/tpl-1']]);
+    expect(sent[1]!.headers['Idempotency-Key']).toBe('k-1');
+    expect(sent[1]!.body).toEqual({ body: '새 문구', version: 2 });
+  });
+
+  it('409는 최신 양식을 담은 충돌 오류로, 422 TEMPLATE_INVALID는 이유·위치를 담은 오류로 바꾼다', async () => {
+    const { fetcher } = fakeFetch(
+      fail(409, 'VERSION_CONFLICT', { current: { ...row, body: '다른 곳 문구', version: 5 } }),
+      fail(422, 'TEMPLATE_INVALID', { reason: 'DISALLOWED_VARIABLE', index: 3, variable: '남은 횟수' }),
+      fail(404, 'TEMPLATE_NOT_FOUND'),
+    );
+    const api = createHttpSmsTemplateApi(createHttp(fetcher));
+    const conflict = await api.update('tpl-1', 'x', { version: 2 }).catch((e: unknown) => e);
+    expect(conflict).toBeInstanceOf(SmsTemplateConflictError);
+    expect((conflict as SmsTemplateConflictError).current).toEqual({ id: 'tpl-1', key: 'pre_visit', body: '다른 곳 문구', version: 5 });
+    const invalid = await api.update('tpl-1', 'x', { version: 2 }).catch((e: unknown) => e);
+    expect(invalid).toBeInstanceOf(SmsTemplateInvalidError);
+    expect([(invalid as SmsTemplateInvalidError).reason, (invalid as SmsTemplateInvalidError).detail]).toEqual(['DISALLOWED_VARIABLE', { index: 3, variable: '남은 횟수', byteLength: undefined }]);
+    const missing = await api.update('tpl-1', 'x', { version: 2 }).catch((e: unknown) => e);
+    expect([missing instanceof HttpError, (missing as HttpError).status]).toEqual([true, 404]);
+  });
+});
