@@ -155,12 +155,17 @@ async function readWallet(client: PoolClient, shopId: string, customerId: string
 }
 
 function deductionVariables(deduction: CompletionPlan, passes: PreviewPass[], prepaidBalance: number) {
-  if (deduction.instrument === 'prepaid') return { deductedAmount: deduction.quantity, walletBalance: prepaidBalance - deduction.quantity };
   if (deduction.instrument === 'pass') {
     const pass = passes.find(({ id }) => id === deduction.passId)!;
     return { passName: pass.name, deductedSessions: deduction.quantity, remainingSessions: pass.remainingSessions - deduction.quantity, walletBalance: prepaidBalance };
   }
-  return {};
+  // 발송 시(post-visit-queue)와 같게: 횟수권을 차감하지 않으면 활성 대표 횟수권의 이름·잔여 횟수를 넘긴다.
+  const primary = passes.find(({ isPrimary, isActive }) => isPrimary && isActive);
+  const primaryVariables = { passName: primary?.name ?? null, remainingSessions: primary?.remainingSessions ?? null };
+  if (deduction.instrument === 'prepaid') {
+    return { ...primaryVariables, deductedAmount: deduction.quantity, walletBalance: prepaidBalance - deduction.quantity };
+  }
+  return { ...primaryVariables, walletBalance: prepaidBalance };
 }
 
 function toWalletOverride(override?: CompletionWalletOverride): WalletOverride | undefined {
