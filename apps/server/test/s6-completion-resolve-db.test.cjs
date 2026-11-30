@@ -164,6 +164,23 @@ test('원장이 고른 횟수권은 잔여보다 많이 차감해 음수로 기�
   assert.equal(sms.rendered_body, 'Synthetic pass / -1회');
 });
 
+test('번호 없는 고객도 음수 잔여로 차감하고 음수 remainingSessions가 담긴 보완 카드를 저장한다', async () => {
+  const card = await fixture();
+  const passId = randomUUID();
+  await admin.query(`INSERT INTO crm.customer_pass (id, shop_id, customer_id, name, menu_id, menu_name_snapshot)
+    VALUES ($1, $2, $3, 'Synthetic pass', $4, 'Synthetic menu')`, [passId, shop, card.customerId, menu]);
+  await admin.query(`INSERT INTO crm.wallet_entry (shop_id, customer_id, pass_id, unit_type, label, signed_delta)
+    VALUES ($1, $2, $3, 'sessions', 'payment', 1)`, [shop, card.customerId, passId]);
+
+  const { result } = await approve(card, { walletOverride: { instrument: 'pass', passId, sessions: 3 } });
+  assert.deepEqual([result.outcome, result.deduction.remainingSessions, result.message.reason], ['resolved', -2, 'missing_phone']);
+  assert.deepEqual(await state(card), { appointment: 'completed', card: 'resolved', debit: 1, sms: 0, logs: 1 });
+  const { rows: [follow] } = await admin.query('SELECT kind, confirmed_deduction FROM crm.action_cards WHERE id = $1',
+    [result.message.followUpCardId]);
+  assert.deepEqual(follow, { kind: 'sms_follow_up',
+    confirmed_deduction: { kind: 'sessions', sessions: 3, remainingSessions: -2, passName: 'Synthetic pass', walletBalance: 50000 } });
+});
+
 test('메모만 수정해서 예약 버전이 올라가면 기존 카드로 승인한다', async () => {
   const card = await fixture('01000000014');
   await database.withShop(shop, (tx) => new AppointmentM1Service().update(tx, shop, card.appointmentId, {
