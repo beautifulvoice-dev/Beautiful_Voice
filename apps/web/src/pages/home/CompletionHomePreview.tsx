@@ -5,7 +5,7 @@ import { Check, ChevronDown } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EmptyState, ErrorState } from '@/components/states/DataState';
 import { deductionText, expectedDeduction, type ActionsApi } from '@/features/actions/api';
-import { createMockActions } from '@/features/actions/mockApi';
+import { useActionsApi } from '@/features/actions/useActionsApi';
 import { HttpError } from '@/lib/http';
 import { useRetryKey } from '@/lib/retryKey';
 import { useLoad } from '@/lib/useLoad';
@@ -27,7 +27,8 @@ const sourceOf = (plan: CompletionPlan) => plan.needsChoice ? undefined
   : plan.instrument === 'pass' ? (plan.passId ? `pass:${plan.passId}` : undefined) : plan.instrument;
 
 export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
-  const [api] = useState(() => supplied ?? createMockActions());
+  // 실제·가짜는 다른 창구처럼 apiMode로 고른다. 테스트는 api를 주입한다.
+  const api = useActionsApi(supplied);
   const { state, reload } = useLoad(api.list);
   const [selected, select] = useState<string>();
   const [notice, notify] = useState<Notice>();
