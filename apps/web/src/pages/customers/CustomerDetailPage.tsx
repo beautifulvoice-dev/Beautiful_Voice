@@ -1,7 +1,7 @@
 // 고객 상세 (W6, BEA-172·174). 디자인(11/20 인계 w5.png "W6 고객 상세"):
 // 머리(큰 이름 · 전화) · 버튼 · 폰은 탭 [정보 · 예약 · 지갑 · 문자], 웹은 두 칸(왼쪽 정보·예약, 오른쪽 지갑·문자).
 // 예약 칸: "다가오는 예약"(예정) 카드와 "지난 방문"(시각 옆 완료·취소·노쇼 글자, 노쇼 행은 연한 빨강 — 디자인 D-2). 되돌린(voided) 예약은 보이지 않는다(명세 1 §3.3).
-// M1에서는 지갑·문자 칸이 "준비 중" 자리만 있다(설계서 W6, 2A-2-B3).
+// 지갑 칸은 WalletPanel(S4 지갑 API, rev.3.1 §4.3 D-4). 문자 칸은 아직 "준비 중" 자리만 있다(설계서 W6, 2A-2-B3).
 // 버튼(설계서 W6): 주 `예약 넣기`(캘린더의 예약 넣기 W3를 이 고객으로 채워 연다), `정보 고치기`, `문자 보내기`(M3라 꺼짐), ⋯(비활성으로 바꾸기·다시 활성으로).
 // 비활성(BEA-173, 결정 R30·S4): 배지 "비활성". 바꿀 때 확인 창 — 예약·지갑 기록은 그대로, 예약은 취소되지 않는다. 비활성 고객은 새 예약에 고를 수 없어 `예약 넣기`를 끈다(04 D3).
 // 날짜는 캘린더와 같은 `11/24(화) 16:00`(shortDate·shopTime).
@@ -22,6 +22,7 @@ import {
   formatBirthdate, formatNoteTime, formatPhone, visitHistory, VISIT_STATUS_TEXT, type CustomerDetail, type CustomerNote,
 } from '@/features/customers/model';
 import { useLoad } from '@/lib/useLoad';
+import { WalletPanel } from './WalletPanel';
 
 type ShownStatus = keyof typeof VISIT_STATUS_TEXT;
 
@@ -132,8 +133,8 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
   const info = <InfoCard customer={c} />;
   const notes = <NotesCard customerId={c.id} />;
   const visits = <VisitsCard customer={c} />;
-  // M1은 지갑·문자 자리만(설계서 W6 "준비 중", 2A-2-B3)
-  const wallet = <ComingCard title="지갑" text="준비 중" />;
+  const wallet = <WalletPanel customerId={c.id} />;
+  // 문자는 아직 자리만(설계서 W6 "준비 중", 2A-2-B3)
   const messages = <ComingCard title="문자" text="준비 중" />;
 
   return (

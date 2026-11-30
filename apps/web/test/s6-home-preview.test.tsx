@@ -21,6 +21,8 @@ it('목록은 받은 순서로 보이고 행을 열면 상세에서 미리 보�
   expect(rows.map((row) => row.textContent?.match(/고객[A-F]/)?.[0])).toEqual(['고객A', '고객B', '고객C', '고객D', '고객E', '고객F']);
   expect(screen.queryByRole('complementary')).not.toBeInTheDocument();
   await open('고객A');
+  // 선택한 카드: 연보라 바탕 + 1px 브랜드 테두리 역할 토큰(통합 디자인 명세 #d4c9f7)
+  expect(screen.getByRole('button', { name: /고객A/, expanded: true })).toHaveClass('bg-brand-weak', 'ring-brand-line');
   expect(await screen.findByText(/고객A님, 오늘/)).toBeInTheDocument();
   expect(screen.getByLabelText('고객 이름')).toHaveValue('고객A');
   expect(screen.getByText('메뉴 불일치')).toBeInTheDocument();
