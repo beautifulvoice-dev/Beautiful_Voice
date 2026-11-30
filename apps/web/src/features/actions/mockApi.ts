@@ -41,6 +41,10 @@ export function createMockActions(): ActionsApi {
       : override.instrument === 'prepaid' && override.amount ? { ...prepaid, quantity: override.amount } : skipped;
     const phone = request.customerPhone === undefined ? phoneOf(cardId) : request.customerPhone;
     const warnings = override ? [] : card.warnings.filter(({ code }) => code !== 'missing_phone');
+    // 서버처럼: 원장이 고른 횟수권은 잔여(가짜 6회)보다 많이 차감해도 경고와 함께 허용한다.
+    if (override?.instrument === 'pass' && override.sessions > 6) {
+      warnings.push({ code: 'INSUFFICIENT_BALANCE', projectedBalance: 6 - override.sessions });
+    }
     if (!phone) warnings.push({ code: 'missing_phone' });
     if (cardId === id(5) && !warnings.some(({ code }) => code === 'missing_template')) warnings.push({ code: 'missing_template' });
     const valid = cardId !== id(5) && !deduction.needsChoice;
