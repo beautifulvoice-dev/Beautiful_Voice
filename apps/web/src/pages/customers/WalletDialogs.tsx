@@ -200,7 +200,8 @@ function Picker({ label, placeholder, value, options, onChange }: {
           <ChevronDown aria-hidden size={20} className="shrink-0 text-ink-soft" />
         </Select.Trigger>
         <Select.Positioner container={box}>
-          <Select.Content>
+          {/* 메뉴·횟수권이 많으면 목록이 창 밖으로 잘린다 — 캘린더 시각 목록과 같게 280px에서 스크롤. */}
+          <Select.Content className="max-h-[280px] overflow-y-auto">
             {options.map((o) => (
               <Select.Item key={o.value} value={o.value}>
                 <Select.ItemLabel>{o.text}</Select.ItemLabel>

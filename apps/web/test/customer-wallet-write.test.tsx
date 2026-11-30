@@ -6,13 +6,14 @@ import { RouterProvider } from 'react-router/dom';
 import { describe, expect, it, vi } from 'vitest';
 import { SessionLoaderProvider } from '@/features/auth/session';
 import { createMemoryCustomerApi, CustomerApiProvider } from '@/features/customers/api';
-import { createMemorySettingsApi, SettingsApiProvider } from '@/features/settings/api';
+import { createMemorySettingsApi, SettingsApiProvider, type SettingsApi } from '@/features/settings/api';
+import { seedSettings } from '@/features/settings/mockData';
 import { createMemoryWalletApi, WalletApiProvider, type WalletApi } from '@/features/wallet/api';
 import { createHttpWalletApi } from '@/features/wallet/httpApi';
 import { createHttp, HttpError, NetworkError } from '@/lib/http';
 import { routes } from '@/routes';
 
-function renderWallet(wallet: WalletApi = createMemoryWalletApi()) {
+function renderWallet(wallet: WalletApi = createMemoryWalletApi(), settings: SettingsApi = createMemorySettingsApi()) {
   const customers = createMemoryCustomerApi({
     customers: [{ id: 'c1', name: '합성 하나', phone: '01000000001', memo: null, version: 1, active: true }],
     visits: {},
@@ -20,7 +21,7 @@ function renderWallet(wallet: WalletApi = createMemoryWalletApi()) {
   render(
     <SessionLoaderProvider value={async () => ({ shopId: 'shop-1' })}>
       <CustomerApiProvider value={customers}>
-        <SettingsApiProvider value={createMemorySettingsApi()}>
+        <SettingsApiProvider value={settings}>
           <WalletApiProvider value={wallet}>
             <RouterProvider router={createMemoryRouter(routes, { initialEntries: ['/customers/c1'] })} />
           </WalletApiProvider>
@@ -146,6 +147,29 @@ describe('지갑 — 횟수권 발급', () => {
     expect(card).toHaveTextContent('대표');
     expect(within(region).getByRole('button', { name: '윤곽관리 10회권 6회' })).not.toHaveTextContent('대표');
     expect(within(region).getByRole('button', { name: '선불금 잔액 320,000원' })).toBeInTheDocument();
+  });
+});
+
+describe('지갑 — 긴 드롭다운', () => {
+  it('메뉴가 많으면 목록은 280px에서 스크롤되고, 맨 아래 메뉴도 고를 수 있다', async () => {
+    const seed = seedSettings();
+    const base = seed.menus[0]!;
+    seed.menus = Array.from({ length: 30 }, (_, i) => ({ ...base, id: `menu-x${i + 1}`, name: `합성 메뉴 ${i + 1}`, active: true }));
+    const api = createMemoryWalletApi();
+    const spy = vi.spyOn(api, 'issuePass');
+    const region = await renderWallet(api, createMemorySettingsApi(seed));
+    await userEvent.click(await within(region).findByRole('button', { name: '+ 횟수권' }));
+    const dialog = await screen.findByRole('dialog', { name: '횟수권 추가' });
+    await userEvent.click(within(dialog).getByLabelText('메뉴'));
+    const last = await screen.findByRole('option', { name: '합성 메뉴 30' });
+    expect(screen.getAllByRole('option')).toHaveLength(30);
+    expect(screen.getByRole('listbox')).toHaveClass('max-h-[280px]', 'overflow-y-auto');
+    await userEvent.click(last);
+    expect(within(dialog).getByLabelText('메뉴')).toHaveTextContent('합성 메뉴 30');
+    await userEvent.type(within(dialog).getByLabelText('횟수권 이름'), '합성 30회권');
+    await userEvent.type(within(dialog).getByLabelText('횟수'), '3');
+    await userEvent.click(within(dialog).getByRole('button', { name: '추가' }));
+    expect(spy).toHaveBeenCalledWith(expect.objectContaining({ menuId: 'menu-x30' }), expect.anything());
   });
 });
 
