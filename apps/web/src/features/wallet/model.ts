@@ -30,3 +30,5 @@ export function formatDelta(unitType: 'amount' | 'sessions', delta: number): str
   return `${delta > 0 ? '+' : ''}${formatValue(unitType, delta)}`;
 }
 
+/** 서버 오류 → 원장이 알아들을 문구. 결과를 모르면(연결 끊김·5xx) 같은 키로 다시 보내게 한다. */
+export type WalletProblem = { message: string; resultUnknown?: boolean; reload?: boolean };

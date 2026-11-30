@@ -1,6 +1,7 @@
 import type { HealthResponse } from '@bv/contracts';
 import { Controller, Get, Module } from '@nestjs/common';
 import { APP_FILTER } from '@nestjs/core';
+import { CompletionReadController } from './actions/completion-read.controller';
 import { AppointmentM1Controller, CalendarM1Controller } from './appointments-m1/appointment-m1.controller';
 import { CalendarBlockController } from './calendar-blocks/calendar-block.controller';
 import { CalendarBlockService } from './calendar-blocks/calendar-block.service';
@@ -30,7 +31,7 @@ class HealthController {
 }
 
 @Module({
-  controllers: [HealthController, OwnerAuthController, SettingsController, CatalogController, CustomerController, AppointmentM1Controller, CalendarM1Controller, CalendarBlockController, WalletController, SmsTemplateController],
+  controllers: [HealthController, OwnerAuthController, SettingsController, CatalogController, CustomerController, AppointmentM1Controller, CalendarM1Controller, CalendarBlockController, WalletController, CompletionReadController, SmsTemplateController],
   providers: [
     DatabaseService, SettingsService, CatalogService, CustomerService, CustomerNoteService, CustomerSmsSync, AppointmentM1Service, CalendarBlockService, WalletService, SmsTemplateService,
     { provide: APP_FILTER, useClass: ApiExceptionFilter },
