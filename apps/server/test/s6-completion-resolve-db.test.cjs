@@ -131,7 +131,8 @@ test('자동 차감이 선택 필요로 바뀌면 쓰기 없이 409 재확인, �
   const [otherMenu, passId] = [randomUUID(), randomUUID()];
   await admin.query("INSERT INTO crm.menu (id, shop_id, name, default_price) VALUES ($1, $2, 'Synthetic other menu', 10000)", [otherMenu, shop]);
   // 다른 메뉴의 비대표 횟수권만 남으면 matchCompletion이 선택 필요(needsChoice)를 돌려준다.
-  await admin.query("INSERT INTO crm.customer_pass (id, shop_id, customer_id, name, menu_id) VALUES ($1, $2, $3, 'Synthetic other pass', $4)",
+  await admin.query(`INSERT INTO crm.customer_pass (id, shop_id, customer_id, name, menu_id, menu_name_snapshot)
+    VALUES ($1, $2, $3, 'Synthetic other pass', $4, 'Synthetic other menu')`,
     [passId, shop, card.customerId, otherMenu]);
   await admin.query(`INSERT INTO crm.wallet_entry (shop_id, customer_id, pass_id, unit_type, label, signed_delta)
     VALUES ($1, $2, $3, 'sessions', 'payment', 3)`, [shop, card.customerId, passId]);
