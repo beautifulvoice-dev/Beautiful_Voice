@@ -34,9 +34,10 @@ paths:
           content:
             application/json:
               schema:
+                # oneOf는 정확히 한 갈래만 맞아야 한다 — code 범위를 겹치지 않게 나눈다(#116 리뷰와 같은 문제).
                 oneOf:
                   - { $ref: '#/components/schemas/CsvInvalid' }
-                  - { $ref: '#/components/schemas/Error' }
+                  - { $ref: '#/components/schemas/PreviewRequestInvalid' }
         default: { $ref: '#/components/responses/Error' }
   /api/customer-imports:
     post:
@@ -69,7 +70,7 @@ paths:
               schema:
                 oneOf:
                   - { $ref: '#/components/schemas/CsvInvalid' }
-                  - { $ref: '#/components/schemas/Error' }
+                  - { $ref: '#/components/schemas/ImportRequestInvalid' }
         default: { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
@@ -182,6 +183,20 @@ components:
             createdAt: { type: string, format: date-time }
             # true면 같은 파일을 이미 가져온 결과다. 그때 rows[].name은 null(이름은 저장하지 않음).
             alreadyImported: { type: boolean }
+    PreviewRequestInvalid:
+      description: 미리 보기 요청 형식 오류(details.fields). CSV 내용 문제(CsvInvalid)와 code가 겹치지 않는다.
+      allOf:
+        - { $ref: '#/components/schemas/Error' }
+        - type: object
+          properties:
+            code: { type: string, enum: [VALIDATION_FAILED] }
+    ImportRequestInvalid:
+      description: 가져오기 요청 형식 오류와 같은 Idempotency-Key 재사용. CsvInvalid와 code가 겹치지 않는다.
+      allOf:
+        - { $ref: '#/components/schemas/Error' }
+        - type: object
+          properties:
+            code: { type: string, enum: [VALIDATION_FAILED, IDEMPOTENCY_KEY_REUSED] }
     CsvInvalid:
       allOf:
         - { $ref: '#/components/schemas/Error' }

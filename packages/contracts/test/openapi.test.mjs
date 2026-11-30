@@ -178,3 +178,24 @@ test('장부 가져오기 계약: 명세 §9의 지원 칸 8개와 엣지 규칙
   assert.equal(schemas.ImportFile.additionalProperties, false);
   assert.deepEqual(schemas.CsvInvalid.allOf[1].properties.code.enum, ['CSV_INVALID']);
 });
+
+/** oneOf의 각 갈래가 받는 code 목록. code에 enum이 없으면(공통 Error) 모든 code를 받는다 → null. */
+function codesOf(doc, ref) {
+  const schema = resolve(doc, ref);
+  const parts = schema.allOf ? schema.allOf.map((p) => (p.$ref ? resolve(doc, p.$ref) : p)) : [schema];
+  const enums = parts.map((p) => p.properties?.code?.enum).filter(Boolean);
+  return enums.length ? enums.flat() : null;
+}
+/** 실제 응답 code 하나가 oneOf 갈래 중 몇 개에 맞는지. 정확히 1이어야 계약 검증을 통과한다. */
+const matchingBranches = (doc, oneOf, code) => oneOf.filter(({ $ref }) => { const codes = codesOf(doc, $ref); return codes === null || codes.includes(code); }).length;
+
+test('장부 가져오기 422: 실제 응답 code마다 oneOf 갈래가 정확히 하나만 맞는다', () => {
+  const imports = load('imports.openapi.yaml');
+  const schemaOf = (path) => imports.paths[path].post.responses['422'].content['application/json'].schema.oneOf;
+  for (const code of ['CSV_INVALID', 'VALIDATION_FAILED']) {
+    assert.equal(matchingBranches(imports, schemaOf('/api/customer-imports/preview'), code), 1, `preview ${code}`);
+  }
+  for (const code of ['CSV_INVALID', 'VALIDATION_FAILED', 'IDEMPOTENCY_KEY_REUSED']) {
+    assert.equal(matchingBranches(imports, schemaOf('/api/customer-imports'), code), 1, `import ${code}`);
+  }
+});
