@@ -7,7 +7,9 @@ import type {
 /** 상세의 번호 칸과 횟수권 고르기에 쓰는 값. */
 export interface CompletionContact {
   phone: string | null;
-  passes: { id: string; name: string }[];
+  /** 차감 [변경] 드롭다운에 잔액과 함께 보인다(시안: "윤곽관리 10회권 (현재 6회)", "선불금 (현재 320,000원)"). */
+  passes: { id: string; name: string; remaining: number }[];
+  prepaidBalance: number;
 }
 
 export interface ActionsApi {

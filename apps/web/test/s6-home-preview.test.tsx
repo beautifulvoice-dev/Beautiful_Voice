@@ -62,7 +62,8 @@ it('선택이 필요한 카드는 차감 방법을 정한 뒤에만 허가할 �
   render(<CompletionHomePreview />);
   const user = await open('고객C');
   expect(button()).toBeDisabled();
-  await user.click(screen.getByRole('radio', { name: '생략' }));
+  await user.click(screen.getByLabelText('차감 방법'));
+  await user.click(await screen.findByRole('option', { name: /차감 안 함/ }));
   await waitFor(() => expect(button()).toBeEnabled());
 });
 
@@ -117,13 +118,14 @@ it('번호 칸을 비우면 번호를 지우지 않도록 customerPhone을 보�
 it('평소엔 [변경]만 보이고, 펼쳐서 고른 금액이 1보다 작으면 허가할 수 없다', async () => {
   render(<CompletionHomePreview />);
   const user = await open('고객B');
-  expect(screen.queryByRole('radio', { name: '선불금' })).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('차감 방법')).not.toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: '변경' }));
-  await user.click(screen.getByRole('radio', { name: '선불금' }));
-  const amount = screen.getByLabelText('차감 금액(원)');
+  expect(screen.getByLabelText('차감 방법')).toHaveTextContent('선불금 (현재 20,000원)');
+  const amount = screen.getByLabelText('차감 금액');
+  expect(amount).toHaveValue('30000');
   await user.clear(amount);
   await user.type(amount, '0');
-  expect(await screen.findByText('1원 이상으로 적어 주세요.')).toBeInTheDocument();
+  expect(await screen.findByText('1 이상으로 적어 주세요.')).toBeInTheDocument();
   expect(button()).toBeDisabled();
 });
 

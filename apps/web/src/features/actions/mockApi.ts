@@ -55,7 +55,7 @@ export function createMockActions(): ActionsApi {
     list: async () => ({ items: [...pending.values()].sort((a, b) => b.priorityRank - a.priorityRank
       || a.appointmentStartAt.localeCompare(b.appointmentStartAt) || a.id.localeCompare(b.id)), nextCursor: null }),
     preview,
-    contact: async (card) => ({ phone: phoneOf(card.id), passes: [{ id: pass.passId, name: '관리 10회권' }] }),
+    contact: async (card) => ({ phone: phoneOf(card.id), passes: [{ id: pass.passId, name: '윤곽 관리 10회권', remaining: 6 }], prepaidBalance: 20_000 }),
     async resolve(cardId, request, key) {
       const replay = replays.get(key);
       if (replay) return replay;

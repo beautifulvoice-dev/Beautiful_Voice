@@ -1,7 +1,7 @@
 import type { CompletionAction, CompletionPreviewRequest, CompletionResolveRequest, CompletionWalletOverride } from '@bv/contracts';
-import {
-  ActionButton, Badge, Field, QuantityPicker, SegmentedControl, SegmentedControlItemHiddenInput, TextField,
-} from '@seed-design/react';
+import type { CompletionPlan } from '@bv/contracts';
+import { ActionButton, Badge, Field, Select, TextField } from '@seed-design/react';
+import { Check, ChevronDown } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EmptyState, ErrorState } from '@/components/states/DataState';
 import { deductionText, expectedDeduction, type ActionsApi } from '@/features/actions/api';
@@ -9,6 +9,7 @@ import { createMockActions } from '@/features/actions/mockApi';
 import { HttpError } from '@/lib/http';
 import { useRetryKey } from '@/lib/retryKey';
 import { useLoad } from '@/lib/useLoad';
+import { cn } from '@/lib/utils';
 
 const date = new Intl.DateTimeFormat('ko-KR', {
   timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit',
@@ -19,6 +20,11 @@ const warningText: Record<string, string> = {
   missing_phone: '전화번호를 채워 주세요', missing_template: '사후 문자 문구가 없어요',
 };
 type Notice = { text: string; alert?: boolean };
+// 차감 수단 드롭다운·수량 칸(8px 컨트롤 곡률).
+const fieldButton = 'flex h-11 w-full items-center justify-between gap-2 rounded-lg border border-control-line bg-surface px-3 text-left text-sm tabular-nums';
+/** 드롭다운 값: 'pass:<횟수권 id>' | 'prepaid' | 'skipped'. 차감 방법을 정해야 하는 카드는 추천이 없다. */
+const sourceOf = (plan: CompletionPlan) => plan.needsChoice ? undefined
+  : plan.instrument === 'pass' ? (plan.passId ? `pass:${plan.passId}` : undefined) : plan.instrument;
 
 export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
   const [api] = useState(() => supplied ?? createMockActions());
@@ -74,7 +80,7 @@ function Inspector({ api, card, report }: { api: ActionsApi; card: CompletionAct
   const [phone, setPhone] = useState<string>();
   const [method, setMethod] = useState('');
   const [passPick, setPassPick] = useState<string>();
-  const [quantity, setQuantity] = useState('1');
+  const [quantity, setQuantity] = useState(String(card.deduction.quantity || 1));
   // 시안처럼 평소엔 차감 요약 + [변경]만. 차감 방법을 정해야 하는 카드는 처음부터 펼친다.
   const [editing, setEditing] = useState(false);
   const choosing = !!card.deduction.needsChoice;
@@ -88,6 +94,19 @@ function Inspector({ api, card, report }: { api: ActionsApi; card: CompletionAct
   const { state: contactState } = useLoad(useCallback(() => api.contact(card), [api, card]));
   const contact = contactState.status === 'ok' ? contactState.data : undefined;
   const passId = passPick ?? contact?.passes[0]?.id;
+  const sources = [...(contact?.passes ?? []).map(({ id }) => `pass:${id}`), 'prepaid', 'skipped'];
+  const selectedSource = method === '' ? sourceOf(card.deduction) : method === 'pass' ? (passId && `pass:${passId}`) : method;
+  function sourceLabel(source: string) {
+    if (source === 'skipped') return '차감 안 함 (일반 방문)';
+    if (source === 'prepaid') return contact ? `선불금 (현재 ${contact.prepaidBalance.toLocaleString('ko-KR')}원)` : '선불금';
+    const found = contact?.passes.find(({ id }) => `pass:${id}` === source);
+    return found ? `${found.name} (현재 ${found.remaining}회)` : '횟수권';
+  }
+  function pickSource(source: string, nextQuantity?: string) {
+    if (source.startsWith('pass:')) { setMethod('pass'); setPassPick(source.slice(5)); } else setMethod(source);
+    const recommended = card.deduction.instrument === 'prepaid' ? String(card.deduction.quantity) : '';
+    setQuantity(nextQuantity ?? (source === 'prepaid' ? recommended : '1'));
+  }
   const draft = useMemo<CompletionPreviewRequest>(() => {
     let walletOverride: CompletionWalletOverride | undefined;
     if (method === 'pass' && passId) walletOverride = { instrument: 'pass', passId, sessions: Number(quantity) };
@@ -152,7 +171,7 @@ function Inspector({ api, card, report }: { api: ActionsApi; card: CompletionAct
         <Badge.Root tone="brand" variant="weak" size="large"><Badge.Label className="text-sm">종료 5분 전 자동 준비</Badge.Label></Badge.Root>
         <p className="text-sm text-ink-soft">{[date.format(new Date(card.appointmentStartAt)), card.menuName, '관리 완료'].filter(Boolean).join(' · ')}</p>
         <fieldset disabled={sending} className="space-y-4">
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid gap-3 sm:grid-cols-2">
             <TextBox label="고객 이름" value={name ?? card.customerName} onChange={setName} />
             <TextBox label="전화번호" type="tel" value={phone ?? contact?.phone ?? ''} onChange={setPhone} />
           </div>
@@ -162,38 +181,42 @@ function Inspector({ api, card, report }: { api: ActionsApi; card: CompletionAct
               <h3 className="font-bold">지갑 차감</h3>
               {!choosing && <ActionButton type="button" variant="ghost" size="small" aria-expanded={editing} onClick={() => setEditing((open) => !open)}>{editing ? '접기' : '변경'}</ActionButton>}
             </div>
-            <p className="mt-1 text-sm">{plan?.needsChoice ? '차감 방법을 골라 주세요.' : plan ? deductionText(plan) : deductionText(card.deduction)}</p>
+            <p className="mt-1 text-sm">{!quantityValid ? '차감 수량을 적어 주세요.' : plan?.needsChoice ? '차감 방법을 골라 주세요.' : plan ? deductionText(plan) : deductionText(card.deduction)}</p>
             {(editing || choosing) && (
-              <div className="mt-3 space-y-3">
-                <SegmentedControl.Root aria-label="차감 방법" value={method || 'auto'} className="w-full" onValueChange={(next) => {
-                  setMethod(next === 'auto' ? '' : next); setQuantity(next === 'prepaid' ? '30000' : '1');
-                }}>
-                  <SegmentedControl.Indicator />
-                  {([['auto', '추천'], ['pass', '횟수권'], ['prepaid', '선불금'], ['skipped', '생략']] as const).map(([value, label]) => (
-                    <SegmentedControl.Item key={value} value={value} disabled={value === 'pass' && !contact?.passes.length}>
-                      <SegmentedControlItemHiddenInput />{label}
-                    </SegmentedControl.Item>
-                  ))}
-                </SegmentedControl.Root>
-                {method === 'pass' && contact && contact.passes.length > 1 && (
-                  <SegmentedControl.Root aria-label="횟수권" value={passId} className="w-full" onValueChange={setPassPick}>
-                    <SegmentedControl.Indicator />
-                    {contact.passes.map((item) => <SegmentedControl.Item key={item.id} value={item.id}><SegmentedControlItemHiddenInput />{item.name}</SegmentedControl.Item>)}
-                  </SegmentedControl.Root>
-                )}
-                {method === 'pass' && (
-                  <div className="flex items-center gap-3 text-sm">
-                    <span id="pass-sessions">차감 횟수</span>
-                    <QuantityPicker.Root aria-labelledby="pass-sessions" value={Number(quantity)} min={1} max={99} onValueChange={(next) => setQuantity(String(next))}>
-                      <QuantityPicker.DecrementButton aria-label="1회 줄이기" icon={<span aria-hidden>−</span>} />
-                      <QuantityPicker.ValueDisplay />
-                      <QuantityPicker.IncrementButton aria-label="1회 늘리기" icon={<span aria-hidden>+</span>} />
-                      <QuantityPicker.HiddenInput />
-                    </QuantityPicker.Root>
-                  </div>
-                )}
-                {method === 'prepaid' && <TextBox label="차감 금액(원)" inputMode="numeric" value={quantity} onChange={setQuantity}
-                  error={quantityValid ? undefined : '1원 이상으로 적어 주세요.'} />}
+              // 시안: [변경] → 수단 드롭다운(잔액 표시) + 오른쪽 수량 칸. 처음 값은 추천 차감안.
+              <div className="mt-3">
+                <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_7rem]">
+                  <Select.Root value={selectedSource ? [selectedSource] : []} onValueChange={(next) => next[0] && pickSource(next[0])}>
+                    <Select.Trigger aria-label="차감 방법" className={fieldButton}>
+                      {selectedSource ? <Select.Value>{sourceLabel(selectedSource)}</Select.Value>
+                        : <Select.Placeholder className="text-ink-soft">차감 방법을 골라 주세요</Select.Placeholder>}
+                      <ChevronDown aria-hidden size={20} className="shrink-0 text-ink-soft" />
+                    </Select.Trigger>
+                    <Select.Positioner>
+                      <Select.Content>
+                        {sources.map((source) => (
+                          <Select.Item key={source} value={source}>
+                            <Select.ItemLabel>{sourceLabel(source)}</Select.ItemLabel>
+                            <Select.ItemIndicator selected={<Check />} />
+                          </Select.Item>
+                        ))}
+                      </Select.Content>
+                    </Select.Positioner>
+                  </Select.Root>
+                  {selectedSource && selectedSource !== 'skipped' && (
+                    <label className={cn(fieldButton, 'gap-1')}>
+                      <input aria-label={selectedSource === 'prepaid' ? '차감 금액' : '차감 횟수'} inputMode="numeric" value={quantity}
+                        onChange={(event) => {
+                          const next = event.target.value.replace(/[^0-9]/gu, '');
+                          // 추천 차감안의 수량만 고쳐도 그 수단으로 직접 지정한 것으로 보낸다.
+                          if (!method && selectedSource) pickSource(selectedSource, next); else setQuantity(next);
+                        }}
+                        className="w-full min-w-0 bg-transparent text-right outline-none" />
+                      <span className="shrink-0 text-ink-soft">{selectedSource === 'prepaid' ? '원' : '회'}</span>
+                    </label>
+                  )}
+                </div>
+                {!quantityValid && <p className="mt-1 text-sm text-critical-text">1 이상으로 적어 주세요.</p>}
               </div>
             )}
           </section>
@@ -201,14 +224,15 @@ function Inspector({ api, card, report }: { api: ActionsApi; card: CompletionAct
         <section className="border-t border-line pt-4" aria-label="사후 문자 미리 보기">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h3 className="font-bold">사후 문자 미리 보기</h3>
-            {preview?.messageType && <span className="text-sm tabular-nums text-brand-text">{preview.byteLength}바이트 · {preview.messageType}</span>}
+            {quantityValid && preview?.messageType && <span className="text-sm tabular-nums text-brand-text">{preview.byteLength}바이트 · {preview.messageType}</span>}
           </div>
           {state.status === 'error' ? <ErrorState title="문자를 불러오지 못했어요" onRetry={reload} />
             : current?.changed ? <ErrorState title={versionMessage} description="새로 불러온 뒤 다시 확인해 주세요." onRetry={() => report({ alert: true, text: versionMessage }, true)} />
+            : !quantityValid ? <p className="mt-2 text-sm text-ink-soft">차감 수량을 적으면 문자를 다시 보여 드려요.</p>
             : !preview ? <p role="status" className="mt-2 text-sm">미리 보기를 불러오는 중이에요.</p>
             : <p className="mt-2 whitespace-pre-wrap rounded-lg border border-line bg-neutral-weak px-3 py-2 text-sm leading-relaxed">{preview.renderedPreview || '지금은 문자 내용을 볼 수 없어요.'}</p>}
           <div className="mt-2 flex flex-wrap gap-2">
-            {preview?.warnings.map(({ code, projectedBalance }) => <Badge.Root key={code} tone={code === 'INSUFFICIENT_BALANCE' ? 'critical' : 'warning'} variant="weak" size="large">
+            {quantityValid && preview?.warnings.map(({ code, projectedBalance }) => <Badge.Root key={code} tone={code === 'INSUFFICIENT_BALANCE' ? 'critical' : 'warning'} variant="weak" size="large">
               <Badge.Label className="text-sm">{warningText[code] ?? '문자 내용을 확인해 주세요'}{projectedBalance !== undefined && ` · 차감 후 ${projectedBalance.toLocaleString('ko-KR')}원`}</Badge.Label>
             </Badge.Root>)}
             {preview?.missingVariables.map((field) => <span key={field} className="text-sm text-critical-text">{field}을 채워 주세요.</span>)}
