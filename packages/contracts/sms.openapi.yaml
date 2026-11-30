@@ -1,0 +1,150 @@
+openapi: 3.0.3
+info:
+  title: Beautiful Voice 문자 양식 API
+  version: 0.1.0
+  description: |
+    문자 양식(BEA-169, rev.3.1 §7.1·§7.2). 매장은 로그인 세션으로 정한다(ADR-0009 A단계) — 주소에 shopId가 없다.
+    기본 4종(pre_visit·post_session·post_amount·post_general)은 매장을 만들 때 생기고 지울 수 없다. 앱은 본문만 고친다.
+    본문 검사는 화면과 서버가 같은 함수(@bv/sms validateSmsTemplate)를 쓴다. 서버 검사가 최종이다.
+security:
+  - SessionCookie: []
+  - AppBearer: []
+paths:
+  /api/sms-templates:
+    get:
+      operationId: listSmsTemplates
+      summary: 현재 세션 매장의 문자 양식 목록
+      description: 기본 4종을 pre_visit → post_session → post_amount → post_general 순서로 준다. 양식이 적어 페이지를 나누지 않는다.
+      responses:
+        '200':
+          description: 양식 목록
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/SmsTemplate' } }
+        '401': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/sms-templates/{templateId}:
+    parameters: [{ $ref: '#/components/parameters/TemplateId' }]
+    patch:
+      operationId: updateSmsTemplate
+      summary: 문자 양식 본문 고치기
+      description: |
+        읽은 version을 실어 보낸다. 다르면 409 VERSION_CONFLICT와 최신 양식(details.current).
+        보낼 수 없는 본문(§7.2)은 422 TEMPLATE_INVALID — 어디가 문제인지 details에 준다.
+        다른 매장 양식이나 없는 id는 404 TEMPLATE_NOT_FOUND(있는지 여부를 숨긴다).
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SmsTemplatePatch' }
+      responses:
+        '200':
+          description: 고친 양식
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SmsTemplate' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409':
+          description: VERSION_CONFLICT — 다른 곳에서 먼저 고쳤다
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TemplateConflict' }
+        '422':
+          description: TEMPLATE_INVALID(본문 규칙 위반) · VALIDATION_FAILED(요청 형식) · IDEMPOTENCY_KEY_REUSED
+          content:
+            application/json:
+              schema:
+                # oneOf는 정확히 한 갈래만 맞아야 한다 — 두 갈래의 code 범위를 겹치지 않게 나눈다(#116 리뷰).
+                oneOf:
+                  - { $ref: '#/components/schemas/TemplateInvalid' }
+                  - { $ref: '#/components/schemas/RequestInvalid' }
+        default: { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    SessionCookie: { type: apiKey, in: cookie, name: bv_session }
+    AppBearer: { type: http, scheme: bearer }
+  parameters:
+    TemplateId: { in: path, name: templateId, required: true, schema: { $ref: '#/components/schemas/Id' } }
+    IdempotencyKey: { in: header, name: Idempotency-Key, required: true, schema: { type: string } }
+  responses:
+    Error:
+      description: 공통 오류
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Id: { type: string, format: uuid }
+    Version: { type: integer, minimum: 1 }
+    Error:
+      type: object
+      required: [code, message, details]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        details: { type: object, additionalProperties: true }
+    SmsTemplateKey:
+      type: string
+      enum: [pre_visit, post_session, post_amount, post_general]
+    SmsTemplate:
+      type: object
+      required: [id, key, body, byteLength, messageType, version, updatedAt]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        key: { $ref: '#/components/schemas/SmsTemplateKey' }
+        body: { type: string, minLength: 1 }
+        # 저장된 본문 그대로(변수 이름 글자로) EUC-KR로 센 값. 실제 문자 길이는 변수를 채운 뒤 정해진다.
+        byteLength: { type: integer, minimum: 1, maximum: 2000 }
+        messageType: { type: string, enum: [SMS, LMS] }
+        version: { $ref: '#/components/schemas/Version' }
+        updatedAt: { type: string, format: date-time }
+    SmsTemplatePatch:
+      type: object
+      additionalProperties: false
+      required: [body, version]
+      properties:
+        body: { type: string, minLength: 1 }
+        version: { $ref: '#/components/schemas/Version' }
+    TemplateInvalid:
+      allOf:
+        - { $ref: '#/components/schemas/Error' }
+        - type: object
+          properties:
+            code: { type: string, enum: [TEMPLATE_INVALID] }
+            details:
+              type: object
+              required: [reason]
+              properties:
+                # @bv/sms validateSmsTemplate의 오류 코드 그대로
+                reason:
+                  type: string
+                  enum: [EMPTY_BODY, INVALID_BRACES, UNSUPPORTED_CHAR, UNKNOWN_VARIABLE, DISALLOWED_VARIABLE, BODY_TOO_LONG]
+                # 문제 글자의 위치(UTF-16 기준, 화면 textarea 선택 범위와 같다). EMPTY_BODY에는 없다.
+                index: { type: integer, minimum: 0 }
+                # UNKNOWN_VARIABLE·DISALLOWED_VARIABLE: 중괄호 안 이름(예: "남은 횟수")
+                variable: { type: string }
+                # BODY_TOO_LONG
+                byteLength: { type: integer }
+                maxBytes: { type: integer, enum: [2000] }
+    RequestInvalid:
+      description: 요청 형식 오류(details.fields)와 같은 Idempotency-Key 재사용 — 본문 규칙 위반(TemplateInvalid)과 code가 겹치지 않는다.
+      allOf:
+        - { $ref: '#/components/schemas/Error' }
+        - type: object
+          properties:
+            code: { type: string, enum: [VALIDATION_FAILED, IDEMPOTENCY_KEY_REUSED] }
+    TemplateConflict:
+      allOf:
+        - { $ref: '#/components/schemas/Error' }
+        - type: object
+          properties:
+            code: { type: string, enum: [VERSION_CONFLICT] }
+            details:
+              type: object
+              required: [current]
+              properties:
+                current: { $ref: '#/components/schemas/SmsTemplate' }

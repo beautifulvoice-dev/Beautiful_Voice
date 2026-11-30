@@ -78,6 +78,9 @@ importers:
       '@bv/scheduling':
         specifier: workspace:*
         version: link:../../packages/scheduling
+      '@bv/sms':
+        specifier: workspace:*
+        version: link:../../packages/sms
       '@seed-design/css':
         specifier: 3.4.0
         version: 3.4.0

@@ -223,6 +223,37 @@ test('CSV 이관: 0은 거래를 만들지 않고, 음수 초기값은 그대로
     invalidField('value', 'INVALID_VALUE'));
 });
 
+test('CSV 횟수권 이관: 잔여 그대로 opening_balance 한 건, 0은 거래 없이 횟수권만, 음수 보존, 대표가 없을 때만 대표', async () => {
+  const customer = randomUUID();
+  await admin.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, '합성 장부 이관', 'manual')", [customer, shopA]);
+  const importPass = (extra) => inA((c) => wallet.importPass(c, shopA, { customerId: customer, menuId: null, ...extra }));
+  const entriesOf = (passId) => admin.query('SELECT label, signed_delta FROM crm.wallet_entry WHERE pass_id = $1', [passId])
+    .then(({ rows }) => rows);
+
+  const first = await importPass({ name: '  합성   장부 10회권 ', remaining: 6 });
+  assert.deepEqual([first.name, first.menuName, first.remainingSessions, first.isPrimary], ['합성 장부 10회권', null, 6, true]);
+  assert.deepEqual(await entriesOf(first.id), [{ label: 'opening_balance', signed_delta: 6 }]);
+
+  const empty = await importPass({ name: '합성 다 쓴 권', remaining: 0 });
+  assert.deepEqual([empty.remainingSessions, empty.isPrimary], [0, false], '이미 대표가 있으면 대표로 두지 않는다');
+  assert.deepEqual(await entriesOf(empty.id), [], '0은 거래를 만들지 않는다');
+
+  const owed = await importPass({ name: '합성 외상권', remaining: -2, menuId: menuA });
+  assert.deepEqual([owed.remainingSessions, owed.menuName], [-2, '합성 바뀐 메뉴']);
+  assert.deepEqual(await entriesOf(owed.id), [{ label: 'opening_balance', signed_delta: -2 }]);
+
+  const chosen = await importPass({ name: '합성 지정 대표', remaining: 1, isPrimary: true });
+  const { rows } = await admin.query('SELECT id FROM crm.customer_pass WHERE customer_id = $1 AND is_primary AND is_active', [customer]);
+  assert.deepEqual(rows.map((r) => r.id), [chosen.id], '대표를 지정하면 기존 대표를 내린다');
+
+  for (const [extra, field] of [[{ name: '합성 소수', remaining: 1.5 }, 'remaining'], [{ name: '   ', remaining: 1 }, 'name']]) {
+    await assert.rejects(importPass(extra), (e) => e.status === 422 && e.details.fields.some((f) => f.field === field));
+  }
+  await assert.rejects(inA((c) => wallet.importPass(c, shopA, { customerId: customerB, name: '합성 다른 매장', menuId: null, remaining: 1 })),
+    invalidField('customerId', 'NOT_FOUND'));
+  assert.equal((await admin.query('SELECT 1 FROM crm.customer_pass WHERE customer_id = $1', [customer])).rowCount, 4, '실패한 이관은 횟수권을 남기지 않는다');
+});
+
 test('동시 기록: 같은 매장의 쓰기는 매장 잠금으로 줄을 서서 각자 직전까지의 확정 잔액을 받는다', async () => {
   const customer = randomUUID();
   await admin.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, '합성 동시', 'manual')", [customer, shopA]);
