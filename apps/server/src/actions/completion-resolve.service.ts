@@ -9,7 +9,7 @@ import { lockShopWrites } from '../common/shop-lock';
 import { CustomerService, invalid, UUID } from '../customers/customer.service';
 import type { DatabaseService } from '../database.service';
 import { WalletService, type WalletItem } from '../wallet/wallet.service';
-import { finishCompletionApproval, readCompletionResolveRequest, type PostVisitResult } from './completion-approval';
+import { finishCompletionApproval, previewRequired, readCompletionResolveRequest, type PostVisitResult } from './completion-approval';
 
 type ConfirmedDeduction =
   | { kind: 'none' }
@@ -83,7 +83,12 @@ export class CompletionResolveService {
       menu: { menuId: appointment.menuId, defaultPrice: menu?.default_price ?? null },
       passes, prepaidBalance, walletOverride: toWalletOverride(request.walletOverride),
     });
-    if (latest.needsChoice) throw invalid([{ field: 'walletOverride', code: 'INVALID_VALUE' }]);
+    if (latest.needsChoice) {
+      // 원장이 보낸 지정 차감이 최신 지갑에서 쓸 수 없으면 입력 오류다.
+      if (request.walletOverride) throw invalid([{ field: 'walletOverride', code: 'INVALID_VALUE' }]);
+      // 자동 차감 수단이 선택 필요로 바뀌었으면 아무것도 쓰지 않고 다시 미리 보게 한다.
+      throw previewRequired('INSTRUMENT_CHANGED');
+    }
     const original = card.initial_deduction ?? request.expectedDeduction;
     // 시스템 승격은 최초 차감안을 반드시 저장한다(018 정책). 없으면 500 대신 다시 조회를 요구한다.
     if (!original && !request.walletOverride) throw invalidTransition();

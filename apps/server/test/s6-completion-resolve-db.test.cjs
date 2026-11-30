@@ -31,7 +31,7 @@ before(async () => {
 after(async () => {
   try {
     await database.onModuleDestroy();
-    const tables = ['sms_messages', 'action_logs', 'action_cards', 'wallet_entry', 'appointment_m1',
+    const tables = ['sms_messages', 'action_logs', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment_m1',
       'customer', 'menu', 'sms_templates', 'shop_settings', 'idempotency_key'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
@@ -124,6 +124,26 @@ test('저장된 최초 차감안과 달라지면 409, 새로 확인한 차감안
   assert.deepEqual(await state(card), { appointment: 'scheduled', card: 'pending', debit: 0, sms: 0, logs: 0 });
   const { result } = await approve(card, { expectedDeduction: { instrument: 'prepaid', quantity: 30000 } });
   assert.equal(result.deduction.quantity, 30000);
+});
+
+test('자동 차감이 선택 필요로 바뀌면 쓰기 없이 409 재확인, 잘못 보낸 지정 차감만 422로 거절한다', async () => {
+  const card = await fixture();
+  const [otherMenu, passId] = [randomUUID(), randomUUID()];
+  await admin.query("INSERT INTO crm.menu (id, shop_id, name, default_price) VALUES ($1, $2, 'Synthetic other menu', 10000)", [otherMenu, shop]);
+  // 다른 메뉴의 비대표 횟수권만 남으면 matchCompletion이 선택 필요(needsChoice)를 돌려준다.
+  await admin.query("INSERT INTO crm.customer_pass (id, shop_id, customer_id, name, menu_id) VALUES ($1, $2, $3, 'Synthetic other pass', $4)",
+    [passId, shop, card.customerId, otherMenu]);
+  await admin.query(`INSERT INTO crm.wallet_entry (shop_id, customer_id, pass_id, unit_type, label, signed_delta)
+    VALUES ($1, $2, $3, 'sessions', 'payment', 3)`, [shop, card.customerId, passId]);
+  const untouched = { appointment: 'scheduled', card: 'pending', debit: 0, sms: 0, logs: 0 };
+
+  await assert.rejects(approve(card), { status: 409, code: 'COMPLETION_PREVIEW_REQUIRED', details: { reason: 'INSTRUMENT_CHANGED' } });
+  assert.deepEqual(await state(card), untouched);
+  await assert.rejects(approve(card, { walletOverride: { instrument: 'pass', passId, sessions: 4 } }), { status: 422 });
+  assert.deepEqual(await state(card), untouched);
+
+  const { result } = await approve(card, { walletOverride: { instrument: 'pass', passId, sessions: 1 } });
+  assert.deepEqual([result.outcome, result.deduction.instrument, result.deduction.remainingSessions], ['resolved', 'pass', 2]);
 });
 
 test('메모만 수정해서 예약 버전이 올라가면 기존 카드로 승인한다', async () => {

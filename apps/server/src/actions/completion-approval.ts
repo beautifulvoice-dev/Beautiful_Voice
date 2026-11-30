@@ -101,7 +101,7 @@ export async function finishCompletionApproval(
 
 type PreviewRequired = Extract<CompletionConflict, { code: 'COMPLETION_PREVIEW_REQUIRED' }>;
 
-function previewRequired(reason: PreviewRequired['details']['reason']): ApiError<PreviewRequired['code']> {
+export function previewRequired(reason: PreviewRequired['details']['reason']): ApiError<PreviewRequired['code']> {
   return new ApiError(409, 'COMPLETION_PREVIEW_REQUIRED', '새 차감안을 미리 보고 다시 확인해 주세요.', { reason });
 }
 
