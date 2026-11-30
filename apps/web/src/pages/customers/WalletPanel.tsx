@@ -1,25 +1,49 @@
 // 고객 상세의 지갑(F3 · S4, rev.3.1 §4.3 D-4, 설계 13 D5): 요약만 먼저 — 횟수권(대표 먼저)과 선불금 잔액 카드.
 // 카드를 누르면 바로 아래에 그 항목의 거래 내역이 펼쳐진다(최신순, 더 보기). 음수는 실패가 아니라 빨간 경고로 보인다(§4.3-4).
+// [+ 내역 추가](결제·차감)·[+ 횟수권](구매·발급)으로 쓰고, 저장하면 요약과 그 항목 내역을 다시 읽는다(설계 13 §3).
 // 거래 고치기·지우기는 Sprint 2(설계 13 D2)라 이 화면에 없다.
 import { Badge } from '@seed-design/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatNoteTime } from '@/features/customers/model';
 import { useWalletApi } from '@/features/wallet/api';
 import { formatDelta, formatValue, itemKey, LABEL_TEXT, type WalletEntry, type WalletItem, type WalletSummary } from '@/features/wallet/model';
+import { useRetryKey } from '@/lib/retryKey';
 import { useLoad } from '@/lib/useLoad';
 import { cn } from '@/lib/utils';
+import { IssuePassDialog, RecordEntryDialog } from './WalletDialogs';
 
 export function WalletPanel({ customerId }: { customerId: string }) {
   const api = useWalletApi();
   const load = useCallback(() => api.summary(customerId), [api, customerId]);
   const { state, reload } = useLoad(load);
   const [open, setOpen] = useState<WalletItem | null>(null);
+  const [writing, setWriting] = useState<'entry' | 'pass' | null>(null);
+  // 창보다 오래 사는 저장 키(결과 모름 → 창을 닫고 다시 보내도 같은 키). 결제·차감과 발급은 따로.
+  const entryKey = useRetryKey();
+  const passKey = useRetryKey();
+  // 저장 뒤 열린 내역을 새로 읽게 key를 바꾼다.
+  const [saved, setSaved] = useState(0);
+  const after = (item: WalletItem | null) => {
+    setWriting(null);
+    if (item) setOpen(item);
+    setSaved((n) => n + 1);
+    reload();
+  };
+  const summary = state.status === 'ok' ? state.data : null;
 
   return (
     <section aria-label="지갑" className="rounded-xl border border-line bg-surface p-4">
-      <div className="mb-3 flex flex-col gap-0.5">
-        <h2 className="text-base font-semibold text-ink">지갑</h2>
-        <p className="text-sm text-ink-soft">항목을 누르면 내역이 열려요</p>
+      <div className="mb-3 flex items-start justify-between gap-2">
+        <div className="flex flex-col gap-0.5">
+          <h2 className="text-base font-semibold text-ink">지갑</h2>
+          <p className="text-sm text-ink-soft">항목을 누르면 내역이 열려요</p>
+        </div>
+        {summary && (
+          <div className="flex shrink-0 gap-3 text-sm font-semibold">
+            <button type="button" className="text-ink-soft" onClick={() => setWriting('pass')}>+ 횟수권</button>
+            <button type="button" className="text-brand-text" onClick={() => setWriting('entry')}>+ 내역 추가</button>
+          </div>
+        )}
       </div>
       {state.status === 'loading' ? (
         <p className="text-sm text-ink-soft">불러오는 중…</p>
@@ -31,13 +55,21 @@ export function WalletPanel({ customerId }: { customerId: string }) {
           </button>
         </p>
       ) : (
-        <WalletCards summary={state.data} open={open} onToggle={(item) => setOpen((o) => (o && itemKey(o) === itemKey(item) ? null : item))} />
+        <WalletCards summary={state.data} open={open} saved={saved} onToggle={(item) => setOpen((o) => (o && itemKey(o) === itemKey(item) ? null : item))} />
+      )}
+      {summary && writing === 'entry' && (
+        <RecordEntryDialog summary={summary} initial={open} retryKey={entryKey} onClose={() => setWriting(null)} onReload={reload} onSaved={after} />
+      )}
+      {summary && writing === 'pass' && (
+        <IssuePassDialog summary={summary} retryKey={passKey} onClose={() => setWriting(null)} onReload={reload} onSaved={() => after(null)} />
       )}
     </section>
   );
 }
 
-function WalletCards({ summary, open, onToggle }: { summary: WalletSummary; open: WalletItem | null; onToggle: (item: WalletItem) => void }) {
+function WalletCards({ summary, open, saved, onToggle }: {
+  summary: WalletSummary; open: WalletItem | null; saved: number; onToggle: (item: WalletItem) => void;
+}) {
   const cards = [
     ...summary.passes.map((p) => ({
       item: { unitType: 'sessions', passId: p.id } as WalletItem,
@@ -91,7 +123,7 @@ function WalletCards({ summary, open, onToggle }: { summary: WalletSummary; open
         })}
       </ul>
       {open && openCard && (
-        <History key={openKey} customerId={summary.customerId} item={open} title={openCard.name ?? openCard.kind} />
+        <History key={`${openKey}:${saved}`} customerId={summary.customerId} item={open} title={openCard.name ?? openCard.kind} />
       )}
     </div>
   );
