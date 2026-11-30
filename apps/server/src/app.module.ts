@@ -16,6 +16,8 @@ import { CatalogController } from './settings/catalog.controller';
 import { CatalogService } from './settings/catalog.service';
 import { SettingsController } from './settings/settings.controller';
 import { SettingsService } from './settings/settings.service';
+import { SmsTemplateController } from './sms-templates/sms-template.controller';
+import { SmsTemplateService } from './sms-templates/sms-template.service';
 import { WalletController } from './wallet/wallet.controller';
 import { WalletService } from './wallet/wallet.service';
 
@@ -28,9 +30,9 @@ class HealthController {
 }
 
 @Module({
-  controllers: [HealthController, OwnerAuthController, SettingsController, CatalogController, CustomerController, AppointmentM1Controller, CalendarM1Controller, CalendarBlockController, WalletController],
+  controllers: [HealthController, OwnerAuthController, SettingsController, CatalogController, CustomerController, AppointmentM1Controller, CalendarM1Controller, CalendarBlockController, WalletController, SmsTemplateController],
   providers: [
-    DatabaseService, SettingsService, CatalogService, CustomerService, CustomerNoteService, CustomerSmsSync, AppointmentM1Service, CalendarBlockService, WalletService,
+    DatabaseService, SettingsService, CatalogService, CustomerService, CustomerNoteService, CustomerSmsSync, AppointmentM1Service, CalendarBlockService, WalletService, SmsTemplateService,
     { provide: APP_FILTER, useClass: ApiExceptionFilter },
   ],
 })
