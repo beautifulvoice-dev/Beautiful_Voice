@@ -1,5 +1,5 @@
 import {
-  signedDeltaFor, validateManualEntry, validatePassIssue,
+  normalizePassName, signedDeltaFor, validateManualEntry, validatePassIssue,
   type EntryLabel, type UnitType,
 } from '@bv/wallet';
 import { Injectable } from '@nestjs/common';
@@ -54,6 +54,20 @@ export interface PassIssue {
   isPrimary: boolean;
 }
 
+/** S7 CSV 횟수권 이관. 잔여 횟수는 0·음수도 받는다(명세 §9-5). */
+export interface PassImport {
+  customerId: string;
+  name: string;
+  menuId: string | null;
+  /** 장부의 잔여 횟수. 0이면 거래 없이 횟수권만, 음수(외상)는 부호를 그대로 남긴다. */
+  remaining: number;
+  /**
+   * 생략하면 그 고객에게 보이는 대표 횟수권이 없을 때만 대표로 둔다.
+   * ASSUMPTION: 명세 §9에 이관 횟수권의 대표 규칙이 없다. S6 차감은 메뉴가 안 맞으면 대표 횟수권을 쓰므로 대표가 비지 않게 한다.
+   */
+  isPrimary?: boolean;
+}
+
 /** S6 완료 카드 승인 차감. 예약·완료 회차당 한 번만 기록된다. */
 export interface CompletionDeduction {
   customerId: string;
@@ -96,11 +110,47 @@ export class WalletService {
 
   /**
    * 횟수권 행 + 첫 payment +N회를 호출자 트랜잭션 안에서 함께 기록한다(어느 쪽이 실패하면 함께 되돌아간다).
-   * 메뉴를 연결하면 발급 당시 메뉴 이름을 남긴다. 새 대표를 고르면 같은 고객의 기존 활성 대표를 먼저 내린다.
    * 선불금은 건드리지 않는다(구매 금액은 지갑 거래가 아니다, 설계 13 §3).
    */
   async issuePass(client: PoolClient, shopId: string, pass: PassIssue): Promise<CustomerPassRecord> {
     if (signedDeltaFor('payment', pass.sessions) === null) throw invalid([{ field: 'sessions', code: 'INVALID_VALUE' }]);
+    const passId = await this.createPass(client, shopId, pass, pass.isPrimary);
+    await this.write(client, shopId, {
+      customerId: pass.customerId, item: { unitType: 'sessions', passId }, label: 'payment', signedDelta: pass.sessions,
+    });
+    return (await findPass(client, shopId, passId))!;
+  }
+
+  /**
+   * S7 CSV 횟수권 이관(D3). 횟수권 행을 만들고 잔여 횟수를 opening_balance(장부에서 옮김) 한 건으로 남긴다.
+   * 0이면 거래 없이 횟수권만, 음수는 부호 그대로. 웹 API에는 열지 않는 서버 내부 함수다(웹은 opening_balance를 지정할 수 없다).
+   * 같은 CSV 재업로드의 중복 방지는 S7 가져오기 멱등이 맡는다. 선불잔액은 recordOpeningBalance(item: amount)를 쓴다.
+   */
+  async importPass(client: PoolClient, shopId: string, pass: PassImport): Promise<CustomerPassRecord> {
+    if (pass.remaining !== 0 && signedDeltaFor('opening_balance', pass.remaining) === null) {
+      throw invalid([{ field: 'remaining', code: 'INVALID_VALUE' }]);
+    }
+    const name = typeof pass.name === 'string' ? normalizePassName(pass.name) : null;
+    if (name === null) throw invalid([{ field: 'name', code: 'REQUIRED' }]);
+    await lockShopWrites(client, shopId);
+    let isPrimary = pass.isPrimary;
+    if (isPrimary === undefined) {
+      const { rowCount } = await client.query(
+        'SELECT 1 FROM crm.customer_pass WHERE shop_id = $1 AND customer_id = $2 AND is_primary AND is_active FOR UPDATE',
+        [shopId, pass.customerId]);
+      isPrimary = !rowCount;
+    }
+    const passId = await this.createPass(client, shopId, { ...pass, name }, isPrimary);
+    await this.recordOpeningBalance(client, shopId, {
+      customerId: pass.customerId, item: { unitType: 'sessions', passId }, value: pass.remaining,
+    });
+    return (await findPass(client, shopId, passId))!;
+  }
+
+  /** 횟수권 행만 만든다. 메뉴를 연결하면 발급 당시 메뉴 이름을 남기고, 새 대표면 같은 고객의 기존 활성 대표를 먼저 내린다. */
+  private async createPass(
+    client: PoolClient, shopId: string, pass: { customerId: string; name: string; menuId: string | null }, isPrimary: boolean,
+  ): Promise<string> {
     await lockShopWrites(client, shopId);
     await requireCustomer(client, shopId, pass.customerId);
     let menuName: string | null = null;
@@ -110,7 +160,7 @@ export class WalletService {
       if (!menu) throw invalid([{ field: 'menuId', code: 'NOT_FOUND' }]);
       menuName = menu.name;
     }
-    if (pass.isPrimary) {
+    if (isPrimary) {
       await client.query(
         'UPDATE crm.customer_pass SET is_primary = false WHERE shop_id = $1 AND customer_id = $2 AND is_primary AND is_active',
         [shopId, pass.customerId]);
@@ -118,11 +168,8 @@ export class WalletService {
     const { rows: [row] } = await client.query<{ id: string }>(
       `INSERT INTO crm.customer_pass (shop_id, customer_id, name, menu_id, menu_name_snapshot, is_primary)
        VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-      [shopId, pass.customerId, pass.name, pass.menuId, menuName, pass.isPrimary]);
-    await this.write(client, shopId, {
-      customerId: pass.customerId, item: { unitType: 'sessions', passId: row!.id }, label: 'payment', signedDelta: pass.sessions,
-    });
-    return (await findPass(client, shopId, row!.id))!;
+      [shopId, pass.customerId, pass.name, pass.menuId, menuName, isPrimary]);
+    return row!.id;
   }
 
   /**
