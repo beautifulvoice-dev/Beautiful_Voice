@@ -121,6 +121,24 @@ test('횟수권을 지정하면 공유 렌더러가 차감 뒤 잔여 횟수로 
   assert.deepEqual([result.valid, result.templateSlot, result.renderedPreview], [true, 'post_session', 'Synthetic pass / 3회']);
 });
 
+test('선불금 차감 미리 보기도 발송 때처럼 활성 대표 횟수권 이름과 잔여 횟수를 채운다', async () => {
+  const { id, customer } = await fixture();
+  const [primary, other] = [randomUUID(), randomUUID()];
+  await admin.query(`INSERT INTO crm.customer_pass (id,shop_id,customer_id,name,is_primary) VALUES
+    ($1,$3,$4,'Synthetic primary',true),($2,$3,$4,'Synthetic other',false)`, [primary, other, shop, customer]);
+  await admin.query(`INSERT INTO crm.wallet_entry (shop_id,customer_id,pass_id,unit_type,label,signed_delta)
+    VALUES ($1,$2,$3,'sessions','payment',4),($1,$2,$4,'sessions','payment',9)`, [shop, customer, primary, other]);
+  await admin.query("UPDATE crm.sms_templates SET body = '{오늘 차감 금액} / {횟수권 이름} / {남은 횟수}' WHERE id = $1", [template]);
+  try {
+    const result = await preview(id, { walletOverride: { instrument: 'prepaid', amount: 10000 } });
+    assert.deepEqual([result.deduction.instrument, result.templateSlot, result.valid, result.missingVariables],
+      ['prepaid', 'post_amount', true, []]);
+    assert.equal(result.renderedPreview, '10,000원 / Synthetic primary / 4회');
+  } finally {
+    await admin.query("UPDATE crm.sms_templates SET body = '{고객 이름} / {오늘 차감 금액} / {지갑 잔액}' WHERE id = $1", [template]);
+  }
+});
+
 test('HTTP 목록·미리 보기는 쿠키와 Bearer의 검증된 매장을 쓰고 미리 보기를 200으로 답한다', async () => {
   const { NestFactory } = require('@nestjs/core');
   const { AppModule } = require('../dist/app.module.js');
