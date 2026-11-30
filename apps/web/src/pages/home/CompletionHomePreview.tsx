@@ -2,7 +2,8 @@ import type { CompletionAction, CompletionPreviewRequest, CompletionResolveReque
 import { ActionButton, Badge } from '@seed-design/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EmptyState, ErrorState } from '@/components/states/DataState';
-import { createMockActions, deductionText, demoPassId, demoPhone, expectedDeduction, type ActionsApi } from '@/features/actions/mockApi';
+import { deductionText, expectedDeduction, type ActionsApi } from '@/features/actions/api';
+import { createMockActions } from '@/features/actions/mockApi';
 import { HttpError } from '@/lib/http';
 import { useRetryKey } from '@/lib/retryKey';
 import { useLoad } from '@/lib/useLoad';
@@ -56,6 +57,9 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
           notify(result);
           if (close) { select((id) => id === card.id ? undefined : id); reload(); }
         }} />}
+        {!card && cards.length > 0 && (
+          <p className="hidden border-l border-line p-4 text-sm text-ink-soft md:block">카드를 고르면 차감과 사후 문자를 확인할 수 있어요.</p>
+        )}
       </div>
     </div>
   );
@@ -65,6 +69,7 @@ function Inspector({ api, card, report }: { api: ActionsApi; card: CompletionAct
   const [name, setName] = useState<string>();
   const [phone, setPhone] = useState<string>();
   const [method, setMethod] = useState('');
+  const [passPick, setPassPick] = useState<string>();
   const [quantity, setQuantity] = useState('1');
   const [revision, refresh] = useState(0);
   const [notice, notify] = useState<Notice>();
@@ -73,14 +78,25 @@ function Inspector({ api, card, report }: { api: ActionsApi; card: CompletionAct
   const panel = useRef<HTMLElement>(null);
   const retryKey = useRetryKey();
   useEffect(() => { panel.current?.focus(); }, []);
-  const input = useMemo<CompletionPreviewRequest>(() => {
+  const { state: contactState } = useLoad(useCallback(() => api.contact(card), [api, card]));
+  const contact = contactState.status === 'ok' ? contactState.data : undefined;
+  const passId = passPick ?? contact?.passes[0]?.id;
+  const draft = useMemo<CompletionPreviewRequest>(() => {
     let walletOverride: CompletionWalletOverride | undefined;
-    if (method === 'pass') walletOverride = { instrument: 'pass', passId: demoPassId, sessions: Number(quantity) };
+    if (method === 'pass' && passId) walletOverride = { instrument: 'pass', passId, sessions: Number(quantity) };
     if (method === 'prepaid') walletOverride = { instrument: 'prepaid', amount: Number(quantity) };
     if (method === 'skipped') walletOverride = { instrument: 'skipped' };
+    // 빈 번호는 보내지 않는다: 서버는 customerPhone: null을 "고객 번호 지우기"로 저장한다(S6 승인 → 고객 수정).
+    // 번호가 없으면 서버가 완료·차감을 확정하고 문자는 보완 카드로 넘긴다.
     return { cardVersion: card.cardVersion, customerVersion: card.customerVersion, customerName: name,
-      customerPhone: phone === '' ? null : phone, walletOverride };
-  }, [card.cardVersion, card.customerVersion, name, phone, method, quantity]);
+      customerPhone: phone?.trim() ? phone : undefined, walletOverride };
+  }, [card.cardVersion, card.customerVersion, name, phone, method, passId, quantity]);
+  // 입력이 멈춘 뒤 300ms에 미리 보기를 부른다 — 글자마다 서버를 부르지 않게.
+  const [input, setInput] = useState(draft);
+  useEffect(() => {
+    const timer = setTimeout(() => setInput(draft), 300);
+    return () => clearTimeout(timer);
+  }, [draft]);
   const load = useCallback(async () => {
     try { return { input, revision, preview: await api.preview(card.id, input) }; }
     catch (error) {
@@ -93,8 +109,9 @@ function Inspector({ api, card, report }: { api: ActionsApi; card: CompletionAct
   const preview = current?.preview;
   const plan = preview?.deduction;
   const expected = plan && expectedDeduction(plan);
-  const quantityValid = method === '' || method === 'skipped' || (quantity !== '' && Number.isSafeInteger(Number(quantity)) && Number(quantity) >= 0);
-  const canApprove = !!expected && !plan?.needsChoice && quantityValid && !sending;
+  const positive = /^\d+$/.test(quantity) && Number.isSafeInteger(Number(quantity)) && Number(quantity) >= 1;
+  const quantityValid = method === 'pass' ? positive && !!passId : method === 'prepaid' ? positive : true;
+  const canApprove = !!expected && !plan?.needsChoice && quantityValid && input === draft && !sending;
 
   async function approve() {
     if (!canApprove || !preview || !expected || busy.current) return;
@@ -130,8 +147,9 @@ function Inspector({ api, card, report }: { api: ActionsApi; card: CompletionAct
         <fieldset disabled={sending} className="space-y-4">
           <div className="grid grid-cols-2 gap-3 text-sm">
             <label>고객 이름<input className="mt-1 w-full border-b border-control-line px-1 py-2" value={name ?? card.customerName} onChange={(event) => setName(event.target.value)} /></label>
-            <label>전화번호<input type="tel" className="mt-1 w-full border-b border-control-line px-1 py-2" value={phone ?? demoPhone(card.id)} onChange={(event) => setPhone(event.target.value)} /></label>
+            <label>전화번호<input type="tel" className="mt-1 w-full border-b border-control-line px-1 py-2" value={phone ?? contact?.phone ?? ''} onChange={(event) => setPhone(event.target.value)} /></label>
           </div>
+          {phone !== undefined && !phone.trim() && contact?.phone && <p className="text-sm text-ink-soft">비워 두면 저장된 번호를 그대로 써요.</p>}
           <section className="border-t border-line pt-4">
             <h3 className="font-bold">지갑 차감</h3>
             <p className="mt-1 text-sm">{plan?.needsChoice ? '차감 방법을 골라 주세요.' : plan ? deductionText(plan) : deductionText(card.deduction)}</p>
@@ -139,9 +157,15 @@ function Inspector({ api, card, report }: { api: ActionsApi; card: CompletionAct
               <label>차감 방법<select className="mt-1 block w-full border border-control-line px-2 py-2" value={method} onChange={(event) => {
                 const next = event.target.value;
                 setMethod(next); setQuantity(next === 'prepaid' ? '30000' : '1');
-              }}><option value="">추천 차감안</option><option value="pass">횟수권</option><option value="prepaid">선불금</option><option value="skipped">차감 생략</option></select></label>
-              {method !== '' && method !== 'skipped' && <label>{method === 'pass' ? '횟수' : '금액'}<input className="mt-1 w-full border border-control-line px-2 py-2" min={0} step={1} type="number" value={quantity} onChange={(event) => setQuantity(event.target.value)} /></label>}
+              }}><option value="">추천 차감안</option><option value="pass" disabled={!contact?.passes.length}>횟수권</option><option value="prepaid">선불금</option><option value="skipped">차감 생략</option></select></label>
+              {method !== '' && method !== 'skipped' && <label>{method === 'pass' ? '횟수' : '금액'}<input className="mt-1 w-full border border-control-line px-2 py-2" min={1} step={1} type="number" value={quantity} onChange={(event) => setQuantity(event.target.value)} /></label>}
             </div>
+            {method === 'pass' && contact && contact.passes.length > 1 && (
+              <label className="mt-2 block text-sm">횟수권<select className="mt-1 block w-full border border-control-line px-2 py-2" value={passId} onChange={(event) => setPassPick(event.target.value)}>
+                {contact.passes.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+              </select></label>
+            )}
+            {!quantityValid && <p className="mt-1 text-sm text-critical-text">1 이상으로 적어 주세요.</p>}
           </section>
         </fieldset>
         <section className="border-t border-line pt-4" aria-label="사후 문자 미리 보기">

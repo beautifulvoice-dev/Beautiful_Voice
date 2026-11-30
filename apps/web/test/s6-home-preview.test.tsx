@@ -96,6 +96,35 @@ it('번호 충돌은 카드를 유지하고 예약이 바뀐 카드는 실패 �
   await waitFor(() => expect(screen.queryByRole('button', { name: /고객F/ })).not.toBeInTheDocument());
 });
 
+it('번호 칸을 비우면 번호를 지우지 않도록 customerPhone을 보내지 않고, 입력 중에는 미리 보기를 글자마다 부르지 않는다', async () => {
+  const api = createMockActions();
+  const preview = vi.spyOn(api, 'preview');
+  const resolve = vi.spyOn(api, 'resolve');
+  render(<CompletionHomePreview api={api} />);
+  const user = await open('고객A');
+  await waitFor(() => expect(button()).toBeEnabled());
+  const before = preview.mock.calls.length;
+  await user.clear(screen.getByLabelText('전화번호'));
+  expect(screen.getByText('비워 두면 저장된 번호를 그대로 써요.')).toBeInTheDocument();
+  await user.type(screen.getByLabelText('고객 이름'), '합성');
+  await waitFor(() => expect(button()).toBeEnabled());
+  expect(preview.mock.calls.length - before).toBeLessThanOrEqual(2);
+  await user.click(button());
+  expect(await screen.findByRole('status')).toHaveTextContent('예약을 완료');
+  expect(resolve.mock.calls[0]?.[1].customerPhone).toBeUndefined(); // JSON으로 보낼 때 빠진다(null 아님)
+});
+
+it('횟수·금액이 1보다 작으면 허가할 수 없다', async () => {
+  render(<CompletionHomePreview />);
+  const user = await open('고객B');
+  await user.selectOptions(screen.getByLabelText('차감 방법'), 'prepaid');
+  const amount = screen.getByLabelText('금액');
+  await user.clear(amount);
+  await user.type(amount, '0');
+  expect(await screen.findByText('1 이상으로 적어 주세요.')).toBeInTheDocument();
+  expect(button()).toBeDisabled();
+});
+
 it('대기 중인 카드가 없으면 빈 상태를 표시한다', async () => {
   const api = createMockActions();
   vi.spyOn(api, 'list').mockResolvedValue({ items: [], nextCursor: null });

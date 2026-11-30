@@ -1,8 +1,6 @@
-import type {
-  CompletionAction, CompletionActionPage, CompletionExpectedDeduction, CompletionPlan, CompletionPreview,
-  CompletionPreviewRequest, CompletionResolveRequest, CompletionResolveResult,
-} from '@bv/contracts';
+import type { CompletionAction, CompletionPlan, CompletionPreviewRequest, CompletionResolveResult } from '@bv/contracts';
 import { HttpError } from '@/lib/http';
+import { deductionText, expectedDeduction, type ActionsApi } from './api';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const pass = { instrument: 'pass', passId: id(80), rank: 1, quantity: 1 } as const;
@@ -22,21 +20,8 @@ const cards: CompletionAction[] = cases.map(([n, priorityRank, menuName, deducti
   appointmentStartAt: `2026-12-01T${String(n + 4).padStart(2, '0')}:00:00Z`, menuName, deduction, warnings,
 }));
 
-export const demoPassId = pass.passId;
-export const demoPhone = (cardId: string) => cardId === id(4) ? '' : '010-0000-0000';
-export const deductionText = ({ instrument, quantity }: CompletionPlan) =>
-  instrument === 'pass' ? `횟수권 ${quantity}회 차감` : instrument === 'prepaid' ? `선불금 ${quantity.toLocaleString('ko-KR')}원 차감` : '차감 생략';
-
-export function expectedDeduction(plan: CompletionPlan): CompletionExpectedDeduction | undefined {
-  if (plan.instrument === 'pass') return plan.passId ? { instrument: 'pass', passId: plan.passId, quantity: plan.quantity } : undefined;
-  return plan.instrument === 'prepaid' ? { instrument: 'prepaid', quantity: plan.quantity } : { instrument: 'skipped', quantity: 0 };
-}
-
-export interface ActionsApi {
-  list(): Promise<CompletionActionPage>;
-  preview(id: string, request: CompletionPreviewRequest): Promise<CompletionPreview>;
-  resolve(id: string, request: CompletionResolveRequest, key: string): Promise<CompletionResolveResult>;
-}
+// 고객D는 번호가 없는 고객(합성 데이터).
+const phoneOf = (cardId: string) => cardId === id(4) ? null : '010-0000-0000';
 
 export function createMockActions(): ActionsApi {
   const pending = new Map(cards.map((card) => [card.id, card]));
@@ -54,7 +39,7 @@ export function createMockActions(): ActionsApi {
     const deduction: CompletionPlan = !override ? card.deduction : override.instrument === 'pass' && override.sessions
       ? { ...pass, passId: override.passId, quantity: override.sessions }
       : override.instrument === 'prepaid' && override.amount ? { ...prepaid, quantity: override.amount } : skipped;
-    const phone = request.customerPhone === undefined ? demoPhone(cardId) : request.customerPhone;
+    const phone = request.customerPhone === undefined ? phoneOf(cardId) : request.customerPhone;
     const warnings = override ? [] : card.warnings.filter(({ code }) => code !== 'missing_phone');
     if (!phone) warnings.push({ code: 'missing_phone' });
     if (cardId === id(5) && !warnings.some(({ code }) => code === 'missing_template')) warnings.push({ code: 'missing_template' });
@@ -70,6 +55,7 @@ export function createMockActions(): ActionsApi {
     list: async () => ({ items: [...pending.values()].sort((a, b) => b.priorityRank - a.priorityRank
       || a.appointmentStartAt.localeCompare(b.appointmentStartAt) || a.id.localeCompare(b.id)), nextCursor: null }),
     preview,
+    contact: async (card) => ({ phone: phoneOf(card.id), passes: [{ id: pass.passId, name: '관리 10회권' }] }),
     async resolve(cardId, request, key) {
       const replay = replays.get(key);
       if (replay) return replay;
