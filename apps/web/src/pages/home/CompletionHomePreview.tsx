@@ -23,6 +23,7 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
   const { state, reload } = useLoad(api.list);
   const [selected, select] = useState<string>();
   const [notice, notify] = useState<Notice>();
+  // 선택 카드 테두리: 명세의 연보라 1px(purple-300)에 맞는 역할 토큰이 없어 brand-text 30%로 근사한다(PR 토큰 차이 표).
   const cards = state.status === 'ok' ? state.data.items.filter((item) => item.kind === 'completion_cycle') : [];
   const card = cards.find(({ id }) => id === selected);
   return (
@@ -40,7 +41,7 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
               {cards.map((item) => (
                 <li key={item.id}>
                   <button type="button" aria-expanded={item.id === selected} onClick={() => { select(item.id); notify(undefined); }}
-                    className={`block min-h-20 w-full px-4 py-3 text-left ${item.id === selected ? 'bg-brand-weak' : 'hover:bg-neutral-weak'}`}>
+                    className={`block min-h-20 w-full px-4 py-3 text-left ${item.id === selected ? 'bg-brand-weak ring-1 ring-inset ring-brand-text/30' : 'hover:bg-neutral-weak'}`}>
                     <span className="flex flex-wrap items-center gap-x-2 text-sm">
                       <strong className="text-base">{item.customerName}</strong> {item.menuName}
                       <time dateTime={item.appointmentStartAt} className="tabular-nums text-ink-soft">{date.format(new Date(item.appointmentStartAt))}</time>
@@ -143,7 +144,7 @@ function Inspector({ api, card, report }: { api: ActionsApi; card: CompletionAct
       <h2 className="border-b border-line bg-neutral-weak px-4 py-3 text-base font-bold">상세</h2>
       <div className="space-y-4 p-4">
         <Badge.Root tone="brand" variant="weak" size="large"><Badge.Label className="text-sm">종료 5분 전 자동 준비</Badge.Label></Badge.Root>
-        <p className="text-sm text-ink-soft">{date.format(new Date(card.appointmentStartAt))} · {card.menuName} · 관리 완료</p>
+        <p className="text-sm text-ink-soft">{[date.format(new Date(card.appointmentStartAt)), card.menuName, '관리 완료'].filter(Boolean).join(' · ')}</p>
         <fieldset disabled={sending} className="space-y-4">
           <div className="grid grid-cols-2 gap-3 text-sm">
             <label>고객 이름<input className="mt-1 w-full border-b border-control-line px-1 py-2" value={name ?? card.customerName} onChange={(event) => setName(event.target.value)} /></label>

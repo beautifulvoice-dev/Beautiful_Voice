@@ -125,6 +125,13 @@ it('횟수·금액이 1보다 작으면 허가할 수 없다', async () => {
   expect(button()).toBeDisabled();
 });
 
+it('메뉴가 없는 예약은 "null" 없이 시각과 관리 완료만 보인다', async () => {
+  render(<CompletionHomePreview />);
+  await open('고객F');
+  expect(await screen.findByText(/고객F님, 오늘 받으신 관리 안내예요/)).toBeInTheDocument();
+  expect(screen.queryByText(/null/)).not.toBeInTheDocument();
+});
+
 it('대기 중인 카드가 없으면 빈 상태를 표시한다', async () => {
   const api = createMockActions();
   vi.spyOn(api, 'list').mockResolvedValue({ items: [], nextCursor: null });

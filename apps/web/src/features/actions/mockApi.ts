@@ -6,13 +6,13 @@ const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')
 const pass = { instrument: 'pass', passId: id(80), rank: 1, quantity: 1 } as const;
 const prepaid = { instrument: 'prepaid', rank: 2, quantity: 30_000 } as const;
 const skipped = { instrument: 'skipped', rank: 3, quantity: 0 } as const;
-const cases: [number, number, string, CompletionPlan, CompletionAction['warnings']][] = [
+const cases: [number, number, string | null, CompletionPlan, CompletionAction['warnings']][] = [
   [2, 100, '수분 관리', prepaid, [{ code: 'INSUFFICIENT_BALANCE', projectedBalance: -10_000 }]],
   [1, 100, '윤곽 관리', pass, [{ code: 'MENU_MISMATCH' }]],
   [3, 100, '진정 관리', { ...skipped, rank: 1, needsChoice: true }, []],
   [4, 100, '보습 관리', skipped, [{ code: 'missing_phone' }]],
   [5, 100, '탄력 관리', skipped, [{ code: 'missing_template' }]],
-  [6, 90, '두피 관리', skipped, []],
+  [6, 90, null, skipped, []], // 메뉴가 지워진 예약
 ];
 const cards: CompletionAction[] = cases.map(([n, priorityRank, menuName, deduction, warnings]) => ({
   id: id(n), appointmentId: id(n + 10), customerId: id(n + 20), kind: 'completion_cycle', status: 'pending',
@@ -44,7 +44,7 @@ export function createMockActions(): ActionsApi {
     if (!phone) warnings.push({ code: 'missing_phone' });
     if (cardId === id(5) && !warnings.some(({ code }) => code === 'missing_template')) warnings.push({ code: 'missing_template' });
     const valid = cardId !== id(5) && !deduction.needsChoice;
-    const renderedPreview = valid ? `${request.customerName ?? card.customerName}님, 오늘 받으신 ${card.menuName} 안내예요.\n${deductionText(deduction)}이 반영될 예정이에요.` : '';
+    const renderedPreview = valid ? `${request.customerName ?? card.customerName}님, 오늘 받으신 ${card.menuName ?? '관리'} 안내예요.\n${deductionText(deduction)}이 반영될 예정이에요.` : '';
     const byteLength = Array.from(renderedPreview).reduce((total, char) => total + (char.charCodeAt(0) > 127 ? 2 : 1), 0);
     const templateSlot = deduction.instrument === 'pass' ? 'post_session' : deduction.instrument === 'prepaid' ? 'post_amount' : 'post_general';
     return { renderedPreview, byteLength, messageType: valid ? byteLength > 90 ? 'LMS' : 'SMS' : null, valid, deduction,
