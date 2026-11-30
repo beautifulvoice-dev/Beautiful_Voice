@@ -59,9 +59,10 @@ paths:
           content:
             application/json:
               schema:
+                # oneOf는 정확히 한 갈래만 맞아야 한다 — 두 갈래의 code 범위를 겹치지 않게 나눈다(#116 리뷰).
                 oneOf:
                   - { $ref: '#/components/schemas/TemplateInvalid' }
-                  - { $ref: '#/components/schemas/Error' }
+                  - { $ref: '#/components/schemas/RequestInvalid' }
         default: { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
@@ -129,6 +130,13 @@ components:
                 # BODY_TOO_LONG
                 byteLength: { type: integer }
                 maxBytes: { type: integer, enum: [2000] }
+    RequestInvalid:
+      description: 요청 형식 오류(details.fields)와 같은 Idempotency-Key 재사용 — 본문 규칙 위반(TemplateInvalid)과 code가 겹치지 않는다.
+      allOf:
+        - { $ref: '#/components/schemas/Error' }
+        - type: object
+          properties:
+            code: { type: string, enum: [VALIDATION_FAILED, IDEMPOTENCY_KEY_REUSED] }
     TemplateConflict:
       allOf:
         - { $ref: '#/components/schemas/Error' }
