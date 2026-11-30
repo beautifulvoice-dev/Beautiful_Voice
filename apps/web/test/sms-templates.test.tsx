@@ -1,4 +1,4 @@
-// F5 문자 양식 화면(BEA-169, 설계 2026-11-29 D-T7~D-T10). 가짜 API로 먼저 — 서버·검사 함수는 #98·#99 뒤. 합성 데이터만.
+// F5 문자 양식 화면(BEA-169, 설계 2026-11-29 D-T7~D-T10, 2026-11-30 F5 서버). 규칙은 @bv/sms, 실제 API는 httpApi. 합성 데이터만.
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter } from 'react-router';
@@ -8,6 +8,8 @@ import { SessionLoaderProvider } from '@/features/auth/session';
 import {
   createMemorySmsTemplateApi,
   SmsTemplateApiProvider,
+  SmsTemplateConflictError,
+  SmsTemplateInvalidError,
   type SmsTemplateApi,
 } from '@/features/smsTemplates/api';
 import { routes } from '@/routes';
@@ -94,14 +96,72 @@ describe('문자 양식 — 목록과 편집', () => {
   });
 });
 
-describe('문자 양식 — 연결 전', () => {
-  it('바이트·SMS/LMS는 검사 함수를 연결하기 전이라 준비 중으로 보인다', async () => {
+describe('문자 양식 — @bv/sms 규칙(서버 #118과 같은 함수)', () => {
+  it('미리보기에 예시 기준 바이트·SMS/LMS가 보이고, 91바이트부터 LMS', async () => {
     renderAt('/settings/templates', createMemorySmsTemplateApi());
-    await editor();
-    expect(screen.getByRole('region', { name: '실시간 미리보기' })).toHaveTextContent('바이트 계산 준비 중');
+    const body = await editor();
+    const preview = screen.getByRole('region', { name: '실시간 미리보기' });
+    expect(preview).toHaveTextContent(/예시 기준 \d+B · SMS/);
+    await userEvent.clear(body);
+    await userEvent.type(body, 'A'.repeat(90));
+    expect(preview).toHaveTextContent('예시 기준 90B · SMS');
+    await userEvent.type(body, 'A');
+    expect(preview).toHaveTextContent('예시 기준 91B · LMS');
   });
 
-  it('실제 서버 API가 없으면(가짜 모드가 아님) 화면 대신 준비 중 안내', async () => {
+  it('그 양식에 못 쓰는 변수 칩은 꺼진다(사후 일반은 차감·보유 변수 없음)', async () => {
+    renderAt('/settings/templates', createMemorySmsTemplateApi());
+    await editor();
+    expect(screen.getByRole('button', { name: '{오늘 차감 금액}' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '{남은 횟수}' })).toBeEnabled();
+    await userEvent.click(within(await screen.findByRole('list', { name: '템플릿 목록' })).getByRole('button', { name: /사후 완료 \(일반 방문\)/ }));
+    for (const name of ['{남은 횟수}', '{지갑 잔액}', '{횟수권 이름}', '{오늘 차감 횟수}']) {
+      expect(screen.getByRole('button', { name })).toBeDisabled();
+    }
+    expect(screen.getByRole('button', { name: '{고객 이름}' })).toBeEnabled();
+  });
+
+  it('보낼 수 없는 본문은 이유·위치를 보이고 저장을 막는다, [위치 보기]는 그 글자를 고른다', async () => {
+    renderAt('/settings/templates', createMemorySmsTemplateApi());
+    const body = (await editor()) as HTMLTextAreaElement;
+    await userEvent.clear(body);
+    await userEvent.type(body, '안녕 {{고객이름}');
+    expect(screen.getByText(/\{고객이름\}는 없는 변수예요 \(4번째 글자\)/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '저장' })).toBeDisabled();
+    expect(screen.getByRole('region', { name: '실시간 미리보기' })).toHaveTextContent('저장할 수 없는 본문');
+    await userEvent.click(screen.getByRole('button', { name: '위치 보기' }));
+    expect([body.selectionStart, body.selectionEnd]).toEqual([3, 4]);
+    await userEvent.clear(body);
+    await userEvent.type(body, '감사해요😀');
+    expect(screen.getByText(/문자로 보낼 수 없는 글자가 있어요 \(5번째 글자\)/)).toBeInTheDocument();
+  });
+
+  it('서버가 거부하면(422) 같은 문장으로 알려 준다 — 화면 검사를 지나친 경우의 마지막 방어', async () => {
+    const base = createMemorySmsTemplateApi();
+    const api: SmsTemplateApi = { ...base, update: async () => { throw new SmsTemplateInvalidError('DISALLOWED_VARIABLE', { index: 0, variable: '남은 횟수' }); } };
+    renderAt('/settings/templates', api);
+    await userEvent.type(await editor(), ' 안녕');
+    await userEvent.click(screen.getByRole('button', { name: '저장' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('{남은 횟수}는 이 양식에 쓸 수 없어요 (1번째 글자).');
+  });
+
+  it('409가 최신 양식을 같이 주면 [최신 내용 불러오기]는 다시 묻지 않고 그것을 보여 준다', async () => {
+    const base = createMemorySmsTemplateApi();
+    let listed = 0;
+    const current = { id: 't-pre', key: 'pre_visit' as const, body: '서버의 최신 문구', version: 7 };
+    const api: SmsTemplateApi = {
+      list: () => { listed += 1; return base.list(); },
+      update: async () => { throw new SmsTemplateConflictError(current); },
+    };
+    renderAt('/settings/templates', api);
+    await userEvent.type(await editor(), ' 추가');
+    await userEvent.click(screen.getByRole('button', { name: '저장' }));
+    await userEvent.click(await screen.findByRole('button', { name: '최신 내용 불러오기' }));
+    expect(await screen.findByText('다른 곳에서 저장한 내용: 서버의 최신 문구')).toBeInTheDocument();
+    expect(listed).toBe(1);
+  });
+
+  it('API를 주입하지 않은 테스트(null)는 준비 중 안내', async () => {
     renderAt('/settings/templates', null);
     expect(await screen.findByText('문자 양식은 준비 중이에요')).toBeInTheDocument();
   });
