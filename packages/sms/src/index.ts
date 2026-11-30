@@ -135,14 +135,17 @@ function formatValue(key: VariableKey, value: string | number | Date, timezone =
       try {
         time = new Intl.DateTimeFormat('ko-KR', {
           timeZone: timezone, month: 'numeric', day: 'numeric', weekday: 'short',
-          hour: 'numeric', minute: 'numeric', hour12: true,
+          hour: 'numeric', minute: 'numeric', hourCycle: 'h23', numberingSystem: 'latn',
         });
       } catch (error) {
         if (error instanceof RangeError) return null;
         throw error;
       }
       const parts = Object.fromEntries(time.formatToParts(value).map(({ type, value: part }) => [type, part]));
-      return `${parts.month}월 ${parts.day}일(${parts.weekday}) ${parts.dayPeriod} ${parts.hour}시${Number(parts.minute) ? ` ${Number(parts.minute)}분` : ''}`;
+      const hour = Number(parts.hour);
+      const minute = Number(parts.minute);
+      const period = hour < 12 ? '오전' : '오후';
+      return `${parts.month}월 ${parts.day}일(${parts.weekday}) ${period} ${hour % 12 || 12}시${minute ? ` ${minute}분` : ''}`;
     }
     case 'deductedAmount':
     case 'walletBalance':
