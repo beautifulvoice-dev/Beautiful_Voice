@@ -33,18 +33,32 @@ const db = {
 async function fixture(t) {
   const [shopId, customerId, appointmentId] = Array.from({ length: 3 }, () => randomUUID());
   t.after(async () => {
-    for (const table of ['action_logs', 'sms_messages', 'appointment_m1', 'customer', 'shop_settings']) {
+    for (const table of ['action_logs', 'sms_messages', 'action_cards', 'sms_templates', 'appointment_m1', 'customer', 'shop_settings']) {
       await pool.query('DELETE FROM crm.' + table + ' WHERE shop_id = $1', [shopId]);
     }
     await pool.query('DELETE FROM crm.shop WHERE id = $1', [shopId]);
   });
   await pool.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic dispatch')", [shopId]);
+  await pool.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'pre_visit', 'Reminder')", [shopId]);
   await pool.query("INSERT INTO crm.customer (id, shop_id, name, phone, created_source) VALUES ($1,$2,'Fixture',$3,'manual')",
     [customerId, shopId, phone]);
   await pool.query('INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, start_at, duration_min) VALUES ($1,$2,$3,$4,60)',
     [appointmentId, shopId, customerId, start]);
   return {
     shopId,
+    editTemplate: (body) => pool.query("UPDATE crm.sms_templates SET body = $2 WHERE shop_id = $1 AND template_key = 'pre_visit'", [shopId, body]),
+    async seedApproved() {
+      await pool.query("UPDATE crm.appointment_m1 SET status = 'completed' WHERE shop_id = $1 AND id = $2", [shopId, appointmentId]);
+      const { rows: [card] } = await pool.query(`INSERT INTO crm.action_cards
+        (shop_id, customer_id, appointment_id, appointment_version, available_at, resolved_at, status)
+        SELECT shop_id, customer_id, id, version, $3, $3, 'resolved' FROM crm.appointment_m1 WHERE shop_id = $1 AND id = $2
+        RETURNING id`, [shopId, appointmentId, now]);
+      const { rows: [message] } = await pool.query(`INSERT INTO crm.sms_messages
+        (shop_id, customer_id, appointment_id, action_card_id, operation_key, recipient_phone, rendered_body, byte_length, message_type, scheduled_at)
+        VALUES ($1,$2,$3,$4,'approved-fixture',$5,'Approved',8,'SMS',$6) RETURNING id`,
+      [shopId, customerId, appointmentId, card.id, phone, now]);
+      return message.id;
+    },
     async seed({ status = 'scheduled', reservations = 1, recipient = phone, claimed = null } = {}) {
       const { rows } = await pool.query(
         `INSERT INTO crm.sms_messages (shop_id, customer_id, appointment_id, operation_key, kind, status,
@@ -59,7 +73,8 @@ async function fixture(t) {
 }
 
 const state = async (id) => (await pool.query(
-  'SELECT status, scheduled_at, retry_count, provider_message_id, quota_reserved_at FROM crm.sms_messages WHERE id = $1',
+  `SELECT status, scheduled_at, retry_count, provider_message_id, quota_reserved_at, rendered_body, message_type, lms_title
+    FROM crm.sms_messages WHERE id = $1`,
   [id])).rows[0];
 
 test('pre-visit scheduling applies AI undo after the quiet-hours adjustment', async () => {
@@ -126,4 +141,64 @@ test('either the recipient or the shop daily limit defers an unsent reminder', a
     assert.equal(deferred.scheduled_at.toISOString(), '2026-11-30T23:00:00.000Z');
     assert.equal(deferred.quota_reserved_at, null);
   }
+});
+
+test('first claim uses the saved template and freezes it across retries', async (t) => {
+  const shop = await fixture(t);
+  const outside = await fixture(t);
+  const id = await shop.seed();
+  const outsideId = await outside.seed();
+  const template = 'A'.repeat(91) + ' {고객 이름} {지갑 잔액}';
+  await shop.editTemplate(template);
+  await db.withSystem(async (client) => {
+    await client.query("SELECT set_config('app.shop_id', $1, true)", [shop.shopId]);
+    assert.equal((await client.query('SELECT * FROM crm.pre_visit_sms_render_inputs($1)', [outsideId])).rowCount, 0);
+    assert.equal((await client.query("SELECT * FROM crm.claim_rendered_pre_visit_sms($1, 1, $2, 'No', 2, 'SMS', NULL)",
+      [outsideId, now])).rowCount, 0);
+  });
+  const attempts = [];
+  await dispatchSmsForShop(db, shop.shopId, async (message) => {
+    attempts.push(message);
+    return { status: 'not_accepted' };
+  }, { clock: () => now });
+  const snapshot = await state(id);
+  const body = 'A'.repeat(91) + ' Fixture 0원';
+  assert.equal(snapshot.rendered_body, body);
+  assert.equal(snapshot.message_type, 'LMS');
+  assert.equal(snapshot.lms_title, 'Synthetic dispatch');
+  assert.equal((await state(outsideId)).rendered_body, 'Reminder');
+
+  await shop.editTemplate('New reminder');
+  await dispatchSmsForShop(db, shop.shopId, async (message) => {
+    attempts.push(message);
+    return { status: 'sent', providerId: 'synthetic-sent' };
+  }, { clock: () => snapshot.scheduled_at });
+  assert.deepEqual(attempts.map(({ body, type, title }) => [body, type, title]),
+    Array.from({ length: 2 }, () => [body, 'LMS', 'Synthetic dispatch']));
+});
+
+test('missing substitutions block the reminder and do not rewrite approved post-visit SMS', async (t) => {
+  const shop = await fixture(t);
+  await shop.editTemplate('{횟수권 이름}');
+  const id = await shop.seed();
+  const send = [];
+  const deliver = async (message) => {
+    send.push(message.body);
+    return { status: 'sent', providerId: 'synthetic-sent' };
+  };
+  await dispatchSmsForShop(db, shop.shopId, deliver, { clock: () => now });
+  assert.deepEqual(send, []);
+  const blocked = await state(id);
+  assert.equal(blocked.status, 'blocked_missing_vars');
+  assert.equal(blocked.quota_reserved_at, null);
+
+  const post = await shop.seedApproved();
+  await db.withSystem(async (client) => {
+    await client.query("SELECT set_config('app.shop_id', $1, true)", [shop.shopId]);
+    assert.equal((await client.query("SELECT * FROM crm.claim_rendered_pre_visit_sms($1, 1, $2, 'No', 2, 'SMS', NULL)",
+      [post, now])).rowCount, 0);
+  });
+  await dispatchSmsForShop(db, shop.shopId, deliver, { clock: () => now });
+  assert.deepEqual(send, ['Approved']);
+  assert.equal((await state(post)).rendered_body, 'Approved');
 });

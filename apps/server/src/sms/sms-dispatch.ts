@@ -1,4 +1,5 @@
 import { normalizePhone } from '@bv/customers';
+import { renderSmsTemplate, type RenderedSms } from '@bv/sms';
 import type { PoolClient } from 'pg';
 import { recordActionLog } from '../common/action-log';
 import { lockShopWrites } from '../common/shop-lock';
@@ -25,6 +26,7 @@ interface DueMessage extends SmsDelivery {
   timezone: string;
   version: number;
   retryCount: number;
+  claimedAt: Date | null;
   quotaReservedAt: Date | null;
   validAppointment: boolean;
   eligibleCustomer: boolean;
@@ -106,7 +108,8 @@ export async function dispatchSmsForShop(
 async function claimDueSms(client: PoolClient, shopId: string, now: Date, testRecipient: string | null): Promise<DueMessage | false | null> {
   const { rows: [due] } = await client.query<DueMessage>(`
     SELECT m.id, m.recipient_phone AS recipient, m.rendered_body AS body, m.message_type AS type, m.lms_title AS title,
-      m.kind, m.status AS "pendingStatus", m.version, m.retry_count AS "retryCount", m.quota_reserved_at AS "quotaReservedAt",
+      m.kind, m.status AS "pendingStatus", m.version, m.retry_count AS "retryCount",
+      m.claimed_at AS "claimedAt", m.quota_reserved_at AS "quotaReservedAt",
       a.start_at AS "startAt", s.timezone, c.phone AS "currentPhone",
       (a.customer_id = m.customer_id AND CASE m.kind
         WHEN 'pre_visit_auto' THEN a.status = 'scheduled' AND a.start_at = m.appointment_start_at
@@ -129,7 +132,7 @@ async function claimDueSms(client: PoolClient, shopId: string, now: Date, testRe
   const phone = due.currentPhone && normalizePhone(due.currentPhone);
   let status: string = 'sending';
   let scheduledAt: Date | null = null;
-  let event: 'quiet_hours' | 'rate_limited' | null = null;
+  let event: 'quiet_hours' | 'rate_limited' | 'template_invalid' | null = null;
   if (!due.validAppointment || !due.eligibleCustomer || !phone || !phone.ok ||
       phone.kind !== 'mobile' || phone.phone !== due.recipient) {
     status = 'cancelled';
@@ -165,14 +168,55 @@ async function claimDueSms(client: PoolClient, shopId: string, now: Date, testRe
     }
   }
 
-  const { rows: [updated] } = await client.query<{ version: number }>(`
-    UPDATE crm.sms_messages SET status = $4, scheduled_at = coalesce($5, scheduled_at),
-      claimed_at = CASE WHEN $4 = 'sending' THEN $6 ELSE claimed_at END,
-      quota_reserved_at = CASE WHEN $4 = 'sending' THEN coalesce(quota_reserved_at, $6) ELSE quota_reserved_at END
-     WHERE shop_id = $1 AND id = $2 AND version = $3 AND status = $7 RETURNING version`,
-  [shopId, due.id, due.version, status, scheduledAt, now, due.pendingStatus]);
+  const refreshed = status === 'sending' && due.kind === 'pre_visit_auto' && !due.claimedAt && !due.quotaReservedAt
+    ? await refreshReminder(client, due) : undefined;
+  if (refreshed === null) {
+    status = 'blocked_missing_vars';
+    event = 'template_invalid';
+  }
+  const title = refreshed?.messageType === 'LMS' ? refreshed.title : null;
+  const claim = refreshed
+    ? await client.query<{ version: number }>(
+      'SELECT version FROM crm.claim_rendered_pre_visit_sms($1, $2, $3, $4, $5, $6, $7)',
+      [due.id, due.version, now, refreshed.body, refreshed.byteLength, refreshed.messageType, title],
+    )
+    : await client.query<{ version: number }>(`
+      UPDATE crm.sms_messages SET status = $4, scheduled_at = coalesce($5, scheduled_at),
+        claimed_at = CASE WHEN $4 = 'sending' THEN $6 ELSE claimed_at END,
+        quota_reserved_at = CASE WHEN $4 = 'sending' THEN coalesce(quota_reserved_at, $6) ELSE quota_reserved_at END
+       WHERE shop_id = $1 AND id = $2 AND version = $3 AND status = $7 RETURNING version`,
+    [shopId, due.id, due.version, status, scheduledAt, now, due.pendingStatus]);
+  const [updated] = claim.rows;
   if (updated && event) {
     await recordActionLog(client, shopId, due.id, { eventType: due.kind === 'pre_visit_auto' ? 'pre_visit_dispatch' : 'post_visit_dispatch', resultCode: event });
   }
-  return updated && status === 'sending' ? { ...due, version: updated.version } : false;
+  if (!updated || status !== 'sending') return false;
+  const next = { ...due, version: updated.version };
+  return refreshed ? { ...next, body: refreshed.body, type: refreshed.messageType, title } : next;
+}
+
+async function refreshReminder(client: PoolClient, due: DueMessage): Promise<RenderedSms | null> {
+  const { rows: [inputs] } = await client.query<{
+    template_body: string;
+    customer_name: string;
+    shop_name: string;
+    shop_location: string;
+    menu_name: string | null;
+    pass_name: string | null;
+    wallet_balance: string;
+    remaining_sessions: string | null;
+  }>('SELECT * FROM crm.pre_visit_sms_render_inputs($1)', [due.id]);
+  if (!inputs) return null;
+  const rendered = renderSmsTemplate('pre_visit', inputs.template_body, {
+    customerName: inputs.customer_name,
+    shopName: inputs.shop_name,
+    shopLocation: inputs.shop_location,
+    appointmentStart: due.startAt,
+    timezone: due.timezone,
+    menuName: inputs.menu_name,
+    passName: inputs.pass_name,
+    walletBalance: Number(inputs.wallet_balance),
+    remainingSessions: inputs.remaining_sessions === null ? null : Number(inputs.remaining_sessions),
+  });
+  return rendered.ok ? rendered.value : null;
 }
