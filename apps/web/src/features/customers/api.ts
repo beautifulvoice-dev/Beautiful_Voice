@@ -3,6 +3,7 @@
 import {
   applyPatch,
   nameKey,
+  phoneKindOf,
   validateCustomerPatch,
   validateNewCustomer,
   type CustomerInput,
@@ -10,12 +11,13 @@ import {
   type FieldError,
 } from '@bv/customers';
 import { checkSameName, type SameNameCheck, type Subject } from '@bv/customers/duplicates';
+import { validateNoteContent } from '@bv/customers/notes';
 import { createContext, useContext, useMemo } from 'react';
 import { useOptionalSession } from '@/features/auth/session';
 import { FAKE_API } from '@/lib/apiMode';
 import { http } from '@/lib/http';
 import { createHttpCustomerApi } from './httpApi';
-import type { Customer, CustomerDetail, Visit } from './model';
+import type { Customer, CustomerDetail, CustomerNote, Visit } from './model';
 import { seedCustomers, seedCustomersWithScene } from './mockData';
 
 export class CustomerValidationError extends Error {
@@ -33,6 +35,30 @@ export class CustomerConflictError extends Error {
   }
 }
 
+/**
+ * 409 PHONE_IN_USE — 같은 매장에 같은 번호 고객이 있다(rev.3.1 1번호 1고객, 숨김 포함).
+ * customerId·active로 [그 고객 보기]/[복구하고 보기]를 띄운다. 동시 저장이 DB에서 막힌 경우엔 둘 다 null(설계 D11).
+ */
+export class CustomerPhoneInUseError extends Error {
+  readonly customerId: string | null;
+  readonly active: boolean | null;
+  constructor(customerId: string | null, active: boolean | null) {
+    super('PHONE_IN_USE');
+    this.customerId = customerId;
+    this.active = active;
+  }
+}
+
+/** 422 — 기록 내용이 비었다(CONTENT_REQUIRED). */
+export class NoteContentError extends Error {
+  constructor() {
+    super('CONTENT_REQUIRED');
+  }
+}
+
+/** 등록 입력. firstNote = 등록 창 "특이사항" → 같은 저장에서 첫 기록(설계 D8). */
+export type NewCustomerInput = CustomerInput & { firstNote?: string | null };
+
 /** 쓰기 요청 옵션. 실제 API는 Idempotency-Key 헤더와 읽은 version을 보낸다(절대 규칙 6, 계약 #42). */
 export interface CustomerWriteOptions {
   idempotencyKey?: string;
@@ -47,18 +73,29 @@ export interface CustomerApi {
   list(query: string, options?: { includeInactive?: boolean }): Promise<Customer[]>;
   get(id: string): Promise<CustomerDetail | null>;
   checkSameName(subject: Subject): Promise<SameNameCheck>;
-  create(input: CustomerInput, options?: CustomerWriteOptions): Promise<Customer>;
+  create(input: NewCustomerInput, options?: CustomerWriteOptions): Promise<Customer>;
   update(id: string, patch: CustomerPatch, options?: CustomerWriteOptions): Promise<Customer>;
   /**
    * 비활성화(삭제 대신)·재활성화(BEA-173, 서버 #48 PUT …/active). 예약·지갑 기록은 그대로, 예약은 취소되지 않는다(결정 R30·S4).
    * 이미 그 상태면(409 NO_CHANGE) 최신 행을 돌려준다 — 다른 기기에서 먼저 바꾼 경우.
    */
   setActive(id: string, active: boolean, options?: CustomerWriteOptions): Promise<Customer>;
+  /** 누적 기록, 최신순(서버 #105). nextCursor가 있으면 더 보기. */
+  listNotes(customerId: string, cursor?: string | null): Promise<{ items: CustomerNote[]; nextCursor: string | null }>;
+  /** 기록 한 줄 추가. 비었으면 NoteContentError. */
+  addNote(customerId: string, content: string, options?: CustomerWriteOptions): Promise<CustomerNote>;
+  /**
+   * 문자 수신 거부 켜기·끄기(서버 #106). 켜면 서버가 같은 저장 안에서 대기 문자·문자 카드를 정리한다.
+   * 이미 그 상태면(409 NO_CHANGE) 최신 행을 돌려준다.
+   */
+  setSmsOptOut(id: string, smsOptOut: boolean, options?: CustomerWriteOptions): Promise<Customer>;
 }
 
 export interface MemorySeed {
   customers: Customer[];
   visits: Record<string, Visit[]>;
+  /** 고객별 누적 기록(오래된 것부터 넣어도 된다 — 보여 줄 때 최신순). */
+  notes?: Record<string, CustomerNote[]>;
 }
 
 /**
@@ -69,6 +106,24 @@ export function createMemoryCustomerApi(seed: MemorySeed = seedCustomers()): Cus
   const customers = seed.customers.map((c) => ({ ...c }));
   let nextId = customers.length + 1;
   const find = (id: string) => customers.find((c) => c.id === id);
+  const out = (c: Customer): Customer => ({ ...c, phoneKind: phoneKindOf(c.phone) });
+  // 실제 서버와 같은 1번호 1고객 규칙(숨김 포함). 자기 자신은 뺀다.
+  const refuseTakenPhone = (phone: string | null, selfId?: string) => {
+    const taken = phone && customers.find((c) => c.phone === phone && c.id !== selfId);
+    if (taken) throw new CustomerPhoneInUseError(taken.id, taken.active !== false);
+  };
+  /** 누적 기록(rev.3.1). 등록의 firstNote가 첫 기록이 된다. */
+  const notes: Record<string, CustomerNote[]> = Object.fromEntries(Object.entries(seed.notes ?? {}).map(([k, v]) => [k, [...v]]));
+  // 016과 같게: 예전 특이사항(memo)이 있고 기록이 없으면 첫 기록(migrated)으로 보인다.
+  for (const c of customers) {
+    if (c.memo && !notes[c.id]) notes[c.id] = [{ id: `n-mig-${c.id}`, content: c.memo, createdSource: 'migrated', createdAt: '2026-11-01T00:00:00Z' }];
+  }
+  let nextNote = 1;
+  const pushNote = (customerId: string, content: string) => {
+    const note: CustomerNote = { id: `n-mem-${nextNote++}`, content, createdSource: 'manual', createdAt: new Date().toISOString() };
+    (notes[customerId] ??= []).push(note);
+    return note;
+  };
 
   return {
     async list(query, options) {
@@ -79,12 +134,12 @@ export function createMemoryCustomerApi(seed: MemorySeed = seedCustomers()): Cus
         .filter((c) => options?.includeInactive || c.active !== false)
         .filter((c) => !q || nameKey(c.name).includes(key) || (digits.length >= 3 && (c.phone ?? '').includes(digits)))
         .sort((a, b) => a.name.localeCompare(b.name, 'ko'))
-        .map((c) => ({ ...c }));
+        .map(out);
     },
     async get(id) {
       const c = find(id);
       if (!c) return null;
-      return { ...c, visits: [...(seed.visits[id] ?? [])] };
+      return { ...out(c), visits: [...(seed.visits[id] ?? [])] };
     },
     async checkSameName(subject) {
       return checkSameName(subject, customers);
@@ -92,23 +147,44 @@ export function createMemoryCustomerApi(seed: MemorySeed = seedCustomers()): Cus
     async create(input) {
       const r = validateNewCustomer(input);
       if (!r.ok) throw new CustomerValidationError(r.errors);
-      const created = { id: `c${nextId++}`, ...r.value };
+      refuseTakenPhone(r.value.phone);
+      const created = { id: `c${nextId++}`, ...r.value, active: true, smsOptOut: false };
       customers.push(created);
-      return { ...created };
+      const first = input.firstNote?.trim();
+      if (first) pushNote(created.id, first);
+      return out(created);
     },
     async update(id, patch) {
       const c = find(id);
       if (!c) throw new Error('CUSTOMER_NOT_FOUND');
       const r = validateCustomerPatch(patch);
       if (!r.ok) throw new CustomerValidationError(r.errors);
+      if (r.value.phone !== undefined && r.value.phone !== c.phone) refuseTakenPhone(r.value.phone, id);
       Object.assign(c, applyPatch(c, r.value));
-      return { ...c };
+      return out(c);
     },
     async setActive(id, active) {
       const c = find(id);
       if (!c) throw new Error('CUSTOMER_NOT_FOUND');
       c.active = active;
-      return { ...c };
+      return out(c);
+    },
+    async listNotes(customerId) {
+      if (!find(customerId)) throw new Error('CUSTOMER_NOT_FOUND');
+      const items = [...(notes[customerId] ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+      return { items, nextCursor: null };
+    },
+    async addNote(customerId, content) {
+      if (!find(customerId)) throw new Error('CUSTOMER_NOT_FOUND');
+      const checked = validateNoteContent(content);
+      if (!checked.ok) throw new NoteContentError();
+      return { ...pushNote(customerId, checked.value) };
+    },
+    async setSmsOptOut(id, smsOptOut) {
+      const c = find(id);
+      if (!c) throw new Error('CUSTOMER_NOT_FOUND');
+      c.smsOptOut = smsOptOut;
+      return out(c);
     },
   };
 }

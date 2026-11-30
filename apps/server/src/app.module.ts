@@ -7,13 +7,17 @@ import { CalendarBlockService } from './calendar-blocks/calendar-block.service';
 import { AppointmentM1Service } from './appointments-m1/appointment-m1.service';
 import { ApiExceptionFilter } from './common/api-exception.filter';
 import { CustomerController } from './customers/customer.controller';
+import { CustomerNoteService } from './customers/customer-notes.service';
 import { CustomerService } from './customers/customer.service';
+import { CustomerSmsSync } from './customers/customer-sms-sync';
 import { DatabaseService } from './database.service';
 import { OwnerAuthController } from './owner-auth.controller';
 import { CatalogController } from './settings/catalog.controller';
 import { CatalogService } from './settings/catalog.service';
 import { SettingsController } from './settings/settings.controller';
 import { SettingsService } from './settings/settings.service';
+import { WalletController } from './wallet/wallet.controller';
+import { WalletService } from './wallet/wallet.service';
 
 @Controller('api/health')
 class HealthController {
@@ -24,9 +28,9 @@ class HealthController {
 }
 
 @Module({
-  controllers: [HealthController, OwnerAuthController, SettingsController, CatalogController, CustomerController, AppointmentM1Controller, CalendarM1Controller, CalendarBlockController],
+  controllers: [HealthController, OwnerAuthController, SettingsController, CatalogController, CustomerController, AppointmentM1Controller, CalendarM1Controller, CalendarBlockController, WalletController],
   providers: [
-    DatabaseService, SettingsService, CatalogService, CustomerService, AppointmentM1Service, CalendarBlockService,
+    DatabaseService, SettingsService, CatalogService, CustomerService, CustomerNoteService, CustomerSmsSync, AppointmentM1Service, CalendarBlockService, WalletService,
     { provide: APP_FILTER, useClass: ApiExceptionFilter },
   ],
 })

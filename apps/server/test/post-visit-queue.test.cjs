@@ -42,3 +42,13 @@ test('post-visit SMS: existing outbox wins; an absent pass stays missing', async
     stored: undefined,
   });
 });
+
+test('post-visit SMS: midnight in the shop timezone is stored as 오전 12시', async () => {
+  const result = await queue({
+    start_at: new Date('2026-11-25T15:00:00Z'),
+    timezone: 'Asia/Seoul',
+    template_body: '{예약 날짜·시간}',
+  }, { kind: 'none' });
+  assert.deepEqual(result.result, { outcome: 'queued', messageId: 'fixture-message' });
+  assert.equal(result.stored, '11월 26일(목) 오전 12시');
+});

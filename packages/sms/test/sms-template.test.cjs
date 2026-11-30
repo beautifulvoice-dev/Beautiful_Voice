@@ -41,6 +41,14 @@ test('uses the shop timezone, including changes to the local date', () => {
   assert.equal(render('Invalid/Timezone').error.code, 'INVALID_VARIABLE_VALUE');
 });
 
+test('renders midnight and noon as Korean twelve-hour time', () => {
+  const render = (utc) => renderSmsTemplate('pre_visit', '{예약 날짜·시간}', {
+    appointmentStart: new Date(utc), timezone: 'Asia/Seoul',
+  }).value.body;
+  assert.equal(render('2026-11-25T15:00:00Z'), '11월 26일(목) 오전 12시');
+  assert.equal(render('2026-11-26T03:00:00Z'), '11월 26일(목) 오후 12시');
+});
+
 test('requires nonempty values and positive deductions while returning negative balance warnings', () => {
   assert.deepEqual(renderSmsTemplate('pre_visit', '{고객 이름}', { customerName: '  ' }).error,
     { code: 'MISSING_VARIABLE', variable: '고객 이름', index: 0 });

@@ -1,32 +1,29 @@
 // 고객 상세 (W6, BEA-172·174). 디자인(11/20 인계 w5.png "W6 고객 상세"):
 // 머리(큰 이름 · 전화) · 버튼 · 폰은 탭 [정보 · 예약 · 지갑 · 문자], 웹은 두 칸(왼쪽 정보·예약, 오른쪽 지갑·문자).
-// 예약 칸: "다가오는 예약"(예정) 카드와 "지난 방문"(완료·노쇼·취소 배지). 되돌린(voided) 예약은 보이지 않는다(명세 1 §3.3).
+// 예약 칸: "다가오는 예약"(예정) 카드와 "지난 방문"(시각 옆 완료·취소·노쇼 글자, 노쇼 행은 연한 빨강 — 디자인 D-2). 되돌린(voided) 예약은 보이지 않는다(명세 1 §3.3).
 // M1에서는 지갑·문자 칸이 "준비 중" 자리만 있다(설계서 W6, 2A-2-B3).
 // 버튼(설계서 W6): 주 `예약 넣기`(캘린더의 예약 넣기 W3를 이 고객으로 채워 연다), `정보 고치기`, `문자 보내기`(M3라 꺼짐), ⋯(비활성으로 바꾸기·다시 활성으로).
 // 비활성(BEA-173, 결정 R30·S4): 배지 "비활성". 바꿀 때 확인 창 — 예약·지갑 기록은 그대로, 예약은 취소되지 않는다. 비활성 고객은 새 예약에 고를 수 없어 `예약 넣기`를 끈다(04 D3).
 // 날짜는 캘린더와 같은 `11/24(화) 16:00`(shortDate·shopTime).
 // ASSUMPTION: "고객 된 날"은 계약 Customer에 필드가 없어 넣지 않는다.
-import { ActionButton, AlertDialog, Badge, Icon, Popover, Tabs, useBreakpointValue } from '@seed-design/react';
+// rev.3.1(BEA-227 ⑥, 설계 2026-11-29 G4~G7·F2): 특이사항 한 칸 → "기록 사항"(쌓기, 최신순, + 추가),
+// 문자 수신 거부 스위치(켤 때만 확인 — 예약된 안내 문자가 취소된다), 배지 "수신 거부 고객"(warning)·"문자 수신 불가 번호"(neutral, 유선).
+import { ActionButton, AlertDialog, Badge, Icon, Popover, Switch, Tabs, useBreakpointValue } from '@seed-design/react';
 import { Ellipsis, MessageSquare } from 'lucide-react';
-import { useCallback, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { HttpError, NetworkError } from '@/lib/http';
 import { useRetryKey } from '@/lib/retryKey';
 import { shortDate } from '@/features/calendar/bookingText';
 import { shopDate, shopTime } from '@/features/calendar/model';
 import { EmptyState, ErrorState } from '@/components/states/DataState';
-import { CustomerConflictError, useCustomerApi } from '@/features/customers/api';
-import { formatBirthdate, formatPhone, visitHistory, VISIT_STATUS_TEXT, type CustomerDetail } from '@/features/customers/model';
+import { CustomerConflictError, NoteContentError, useCustomerApi } from '@/features/customers/api';
+import {
+  formatBirthdate, formatNoteTime, formatPhone, visitHistory, VISIT_STATUS_TEXT, type CustomerDetail, type CustomerNote,
+} from '@/features/customers/model';
 import { useLoad } from '@/lib/useLoad';
 
 type ShownStatus = keyof typeof VISIT_STATUS_TEXT;
-/** 배지 톤 — 디자인 캡처(W6): 완료 초록, 노쇼 빨강, 예정·취소 회색. */
-const STATUS_TONE: Record<ShownStatus, 'neutral' | 'positive' | 'critical'> = {
-  scheduled: 'neutral',
-  completed: 'positive',
-  no_show: 'critical',
-  cancelled: 'neutral',
-};
 
 export function CustomerDetailPage() {
   const { id = '' } = useParams();
@@ -35,8 +32,9 @@ export function CustomerDetailPage() {
   const { state, reload } = useLoad(load);
 
   return (
-    <div className="flex flex-col gap-4 px-4 pt-6 pb-8 md:max-w-5xl">
-      <Link to="/customers" className="text-sm text-ink-soft">
+    <div className="flex flex-col gap-4 px-4 pt-6 pb-8 md:px-0 md:pt-0">
+      {/* 웹은 왼쪽에 목록이 있어 숨긴다(2단 배치). */}
+      <Link to="/customers" className="text-sm text-ink-soft md:hidden">
         ‹ 고객 목록
       </Link>
       {state.status === 'loading' && <p className="py-8 text-center text-sm text-ink-soft">불러오는 중…</p>}
@@ -51,7 +49,8 @@ export function CustomerDetailPage() {
 const visitTime = (iso: string) => `${shortDate(shopDate(Date.parse(iso)))} ${shopTime(iso)}`;
 
 function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; onChanged: () => void }) {
-  const isWeb = useBreakpointValue({ base: false, md: true }) ?? false;
+  // 2단 배치에서 상세는 오른쪽 칸 폭만 쓴다 — 상세 안의 두 칸 나누기는 1280px부터, 그보다 좁으면 탭(768px에서 이름이 세로로 쪼개지던 문제).
+  const isWeb = useBreakpointValue({ base: false, lg: true }) ?? false;
   const api = useCustomerApi();
   const navigate = useNavigate();
   const inactive = c.active === false;
@@ -92,6 +91,32 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
       setBusy(false);
     }
   };
+  // 수신 거부(F2): 켤 때만 확인 창. 같은 바꾸기 재전송은 같은 키(설계 05 D5).
+  const optOutKey = useRetryKey();
+  const [confirmingOptOut, setConfirmingOptOut] = useState(false);
+  const setSmsOptOut = async (on: boolean) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const idempotencyKey = optOutKey.keyFor(JSON.stringify([c.id, c.version ?? null, on]));
+      await api.setSmsOptOut(c.id, on, { version: c.version, idempotencyKey });
+      optOutKey.settle();
+      setConfirmingOptOut(false);
+      onChanged();
+    } catch (err) {
+      const resultUnknown = err instanceof NetworkError || (err instanceof HttpError && err.status >= 500);
+      if (!resultUnknown) optOutKey.settle();
+      setConfirmingOptOut(false);
+      if (err instanceof CustomerConflictError) {
+        setError('다른 곳에서 이 고객이 바뀌어 최신 상태를 다시 불러왔어요. 확인한 뒤 다시 해 주세요.');
+        onChanged();
+      } else {
+        setError('수신 거부를 바꾸지 못했어요. 잠시 뒤 다시 해 주세요.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
   const copyPhone = async () => {
     if (!c.phone) return;
     try {
@@ -105,6 +130,7 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
   // 예약 넣기: 캘린더로 가서 W3를 이 고객으로 채워 연다(CalendarPage가 기록 상태 entryFor를 읽는다).
   const book = () => navigate('/calendar', { state: { entryFor: { id: c.id, name: c.name, phone: c.phone ?? null } } });
   const info = <InfoCard customer={c} />;
+  const notes = <NotesCard customerId={c.id} />;
   const visits = <VisitsCard customer={c} />;
   // M1은 지갑·문자 자리만(설계서 W6 "준비 중", 2A-2-B3)
   const wallet = <ComingCard title="지갑" text="준비 중" />;
@@ -112,13 +138,18 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
 
   return (
     <>
-      <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
-        <div className="flex flex-col gap-0.5 md:flex-row md:items-baseline md:gap-3">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+        <div className="flex flex-col gap-0.5 lg:flex-row lg:items-baseline lg:gap-3">
           <div className="flex items-center gap-2">
-            <h1 className="text-2xl font-bold text-ink">{c.name}</h1>
+            <h1 className="text-lg font-bold whitespace-nowrap text-ink">{c.name}</h1>
             {inactive && (
               <Badge.Root tone="neutral" variant="weak" size="large">
                 <Badge.Label>비활성</Badge.Label>
+              </Badge.Root>
+            )}
+            {c.smsOptOut && (
+              <Badge.Root tone="warning" variant="weak" size="large">
+                <Badge.Label>수신 거부 고객</Badge.Label>
               </Badge.Root>
             )}
           </div>
@@ -132,12 +163,30 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
               {formatPhone(c.phone)}
               {copied && <span className="pl-2 text-brand-text">복사했어요</span>}
             </button>
-          ) : (
-            <p className="text-sm text-ink-soft">전화번호 없음</p>
+          ) : null}
+          {c.phone && c.phoneKind === 'landline' && (
+            <Badge.Root tone="neutral" variant="weak" size="medium" className="w-fit">
+              <Badge.Label>문자 수신 불가 번호</Badge.Label>
+            </Badge.Root>
+          )}
+          {c.phone ? null : (
+            <p className="text-sm text-ink-soft">연락처 미등록</p>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <ActionButton variant="brandSolid" size="medium" disabled={inactive} onClick={book} className="max-md:flex-1">
+          <Switch.Root
+            checked={c.smsOptOut === true}
+            disabled={busy}
+            onCheckedChange={(on) => (on ? setConfirmingOptOut(true) : void setSmsOptOut(false))}
+            className="mr-1 shrink-0 max-lg:basis-full"
+          >
+            <Switch.HiddenInput aria-label="문자 수신 거부" />
+            <Switch.Label>수신 거부</Switch.Label>
+            <Switch.Control>
+              <Switch.Thumb />
+            </Switch.Control>
+          </Switch.Root>
+          <ActionButton variant="brandSolid" size="medium" disabled={inactive} onClick={book} className="max-lg:flex-1">
             예약 넣기
           </ActionButton>
           <ActionButton asChild variant="neutralWeak" size="medium">
@@ -172,7 +221,7 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
             </Popover.Positioner>
           </Popover.Root>
         </div>
-        {inactive && <p className="text-sm text-ink-soft md:hidden">비활성 고객은 새 예약에 고를 수 없어요.</p>}
+        {inactive && <p className="text-sm text-ink-soft lg:hidden">비활성 고객은 새 예약에 고를 수 없어요.</p>}
         {error && !confirming && (
           <p role="alert" className="text-sm text-critical-text">
             {error}
@@ -208,6 +257,30 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
         </AlertDialog.Positioner>
       </AlertDialog.Root>
 
+      <AlertDialog.Root open={confirmingOptOut} onOpenChange={setConfirmingOptOut}>
+        <AlertDialog.Backdrop />
+        <AlertDialog.Positioner>
+          <AlertDialog.Content>
+            <AlertDialog.Header>
+              <AlertDialog.Title>{c.name} 님의 문자 수신을 거부할까요?</AlertDialog.Title>
+              <AlertDialog.Description>
+                켜면 이 고객에게 예약된 안내 문자가 취소돼요. 끌 때까지 문자를 보내지 않아요.
+              </AlertDialog.Description>
+            </AlertDialog.Header>
+            <AlertDialog.Footer>
+              <AlertDialog.Action asChild>
+                <ActionButton variant="neutralWeak" size="large" flexGrow={1}>
+                  그만두기
+                </ActionButton>
+              </AlertDialog.Action>
+              <ActionButton variant="neutralSolid" size="large" flexGrow={1} loading={busy} onClick={() => setSmsOptOut(true)}>
+                수신 거부 켜기
+              </ActionButton>
+            </AlertDialog.Footer>
+          </AlertDialog.Content>
+        </AlertDialog.Positioner>
+      </AlertDialog.Root>
+
       {isWeb ? (
         <div className="grid grid-cols-2 items-start gap-4">
           <div className="flex flex-col gap-4">
@@ -216,6 +289,7 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
           </div>
           <div className="flex flex-col gap-4">
             {wallet}
+            {notes}
             {messages}
           </div>
         </div>
@@ -223,6 +297,7 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
         <Tabs.Root defaultValue="visits">
           <Tabs.List>
             <Tabs.Trigger value="info">정보</Tabs.Trigger>
+            <Tabs.Trigger value="notes">기록</Tabs.Trigger>
             <Tabs.Trigger value="visits">예약</Tabs.Trigger>
             <Tabs.Trigger value="wallet">지갑</Tabs.Trigger>
             <Tabs.Trigger value="messages">문자</Tabs.Trigger>
@@ -230,6 +305,9 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
           </Tabs.List>
           <Tabs.Content value="info" className="pt-4">
             {info}
+          </Tabs.Content>
+          <Tabs.Content value="notes" className="pt-4">
+            {notes}
           </Tabs.Content>
           <Tabs.Content value="visits" className="pt-4">
             {visits}
@@ -268,11 +346,124 @@ function InfoCard({ customer: c }: { customer: CustomerDetail }) {
         <dt className="text-ink-soft">생년월일</dt>
         <dd className="text-ink">{c.birthdate ? formatBirthdate(c.birthdate) : '없음'}</dd>
         <dt className="text-ink-soft">거주지</dt>
-        <dd className="text-ink">{c.address ?? '없음'}</dd>
-        <dt className="text-ink-soft">특이사항</dt>
-        <dd className="whitespace-pre-line text-ink">{c.memo ?? '없음'}</dd>
+        <dd className="text-ink">{c.neighborhood ?? '없음'}</dd>
       </dl>
     </Card>
+  );
+}
+
+/**
+ * 기록 사항(rev.3.1 §4.1, 디자인 §3.5 D-4 "강조 기록 사항"): 덮어쓰지 않고 쌓는다, 최신순.
+ * 내용은 15px로 강조, 아래 쓴 날짜·시각. 같은 내용 재전송은 같은 키(응답 유실 뒤 두 번 쌓이지 않게).
+ */
+function NotesCard({ customerId }: { customerId: string }) {
+  const api = useCustomerApi();
+  const [items, setItems] = useState<CustomerNote[] | null>(null);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [writing, setWriting] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const retryKey = useRetryKey();
+
+  const loadMore = useCallback(async (from: string | null) => {
+    setLoadFailed(false);
+    try {
+      const page = await api.listNotes(customerId, from);
+      setItems((prev) => (from ? [...(prev ?? []), ...page.items] : page.items));
+      setCursor(page.nextCursor);
+    } catch {
+      setLoadFailed(true);
+    }
+  }, [api, customerId]);
+  useEffect(() => {
+    void loadMore(null);
+  }, [loadMore]);
+
+  const save = async () => {
+    setFailed(null);
+    if (draft.trim() === '') return setFailed('내용을 적어 주세요.');
+    setSaving(true);
+    try {
+      const note = await api.addNote(customerId, draft, { idempotencyKey: retryKey.keyFor(JSON.stringify([customerId, draft])) });
+      retryKey.settle();
+      setItems((prev) => [note, ...(prev ?? []).filter((n) => n.id !== note.id)]);
+      setDraft('');
+      setWriting(false);
+    } catch (err) {
+      // 연결이 끊기거나 5xx(502·504 프록시 시간 초과 등)면 서버가 이미 저장했을 수 있다 — 같은 키로 다시 보내 두 번 쌓이지 않게(수신 거부와 같은 기준, #108 리뷰).
+      const resultUnknown = err instanceof NetworkError || (err instanceof HttpError && err.status >= 500);
+      if (!resultUnknown) retryKey.settle();
+      setFailed(err instanceof NoteContentError ? '내용을 적어 주세요.' : resultUnknown
+        ? '저장 결과를 확인하지 못했어요. 같은 내용으로 다시 시도해 주세요.' : '저장하지 못했어요. 다시 시도해 주세요.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section aria-label="기록 사항" className="rounded-xl border border-line bg-surface p-4">
+      <div className="mb-3 flex items-baseline justify-between gap-2">
+        <h2 className="text-base font-semibold text-ink">기록 사항</h2>
+        {!writing && (
+          <button type="button" className="text-sm font-semibold text-brand-text" onClick={() => setWriting(true)}>
+            + 추가
+          </button>
+        )}
+      </div>
+      {writing && (
+        <div className="mb-3 flex flex-col gap-2">
+          <textarea
+            aria-label="새 기록"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            rows={2}
+            disabled={saving}
+            className="w-full rounded-lg border border-control-line bg-surface px-3 py-2 text-base text-ink"
+          />
+          {failed && (
+            <p role="alert" className="text-sm text-critical-text">
+              {failed}
+            </p>
+          )}
+          <div className="flex justify-end gap-2">
+            <ActionButton variant="ghost" size="small" disabled={saving} onClick={() => { setWriting(false); setDraft(''); setFailed(null); }}>
+              취소
+            </ActionButton>
+            <ActionButton variant="brandSolid" size="small" loading={saving} onClick={save}>
+              저장
+            </ActionButton>
+          </div>
+        </div>
+      )}
+      {loadFailed ? (
+        <p className="text-sm text-ink-soft">
+          기록을 불러오지 못했어요.{' '}
+          <button type="button" className="underline" onClick={() => loadMore(null)}>
+            다시 불러오기
+          </button>
+        </p>
+      ) : items === null ? (
+        <p className="text-sm text-ink-soft">불러오는 중…</p>
+      ) : items.length === 0 ? (
+        <p className="text-sm text-ink-soft">아직 기록이 없어요</p>
+      ) : (
+        <ul className="flex flex-col divide-y divide-line">
+          {items.map((n) => (
+            <li key={n.id} className="flex flex-col gap-1 py-3 first:pt-0">
+              <span className="text-[15px] font-semibold whitespace-pre-line text-ink">{n.content}</span>
+              <span className="text-sm text-ink-soft tabular-nums">{formatNoteTime(n.createdAt)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {cursor && !loadFailed && (
+        <button type="button" className="mt-2 text-sm text-ink-soft underline" onClick={() => loadMore(cursor)}>
+          더 보기
+        </button>
+      )}
+    </section>
   );
 }
 
@@ -299,9 +490,8 @@ function VisitsCard({ customer: c }: { customer: CustomerDetail }) {
           {upcoming.length > 0 && (
             <ul aria-label="다가오는 예약" className="flex flex-col gap-2">
               {upcoming.map((v) => (
-                <li key={v.id} className="flex items-center justify-between gap-2 rounded-lg border border-line p-3">
+                <li key={v.id} className="rounded-lg border border-line p-3">
                   <VisitText startsAt={v.startsAt} menu={v.menu} />
-                  <StatusBadge status={v.status} />
                 </li>
               ))}
             </ul>
@@ -311,9 +501,9 @@ function VisitsCard({ customer: c }: { customer: CustomerDetail }) {
               <h3 className="text-sm font-semibold text-ink-soft">지난 방문</h3>
               <ul aria-label="지난 방문" className="flex flex-col divide-y divide-line">
                 {past.map((v) => (
-                  <li key={v.id} className="flex items-center justify-between gap-2 py-2">
-                    <VisitText startsAt={v.startsAt} menu={v.menu} />
-                    <StatusBadge status={v.status} />
+                  // 디자인 D-2(카본 확정): 오른쪽 상태 배지 없이 시각 옆 글자로, 노쇼만 행 전체를 연한 빨강 표면으로. 취소는 흐린 글자.
+                  <li key={v.id} data-status={v.status} className={`py-2 ${v.status === 'no_show' ? 'rounded-md bg-cal-noshow px-2' : ''}`}>
+                    <VisitText startsAt={v.startsAt} menu={v.menu} status={v.status} />
                   </li>
                 ))}
               </ul>
@@ -325,20 +515,17 @@ function VisitsCard({ customer: c }: { customer: CustomerDetail }) {
   );
 }
 
-function VisitText({ startsAt, menu }: { startsAt: string; menu: string }) {
+/** 시각 · 메뉴. 지난 방문은 시각 옆에 상태 글자(완료·취소·노쇼)를 붙인다(D-2). 다가오는 예약은 모두 예정이라 붙이지 않는다. */
+function VisitText({ startsAt, menu, status }: { startsAt: string; menu: string; status?: ShownStatus }) {
+  const tone = status === 'no_show' ? 'text-critical-text' : status === 'cancelled' ? 'text-ink-soft' : 'text-ink';
   return (
     <span className="flex flex-col">
-      <span className="text-base font-semibold text-ink tabular-nums">{visitTime(startsAt)}</span>
-      <span className="text-sm text-ink-soft">{menu}</span>
+      <span className={`text-base font-semibold tabular-nums ${tone}`}>
+        {visitTime(startsAt)}
+        {status && <span className={status === 'no_show' ? '' : 'font-normal text-ink-soft'}> · {VISIT_STATUS_TEXT[status]}</span>}
+      </span>
+      <span className={`text-sm ${status === 'no_show' ? 'text-critical-text' : 'text-ink-soft'}`}>{menu}</span>
     </span>
-  );
-}
-
-function StatusBadge({ status }: { status: ShownStatus }) {
-  return (
-    <Badge.Root tone={STATUS_TONE[status]} variant="weak" size="large" className="shrink-0">
-      <Badge.Label>{VISIT_STATUS_TEXT[status]}</Badge.Label>
-    </Badge.Root>
   );
 }
 

@@ -18,6 +18,14 @@
     --breakpoint-lg: 1280px;
     --breakpoint-xl: 1440px;
     --breakpoint-2xl: initial;
+    /* 글자 3단계 = rev.3.1 디자인 D-5(카본 11/29 "제일 최근 명세"): 18px 제목급 · 15px 본문 · 13px 보조. 13px 미만 금지(캘린더 주간 블록만 예외).
+       Tailwind 이름은 그대로 두고 크기만 바꿔 화면 코드를 고치지 않는다. 화면 제목(text-xl·2xl)은 2단 배치·디자인 PR에서 맞춘다. */
+    --text-sm: 13px;
+    --text-sm--line-height: 20px;
+    --text-base: 15px;
+    --text-base--line-height: 24px;
+    --text-lg: 18px;
+    --text-lg--line-height: 26px;
 }
 
 @theme inline {
@@ -64,6 +72,7 @@
     --color-on-kakao: var(--on-kakao);
     --color-brand-weak: var(--brand-weak);
     --color-brand-text: var(--brand-text);
+    --color-brand-line: var(--brand-line);
     --color-on-brand: var(--on-brand);
     --color-cal-appt: var(--cal-appt);
     --color-cal-appt-text: var(--cal-appt-text);
@@ -109,6 +118,9 @@
   body {
     @apply bg-background text-foreground;
     font-family: var(--font-body);
+    /* 클래스 없는 글자도 본문 15px(D-5). */
+    font-size: var(--text-base);
+    line-height: var(--text-base--line-height);
     }
 }
 /* 웹 오른쪽 패널(SEED SidePanel, 예약 보기 W2)은 머리줄(h-16 = 64px) 아래부터 — 위쪽 탭을 가리지 않게.
@@ -125,9 +137,9 @@
   z-index: 40;
 }
 
-/* 배지는 SEED Badge size="large"를 쓰고 글자만 14px로 올린다(화면 설계서 §9.1, 레시피 기본 12px). 디자인 HTML .nb 보정과 같은 값. */
+/* 배지는 SEED Badge size="large"를 쓰고 글자만 13px로 올린다(rev.3.1 D-5 보조 글자, 레시피 기본 12px). */
 .seed-badge__root--size_large {
-  font-size: 14px;
+  font-size: 13px;
   line-height: 20px;
   min-height: 26px;
 }

@@ -23,25 +23,24 @@ export async function planPreVisit(
   }
   const { rows: [plan] } = await client.query<PlannedTime>(
     `WITH base AS (
-       SELECT $1::timestamptz - make_interval(hours => $4) AS target
+       SELECT $1::timestamptz - make_interval(hours => $3) AS target
      ), local_target AS (
-       SELECT target, target AT TIME ZONE $3::text AS wall_time FROM base
+       SELECT target, target AT TIME ZONE $2::text AS wall_time FROM base
+     ), adjusted AS (
+       SELECT CASE
+         WHEN wall_time::time < time '08:00' THEN (wall_time::date - 1 + time '20:00') AT TIME ZONE $2::text
+         WHEN wall_time::time >= time '21:00' THEN (wall_time::date + time '20:00') AT TIME ZONE $2::text
+         ELSE target
+       END AS send_at, (wall_time::time < time '08:00' OR wall_time::time >= time '21:00') AS quiet_adjusted
+       FROM local_target
      )
-     SELECT CASE
-       WHEN wall_time::time < time '08:00' THEN (wall_time::date - 1 + time '20:00') AT TIME ZONE $3::text
-       WHEN wall_time::time >= time '21:00' THEN (wall_time::date + time '20:00') AT TIME ZONE $3::text
-       WHEN $5::timestamptz IS NOT NULL
-        AND target BETWEEN $2::timestamptz AND $2::timestamptz + interval '10 minutes'
-        AND $2::timestamptz + interval '10 minutes' < $1::timestamptz
-        AND $5::timestamptz + interval '10 minutes' < $1::timestamptz
-         THEN greatest(target, $5::timestamptz + interval '10 minutes')
-       ELSE target
-     END AS "scheduledAt",
-     (wall_time::time < time '08:00' OR wall_time::time >= time '21:00') AS "quietHourAdjusted"
-     FROM local_target`,
-    [startAt, now, timezone, leadHours, aiAppliedAt],
+     SELECT CASE WHEN send_at >= $5::timestamptz
+       THEN greatest(send_at, $4::timestamptz + interval '10 minutes') ELSE send_at END AS "scheduledAt",
+       quiet_adjusted AS "quietHourAdjusted" FROM adjusted`,
+    [startAt, timezone, leadHours, aiAppliedAt, now],
   );
-  return { ...plan!, status: plan!.scheduledAt > now ? 'scheduled' : 'skipped_last_minute' };
+  const scheduledAt = plan!.scheduledAt;
+  return { ...plan!, status: scheduledAt > now && scheduledAt < startAt ? 'scheduled' : 'skipped_last_minute' };
 }
 
 /** Call after reading and locking the due row, before reserving quota or contacting the provider. */
