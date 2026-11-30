@@ -84,18 +84,45 @@ export interface CustomerFields {
   name: string;
   /** 숫자만(예 01000000001). 표시 하이픈은 화면이 붙인다. */
   phone: string | null;
-  /** 특이사항(customer.notes) */
+  /** 특이사항(customer.notes). @deprecated rev.3.1은 누적 기록(customer_notes)으로 — 화면 전환 뒤 Sprint 2에 지움(설계 D10). */
   memo: string | null;
   /** YYYY-MM-DD */
   birthdate: string | null;
+  /** @deprecated neighborhood로 — 화면 전환 뒤 Sprint 2에 지움(설계 D10). */
   address: string | null;
+  /** 동네(rev.3.1 §4.1, 화면 이름 "거주지"). */
+  neighborhood: string | null;
 }
-export type CustomerInput = Pick<CustomerFields, 'name'> & Partial<Omit<CustomerFields, 'name'>>;
+export type CustomerInput = Pick<CustomerFields, 'name'> & Partial<Omit<CustomerFields, 'name'>> & {
+  /** 등록 화면 "특이사항" → 같은 저장에서 첫 기록 1건(설계 D8). 비었으면 기록 없음. */
+  firstNote?: string | null;
+};
 export type CustomerPatch = PatchOf<CustomerFields>;
 /** created_source(manual·voice_task·onboarding)는 서버가 채우고 응답에 넣지 않는다. 웹 등록은 manual. */
 export interface Customer extends CustomerFields, RowMeta {
   active: boolean;
   deactivatedAt: string | null;
+  /** 문자 수신 거부. 바꾸기는 PUT …/customers/{id}/sms-opt-out(CustomerSmsOptOutBody). */
+  smsOptOut: boolean;
+  /** 서버가 번호로 계산(저장 안 함). landline이면 화면이 "문자 수신 불가 번호" 표시. 번호 없거나 알 수 없으면 null. */
+  phoneKind: 'mobile' | 'landline' | null;
+}
+/** 고객 누적 기록(customer_notes). 쓰기만 — 고치기·지우기 없음. */
+export interface CustomerNote {
+  id: string;
+  customerId: string;
+  content: string;
+  /** manual(원장 웹) · voice_task · csv_import · migrated(M1 특이사항에서 옮김) */
+  createdSource: 'manual' | 'voice_task' | 'csv_import' | 'migrated';
+  createdAt: string;
+}
+export interface CustomerNoteInput {
+  content: string;
+}
+/** 수신 거부 켜기·끄기. 켜면 대기 문자 취소·문자 카드 무효, 끄면 사전 안내 다시 만들기(같은 저장, 설계 D5). */
+export interface CustomerSmsOptOutBody {
+  version: number;
+  smsOptOut: boolean;
 }
 export interface CustomerActiveBody {
   version: number;
@@ -201,6 +228,7 @@ export type CrmErrorCode =
   | 'SETTINGS_INVALID' // 422, details: {reason, at}
   | 'VERSION_CONFLICT' // 409, details: {currentVersion}
   | 'NO_CHANGE' // 409
+  | 'PHONE_IN_USE' // 409, 같은 매장에 같은 번호 고객(숨김 포함). details: {customerId, active} — 이름·번호는 넣지 않음
   | 'INVALID_TRANSITION' // 409
   // S3 rev.3.1부터 예약 쓰기는 아래 네 코드로 거부하지 않는다(warnings로 알림). 웹 전환(S3 ③) 뒤 지운다.
   | 'STAFF_OVERLAP'

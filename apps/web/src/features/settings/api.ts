@@ -2,7 +2,7 @@
 // 화면은 이 인터페이스만 안다. 모양은 M1 계약(@bv/contracts crm)과 같고, 서버가 생기면 구현만 바꾼다(고객 화면과 같은 방식).
 // 입력 검사는 서버와 같은 함수(@bv/scheduling/shop-settings)를 쓴다 — 규칙을 두 벌 두지 않는다(절대 규칙 4).
 // 설정은 사람만 바꾼다. AI 실행기에는 설정 쓰기 권한이 없다(결정 R0).
-import type { BusinessHours, Closure, ClosureInput, Menu, MenuInput, MenuPatch, ShopInfo, Staff, StaffPatch } from '@bv/contracts';
+import type { AppointmentRules, BusinessHours, Closure, ClosureInput, Menu, MenuInput, MenuPatch, ShopInfo, Staff, StaffPatch } from '@bv/contracts';
 import {
   validateBusinessHours,
   validateClosure,
@@ -83,6 +83,9 @@ export interface SettingsApi {
   listStaff(options?: ListOptions): Promise<Staff[]>;
   addStaff(input: { name: string }, options?: WriteOptions): Promise<Staff>;
   updateStaff(id: string, patch: StaffPatch, options?: WriteOptions): Promise<Staff>;
+  /** 예약 규칙(S3 rev.3.1 §3.2, 서버 #91): 담당자 필수 선택. version 없이 통째로 바꾼다. */
+  getAppointmentRules(): Promise<AppointmentRules>;
+  saveAppointmentRules(rules: AppointmentRules, options?: WriteOptions): Promise<AppointmentRules>;
 }
 
 export interface SettingsSeed {
@@ -92,6 +95,8 @@ export interface SettingsSeed {
   closures: Closure[];
   menus: Menu[];
   staff: Staff[];
+  /** 없으면 담당자 필수 선택 꺼짐(명세 기본값). */
+  appointmentRules?: AppointmentRules;
 }
 
 /** 계약은 요일 키가 '1'~'7' 문자열, 검사 함수는 숫자 키다. 값은 같으므로 키 모양만 맞춘다. */
@@ -117,6 +122,7 @@ export function createMemorySettingsApi(seed: SettingsSeed = seedSettings(), now
   const closures = clone(seed.closures);
   const menus = clone(seed.menus);
   const staff = clone(seed.staff);
+  let appointmentRules: AppointmentRules = clone(seed.appointmentRules ?? { requireStaffSelection: false });
   let nextId = 1;
   const newId = (prefix: string) => `${prefix}-new-${nextId++}`;
   const stamp = () => now().toISOString();
@@ -156,6 +162,15 @@ export function createMemorySettingsApi(seed: SettingsSeed = seedSettings(), now
 
     async getShopInfo() {
       return clone(shopInfo);
+    },
+    async getAppointmentRules() {
+      return clone(appointmentRules);
+    },
+    saveAppointmentRules(rules, options) {
+      return once(options, async () => {
+        appointmentRules = { requireStaffSelection: rules.requireStaffSelection };
+        return clone(appointmentRules);
+      });
     },
     putShopInfo(info, options) {
       return once(options, async () => {
