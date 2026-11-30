@@ -2,7 +2,7 @@
 // 카드를 누르면 바로 아래에 그 항목의 거래 내역이 펼쳐진다(최신순, 더 보기). 음수는 실패가 아니라 빨간 경고로 보인다(§4.3-4).
 // 거래 고치기·지우기는 Sprint 2(설계 13 D2)라 이 화면에 없다.
 import { Badge } from '@seed-design/react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatNoteTime } from '@/features/customers/model';
 import { useWalletApi } from '@/features/wallet/api';
 import { formatDelta, formatValue, itemKey, LABEL_TEXT, type WalletEntry, type WalletItem, type WalletSummary } from '@/features/wallet/model';
@@ -103,8 +103,14 @@ function History({ customerId, item, title }: { customerId: string; item: Wallet
   const [items, setItems] = useState<WalletEntry[] | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
+  // 불러오는 중에는 다시 부르지 않는다 — [더 보기]를 두 번 누르면 같은 쪽이 두 번 붙어 거래가 두 번 있는 것처럼 보인다(#125 리뷰).
+  const busy = useRef(false);
+  const [loading, setLoading] = useState(false);
 
   const loadMore = useCallback(async (from: string | null) => {
+    if (busy.current) return;
+    busy.current = true;
+    setLoading(true);
     setFailed(false);
     try {
       const page = await api.entries(customerId, passId ? { unitType: 'sessions', passId } : { unitType: 'amount' }, from);
@@ -112,6 +118,9 @@ function History({ customerId, item, title }: { customerId: string; item: Wallet
       setCursor(page.nextCursor);
     } catch {
       setFailed(true);
+    } finally {
+      busy.current = false;
+      setLoading(false);
     }
   }, [api, customerId, passId]);
   useEffect(() => {
@@ -144,8 +153,8 @@ function History({ customerId, item, title }: { customerId: string; item: Wallet
         </ul>
       )}
       {cursor && !failed && (
-        <button type="button" className="mt-1 text-sm text-ink-soft underline" onClick={() => loadMore(cursor)}>
-          더 보기
+        <button type="button" disabled={loading} className="mt-1 text-sm text-ink-soft underline disabled:no-underline" onClick={() => loadMore(cursor)}>
+          {loading ? '불러오는 중…' : '더 보기'}
         </button>
       )}
     </div>

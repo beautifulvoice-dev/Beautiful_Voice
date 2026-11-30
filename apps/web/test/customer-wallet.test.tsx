@@ -1,5 +1,5 @@
 // F3 고객 상세 지갑(S4, rev.3.1 §4.3 D-4): 요약 카드, 음수 경고, 항목별 거래 내역(커서). 합성 데이터만.
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
@@ -98,6 +98,32 @@ describe('고객 상세 — 지갑 내역', () => {
     await userEvent.click(within(history).getByRole('button', { name: '더 보기' }));
     expect(await within(history).findAllByRole('listitem')).toHaveLength(26);
     expect(within(history).queryByRole('button', { name: '더 보기' })).toBeNull();
+  });
+});
+
+describe('고객 상세 — 지갑 내역 중복 요청', () => {
+  it('[더 보기]를 응답 전에 두 번 눌러도 같은 쪽을 한 번만 붙인다(#125 리뷰)', async () => {
+    const seed = seedWallet();
+    for (let i = 0; i < 25; i++) {
+      seed.entries.push({ customerId: 'c1', unitType: 'amount', passId: null, label: 'deduct', signedDelta: -1000, memo: null, createdAt: `2026-11-${String(i + 3).padStart(2, '0')}T01:00:00Z` });
+    }
+    const api = createMemoryWalletApi(seed);
+    const real = api.entries.bind(api);
+    let release: () => void = () => {};
+    const entries = vi.spyOn(api, 'entries').mockImplementation(async (customerId, item, cursor) => {
+      if (cursor) await new Promise<void>((r) => (release = r));
+      return real(customerId, item, cursor);
+    });
+    const region = await renderWallet('c1', api);
+    await userEvent.click(await within(region).findByRole('button', { name: /^선불금 잔액/ }));
+    const history = await within(region).findByRole('region', { name: '선불금 잔액 내역' });
+    const more = await within(history).findByRole('button', { name: '더 보기' });
+    await userEvent.click(more);
+    await userEvent.click(more);
+    expect(within(history).getByRole('button', { name: '불러오는 중…' })).toBeDisabled();
+    release();
+    await waitFor(() => expect(within(history).getAllByRole('listitem')).toHaveLength(26));
+    expect(entries.mock.calls.filter(([, , cursor]) => cursor)).toHaveLength(1);
   });
 });
 
