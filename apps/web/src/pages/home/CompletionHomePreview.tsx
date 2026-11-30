@@ -31,7 +31,6 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
   const { state, reload } = useLoad(api.list);
   const [selected, select] = useState<string>();
   const [notice, notify] = useState<Notice>();
-  // 선택 카드 테두리: 명세의 연보라 1px(purple-300)에 맞는 역할 토큰이 없어 brand-text 30%로 근사한다(PR 토큰 차이 표).
   const cards = state.status === 'ok' ? state.data.items.filter((item) => item.kind === 'completion_cycle') : [];
   const card = cards.find(({ id }) => id === selected);
   return (
@@ -50,7 +49,7 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
               {cards.map((item) => (
                 <li key={item.id}>
                   <button type="button" aria-expanded={item.id === selected} onClick={() => { select(item.id); notify(undefined); }}
-                    className={`block min-h-20 w-full px-4 py-3 text-left ${item.id === selected ? 'bg-brand-weak ring-1 ring-inset ring-brand-text/30' : 'hover:bg-neutral-weak'}`}>
+                    className={`block min-h-20 w-full px-4 py-3 text-left ${item.id === selected ? 'bg-brand-weak ring-1 ring-inset ring-brand-line' : 'hover:bg-neutral-weak'}`}>
                     <span className="flex flex-wrap items-center gap-x-2 text-sm">
                       <strong className="text-base">{item.customerName}</strong> {item.menuName}
                       <time dateTime={item.appointmentStartAt} className="tabular-nums text-ink-soft">{date.format(new Date(item.appointmentStartAt))}</time>

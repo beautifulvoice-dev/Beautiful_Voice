@@ -55,6 +55,8 @@
   --brand-pressed: var(--seed-color-bg-brand-solid-pressed);
   --brand-weak: var(--seed-color-bg-brand-weak);
   --brand-text: var(--seed-color-fg-brand);
+  /* 선택·강조 카드의 연보라 1px 테두리(통합 디자인 명세 #d4c9f7 → SEED stroke-brand-weak = purple-400 #d0c0ff가 가장 가까움). */
+  --brand-line: var(--seed-color-stroke-brand-weak);
   --on-brand: var(--seed-color-fg-on-brand-solid);
   --critical: var(--seed-color-bg-critical-solid);
   --critical-text: var(--seed-color-fg-critical);
