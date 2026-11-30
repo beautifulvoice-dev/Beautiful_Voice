@@ -117,7 +117,7 @@ it('번호 칸을 비우면 번호를 지우지 않도록 customerPhone을 보�
   expect(resolve.mock.calls[0]?.[1].customerPhone).toBeUndefined(); // JSON으로 보낼 때 빠진다(null 아님)
 });
 
-it('평소엔 [변경]만 보이고, 펼쳐서 고른 금액이 1보다 작으면 허가할 수 없다', async () => {
+it('평소엔 [변경]만 보이고, 금액을 비우면 허가할 수 없으며 0을 적으면 차감 안 함으로 바뀐다', async () => {
   render(<CompletionHomePreview api={createMockActions()} />);
   const user = await open('고객B');
   expect(screen.queryByLabelText('차감 방법')).not.toBeInTheDocument();
@@ -126,9 +126,46 @@ it('평소엔 [변경]만 보이고, 펼쳐서 고른 금액이 1보다 작으�
   const amount = screen.getByLabelText('차감 금액');
   expect(amount).toHaveValue('30000');
   await user.clear(amount);
-  await user.type(amount, '0');
-  expect(await screen.findByText('1 이상으로 적어 주세요.')).toBeInTheDocument();
+  expect(await screen.findByText('수량을 적어 주세요. 0을 적으면 차감하지 않아요.')).toBeInTheDocument();
   expect(button()).toBeDisabled();
+  await user.type(screen.getByLabelText('차감 금액'), '0');
+  expect(screen.getByLabelText('차감 방법')).toHaveTextContent('차감 안 함 (일반 방문)');
+  expect(screen.queryByLabelText('차감 금액')).not.toBeInTheDocument();
+  await waitFor(() => expect(button()).toBeEnabled());
+});
+
+it('고른 횟수권의 잔여보다 많이 적어도 허가할 수 있고 잔액 부족을 횟수로 경고한다', async () => {
+  const api = createMockActions();
+  const resolve = vi.spyOn(api, 'resolve');
+  render(<CompletionHomePreview api={api} />);
+  const user = await open('고객A');
+  await user.click(screen.getByRole('button', { name: '변경' }));
+  const sessions = screen.getByLabelText('차감 횟수');
+  await user.clear(sessions);
+  await user.type(sessions, '7');
+  expect(await screen.findByText('잔액 부족 · 차감 후 -1회')).toBeInTheDocument();
+  await waitFor(() => expect(button()).toBeEnabled());
+  await user.click(button());
+  expect(await screen.findByRole('status')).toHaveTextContent('예약을 완료');
+  expect(resolve.mock.calls[0]?.[1].walletOverride).toMatchObject({ instrument: 'pass', sessions: 7 });
+});
+
+it('1,000만 원을 넘는 금액은 한 번 확인한 뒤에만 허가한다', async () => {
+  const api = createMockActions();
+  const resolve = vi.spyOn(api, 'resolve');
+  render(<CompletionHomePreview api={api} />);
+  const user = await open('고객B');
+  await user.click(screen.getByRole('button', { name: '변경' }));
+  const amount = screen.getByLabelText('차감 금액');
+  await user.clear(amount);
+  await user.type(amount, '10000001');
+  await waitFor(() => expect(button()).toBeEnabled());
+  await user.click(button());
+  expect(await screen.findByRole('alertdialog')).toHaveTextContent('10,000,001원 차감이 맞나요?');
+  expect(resolve).not.toHaveBeenCalled();
+  await user.click(screen.getByRole('button', { name: '그대로 허가' }));
+  expect(await screen.findByRole('status')).toHaveTextContent('예약을 완료');
+  expect(resolve.mock.calls[0]?.[1].walletOverride).toEqual({ instrument: 'prepaid', amount: 10_000_001 });
 });
 
 it('메뉴가 없는 예약은 "null" 없이 시각과 관리 완료만 보인다', async () => {

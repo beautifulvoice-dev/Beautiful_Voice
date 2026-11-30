@@ -146,9 +146,27 @@ describe("완료 카드 차감안", () => {
     });
   });
 
-  it("사라짐·숨김·잔여 부족이나 잘못된 수량은 다른 수단으로 자동 차감하지 않는다", () => {
-    const passes = [pass("hidden", { isActive: false }), pass("low", { remainingSessions: 1 }), pass("auto")];
-    for (const passId of ["missing", "hidden", "low"]) {
+  it("원장이 고른 횟수권은 잔여보다 많이 차감해도(0·음수 잔여 포함) 허용하고 차감 후 잔여를 경고한다", () => {
+    const passes = [pass("three", { remainingSessions: 3 }), pass("zero", { remainingSessions: 0 }),
+      pass("minus", { remainingSessions: -2 }), pass("auto", { isPrimary: true })];
+    const expected = (passId: string, quantity: number, projectedBalance: number) => ({
+      rank: 1, instrument: "pass", passId, quantity, slot: "post_session",
+      warnings: [{ code: "INSUFFICIENT_BALANCE", projectedBalance }],
+    });
+    assert.deepEqual(match({ passes, walletOverride: { instrument: "pass", passId: "three", quantity: 4 } }),
+      expected("three", 4, -1));
+    assert.deepEqual(match({ passes, walletOverride: { instrument: "pass", passId: "zero", quantity: 1 } }),
+      expected("zero", 1, -1));
+    assert.deepEqual(match({ passes, walletOverride: { instrument: "pass", passId: "minus", quantity: 1 } }),
+      expected("minus", 1, -3));
+    assert.deepEqual(match({ passes, walletOverride: { instrument: "pass", passId: "three", quantity: 3 } }).warnings, []);
+    // 자동 매칭은 여전히 잔여가 남은 권종만 고른다.
+    assert.equal(match({ passes: passes.slice(1, 3) }).instrument, "skipped");
+  });
+
+  it("사라짐·숨김이나 잘못된 수량은 다른 수단으로 자동 차감하지 않는다", () => {
+    const passes = [pass("hidden", { isActive: false }), pass("auto")];
+    for (const passId of ["missing", "hidden"]) {
       assert.deepEqual(match({ passes, walletOverride: { instrument: "pass", passId, quantity: 2 } }),
         { ...skipped, needsChoice: true, warnings: [{ code: "INVALID_OVERRIDE" }] });
     }
