@@ -1,4 +1,4 @@
-// BEA-167 수용 기준(메뉴): 등록·수정·숨김이 되고 기본 시간이 저장된다 · 잘못된 값은 이유와 함께 거부 · 동시 수정은 안내. 데이터는 합성(절대 규칙 8).
+// BEA-167 수용 기준(메뉴): 등록·수정·숨김이 되고 기본 시간·기본 가격(rev.3.1 §4.2, 0원 이상)이 저장된다 · 잘못된 값은 이유와 함께 거부 · 동시 수정은 안내. 데이터는 합성(절대 규칙 8).
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter } from 'react-router';
@@ -6,7 +6,10 @@ import { RouterProvider } from 'react-router/dom';
 import { describe, expect, it } from 'vitest';
 import { SessionLoaderProvider } from '@/features/auth/session';
 import { createMemorySettingsApi, SettingsApiProvider, type SettingsApi } from '@/features/settings/api';
-import { menuTimeText } from '@/features/settings/menus';
+import { createHttpSettingsApi } from '@/features/settings/httpApi';
+import { formatPrice, menuSummaryText, menuTimeText, parsePriceText } from '@/features/settings/menus';
+import { PRICE_ERROR_TEXT } from '@/features/settings/messages';
+import { createHttp, type Fetcher } from '@/lib/http';
 import { MENU_CONFLICT_TEXT } from '@/pages/settings/MenusPage';
 import { routes } from '@/routes';
 import { setTestWidth } from './setup';
@@ -36,6 +39,8 @@ async function press(dialog: HTMLElement, name: string, times = 1) {
 async function save(dialog: HTMLElement) {
   await userEvent.click(within(dialog).getByRole('button', { name: '저장' }));
 }
+/** 기본 가격 칸. 라벨에 설명이 함께 있어 앞부분으로 찾는다. */
+const priceBox = (dialog: HTMLElement) => within(dialog).getByRole('textbox', { name: /^기본 가격/ });
 const closed = () => waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
 describe('메뉴 문구·값', () => {
@@ -46,6 +51,22 @@ describe('메뉴 문구·값', () => {
     expect(menuTimeText({ defaultDurationMin: null, defaultPrepMin: null })).toBe('시간 안 정함');
   });
 
+  it('목록 한 줄에 가격을 붙인다 — 0원은 쓰지 않는다', () => {
+    expect(menuSummaryText({ defaultDurationMin: 60, defaultPrepMin: null, defaultPrice: 80000 })).toBe('관리 60분 · 80,000원');
+    expect(menuSummaryText({ defaultDurationMin: 60, defaultPrepMin: null, defaultPrice: 0 })).toBe('관리 60분');
+    expect(formatPrice(1234567)).toBe('1,234,567');
+  });
+
+  it('가격 칸 글: 쉼표·"원"은 무시, 비우면 0, 음수·소수·글자는 거부', () => {
+    expect(parsePriceText('80,000')).toBe(80000);
+    expect(parsePriceText(' 80000원 ')).toBe(80000);
+    expect(parsePriceText('')).toBe(0);
+    expect(parsePriceText('0')).toBe(0);
+    expect(parsePriceText('-5000')).toBeNull();
+    expect(parsePriceText('1.5')).toBeNull();
+    expect(parsePriceText('만원')).toBeNull();
+    expect(parsePriceText('99999999999')).toBeNull(); // DB 정수 상한 밖
+  });
 
 });
 
@@ -57,9 +78,9 @@ describe('메뉴 화면', () => {
     expect(router.state.location.pathname).toBe('/settings/menus');
   });
 
-  it('사용 중인 메뉴와 시간을 보이고, 숨긴 메뉴는 접어 둔다', async () => {
+  it('사용 중인 메뉴와 시간·가격을 보이고, 숨긴 메뉴는 접어 둔다', async () => {
     renderAt('/settings/menus');
-    expect(await rows()).toEqual(['수분 관리관리 60분 · 준비 10분›', '등 관리관리 90분 · 준비 10분›']);
+    expect(await rows()).toEqual(['수분 관리관리 60분 · 준비 10분 · 80,000원›', '등 관리관리 90분 · 준비 10분›']);
     expect(screen.getByText('숨긴 메뉴 1개')).toBeInTheDocument();
   });
 
@@ -153,7 +174,7 @@ describe('메뉴 화면', () => {
     await userEvent.click(await screen.findByRole('button', { name: /등 관리/ }));
     await userEvent.click(within(await sheet()).getByRole('button', { name: '메뉴 숨기기' }));
     await closed();
-    await waitFor(async () => expect(await rows()).toEqual(['수분 관리관리 60분 · 준비 10분›']));
+    await waitFor(async () => expect(await rows()).toEqual(['수분 관리관리 60분 · 준비 10분 · 80,000원›']));
     expect(screen.getByText('숨긴 메뉴 2개')).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: '등 관리 다시 보이기' }));
@@ -258,5 +279,100 @@ describe('메뉴 화면', () => {
     expect(await screen.findByText(MENU_CONFLICT_TEXT)).toBeInTheDocument();
     expect(within(await sheet()).getByLabelText('이름')).toHaveValue('수분 진정 관리');
     expect((await api.listMenus())[0]).toMatchObject({ name: '수분 진정 관리', defaultDurationMin: 60 });
+  });
+
+  it('가격을 넣어 메뉴를 추가하면 목록에 쉼표와 함께 보인다', async () => {
+    const api = createMemorySettingsApi();
+    renderAt('/settings/menus', api);
+    await userEvent.click(await screen.findByRole('button', { name: '메뉴 추가' }));
+    const d = await sheet();
+    await userEvent.type(within(d).getByLabelText('이름'), '얼굴 관리');
+    const price = priceBox(d);
+    expect(price).toHaveAttribute('inputmode', 'numeric');
+    await userEvent.type(price, '65000');
+    await userEvent.tab();
+    expect(price).toHaveValue('65,000');
+    await save(d);
+    await closed();
+    expect(await rows()).toContain('얼굴 관리시간 안 정함 · 65,000원›');
+    expect((await api.listMenus()).at(-1)).toMatchObject({ name: '얼굴 관리', defaultPrice: 65000 });
+  });
+
+  it('가격을 비우고 추가하면 0원으로 저장된다', async () => {
+    const api = createMemorySettingsApi();
+    renderAt('/settings/menus', api);
+    await userEvent.click(await screen.findByRole('button', { name: '메뉴 추가' }));
+    const d = await sheet();
+    await userEvent.type(within(d).getByLabelText('이름'), '얼굴 관리');
+    await save(d);
+    await closed();
+    expect((await api.listMenus()).at(-1)).toMatchObject({ name: '얼굴 관리', defaultPrice: 0 });
+  });
+
+  it('가격을 고치면 저장되고, 저장된 가격이 쉼표와 함께 채워져 있다', async () => {
+    const api = createMemorySettingsApi();
+    renderAt('/settings/menus', api);
+    await userEvent.click(await screen.findByRole('button', { name: /수분 관리/ }));
+    const d = await sheet();
+    const price = priceBox(d);
+    expect(price).toHaveValue('80,000');
+    await userEvent.clear(price);
+    await userEvent.type(price, '90,000');
+    await save(d);
+    await closed();
+    expect((await api.listMenus())[0]).toMatchObject({ name: '수분 관리', defaultPrice: 90000, version: 2 });
+    expect(await rows()).toContain('수분 관리관리 60분 · 준비 10분 · 90,000원›');
+  });
+
+  it.each(['-5000', '1.5', '만원'])('가격 "%s"는 이유를 보이고 보내지 않는다', async (text) => {
+    const api = createMemorySettingsApi();
+    const sent: unknown[] = [];
+    renderAt('/settings/menus', { ...api, addMenu: (input, o) => (sent.push(input), api.addMenu(input, o)) });
+    await userEvent.click(await screen.findByRole('button', { name: '메뉴 추가' }));
+    const d = await sheet();
+    await userEvent.type(within(d).getByLabelText('이름'), '얼굴 관리');
+    await userEvent.type(priceBox(d), text);
+    await save(d);
+    expect(await within(d).findByText(PRICE_ERROR_TEXT)).toBeInTheDocument();
+    expect(sent).toEqual([]);
+    // 고치면 안내가 사라지고 저장된다.
+    await userEvent.clear(priceBox(d));
+    expect(within(d).queryByText(PRICE_ERROR_TEXT)).toBeNull();
+    await userEvent.type(priceBox(d), '50000');
+    await save(d);
+    await closed();
+    expect(sent).toEqual([expect.objectContaining({ defaultPrice: 50000 })]);
+  });
+
+  it('실제 서버로는 등록·고치기 본문에 defaultPrice를 담고, version·Idempotency-Key는 그대로 보낸다', async () => {
+    const sent: { method: string; url: string; body: unknown; key: string | null }[] = [];
+    const menu = { id: 'menu-1', name: '수분 관리', defaultDurationMin: 60, defaultPrepMin: 10, defaultCleanupMin: 10, defaultPrice: 80000, active: true, version: 3, createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z' };
+    const fetcher: Fetcher = async (url, init) => {
+      const method = init.method ?? 'GET';
+      const body = typeof init.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
+      sent.push({ method, url, body, key: new Headers(init.headers).get('Idempotency-Key') });
+      const payload = method === 'GET' ? { items: [menu] } : { ...menu, ...(body as object), version: 4 };
+      return new Response(JSON.stringify(payload), { status: method === 'POST' ? 201 : 200, headers: { 'Content-Type': 'application/json' } });
+    };
+    renderAt('/settings/menus', createHttpSettingsApi(createHttp(fetcher), 'shop-1'));
+    await userEvent.click(await screen.findByRole('button', { name: /수분 관리/ }));
+    let d = await sheet();
+    await userEvent.clear(priceBox(d));
+    await userEvent.type(priceBox(d), '85,000');
+    await save(d);
+    await closed();
+    await userEvent.click(await screen.findByRole('button', { name: '메뉴 추가' }));
+    d = await sheet();
+    await userEvent.type(within(d).getByLabelText('이름'), '얼굴 관리');
+    await userEvent.type(priceBox(d), '70000');
+    await save(d);
+    await closed();
+
+    const patch = sent.find((r) => r.method === 'PATCH');
+    expect(patch).toMatchObject({ url: '/api/shops/shop-1/menus/menu-1', body: { version: 3, defaultPrice: 85000 } });
+    expect(patch?.key).toBeTruthy();
+    const post = sent.find((r) => r.method === 'POST');
+    expect(post).toMatchObject({ url: '/api/shops/shop-1/menus', body: { name: '얼굴 관리', defaultPrice: 70000 } });
+    expect(post?.key).toBeTruthy();
   });
 });
