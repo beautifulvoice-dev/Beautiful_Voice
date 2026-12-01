@@ -19,6 +19,7 @@ import { CatalogController } from './settings/catalog.controller';
 import { CatalogService } from './settings/catalog.service';
 import { SettingsController } from './settings/settings.controller';
 import { SettingsService } from './settings/settings.service';
+import { SmsDispatchScheduler } from './sms/sms-dispatch-scheduler';
 import { SmsTemplateController } from './sms-templates/sms-template.controller';
 import { SmsTemplateService } from './sms-templates/sms-template.service';
 import { WalletController } from './wallet/wallet.controller';
@@ -36,7 +37,7 @@ class HealthController {
   controllers: [HealthController, OwnerAuthController, SettingsController, CatalogController, CustomerController, AppointmentM1Controller, CalendarM1Controller, CalendarBlockController, WalletController, CompletionReadController, CompletionResolveController, SmsTemplateController],
   providers: [
     DatabaseService, SettingsService, CatalogService, CustomerService, CustomerNoteService, CustomerSmsSync, AppointmentM1Service, CalendarBlockService, WalletService, SmsTemplateService,
-    CompletionPromotionScheduler,
+    CompletionPromotionScheduler, SmsDispatchScheduler,
     { provide: APP_FILTER, useClass: ApiExceptionFilter },
   ],
 })
