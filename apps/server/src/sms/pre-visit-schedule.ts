@@ -34,10 +34,10 @@ export async function planPreVisit(
        END AS send_at, (wall_time::time < time '08:00' OR wall_time::time >= time '21:00') AS quiet_adjusted
        FROM local_target
      )
-     SELECT CASE WHEN send_at >= $5::timestamptz
+     SELECT CASE WHEN send_at >= $4::timestamptz
        THEN greatest(send_at, $4::timestamptz + interval '10 minutes') ELSE send_at END AS "scheduledAt",
        quiet_adjusted AS "quietHourAdjusted" FROM adjusted`,
-    [startAt, timezone, leadHours, aiAppliedAt, now],
+    [startAt, timezone, leadHours, aiAppliedAt],
   );
   const scheduledAt = plan!.scheduledAt;
   return { ...plan!, status: scheduledAt > now && scheduledAt < startAt ? 'scheduled' : 'skipped_last_minute' };
