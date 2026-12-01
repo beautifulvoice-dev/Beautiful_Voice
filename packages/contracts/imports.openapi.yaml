@@ -100,6 +100,9 @@ components:
       properties:
         fileName: { type: string, minLength: 1, maxLength: 200 }
         # ASSUMPTION(설계 D6): 1MB · 머리글 제외 2,000행. 넘으면 413 / 422 CSV_INVALID(TOO_MANY_ROWS).
+        # 서버(③)가 할 일: Nest 기본 JSON 본문 한도(100KB)로는 1MB CSV가 컨트롤러 전에 413이 된다.
+        # 두 가져오기 경로에만 JSON 한도를 2MB로 올리고(이스케이프·한글 오버헤드), 그 안에서 content를 UTF-8 1MB로 검사해 413.
+        # 통합 테스트: 150KB·1MB 이하 CSV는 통과, 1MB 초과는 413(#123 리뷰).
         content: { type: string, minLength: 1, maxLength: 1048576 }
     ImportColumn:
       type: string
@@ -131,6 +134,7 @@ components:
             # 건너뜀(오류 아님)
             - PHONE_EXISTS             # 매장에 이미 있는 번호(활성·숨김, §9 ④)
             # 경고(가져오기는 됨)
+            - PHONE_MISSING            # 번호 칸이 빔 — 이름만으로 등록되고 문자를 받을 수 없음(AC-MS-28). 아래 SAME_PERSON_SUSPECTED와 함께 붙을 수 있다
             - SAME_PERSON_SUSPECTED    # 번호 없음 + 같은 이름·기본 칸 + 다른 횟수권명 연속 행(§9 ③, 합치지 않음 — 설계 D2)
             - EXISTING_SIMILAR         # 매장에 같은 이름 + 같은 선불 잔액 고객이 있음(§9 ③)
             - LANDLINE                 # 유선번호 — 등록되지만 문자를 받을 수 없음

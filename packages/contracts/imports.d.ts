@@ -21,6 +21,8 @@ export type ImportIssueCode =
   | 'MERGE_CONFLICT'
   | 'DUPLICATE_PASS'
   | 'PHONE_EXISTS'
+  /** 경고: 번호 칸이 빔 — 등록은 되지만 문자를 받을 수 없음(AC-MS-28). */
+  | 'PHONE_MISSING'
   | 'SAME_PERSON_SUSPECTED'
   | 'EXISTING_SIMILAR'
   | 'LANDLINE';
