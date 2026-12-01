@@ -1,7 +1,7 @@
 import type { PoolClient } from 'pg';
 
 type ActionEvent =
-  | { eventType: 'pre_visit_dispatch' | 'post_visit_dispatch'; resultCode: 'provider_halt' | 'quiet_hours' | 'rate_limited' | 'accepted' | 'failed' | 'unknown' | 'retry_scheduled' }
+  | { eventType: 'pre_visit_dispatch' | 'post_visit_dispatch'; resultCode: 'provider_halt' | 'quiet_hours' | 'rate_limited' | 'template_invalid' | 'accepted' | 'failed' | 'unknown' | 'retry_scheduled' }
   | { eventType: 'completion_promotion'; resultCode: 'skipped' | 'overdue' }
   | { eventType: 'completion_approval'; resultCode: 'approved' | 'target_changed' };
 
