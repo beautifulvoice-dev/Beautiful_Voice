@@ -26,7 +26,6 @@ export class CompletionPromotionScheduler implements OnApplicationBootstrap, OnM
   private async tick(): Promise<void> {
     if (this.stopping || this.running) return;
     this.running = true;
-    const now = new Date();
 
     try {
       const { rows: shops } = await this.db.withSystem((client) =>
@@ -38,7 +37,7 @@ export class CompletionPromotionScheduler implements OnApplicationBootstrap, OnM
           await this.db.withSystem(async (client) => {
             await client.query("SELECT set_config('app.shop_id', $1::uuid::text, true)", [id]);
             await lockShopWrites(client, id);
-            await promoteCompletionCards(client, id, now);
+            await promoteCompletionCards(client, id, new Date());
           });
         } catch {
           this.logger.error(`Completion card promotion failed for shop ${id}`);

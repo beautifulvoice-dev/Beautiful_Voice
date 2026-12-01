@@ -4,6 +4,9 @@ const promotion = require('../dist/completion/promotion.js');
 const { CompletionPromotionScheduler } = require('../dist/completion/promotion-scheduler.js');
 
 test('a tick scopes and locks each shop, skips overlap and continues after a shop fails', async (t) => {
+  const beforeMidnight = new Date('2026-11-30T14:59:59.000Z');
+  const afterMidnight = new Date('2026-11-30T15:00:01.000Z');
+  t.mock.timers.enable({ apis: ['Date'], now: beforeMidnight });
   const shops = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
   const transactions = [];
   const db = {
@@ -13,6 +16,9 @@ test('a tick scopes and locks each shop, skips overlap and continues after a sho
         queries,
         async query(sql, params) {
           queries.push({ sql, params });
+          if (sql.includes('pg_advisory_xact_lock') && params?.[0] === shops[1]) {
+            t.mock.timers.setTime(afterMidnight.getTime());
+          }
           return { rows: shops.map((id) => ({ id })) };
         },
       };
@@ -41,7 +47,10 @@ test('a tick scopes and locks each shop, skips overlap and continues after a sho
     assert.match(queries[1].sql, /pg_advisory_xact_lock/);
     assert.deepEqual(queries.map(({ params }) => params), [[id], [id]]);
   }
-  assert.equal(attempts[0].now, attempts[1].now);
+  assert.deepEqual(attempts.map(({ now }) => now.toISOString()), [
+    beforeMidnight.toISOString(),
+    afterMidnight.toISOString(),
+  ]);
   assert.equal(logError.mock.callCount(), 1);
 
   scheduler.onModuleDestroy();
