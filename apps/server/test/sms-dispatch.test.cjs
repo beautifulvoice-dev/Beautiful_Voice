@@ -83,6 +83,14 @@ test('pre-visit scheduling applies AI undo after the quiet-hours adjustment', as
   assert.deepEqual(await planPreVisit(pool, { ...time, aiAppliedAt: createdAt }), {
     status: 'scheduled', scheduledAt: new Date('2026-11-30T11:05:00Z'), quietHourAdjusted: true,
   });
+  assert.deepEqual(await planPreVisit(pool, {
+    ...time, aiAppliedAt: createdAt, now: new Date('2026-11-30T10:58:00Z'),
+  }), {
+    status: 'scheduled', scheduledAt: new Date('2026-11-30T11:05:00Z'), quietHourAdjusted: true,
+  });
+  assert.equal((await planPreVisit(pool, {
+    ...time, aiAppliedAt: createdAt, now: new Date('2026-11-30T11:06:00Z'),
+  })).status, 'skipped_last_minute');
   assert.equal((await planPreVisit(pool, time)).scheduledAt.toISOString(), '2026-11-30T11:00:00.000Z');
   const past = new Date('2026-11-30T11:01:00Z');
   assert.equal((await planPreVisit(pool, { ...time, now: past, aiAppliedAt: past })).status, 'skipped_last_minute');

@@ -119,6 +119,10 @@ test('횟수권을 지정하면 공유 렌더러가 차감 뒤 잔여 횟수로 
   const result = await preview(id, { walletOverride: { instrument: 'pass', passId, sessions: 2 } });
   assert.deepEqual(result.deduction, { instrument: 'pass', passId, quantity: 2, rank: 1 });
   assert.deepEqual([result.valid, result.templateSlot, result.renderedPreview], [true, 'post_session', 'Synthetic pass / 3회']);
+  // 잔여보다 많이 지정해도 422 없이 음수 잔여 경고와 함께 미리 본다.
+  const over = await preview(id, { walletOverride: { instrument: 'pass', passId, sessions: 7 } });
+  assert.deepEqual([over.valid, over.renderedPreview], [true, 'Synthetic pass / -2회']);
+  assert.deepEqual(over.warnings.find(({ code }) => code === 'INSUFFICIENT_BALANCE'), { code: 'INSUFFICIENT_BALANCE', projectedBalance: -2 });
 });
 
 test('선불금 차감 미리 보기도 발송 때처럼 활성 대표 횟수권 이름과 잔여 횟수를 채운다', async () => {

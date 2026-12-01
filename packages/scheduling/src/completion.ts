@@ -120,9 +120,12 @@ export function matchCompletion({ menu, passes, prepaidBalance, walletOverride }
     if (Number.isSafeInteger(quantity) && quantity > 0) {
       if (walletOverride.instrument === "prepaid" && prepaidBalance > 0) return prepaidDeduction(quantity, prepaidBalance);
       if (walletOverride.instrument === "pass") {
+        // 자동 매칭과 달리 원장이 고른 권종은 잔여가 모자라도(0·음수 포함) 차감하고 경고한다(rev.3.1 §4 4번).
         const selected = passes.find((pass) => pass.id === walletOverride.passId);
-        if (selected && available(selected) && selected.remainingSessions >= quantity) {
-          return passDeduction(selected.id, quantity);
+        if (selected?.isActive) {
+          const projectedBalance = selected.remainingSessions - quantity;
+          return passDeduction(selected.id, quantity,
+            projectedBalance < 0 ? [{ code: "INSUFFICIENT_BALANCE", projectedBalance }] : []);
         }
       }
     }

@@ -8,6 +8,7 @@ import { CalendarBlockController } from './calendar-blocks/calendar-block.contro
 import { CalendarBlockService } from './calendar-blocks/calendar-block.service';
 import { AppointmentM1Service } from './appointments-m1/appointment-m1.service';
 import { ApiExceptionFilter } from './common/api-exception.filter';
+import { CompletionPromotionScheduler } from './completion/promotion-scheduler';
 import { CustomerController } from './customers/customer.controller';
 import { CustomerNoteService } from './customers/customer-notes.service';
 import { CustomerService } from './customers/customer.service';
@@ -35,6 +36,7 @@ class HealthController {
   controllers: [HealthController, OwnerAuthController, SettingsController, CatalogController, CustomerController, AppointmentM1Controller, CalendarM1Controller, CalendarBlockController, WalletController, CompletionReadController, CompletionResolveController, SmsTemplateController],
   providers: [
     DatabaseService, SettingsService, CatalogService, CustomerService, CustomerNoteService, CustomerSmsSync, AppointmentM1Service, CalendarBlockService, WalletService, SmsTemplateService,
+    CompletionPromotionScheduler,
     { provide: APP_FILTER, useClass: ApiExceptionFilter },
   ],
 })

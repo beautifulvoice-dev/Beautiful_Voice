@@ -126,7 +126,7 @@ test('저장된 최초 차감안과 달라지면 409, 새로 확인한 차감안
   assert.equal(result.deduction.quantity, 30000);
 });
 
-test('자동 차감이 선택 필요로 바뀌면 쓰기 없이 409 재확인, 잘못 보낸 지정 차감만 422로 거절한다', async () => {
+test('자동 차감이 선택 필요로 바뀌면 쓰기 없이 409 재확인, 없는 횟수권을 지정하면 422로 거절한다', async () => {
   const card = await fixture();
   const [otherMenu, passId] = [randomUUID(), randomUUID()];
   await admin.query("INSERT INTO crm.menu (id, shop_id, name, default_price) VALUES ($1, $2, 'Synthetic other menu', 10000)", [otherMenu, shop]);
@@ -140,11 +140,45 @@ test('자동 차감이 선택 필요로 바뀌면 쓰기 없이 409 재확인, �
 
   await assert.rejects(approve(card), { status: 409, code: 'COMPLETION_PREVIEW_REQUIRED', details: { reason: 'INSTRUMENT_CHANGED' } });
   assert.deepEqual(await state(card), untouched);
-  await assert.rejects(approve(card, { walletOverride: { instrument: 'pass', passId, sessions: 4 } }), { status: 422 });
+  await assert.rejects(approve(card, { walletOverride: { instrument: 'pass', passId: randomUUID(), sessions: 1 } }), { status: 422 });
   assert.deepEqual(await state(card), untouched);
 
   const { result } = await approve(card, { walletOverride: { instrument: 'pass', passId, sessions: 1 } });
   assert.deepEqual([result.outcome, result.deduction.instrument, result.deduction.remainingSessions], ['resolved', 'pass', 2]);
+});
+
+test('원장이 고른 횟수권은 잔여보다 많이 차감해 음수로 기록하고 음수 {남은 횟수}로 사후 문자를 쌓는다', async () => {
+  const card = await fixture('01000000021');
+  const passId = randomUUID();
+  await admin.query(`INSERT INTO crm.customer_pass (id, shop_id, customer_id, name, menu_id, menu_name_snapshot)
+    VALUES ($1, $2, $3, 'Synthetic pass', $4, 'Synthetic menu')`, [passId, shop, card.customerId, menu]);
+  await admin.query(`INSERT INTO crm.wallet_entry (shop_id, customer_id, pass_id, unit_type, label, signed_delta)
+    VALUES ($1, $2, $3, 'sessions', 'payment', 3)`, [shop, card.customerId, passId]);
+  await admin.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'post_session', '{횟수권 이름} / {남은 횟수}')", [shop]);
+
+  const { result } = await approve(card, { walletOverride: { instrument: 'pass', passId, sessions: 4 } });
+  assert.deepEqual([result.outcome, result.deduction.instrument, result.deduction.remainingSessions, result.message.status],
+    ['resolved', 'pass', -1, 'queued']);
+  assert.deepEqual(await state(card), { appointment: 'completed', card: 'resolved', debit: 1, sms: 1, logs: 1 });
+  const { rows: [sms] } = await admin.query('SELECT rendered_body FROM crm.sms_messages WHERE action_card_id = $1', [card.cardId]);
+  assert.equal(sms.rendered_body, 'Synthetic pass / -1회');
+});
+
+test('번호 없는 고객도 음수 잔여로 차감하고 음수 remainingSessions가 담긴 보완 카드를 저장한다', async () => {
+  const card = await fixture();
+  const passId = randomUUID();
+  await admin.query(`INSERT INTO crm.customer_pass (id, shop_id, customer_id, name, menu_id, menu_name_snapshot)
+    VALUES ($1, $2, $3, 'Synthetic pass', $4, 'Synthetic menu')`, [passId, shop, card.customerId, menu]);
+  await admin.query(`INSERT INTO crm.wallet_entry (shop_id, customer_id, pass_id, unit_type, label, signed_delta)
+    VALUES ($1, $2, $3, 'sessions', 'payment', 1)`, [shop, card.customerId, passId]);
+
+  const { result } = await approve(card, { walletOverride: { instrument: 'pass', passId, sessions: 3 } });
+  assert.deepEqual([result.outcome, result.deduction.remainingSessions, result.message.reason], ['resolved', -2, 'missing_phone']);
+  assert.deepEqual(await state(card), { appointment: 'completed', card: 'resolved', debit: 1, sms: 0, logs: 1 });
+  const { rows: [follow] } = await admin.query('SELECT kind, confirmed_deduction FROM crm.action_cards WHERE id = $1',
+    [result.message.followUpCardId]);
+  assert.deepEqual(follow, { kind: 'sms_follow_up',
+    confirmed_deduction: { kind: 'sessions', sessions: 3, remainingSessions: -2, passName: 'Synthetic pass', walletBalance: 50000 } });
 });
 
 test('메모만 수정해서 예약 버전이 올라가면 기존 카드로 승인한다', async () => {
