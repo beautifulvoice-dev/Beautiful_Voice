@@ -3,6 +3,8 @@ const { randomUUID } = require('node:crypto');
 const { test } = require('node:test');
 const { Client } = require('pg');
 const { lockShopWrites } = require('../dist/common/shop-lock.js');
+const { syncPreVisit } = require('../dist/sms/pre-visit-sync.js');
+const { CustomerSmsSync } = require('../dist/customers/customer-sms-sync.js');
 const { cancelPreVisit } = require('../dist/sms/cancel-pre-visit.js');
 
 const startsAt = '2026-12-01T06:00:00Z';
@@ -61,6 +63,47 @@ test('cancelPreVisit cancels only the unclaimed reminder for the given shop and 
     assert.deepEqual(Object.fromEntries(rows.map((row) => [row.operation_key, [row.status, row.cancel_reason, row.version]])),
       Object.fromEntries(fixtures.map(([key, , , status]) =>
         [key, key === 'eligible' ? ['cancelled', 'appointment_completed', 2] : [status, null, 1]])));
+  } finally {
+    await client.query('ROLLBACK').finally(() => client.end());
+  }
+});
+
+test('pre-visit sync moves an unclaimed reminder and restores it after opt-out ends', async () => {
+  const client = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
+  await client.connect();
+  const upcoming = new Date();
+  upcoming.setUTCDate(upcoming.getUTCDate() + 7);
+  upcoming.setUTCHours(13, 0, 0, 0); // 22:00 KST → preceding 20:00 after the 24-hour lead.
+  try {
+    await client.query('BEGIN');
+    const { shopId, customerId, appointmentId } = await seedAppointment(client, await seedShop(client), upcoming);
+    await client.query("UPDATE crm.customer SET phone = '01000000001' WHERE shop_id = $1 AND id = $2", [shopId, customerId]);
+    await client.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'pre_visit', 'Test reminder')", [shopId]);
+    await client.query('SET LOCAL ROLE bv_app');
+    await client.query("SELECT set_config('app.shop_id', $1, true)", [shopId]);
+    await lockShopWrites(client, shopId);
+    const queue = () => client.query(`
+      SELECT id, status, cancel_reason, scheduled_at, quiet_hour_adjusted FROM crm.sms_messages
+      WHERE shop_id = $1 AND appointment_id = $2`, [shopId, appointmentId]);
+    const sms = new CustomerSmsSync();
+    await syncPreVisit(client, shopId, appointmentId);
+    const first = (await queue()).rows[0];
+    assert.equal(first.status, 'scheduled');
+    assert.equal(first.quiet_hour_adjusted, true);
+    assert.equal(first.scheduled_at.getTime(), upcoming.getTime() - 26 * 3600_000);
+    const moved = new Date(upcoming.getTime() + 86400_000);
+    await client.query('UPDATE crm.appointment_m1 SET start_at = $3 WHERE shop_id = $1 AND id = $2', [shopId, appointmentId, moved]);
+    await syncPreVisit(client, shopId, appointmentId);
+    const rescheduled = (await queue()).rows;
+    assert.equal(rescheduled.length, 1);
+    assert.equal(rescheduled[0].id, first.id);
+    assert.equal(rescheduled[0].scheduled_at.getTime(), first.scheduled_at.getTime() + 86400_000);
+    await client.query('UPDATE crm.customer SET sms_opt_out = true WHERE shop_id = $1 AND id = $2', [shopId, customerId]);
+    await sms.cancelPendingSms(client, shopId, customerId, 'sms_opt_out');
+    assert.equal((await queue()).rows[0].cancel_reason, 'sms_opt_out');
+    await client.query('UPDATE crm.customer SET sms_opt_out = false WHERE shop_id = $1 AND id = $2', [shopId, customerId]);
+    await sms.resyncPreVisit(client, shopId, customerId);
+    assert.equal((await queue()).rows[0].status, 'scheduled');
   } finally {
     await client.query('ROLLBACK').finally(() => client.end());
   }
