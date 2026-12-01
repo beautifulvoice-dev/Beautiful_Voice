@@ -210,8 +210,8 @@ export function createMemorySettingsApi(seed: SettingsSeed = seedSettings(), now
         const r = validateMenu(input);
         if (!r.ok) throw new FieldsInvalidError(r.errors);
         const at = stamp();
-        // S3 전환: 계약의 새 이름(defaultCleanupMin·defaultPrice)도 채운다 — 화면 전환은 웹 PR(③).
-        const created: Menu = { ...r.value, defaultCleanupMin: r.value.defaultPrepMin, defaultPrice: 0, id: newId('menu'), version: 1, active: true, createdAt: at, updatedAt: at };
+        // S3 전환: 계약의 새 이름(defaultCleanupMin)도 채운다 — 화면 전환은 웹 PR(③). 가격은 검사 결과(생략 = 0)를 그대로.
+        const created: Menu = { ...r.value, defaultCleanupMin: r.value.defaultPrepMin, id: newId('menu'), version: 1, active: true, createdAt: at, updatedAt: at };
         menus.push(created);
         return clone(created);
       });
@@ -223,6 +223,7 @@ export function createMemorySettingsApi(seed: SettingsSeed = seedSettings(), now
           name: patch.name ?? row.name,
           defaultDurationMin: patch.defaultDurationMin === undefined ? row.defaultDurationMin : patch.defaultDurationMin,
           defaultPrepMin: patch.defaultPrepMin === undefined ? row.defaultPrepMin : patch.defaultPrepMin,
+          defaultPrice: patch.defaultPrice ?? row.defaultPrice,
       });
       if (!r.ok) throw new FieldsInvalidError(r.errors);
       Object.assign(row, r.value, { defaultCleanupMin: r.value.defaultPrepMin, active: patch.active ?? row.active, version: row.version + 1, updatedAt: stamp() });
