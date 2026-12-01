@@ -16,8 +16,13 @@ export const SETTINGS_ERROR_TEXT: Record<SettingsErrorCode, string> = {
 };
 
 /** 칸마다 다른 문구. 메뉴·담당자 공통. */
+/** 기본 가격 설명. 완료 카드가 선불 잔액에서 이 금액을 뺀다(rev.3.1 §5). 0이면 빼지 않는다. */
+export const PRICE_HELP_TEXT = '관리를 마치면 선불 잔액에서 이 금액을 빼요. 비워 두면 빼지 않아요.';
+export const PRICE_ERROR_TEXT = '가격은 0원 이상, 원 단위 숫자로 입력해 주세요.';
+
 export function fieldErrorText(field: ResourceField, code: ResourceErrorCode): string {
   if (code === 'NAME_REQUIRED') return '이름을 입력해 주세요.';
+  if (field === 'defaultPrice') return PRICE_ERROR_TEXT;
   return field === 'defaultPrepMin' ? '준비 시간은 0분 이상 숫자로 입력해 주세요.' : '관리 시간은 1분 이상 숫자로 입력해 주세요.';
 }
 

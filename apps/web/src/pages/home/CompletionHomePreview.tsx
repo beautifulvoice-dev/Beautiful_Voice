@@ -1,11 +1,11 @@
 import type { CompletionAction, CompletionPreviewRequest, CompletionResolveRequest, CompletionWalletOverride } from '@bv/contracts';
 import type { CompletionPlan } from '@bv/contracts';
-import { ActionButton, Badge, Field, Select, TextField } from '@seed-design/react';
+import { ActionButton, AlertDialog, Badge, Field, Select, TextField } from '@seed-design/react';
 import { Check, ChevronDown } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EmptyState, ErrorState } from '@/components/states/DataState';
 import { deductionText, expectedDeduction, type ActionsApi } from '@/features/actions/api';
-import { createMockActions } from '@/features/actions/mockApi';
+import { useActionsApi } from '@/features/actions/useActionsApi';
 import { HttpError } from '@/lib/http';
 import { useRetryKey } from '@/lib/retryKey';
 import { useLoad } from '@/lib/useLoad';
@@ -27,7 +27,8 @@ const sourceOf = (plan: CompletionPlan) => plan.needsChoice ? undefined
   : plan.instrument === 'pass' ? (plan.passId ? `pass:${plan.passId}` : undefined) : plan.instrument;
 
 export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
-  const [api] = useState(() => supplied ?? createMockActions());
+  // 실제·가짜는 다른 창구처럼 apiMode로 고른다. 테스트는 api를 주입한다.
+  const api = useActionsApi(supplied);
   const { state, reload } = useLoad(api.list);
   const [selected, select] = useState<string>();
   const [notice, notify] = useState<Notice>();
@@ -74,6 +75,10 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
   );
 }
 
+// 명세 인라인 수정: 금액 1,000만 원 또는 100회를 넘으면 한 번 확인한다.
+const MAX_USUAL_AMOUNT = 10_000_000;
+const MAX_USUAL_SESSIONS = 100;
+
 function Inspector({ api, card, report }: { api: ActionsApi; card: CompletionAction; report: (notice: Notice, close?: boolean) => void }) {
   const [name, setName] = useState<string>();
   const [phone, setPhone] = useState<string>();
@@ -86,6 +91,9 @@ function Inspector({ api, card, report }: { api: ActionsApi; card: CompletionAct
   const [revision, refresh] = useState(0);
   const [notice, notify] = useState<Notice>();
   const [sending, setSending] = useState(false);
+  // 비정상으로 큰 수치는 허가 전에 한 번 묻는다. 확인한 수단·수치는 다시 묻지 않는다.
+  const [confirming, setConfirming] = useState(false);
+  const [confirmedLarge, setConfirmedLarge] = useState<string>();
   const busy = useRef(false);
   const panel = useRef<HTMLElement>(null);
   const retryKey = useRetryKey();
@@ -137,9 +145,21 @@ function Inspector({ api, card, report }: { api: ActionsApi; card: CompletionAct
   const positive = /^\d+$/.test(quantity) && Number.isSafeInteger(Number(quantity)) && Number(quantity) >= 1;
   const quantityValid = method === 'pass' ? positive && !!passId : method === 'prepaid' ? positive : true;
   const canApprove = !!expected && !plan?.needsChoice && quantityValid && input === draft && !sending;
+  const largeKey = plan && plan.instrument !== 'skipped'
+    && plan.quantity > (plan.instrument === 'pass' ? MAX_USUAL_SESSIONS : MAX_USUAL_AMOUNT)
+    ? `${plan.instrument}:${plan.passId ?? ''}:${plan.quantity}` : undefined;
+  const unit = plan?.instrument === 'pass' ? '회' : '원';
+
+  function requestApprove() {
+    if (!canApprove) return;
+    if (largeKey && confirmedLarge !== largeKey) setConfirming(true);
+    else void approve();
+  }
 
   async function approve() {
     if (!canApprove || !preview || !expected || busy.current) return;
+    setConfirming(false);
+    if (largeKey) setConfirmedLarge(largeKey);
     busy.current = true;
     setSending(true);
     notify(undefined);
@@ -207,6 +227,8 @@ function Inspector({ api, card, report }: { api: ActionsApi; card: CompletionAct
                       <input aria-label={selectedSource === 'prepaid' ? '차감 금액' : '차감 횟수'} inputMode="numeric" value={quantity}
                         onChange={(event) => {
                           const next = event.target.value.replace(/[^0-9]/gu, '');
+                          // 명세: 수치 0은 차감 생략(일반 방문 문자)으로 바꾼다.
+                          if (/^0+$/u.test(next)) { pickSource('skipped'); return; }
                           // 추천 차감안의 수량만 고쳐도 그 수단으로 직접 지정한 것으로 보낸다.
                           if (!method && selectedSource) pickSource(selectedSource, next); else setQuantity(next);
                         }}
@@ -215,7 +237,7 @@ function Inspector({ api, card, report }: { api: ActionsApi; card: CompletionAct
                     </label>
                   )}
                 </div>
-                {!quantityValid && <p className="mt-1 text-sm text-critical-text">1 이상으로 적어 주세요.</p>}
+                {!quantityValid && <p className="mt-1 text-sm text-critical-text">수량을 적어 주세요. 0을 적으면 차감하지 않아요.</p>}
               </div>
             )}
           </section>
@@ -232,13 +254,30 @@ function Inspector({ api, card, report }: { api: ActionsApi; card: CompletionAct
             : <p className="mt-2 whitespace-pre-wrap rounded-lg border border-line bg-neutral-weak px-3 py-2 text-sm leading-relaxed">{preview.renderedPreview || '지금은 문자 내용을 볼 수 없어요.'}</p>}
           <div className="mt-2 flex flex-wrap gap-2">
             {quantityValid && preview?.warnings.map(({ code, projectedBalance }) => <Badge.Root key={code} tone={code === 'INSUFFICIENT_BALANCE' ? 'critical' : 'warning'} variant="weak" size="large">
-              <Badge.Label className="text-sm">{warningText[code] ?? '문자 내용을 확인해 주세요'}{projectedBalance !== undefined && ` · 차감 후 ${projectedBalance.toLocaleString('ko-KR')}원`}</Badge.Label>
+              <Badge.Label className="text-sm">{warningText[code] ?? '문자 내용을 확인해 주세요'}{projectedBalance !== undefined && ` · 차감 후 ${projectedBalance.toLocaleString('ko-KR')}${unit}`}</Badge.Label>
             </Badge.Root>)}
             {preview?.missingVariables.map((field) => <span key={field} className="text-sm text-critical-text">{field}을 채워 주세요.</span>)}
           </div>
         </section>
         {notice && <p role={notice.alert ? 'alert' : 'status'} className="text-sm text-critical-text">{notice.text}</p>}
-        <ActionButton variant="brandSolid" size="large" className="w-full rounded-lg" disabled={!canApprove} onClick={approve}>전부 허가</ActionButton>
+        <ActionButton variant="brandSolid" size="large" className="w-full rounded-lg" disabled={!canApprove} onClick={requestApprove}>전부 허가</ActionButton>
+        <AlertDialog.Root open={confirming} onOpenChange={setConfirming}>
+          <AlertDialog.Backdrop />
+          <AlertDialog.Positioner>
+            <AlertDialog.Content>
+              <AlertDialog.Header>
+                <AlertDialog.Title>{plan && `${plan.quantity.toLocaleString('ko-KR')}${unit}`} 차감이 맞나요?</AlertDialog.Title>
+                <AlertDialog.Description>평소보다 아주 큰 값이에요. 맞으면 그대로 허가해 주세요.</AlertDialog.Description>
+              </AlertDialog.Header>
+              <AlertDialog.Footer>
+                <AlertDialog.Action asChild>
+                  <ActionButton variant="neutralWeak" size="large" flexGrow={1}>고치기</ActionButton>
+                </AlertDialog.Action>
+                <ActionButton variant="brandSolid" size="large" flexGrow={1} onClick={() => void approve()}>그대로 허가</ActionButton>
+              </AlertDialog.Footer>
+            </AlertDialog.Content>
+          </AlertDialog.Positioner>
+        </AlertDialog.Root>
       </div>
     </aside>
   );

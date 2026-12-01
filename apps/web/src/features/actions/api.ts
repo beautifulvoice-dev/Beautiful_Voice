@@ -1,4 +1,4 @@
-// 홈 완료 카드(S6) 화면이 쓰는 API 모양과 차감 표시. 실제 HTTP 연결(httpApi.ts)은 서버 PR이 머지된 뒤 붙인다.
+// 홈 완료 카드(S6) 화면이 쓰는 API 모양과 차감 표시. 실제 연결은 httpApi.ts, 고르기는 useActionsApi.ts.
 import type {
   CompletionAction, CompletionActionPage, CompletionExpectedDeduction, CompletionPlan, CompletionPreview,
   CompletionPreviewRequest, CompletionResolveRequest, CompletionResolveResult,
