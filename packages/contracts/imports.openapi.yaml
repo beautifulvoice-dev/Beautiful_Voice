@@ -1,0 +1,220 @@
+openapi: 3.0.3
+info:
+  title: Beautiful Voice 고객 장부 가져오기(CSV) API
+  version: 0.1.0
+  description: |
+    초기 장부 이관(S7, rev.3.1 §9). CSV 한 파일로 고객·선불 잔액·횟수권·기록을 등록한다.
+    매장은 로그인 세션으로 정한다(ADR-0009 A단계) — 주소에 shopId가 없다.
+    미리 보기와 가져오기는 같은 해석·계획 함수를 쓴다. 미리 본 결과가 곧 가져온 결과다(같은 시점 데이터 기준).
+    파일 원본은 저장하지 않는다. 같은 매장에 같은 파일(SHA-256)을 다시 올리면 처음 결과를 돌려주고 아무것도 만들지 않는다.
+    content는 브라우저가 글자 인코딩(UTF-8, 아니면 EUC-KR)을 맞춰 읽은 글자다.
+security:
+  - SessionCookie: []
+  - AppBearer: []
+paths:
+  /api/customer-imports/preview:
+    post:
+      operationId: previewCustomerImport
+      summary: 가져오기 미리 보기(저장하지 않음)
+      description: 저장하지 않아 Idempotency-Key를 받지 않는다(고객 same-name-check, 카드 preview와 같은 예외).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ImportFile' }
+      responses:
+        '200':
+          description: 미리 보기 리포트
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ImportReport' }
+        '413': { $ref: '#/components/responses/Error' }
+        '422':
+          description: CSV_INVALID(파일 전체를 읽을 수 없음) · VALIDATION_FAILED(요청 형식)
+          content:
+            application/json:
+              schema:
+                # oneOf는 정확히 한 갈래만 맞아야 한다 — code 범위를 겹치지 않게 나눈다(#116 리뷰와 같은 문제).
+                oneOf:
+                  - { $ref: '#/components/schemas/CsvInvalid' }
+                  - { $ref: '#/components/schemas/PreviewRequestInvalid' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/customer-imports:
+    post:
+      operationId: importCustomers
+      summary: 가져오기(오류 행은 빼고 저장)
+      description: |
+        오류 행만 빼고 나머지를 한 트랜잭션으로 저장한다. 같은 파일을 이미 가져왔으면 200 + 처음 결과(alreadyImported: true).
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ImportFile' }
+      responses:
+        '201':
+          description: 가져온 결과
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ImportJob' }
+        '200':
+          description: 같은 파일을 이미 가져왔음 — 처음 결과(이번엔 아무것도 만들지 않음)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ImportJob' }
+        '413': { $ref: '#/components/responses/Error' }
+        '422':
+          description: CSV_INVALID · VALIDATION_FAILED · IDEMPOTENCY_KEY_REUSED
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/CsvInvalid' }
+                  - { $ref: '#/components/schemas/ImportRequestInvalid' }
+        default: { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    SessionCookie: { type: apiKey, in: cookie, name: bv_session }
+    AppBearer: { type: http, scheme: bearer }
+  parameters:
+    IdempotencyKey: { in: header, name: Idempotency-Key, required: true, schema: { type: string } }
+  responses:
+    Error:
+      description: 공통 오류
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Id: { type: string, format: uuid }
+    Error:
+      type: object
+      required: [code, message, details]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        details: { type: object, additionalProperties: true }
+    ImportFile:
+      type: object
+      additionalProperties: false
+      required: [fileName, content]
+      properties:
+        fileName: { type: string, minLength: 1, maxLength: 200 }
+        # ASSUMPTION(설계 D6): 1MB · 머리글 제외 2,000행. 넘으면 413 / 422 CSV_INVALID(TOO_MANY_ROWS).
+        # 서버(③)가 할 일: Nest 기본 JSON 본문 한도(100KB)로는 1MB CSV가 컨트롤러 전에 413이 된다.
+        # 두 가져오기 경로에만 JSON 한도를 2MB로 올리고(이스케이프·한글 오버헤드), 그 안에서 content를 UTF-8 1MB로 검사해 413.
+        # 통합 테스트: 150KB·1MB 이하 CSV는 통과, 1MB 초과는 413(#123 리뷰).
+        content: { type: string, minLength: 1, maxLength: 1048576 }
+    ImportColumn:
+      type: string
+      description: 지원 칸 8개(§9). 머리글은 이 글자와 같아야 한다(앞뒤 공백 무시).
+      enum: [이름, 전화번호, 선불잔액, 횟수권명, 잔여횟수, 기록사항, 생년월일, 거주동네]
+    ImportRowStatus:
+      type: string
+      description: |
+        created = 이 행으로 새 고객 / merged = 앞 행과 같은 번호라 그 고객에 횟수권만 더함 /
+        skipped_existing = 매장에 이미 있는 번호(숨김 포함)라 건너뜀 / error = 이 행은 가져오지 않음
+      enum: [created, merged, skipped_existing, error]
+    ImportIssue:
+      type: object
+      additionalProperties: false
+      required: [code, severity]
+      properties:
+        code:
+          type: string
+          enum:
+            # 행 오류(그 행은 가져오지 않음)
+            - NAME_REQUIRED            # 이름 비었음
+            - PHONE_INVALID            # 번호를 정규화할 수 없음
+            - BIRTHDATE_INVALID        # YYYY-MM-DD · YYYY.M.D · YYYY/M/D 가 아님(설계 D5)
+            - BALANCE_INVALID          # 선불잔액이 정수가 아님(쉼표·원은 허용)
+            - SESSIONS_INVALID         # 잔여횟수가 정수가 아님
+            - PASS_NAME_REQUIRED       # 잔여횟수만 있고 횟수권명 없음
+            - MERGE_CONFLICT           # 같은 번호 행끼리 이름·선불잔액·생년월일·거주동네가 다름(§9 ① → 그 번호 행 전부)
+            - DUPLICATE_PASS           # 같은 번호 + 같은 횟수권명 반복(§9 ② → 그 번호 행 전부)
+            # 건너뜀(오류 아님)
+            - PHONE_EXISTS             # 매장에 이미 있는 번호(활성·숨김, §9 ④)
+            # 경고(가져오기는 됨)
+            - PHONE_MISSING            # 번호 칸이 빔 — 이름만으로 등록되고 문자를 받을 수 없음(AC-MS-28). 아래 SAME_PERSON_SUSPECTED와 함께 붙을 수 있다
+            - SAME_PERSON_SUSPECTED    # 번호 없음 + 같은 이름·기본 칸 + 다른 횟수권명 연속 행(§9 ③, 합치지 않음 — 설계 D2)
+            - EXISTING_SIMILAR         # 매장에 같은 이름 + 같은 선불 잔액 고객이 있음(§9 ③)
+            - LANDLINE                 # 유선번호 — 등록되지만 문자를 받을 수 없음
+        severity: { type: string, enum: [error, skip, warning] }
+        column: { $ref: '#/components/schemas/ImportColumn' }
+        # 이 행과 묶인 다른 행의 줄 번호(MERGE_CONFLICT·DUPLICATE_PASS·SAME_PERSON_SUSPECTED)
+        relatedLines: { type: array, items: { type: integer, minimum: 2 } }
+    ImportRow:
+      type: object
+      additionalProperties: false
+      required: [line, status, name, issues]
+      properties:
+        # 파일의 줄 번호(머리글이 1)
+        line: { type: integer, minimum: 2 }
+        status: { $ref: '#/components/schemas/ImportRowStatus' }
+        # 화면 표시용. 저장하는 리포트·로그에는 넣지 않는다(설계 D10). 이름 칸이 비었으면 null.
+        name: { type: string, nullable: true }
+        issues: { type: array, items: { $ref: '#/components/schemas/ImportIssue' } }
+    ImportTotals:
+      type: object
+      additionalProperties: false
+      required: [rows, customersCreated, rowsMerged, rowsSkippedExisting, rowsWithErrors, rowsWithWarnings, passesCreated, openingBalances]
+      properties:
+        rows: { type: integer, minimum: 0 }
+        customersCreated: { type: integer, minimum: 0 }
+        rowsMerged: { type: integer, minimum: 0 }
+        rowsSkippedExisting: { type: integer, minimum: 0 }
+        rowsWithErrors: { type: integer, minimum: 0 }
+        rowsWithWarnings: { type: integer, minimum: 0 }
+        passesCreated: { type: integer, minimum: 0 }
+        # 0이 아닌 선불잔액·잔여횟수로 생기는 opening_balance 거래 수(0은 거래 없음, §9 ⑤)
+        openingBalances: { type: integer, minimum: 0 }
+    ImportReport:
+      # ImportJob이 allOf로 넓히므로 additionalProperties: false를 두지 않는다.
+      type: object
+      required: [totals, rows, ignoredColumns]
+      properties:
+        totals: { $ref: '#/components/schemas/ImportTotals' }
+        rows: { type: array, items: { $ref: '#/components/schemas/ImportRow' } }
+        # 지원하지 않는 머리글(무시하고 읽음)
+        ignoredColumns: { type: array, items: { type: string } }
+    ImportJob:
+      allOf:
+        - { $ref: '#/components/schemas/ImportReport' }
+        - type: object
+          required: [id, fileName, createdAt, alreadyImported]
+          properties:
+            id: { $ref: '#/components/schemas/Id' }
+            fileName: { type: string }
+            createdAt: { type: string, format: date-time }
+            # true면 같은 파일을 이미 가져온 결과다. 그때 rows[].name은 null(이름은 저장하지 않음).
+            alreadyImported: { type: boolean }
+    PreviewRequestInvalid:
+      description: 미리 보기 요청 형식 오류(details.fields). CSV 내용 문제(CsvInvalid)와 code가 겹치지 않는다.
+      allOf:
+        - { $ref: '#/components/schemas/Error' }
+        - type: object
+          properties:
+            code: { type: string, enum: [VALIDATION_FAILED] }
+    ImportRequestInvalid:
+      description: 가져오기 요청 형식 오류와 같은 Idempotency-Key 재사용. CsvInvalid와 code가 겹치지 않는다.
+      allOf:
+        - { $ref: '#/components/schemas/Error' }
+        - type: object
+          properties:
+            code: { type: string, enum: [VALIDATION_FAILED, IDEMPOTENCY_KEY_REUSED] }
+    CsvInvalid:
+      allOf:
+        - { $ref: '#/components/schemas/Error' }
+        - type: object
+          properties:
+            code: { type: string, enum: [CSV_INVALID] }
+            details:
+              type: object
+              required: [reason]
+              properties:
+                reason:
+                  type: string
+                  enum: [EMPTY_FILE, NAME_COLUMN_MISSING, DUPLICATE_COLUMN, UNCLOSED_QUOTE, TOO_MANY_ROWS]
+                # UNCLOSED_QUOTE: 따옴표가 시작된 줄 / DUPLICATE_COLUMN: 겹친 머리글
+                line: { type: integer, minimum: 1 }
+                column: { type: string }
+                maxRows: { type: integer, enum: [2000] }

@@ -1,4 +1,4 @@
-// 메뉴(W13, BEA-167): 이름·기본 관리 시간·기본 준비 시간. 추가·고치기·숨기기·다시 보이기.
+// 메뉴(W13, BEA-167): 이름·기본 관리 시간·기본 준비 시간·기본 가격(rev.3.1 §4.2). 추가·고치기·숨기기·다시 보이기.
 // 메뉴는 지우지 않고 숨긴다 — 지난 예약이 가리킨다(계약 MenuPatch.active). 숨기기는 되돌릴 수 있어 다시 묻지 않는다(디자인 정책).
 // 추가·고치기는 폰에서 아래 시트, 노트북에서 가운데 창(SEED ResponsiveDialog, 해나 11/21 결정).
 import type { Menu } from '@bv/contracts';
@@ -8,8 +8,8 @@ import { useCallback, useId, useRef, useState, type FormEvent, type ReactNode } 
 import { Link } from 'react-router';
 import { EmptyState, ErrorState } from '@/components/states/DataState';
 import { useSettingsApi, VersionConflictError } from '@/features/settings/api';
-import { DURATION_RANGE, menuTimeText, PREP_RANGE, type MinutesRange } from '@/features/settings/menus';
-import { PREP_HELP_TEXT } from '@/features/settings/messages';
+import { DURATION_RANGE, menuSummaryText, parsePriceText, PREP_RANGE, priceText, type MinutesRange } from '@/features/settings/menus';
+import { PREP_HELP_TEXT, PRICE_ERROR_TEXT, PRICE_HELP_TEXT } from '@/features/settings/messages';
 import { useSaveAction } from '@/features/settings/useSaveAction';
 import { useLoad } from '@/lib/useLoad';
 
@@ -108,7 +108,7 @@ function MenuList({ menus, reload, onEdit }: { menus: Menu[]; reload: () => void
               <button type="button" onClick={() => onEdit(m.id)} className="flex min-h-14 w-full items-center justify-between gap-3 py-2 text-left">
                 <span className="flex flex-col">
                   <span className="text-base text-ink">{m.name}</span>
-                  <span className="text-sm text-ink-soft">{menuTimeText(m)}</span>
+                  <span className="text-sm text-ink-soft">{menuSummaryText(m)}</span>
                 </span>
                 <span aria-hidden className="text-ink-soft">
                   ›
@@ -127,7 +127,7 @@ function MenuList({ menus, reload, onEdit }: { menus: Menu[]; reload: () => void
               <li key={m.id} className="flex min-h-12 items-center justify-between gap-3 py-2">
                 <span className="flex flex-col">
                   <span className="text-base text-ink-soft">{m.name}</span>
-                  <span className="text-sm text-ink-soft">{menuTimeText(m)}</span>
+                  <span className="text-sm text-ink-soft">{menuSummaryText(m)}</span>
                 </span>
                 <ActionButton variant="ghost" size="small" disabled={show.saving} onClick={() => showAgain(m)} aria-label={`${m.name} 다시 보이기`}>
                   다시 보이기
@@ -164,6 +164,9 @@ function MenuSheet({
   const [name, setName] = useState(target?.name ?? '');
   const [duration, setDuration] = useState<number | null>(target?.defaultDurationMin ?? null);
   const [prep, setPrep] = useState<number | null>(target?.defaultPrepMin ?? null);
+  // 가격은 쓰는 그대로 글로 들고 있다가 저장할 때 숫자로 바꾼다 — 쉼표를 넣어 써도 되게.
+  const [price, setPrice] = useState(priceText(target?.defaultPrice ?? 0));
+  const [priceInvalid, setPriceInvalid] = useState(false);
   const fieldError = (f: ResourceField) => (save.problem?.kind === 'fields' ? save.problem.fields[f] : undefined);
   // 충돌 안내는 위(MENU_CONFLICT_TEXT)에서 따로 보인다.
   const message = save.problem && 'message' in save.problem && save.problem.kind !== 'conflict' ? save.problem.message : undefined;
@@ -192,7 +195,13 @@ function MenuSheet({
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    const fields = { name, defaultDurationMin: duration, defaultPrepMin: prep };
+    const defaultPrice = parsePriceText(price);
+    // 음수·소수·글자는 보내지 않고 칸 아래에 이유를 단다(서버도 INVALID_PRICE로 거부한다).
+    if (defaultPrice === null) {
+      setPriceInvalid(true);
+      return;
+    }
+    const fields = { name, defaultDurationMin: duration, defaultPrepMin: prep, defaultPrice };
     void finish((idempotencyKey) =>
       target ? api.updateMenu(target.id, { ...fields, version: target.version }, { idempotencyKey }) : api.addMenu(fields, { idempotencyKey }),
     );
@@ -236,6 +245,28 @@ function MenuSheet({
                 <MinutesField label="관리 시간" value={duration} range={DURATION_RANGE} error={fieldError('defaultDurationMin')} onChange={edit(setDuration)} />
                 <MinutesField label="준비 시간" value={prep} range={PREP_RANGE} help={PREP_HELP_TEXT} error={fieldError('defaultPrepMin')} onChange={edit(setPrep)} />
                 <p className="text-sm text-ink-soft">정하지 않으면 예약할 때 직접 정해요.</p>
+                <FieldBox label="기본 가격" help={PRICE_HELP_TEXT} error={priceInvalid ? PRICE_ERROR_TEXT : fieldError('defaultPrice')}>
+                  <span className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={price}
+                      onChange={(e) => {
+                        setPriceInvalid(false);
+                        edit(setPrice)(e.target.value);
+                      }}
+                      // 칸을 벗어나면 쉼표를 붙여 보인다(예 80000 → 80,000). 잘못된 글은 그대로 두어 고칠 수 있게.
+                      onBlur={() => {
+                        const won = parsePriceText(price);
+                        if (won !== null) setPrice(priceText(won));
+                      }}
+                      placeholder="예: 80,000"
+                      autoComplete="off"
+                      className={INPUT}
+                    />
+                    <span className="shrink-0 text-base font-normal text-ink">원</span>
+                  </span>
+                </FieldBox>
                 {message && (
                   <p role="alert" className="text-sm text-critical-text">
                     {message}

@@ -14,7 +14,7 @@ const ops = (doc) =>
   );
 
 test('모든 $ref가 풀린다', () => {
-  for (const f of ['crm.openapi.yaml', 'auth.openapi.yaml', 'actions.openapi.yaml', 'wallet.openapi.yaml', 'sms.openapi.yaml']) {
+  for (const f of ['crm.openapi.yaml', 'auth.openapi.yaml', 'actions.openapi.yaml', 'wallet.openapi.yaml', 'sms.openapi.yaml', 'imports.openapi.yaml']) {
     const doc = load(f);
     const refs = [];
     (function walk(o) {
@@ -180,6 +180,38 @@ test('문자 양식 오류: 본문 위반은 @bv/sms 코드와 위치, 동시 �
   assert.equal(patch.responses['409'].content['application/json'].schema.$ref, '#/components/schemas/TemplateConflict');
 });
 
+test('장부 가져오기 계약: 세션 기준, 미리 보기는 저장 안 해 멱등키 없음, 가져오기는 멱등키 필수', () => {
+  const imports = load('imports.openapi.yaml');
+  assert.deepEqual(imports.security, [{ SessionCookie: [] }, { AppBearer: [] }]);
+  assert.deepEqual(ops(imports).map(({ method, path }) => `${method} ${path}`),
+    ['post /api/customer-imports/preview', 'post /api/customer-imports']);
+  const preview = imports.paths['/api/customer-imports/preview'].post;
+  const run = imports.paths['/api/customer-imports'].post;
+  assert.equal(preview.parameters, undefined);
+  assert.deepEqual(run.parameters, [{ $ref: '#/components/parameters/IdempotencyKey' }]);
+  assert.equal(imports.components.parameters.IdempotencyKey.required, true);
+  for (const { op } of ops(imports)) assert.equal(op.responses.default.$ref, '#/components/responses/Error');
+  assert.equal(run.responses['201'].content['application/json'].schema.$ref, '#/components/schemas/ImportJob');
+  assert.equal(run.responses['200'].content['application/json'].schema.$ref, '#/components/schemas/ImportJob', '같은 파일 재업로드');
+});
+
+test('장부 가져오기 계약: 명세 §9의 지원 칸 8개와 엣지 규칙 코드', () => {
+  const { schemas } = load('imports.openapi.yaml').components;
+  assert.deepEqual(schemas.ImportColumn.enum, ['이름', '전화번호', '선불잔액', '횟수권명', '잔여횟수', '기록사항', '생년월일', '거주동네']);
+  assert.deepEqual(schemas.ImportRowStatus.enum, ['created', 'merged', 'skipped_existing', 'error']);
+  const codes = schemas.ImportIssue.properties.code.enum;
+  // PHONE_MISSING: 번호 없는 단독 행도 경고를 받는다(AC-MS-28, #123 리뷰) — SAME_PERSON_SUSPECTED는 연속 행에만 붙는다.
+  for (const code of ['MERGE_CONFLICT', 'DUPLICATE_PASS', 'PHONE_EXISTS', 'PHONE_MISSING', 'SAME_PERSON_SUSPECTED', 'EXISTING_SIMILAR']) {
+    assert.ok(codes.includes(code), code);
+  }
+  assert.deepEqual(schemas.ImportIssue.properties.severity.enum, ['error', 'skip', 'warning']);
+  const totals = schemas.ImportTotals;
+  assert.deepEqual([...totals.required].sort(), Object.keys(totals.properties).sort(), '건수는 모든 칸을 보낸다');
+  assert.deepEqual(schemas.ImportFile.required, ['fileName', 'content']);
+  assert.equal(schemas.ImportFile.additionalProperties, false);
+  assert.deepEqual(schemas.CsvInvalid.allOf[1].properties.code.enum, ['CSV_INVALID']);
+});
+
 /** oneOf의 각 갈래가 받는 code 목록. code에 enum이 없으면(공통 Error) 모든 code를 받는다 → null. */
 function codesOf(doc, ref) {
   const schema = resolve(doc, ref);
@@ -195,5 +227,16 @@ test('문자 양식 422: 실제 응답 code마다 oneOf 갈래가 정확히 하�
   const { oneOf } = sms.paths['/api/sms-templates/{templateId}'].patch.responses['422'].content['application/json'].schema;
   for (const code of ['TEMPLATE_INVALID', 'VALIDATION_FAILED', 'IDEMPOTENCY_KEY_REUSED']) {
     assert.equal(matchingBranches(sms, oneOf, code), 1, code);
+  }
+});
+
+test('장부 가져오기 422: 실제 응답 code마다 oneOf 갈래가 정확히 하나만 맞는다', () => {
+  const imports = load('imports.openapi.yaml');
+  const schemaOf = (path) => imports.paths[path].post.responses['422'].content['application/json'].schema.oneOf;
+  for (const code of ['CSV_INVALID', 'VALIDATION_FAILED']) {
+    assert.equal(matchingBranches(imports, schemaOf('/api/customer-imports/preview'), code), 1, `preview ${code}`);
+  }
+  for (const code of ['CSV_INVALID', 'VALIDATION_FAILED', 'IDEMPOTENCY_KEY_REUSED']) {
+    assert.equal(matchingBranches(imports, schemaOf('/api/customer-imports'), code), 1, `import ${code}`);
   }
 });
