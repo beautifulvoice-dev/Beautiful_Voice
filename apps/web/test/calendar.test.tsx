@@ -819,7 +819,7 @@ describe('예약 넣기 W3', () => {
     expect(within(tuesday).getByRole('button', { name: /이서윤/ })).toHaveTextContent('14:00');
   });
 
-  it('시작 시각 목록은 그날 영업시간 안 15분 단위, + 예약으로 열면 시각은 비어 있다', async () => {
+  it('시작 시각 목록은 하루 전체 15분 단위이고 영업시간 밖은 표시한다, + 예약으로 열면 시각은 비어 있다(QA#20)', async () => {
     renderAt('/calendar?date=2026-11-18');
     const monday = await screen.findByRole('region', { name: '11월 16일' });
     // 빈 칸 누르기(15분 단위로 맞춤) — 테스트에선 칸 크기가 없어 위치 계산 대신 + 예약으로 열고 기본 시각을 본다
@@ -829,9 +829,12 @@ describe('예약 넣기 W3', () => {
     expect(sheet.querySelector('#entry-time')).toHaveTextContent('시각 고르기');
     await userEvent.click(sheet.querySelector<HTMLElement>('#entry-time')!);
     const options = (await screen.findAllByRole('option')).map((o) => o.textContent);
-    expect(options[0]).toBe('10:00');
-    expect(options.at(-1)).toBe('21:45'); // 가짜 데이터 영업 10~22시
-    expect(options).toContain('10:15');
+    expect(options[0]).toBe('00:00 · 영업시간 밖');
+    expect(options.at(-1)).toBe('23:45 · 영업시간 밖');
+    expect(options).toContain('10:00'); // 가짜 데이터 영업 10~22시
+    expect(options).toContain('21:45');
+    expect(options).toContain('22:00 · 영업시간 밖');
+    expect(options).toHaveLength(96);
     expect(options).not.toContain('10:10');
     expect(monday).toBeInTheDocument();
   });

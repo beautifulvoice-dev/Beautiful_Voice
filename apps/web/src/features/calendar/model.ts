@@ -276,6 +276,16 @@ export function startTimes(date: string, hours: BusinessHours | null, stepMin = 
   return [...out].sort((a, b) => a - b).map((m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`);
 }
 
+/**
+ * 예약 시작 칸의 목록(QA#20, 옵마 12/02): 하루 전체 15분 단위. 영업시간 밖이어도 고를 수 있다 —
+ * 저장하면 서버가 OUTSIDE_BUSINESS_HOURS 경고와 함께 저장한다(rev.3.1 §4.2-4). 목록에 '영업시간 밖'을 표시하려고 안쪽 시각도 함께 준다.
+ */
+export function appointmentStartTimes(date: string, hours: BusinessHours | null, stepMin = 15): { all: string[]; inside: Set<string> } {
+  const all = Array.from({ length: (24 * 60) / stepMin }, (_, i) => i * stepMin)
+    .map((m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`);
+  return { all, inside: new Set(startTimes(date, hours, stepMin)) };
+}
+
 /** 세로 시간 범위의 기본값: 보이는 날들의 영업시간 ±1시간(설계서 W1). 영업시간이 없으면 9~21시. */
 export function hoursBase(days: readonly string[], hours: BusinessHours | null): [number, number] {
   if (!hours) return [9, 21];
