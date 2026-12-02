@@ -4,16 +4,23 @@ import { ActionButton, AlertDialog, Badge, Field, Select, TextField } from '@see
 import { Check, ChevronDown } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EmptyState, ErrorState } from '@/components/states/DataState';
-import { deductionText, expectedDeduction, type ActionsApi } from '@/features/actions/api';
+import { deductionText, expectedDeduction, followUpTitle, type ActionsApi } from '@/features/actions/api';
+import { formatPhone } from '@/features/customers/model';
 import { useActionsApi } from '@/features/actions/useActionsApi';
 import { HttpError } from '@/lib/http';
 import { useRetryKey } from '@/lib/retryKey';
 import { useLoad } from '@/lib/useLoad';
 import { cn } from '@/lib/utils';
+import { FollowUpInspector } from './FollowUpInspector';
 
 const date = new Intl.DateTimeFormat('ko-KR', {
   timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit',
 });
+/**
+ * 홈 자동 새로 고침(QA#15). 명세는 SSE(GET /api/events)이고 끊기면 10초마다 다시 조회한다.
+ * ASSUMPTION: SSE가 아직 없어(주드 S10) 10초 주기 조회 + 화면으로 돌아올 때 조회로 대신한다.
+ */
+const REFRESH_MS = 10_000;
 const versionMessage = '그사이 다른 곳에서 내용이 바뀌었어요. 최신 상태를 다시 확인해 주세요.';
 const warningText: Record<string, string> = {
   MENU_MISMATCH: '메뉴 불일치', INSUFFICIENT_BALANCE: '잔액 부족', INVALID_OVERRIDE: '차감 방법을 다시 골라 주세요',
@@ -32,8 +39,21 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
   const { state, reload } = useLoad(api.list);
   const [selected, select] = useState<string>();
   const [notice, notify] = useState<Notice>();
-  const cards = state.status === 'ok' ? state.data.items.filter((item) => item.kind === 'completion_cycle') : [];
+  // 완료 카드 + S6-12 보완 카드([빈칸 채우기]·[다시 보내기]·병합 선택). 모르는 종류는 건너뛴다.
+  const cards = state.status === 'ok'
+    ? state.data.items.filter((item) => item.kind === 'completion_cycle' || item.kind === 'sms_follow_up' || item.kind === 'choice') : [];
   const card = cards.find(({ id }) => id === selected);
+  useEffect(() => {
+    const refresh = () => { if (document.visibilityState === 'visible') reload(); };
+    const timer = setInterval(refresh, REFRESH_MS);
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('focus', refresh);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [reload]);
   return (
     <div className="px-4 py-6 md:px-6">
       {/* 웹 시트 12px 곡률, 안쪽은 1px 선으로만 나눈다(디자인 가이드 §3.2). */}
@@ -54,19 +74,27 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
                     <span className="flex flex-wrap items-center gap-x-2 text-sm">
                       <strong className="text-base">{item.customerName}</strong> {item.menuName}
                       <time dateTime={item.appointmentStartAt} className="tabular-nums text-ink-soft">{date.format(new Date(item.appointmentStartAt))}</time>
-                      <span className="hidden text-sm font-semibold text-brand-text lg:inline">종료 5분 전 자동 준비</span>
+                      {item.kind === 'completion_cycle' && <span className="hidden text-sm font-semibold text-brand-text lg:inline">종료 5분 전 자동 준비</span>}
                     </span>
-                    <span className="mt-1 block text-sm text-ink-soft">{item.deduction.needsChoice ? '차감 방법을 골라 주세요' : deductionText(item.deduction)}</span>
+                    <span className="mt-1 block text-sm text-ink-soft">
+                      {item.kind !== 'completion_cycle' ? followUpTitle[item.category]
+                        : item.deduction.needsChoice ? '차감 방법을 골라 주세요' : deductionText(item.deduction)}
+                    </span>
                   </button>
                 </li>
               ))}
             </ul>
           ))}
         </section>
-        {card && <Inspector key={card.id} api={api} card={card} report={(result, close) => {
-          notify(result);
-          if (close) { select((id) => id === card.id ? undefined : id); reload(); }
-        }} />}
+        {card && (() => {
+          const report = (result: Notice, close?: boolean) => {
+            notify(result);
+            if (close) { select((id) => id === card.id ? undefined : id); reload(); }
+          };
+          return card.kind === 'completion_cycle'
+            ? <Inspector key={card.id} api={api} card={card} report={report} />
+            : <FollowUpInspector key={card.id} api={api} card={card} report={report} />;
+        })()}
         {!card && cards.length > 0 && (
           <p className="hidden border-l border-line p-4 text-sm text-ink-soft md:block">카드를 고르면 차감과 사후 문자를 확인할 수 있어요.</p>
         )}
@@ -98,7 +126,10 @@ function Inspector({ api, card, report }: { api: ActionsApi; card: CompletionAct
   const panel = useRef<HTMLElement>(null);
   const retryKey = useRetryKey();
   useEffect(() => { panel.current?.focus(); }, []);
-  const { state: contactState } = useLoad(useCallback(() => api.contact(card), [api, card]));
+  // 10초 목록 새로 고침마다 카드 객체가 바뀌어도 같은 카드·버전이면 번호·지갑을 다시 읽지 않는다(번호 칸 깜빡임 방지).
+  const cardRef = useRef(card);
+  cardRef.current = card;
+  const { state: contactState } = useLoad(useCallback(() => api.contact(cardRef.current), [api, card.id, card.cardVersion, card.customerVersion]));
   const contact = contactState.status === 'ok' ? contactState.data : undefined;
   const passId = passPick ?? contact?.passes[0]?.id;
   const sources = [...(contact?.passes ?? []).map(({ id }) => `pass:${id}`), 'prepaid', 'skipped'];
@@ -149,6 +180,11 @@ function Inspector({ api, card, report }: { api: ActionsApi; card: CompletionAct
     && plan.quantity > (plan.instrument === 'pass' ? MAX_USUAL_SESSIONS : MAX_USUAL_AMOUNT)
     ? `${plan.instrument}:${plan.passId ?? ''}:${plan.quantity}` : undefined;
   const unit = plan?.instrument === 'pass' ? '회' : '원';
+  // 선불금이 있는데 자동 차감안이 '생략'이면 이유를 알린다(QA#9·10) — 3단 매칭 2순위는 메뉴 기본가로 뺀다(rev.3.1 §5.2).
+  const autoSkipped = !method && (plan ?? card.deduction).instrument === 'skipped' && !(plan ?? card.deduction).needsChoice;
+  const skipReason = autoSkipped && contact && contact.prepaidBalance > 0 && !contact.passes.some(({ remaining }) => remaining > 0)
+    ? `${card.menuName ? '메뉴 가격이 비어 있어' : '예약에 메뉴가 없어'} 선불금에서 뺄 금액을 몰라 차감을 생략했어요. [변경]에서 금액을 정할 수 있어요.`
+    : undefined;
 
   function requestApprove() {
     if (!canApprove) return;
@@ -188,11 +224,12 @@ function Inspector({ api, card, report }: { api: ActionsApi; card: CompletionAct
       <h2 className="border-b border-line bg-neutral-weak px-4 py-3 text-base font-bold">상세</h2>
       <div className="space-y-4 p-4">
         <Badge.Root tone="brand" variant="weak" size="large"><Badge.Label className="text-sm">종료 5분 전 자동 준비</Badge.Label></Badge.Root>
-        <p className="text-sm text-ink-soft">{[date.format(new Date(card.appointmentStartAt)), card.menuName, '관리 완료'].filter(Boolean).join(' · ')}</p>
+        {/* 승인 전 카드라 '관리 완료'로 읽히지 않게 — 허가하면 바뀐다는 뜻으로 쓴다(QA#17). */}
+        <p className="text-sm text-ink-soft">{[date.format(new Date(card.appointmentStartAt)), card.menuName, '허가하면 관리 완료'].filter(Boolean).join(' · ')}</p>
         <fieldset disabled={sending} className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2">
             <TextBox label="고객 이름" value={name ?? card.customerName} onChange={setName} />
-            <TextBox label="전화번호" type="tel" value={phone ?? contact?.phone ?? ''} onChange={setPhone} />
+            <TextBox label="전화번호" type="tel" value={phone ?? (contact?.phone ? formatPhone(contact.phone) : '')} onChange={setPhone} />
           </div>
           {phone !== undefined && !phone.trim() && contact?.phone && <p className="text-sm text-ink-soft">비워 두면 저장된 번호를 그대로 써요.</p>}
           <section className="border-t border-line pt-4">
@@ -201,6 +238,7 @@ function Inspector({ api, card, report }: { api: ActionsApi; card: CompletionAct
               {!choosing && <ActionButton type="button" variant="ghost" size="small" aria-expanded={editing} onClick={() => setEditing((open) => !open)}>{editing ? '접기' : '변경'}</ActionButton>}
             </div>
             <p className="mt-1 text-sm">{!quantityValid ? '차감 수량을 적어 주세요.' : plan?.needsChoice ? '차감 방법을 골라 주세요.' : plan ? deductionText(plan) : deductionText(card.deduction)}</p>
+            {skipReason && <p className="mt-1 text-sm text-ink-soft">{skipReason}</p>}
             {(editing || choosing) && (
               // 시안: [변경] → 수단 드롭다운(잔액 표시) + 오른쪽 수량 칸. 처음 값은 추천 차감안.
               <div className="mt-3">
