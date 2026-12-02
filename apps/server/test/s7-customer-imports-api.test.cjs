@@ -109,7 +109,7 @@ test('가져오기: 고객·기록·선불·횟수권이 csv_import로 생기고
   const res = await run(content);
   assert.equal(res.status, 201);
   const { rows: customers } = await admin.query(
-    "SELECT id, name, phone, birthdate::text, neighborhood, created_source FROM crm.customer WHERE shop_id = $1 AND name LIKE '가져%' ORDER BY name", [shopA]);
+    "SELECT id, name, phone, birthdate::text, neighborhood, created_source FROM crm.customer WHERE shop_id = $1 AND name LIKE '가져%' ORDER BY phone NULLS FIRST", [shopA]);
   assert.deepEqual(customers.map((c) => [c.name, c.phone, c.birthdate, c.neighborhood, c.created_source]), [
     ['가져지민', null, null, null, 'csv_import'],
     ['가져하늘', '01000007101', '1991-01-02', '합성동', 'csv_import'],
@@ -124,8 +124,9 @@ test('가져오기: 고객·기록·선불·횟수권이 csv_import로 생기고
     { unit_type: 'amount', pass: null, label: 'opening_balance', signed_delta: 30000 },
     { unit_type: 'sessions', pass: '윤곽', label: 'opening_balance', signed_delta: 3 },
   ], '등관리 0회는 거래 없이 횟수권만');
-  const { rows: passes } = await admin.query('SELECT name FROM crm.customer_pass WHERE shop_id = $1 AND customer_id = $2 ORDER BY name', [shopA, haneul.id]);
-  assert.deepEqual(passes.map((p) => p.name), ['등관리', '윤곽']);
+  // 정렬은 JS에서 — DB 정렬 규칙(collation)이 로컬과 CI가 달라 한글 순서가 바뀐다.
+  const { rows: passes } = await admin.query('SELECT name FROM crm.customer_pass WHERE shop_id = $1 AND customer_id = $2', [shopA, haneul.id]);
+  assert.deepEqual(passes.map((p) => p.name).sort(), ['등관리', '윤곽'].sort());
   assert.deepEqual(await entries(jimin.id), [
     { unit_type: 'amount', pass: null, label: 'opening_balance', signed_delta: -20000 },
     { unit_type: 'sessions', pass: '리프팅', label: 'opening_balance', signed_delta: -1 },
