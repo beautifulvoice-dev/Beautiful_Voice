@@ -39,6 +39,8 @@ function useEntries(): Entry[] {
     { title: '담당자', to: '/settings/staff', detail: staff ? staff.map((s) => s.name).join(', ') || '없음' : undefined },
     // 문자 양식(BEA-169, 설계 D-T7). 시안은 상단 "문자·설정" 탭 — 탭 개편은 홈·디자인 작업 때.
     { title: '문자 양식', to: '/settings/templates' },
+    // S7 장부 이관(rev.3.1 §9). 시안 문구: "고객 장부 가져오기 (CSV) · 기존 고객·선불금·티켓 일괄 등록".
+    { title: '고객 장부 가져오기 (CSV)', to: '/settings/customer-import', detail: '기존 고객·선불금·횟수권 일괄 등록' },
     // ASSUMPTION: 그 밖의 항목은 자리만(AI 반영 방식 M5·마이크 Phase 1 연동·내 정보) — 이번 범위 밖, 다음 스프린트.
     ...['AI 반영 방식', '마이크', '내 정보'].map((title) => ({ title })),
   ];

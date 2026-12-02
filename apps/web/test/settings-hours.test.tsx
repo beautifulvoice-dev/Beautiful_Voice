@@ -84,7 +84,7 @@ describe('설정 목록', () => {
     const router = renderAt('/settings');
     const list = await screen.findByRole('list', { name: '설정 항목' });
     const info = await within(list).findByRole('link', { name: /매장 정보.*영업시간 10:00–20:00/ });
-    expect(within(list).getAllByRole('link').map((a) => a.textContent?.split(/\d|영업|다음|없음|원장|›/)[0])).toEqual(["매장 정보", "휴무·휴가", "메뉴", "담당자", "문자 양식"]);
+    expect(within(list).getAllByRole('link').map((a) => a.textContent?.split(/\d|영업|다음|없음|원장|기존|›/)[0])).toEqual(["매장 정보", "휴무·휴가", "메뉴", "담당자", "문자 양식", "고객 장부 가져오기 (CSV)"]);
     for (const name of ['AI 반영 방식', '마이크', '내 정보']) {
       expect(within(list).getByText(name).closest('[aria-disabled="true"]')).toHaveTextContent('곧 열려요');
     }
