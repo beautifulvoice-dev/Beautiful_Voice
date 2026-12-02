@@ -126,11 +126,13 @@ components:
             - NAME_REQUIRED            # 이름 비었음
             - PHONE_INVALID            # 번호를 정규화할 수 없음
             - BIRTHDATE_INVALID        # YYYY-MM-DD · YYYY.M.D · YYYY/M/D 가 아님(설계 D5)
-            - BALANCE_INVALID          # 선불잔액이 정수가 아님(쉼표·원은 허용)
-            - SESSIONS_INVALID         # 잔여횟수가 정수가 아님
+            - BALANCE_INVALID          # 선불잔액이 정수가 아니거나 지갑 저장 범위 밖(세 자리 쉼표·원은 허용)
+            - SESSIONS_INVALID         # 잔여횟수가 정수가 아니거나 지갑 저장 범위 밖(회는 허용)
             - PASS_NAME_REQUIRED       # 잔여횟수만 있고 횟수권명 없음
+            - TOO_MANY_CELLS           # 머리글보다 칸이 많음(따옴표 없는 쉼표 금액 등으로 칸이 밀림, 끝의 빈 칸은 괜찮음)
             - MERGE_CONFLICT           # 같은 번호 행끼리 이름·선불잔액·생년월일·거주동네가 다름(§9 ① → 그 번호 행 전부)
             - DUPLICATE_PASS           # 같은 번호 + 같은 횟수권명 반복(§9 ② → 그 번호 행 전부)
+            - RELATED_ROW_ERROR        # 같은 번호의 다른 행에 오류가 있어 이 행도 가져오지 않음(설계 D1과 같은 원칙 — 고친 파일을 다시 올리면 한 번에 들어가게)
             # 건너뜀(오류 아님)
             - PHONE_EXISTS             # 매장에 이미 있는 번호(활성·숨김, §9 ④)
             # 경고(가져오기는 됨)
@@ -140,7 +142,7 @@ components:
             - LANDLINE                 # 유선번호 — 등록되지만 문자를 받을 수 없음
         severity: { type: string, enum: [error, skip, warning] }
         column: { $ref: '#/components/schemas/ImportColumn' }
-        # 이 행과 묶인 다른 행의 줄 번호(MERGE_CONFLICT·DUPLICATE_PASS·SAME_PERSON_SUSPECTED)
+        # 이 행과 묶인 다른 행의 줄 번호(MERGE_CONFLICT·DUPLICATE_PASS·RELATED_ROW_ERROR·SAME_PERSON_SUSPECTED)
         relatedLines: { type: array, items: { type: integer, minimum: 2 } }
     ImportRow:
       type: object
