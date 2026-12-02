@@ -43,7 +43,8 @@ export class CustomerSmsSync {
     const phone = customer?.phone ? normalizePhone(customer.phone) : null;
     if (!customer?.active || customer.sms_opt_out || !phone?.ok || phone.kind !== 'mobile') return;
     // 번호 변경으로 취소된 승인 사후 문자 중 아직 다시 보낼 카드가 없는 것마다 한 장. 원래 완료 카드가 그 회차에서
-    // 여전히 승인 상태여야 한다(완료를 되돌렸으면 다시 보내지 않는다). 원장이 보류했거나 수신 거부로 닫힌 문자는 다시 만들지 않는다.
+    // 여전히 승인 상태여야 한다(완료를 되돌렸으면 다시 보내지 않는다).
+    // ASSUMPTION: 원장이 보류했거나 수신 거부로 닫힌 문자는 번호가 다시 바뀌어도 다시 만들지 않는다.
     await client.query(`
       INSERT INTO crm.action_cards (shop_id, customer_id, appointment_id, appointment_version, cycle_seq, kind, available_at,
         source_action_card_id, follow_up_reason, source_sms_id)
