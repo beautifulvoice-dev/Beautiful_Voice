@@ -22,6 +22,7 @@ export interface WriteResponse {
  * - 같은 키·같은 요청이 다시 오면 처음 응답을 그대로 돌려주고 `Idempotent-Replayed: true`를 붙인다.
  *   "같은 요청"은 메서드 + 경로 + **쿼리** + 본문이다. 쿼리도 넣어야 `DELETE …?version=1` 뒤에 같은 키로
  *   `?version=2`를 보냈을 때 이전 204를 재생하지 않고 422로 거부한다(#42 리뷰).
+ * - status는 고정 값이거나, 결과에 따라 정하는 함수(예: 같은 파일을 이미 가져왔으면 200, 새로 만들었으면 201).
  * - handler가 예외를 던지면 트랜잭션이 롤백되어 키도 사라진다 → 고쳐서 같은 키로 다시 보낼 수 있다.
  */
 export async function idempotentWrite<T>(
@@ -29,14 +30,17 @@ export async function idempotentWrite<T>(
   shopId: string,
   request: WriteRequest,
   response: WriteResponse,
-  status: number,
+  status: number | ((body: T) => number),
   handler: (client: PoolClient) => Promise<T>,
 ): Promise<T> {
   const key = parseIdempotencyKey(request.headers[IDEMPOTENCY_KEY_HEADER]);
   if (key === null) throw new ApiError(400, 'INVALID_IDEMPOTENCY_KEY', 'Idempotency-Key header is required');
   const fingerprint = requestFingerprint(request.method, requestTarget(request.originalUrl ?? request.url), request.body ?? null);
   const result = await database.withShop(shopId, (client) =>
-    runIdempotent(client, { key, fingerprint }, async () => ({ status, body: await handler(client) })));
+    runIdempotent(client, { key, fingerprint }, async () => {
+      const body = await handler(client);
+      return { status: typeof status === 'number' ? status : status(body), body };
+    }));
   response.status(result.status);
   if (result.replayed) response.setHeader(IDEMPOTENT_REPLAYED_HEADER, 'true');
   return result.body;

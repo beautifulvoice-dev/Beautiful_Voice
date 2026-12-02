@@ -44,11 +44,13 @@ export class CustomerNoteService {
  * 같은 트랜잭션에서 기록을 넣는다 — 등록의 firstNote(설계 D8)도 이 함수를 쓴다.
  * ASSUMPTION: created_by(쓴 원장)는 아직 비워 둔다. 1계정 1매장이라 지금은 원장이 한 명이고, 가드가 user_id를 넘기게 되면 채운다.
  */
-export async function insertNote(client: PoolClient, shopId: string, customerId: string, content: string): Promise<CustomerNote> {
+export async function insertNote(
+  client: PoolClient, shopId: string, customerId: string, content: string, source: 'manual' | 'csv_import' = 'manual',
+): Promise<CustomerNote> {
   const { rows: [row] } = await client.query<CustomerNote>(
     `INSERT INTO crm.customer_notes (shop_id, customer_id, content, created_source)
-     VALUES ($1, $2, $3, 'manual') RETURNING ${NOTE_COLUMNS}`,
-    [shopId, customerId, content]);
+     VALUES ($1, $2, $3, $4) RETURNING ${NOTE_COLUMNS}`,
+    [shopId, customerId, content, source]);
   return row!;
 }
 

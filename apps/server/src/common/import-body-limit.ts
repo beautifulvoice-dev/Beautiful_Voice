@@ -1,0 +1,24 @@
+import type { INestApplication } from '@nestjs/common';
+import { json } from 'body-parser';
+
+// S7 CSV 가져오기(imports.openapi.yaml ImportFile): CSV는 1MB까지 받는다. Nest 기본 JSON 한도(100KB)로는 컨트롤러 전에 막히므로,
+// 두 가져오기 경로에만 JSON 한도를 2MB로 올린다(따옴표 이스케이프·한글 오버헤드). content 1MB 검사는 서비스가 한다.
+// Nest 기본 JSON 파서보다 먼저 등록해야 한다(app.listen/init 전에 부른다) — 이미 읽은 본문은 기본 파서가 다시 읽지 않는다.
+export const IMPORT_JSON_LIMIT = '2mb';
+
+interface JsonResponse {
+  status(code: number): { json(body: unknown): void };
+}
+
+export function useImportBodyLimit(app: INestApplication): void {
+  const parse = json({ limit: IMPORT_JSON_LIMIT });
+  app.use('/api/customer-imports', (request: unknown, response: JsonResponse, next: (error?: unknown) => void) => {
+    parse(request, response, (error) => {
+      if ((error as { type?: string } | undefined)?.type === 'entity.too.large') {
+        response.status(413).json({ code: 'PAYLOAD_TOO_LARGE', message: '파일이 너무 커요.', details: { maxBytes: 1_048_576 } });
+        return;
+      }
+      next(error);
+    });
+  });
+}
