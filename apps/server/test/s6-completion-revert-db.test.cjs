@@ -112,15 +112,18 @@ test('재시도 대기(claimed_at 유지 queued) 사후 문자도 취소한다',
   assert.deepEqual((await snapshot(card)).sms, [{ status: 'cancelled', reason: 'appointment_reverted' }]);
 });
 
-test('공급자에 나간(sending) 사후 문자는 취소하지 않고 POST_VISIT_ALREADY_SENT로 알린다', async () => {
-  const card = await approvedWithSms('01000000411');
-  await admin.query("UPDATE crm.sms_messages SET status = 'sending', claimed_at = now() WHERE appointment_id = $1", [card.appointmentId]);
-  const { rows: [message] } = await admin.query('SELECT id FROM crm.sms_messages WHERE appointment_id = $1', [card.appointmentId]);
-  const saved = await setStatus(card.appointmentId, 'cancelled');
-  assert.deepEqual(saved.warnings.map(({ code }) => code), ['LINKED_DEDUCTION_REMAINS', 'POST_VISIT_ALREADY_SENT']);
-  assert.deepEqual(saved.warnings[1].relatedIds, [message.id]);
-  assert.deepEqual((await snapshot(card)).sms, [{ status: 'sending', reason: null }]);
-});
+for (const [index, status] of ['sending', 'sent', 'unknown'].entries()) {
+  test(`공급자에 나간(${status}) 사후 문자는 취소하지 않고 POST_VISIT_ALREADY_SENT로 알린다`, async () => {
+    const card = await approvedWithSms(`0100000044${index}`);
+    const { rows: [message] } = await admin.query(
+      'UPDATE crm.sms_messages SET status = $2, claimed_at = now() WHERE appointment_id = $1 RETURNING id',
+      [card.appointmentId, status]);
+    const saved = await setStatus(card.appointmentId, 'cancelled');
+    assert.deepEqual(saved.warnings.map(({ code }) => code), ['LINKED_DEDUCTION_REMAINS', 'POST_VISIT_ALREADY_SENT']);
+    assert.deepEqual(saved.warnings[1].relatedIds, [message.id]);
+    assert.deepEqual((await snapshot(card)).sms, [{ status, reason: null }]);
+  });
+}
 
 test('되돌리면 그 예약의 대기 [빈칸 채우기] 카드도 무효가 된다', async () => {
   const card = await fixture();
