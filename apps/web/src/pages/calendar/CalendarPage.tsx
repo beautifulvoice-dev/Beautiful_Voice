@@ -184,7 +184,12 @@ function CalendarScreen() {
     let undoStarted = false;
     // 취소를 되살려 겹치면(rev.3.1 — 막지 않음) 겹침을 함께 알린다. 캘린더에는 빨간 겹침으로 보인다.
     const overlapNote = r.value.warnings.some((w) => w.code === 'OVERLAP_APPOINTMENT' || w.code === 'OVERLAP_BLOCK') ? ' · 겹치는 일정이 있어요' : '';
-    show(`${STATUS_DONE[to]}${overlapNote}`, async () => {
+    // 관리 완료를 되돌리면 차감은 자동으로 지우지 않는다(rev.3.1 §5.3-2) — 지갑에서 확인하도록 알린다. 차감취소는 S4 이월.
+    const revertNote = [
+      r.value.warnings.some((w) => w.code === 'LINKED_DEDUCTION_REMAINS') && ' · 연결된 차감은 그대로예요(고객 지갑에서 확인해 주세요)',
+      r.value.warnings.some((w) => w.code === 'POST_VISIT_ALREADY_SENT') && ' · 사후 문자는 이미 나갔어요',
+    ].filter(Boolean).join('');
+    show(`${STATUS_DONE[to]}${overlapNote}${revertNote}`, async () => {
       if (undoStarted) return;
       undoStarted = true;
       try {

@@ -47,6 +47,11 @@ export function warningText(w: BookingWarning, ctx: WarningContext): string {
     }
     case 'CLOSED_DAY':
       return `${shortDate(shopDate(Date.parse(ctx.startAt)))}은 휴무일이에요.`;
+    // 아래 둘은 상태 API에서 관리 완료를 되돌릴 때만 온다(예약 폼에는 안 나온다).
+    case 'LINKED_DEDUCTION_REMAINS':
+      return '연결된 차감이 그대로 남아 있어요.';
+    case 'POST_VISIT_ALREADY_SENT':
+      return '사후 문자는 이미 나갔어요.';
   }
 }
 

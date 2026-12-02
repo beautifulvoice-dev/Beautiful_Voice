@@ -99,7 +99,8 @@ test('S3 rev.3.1: 예약 쓰기 응답은 warnings를 싣고, 시간 범위는 �
   const s = crm.components.schemas;
   const fields = s.AppointmentFields.properties;
   assert.deepEqual([fields.durationMin.minimum, fields.durationMin.maximum, fields.cleanupMin.minimum, fields.cleanupMin.maximum], [5, 600, 0, 180]);
-  assert.deepEqual(s.BookingWarning.properties.code.enum, ['OVERLAP_APPOINTMENT', 'OVERLAP_BLOCK', 'OUTSIDE_BUSINESS_HOURS', 'CLOSED_DAY']);
+  assert.deepEqual(s.BookingWarning.properties.code.enum, ['OVERLAP_APPOINTMENT', 'OVERLAP_BLOCK', 'OUTSIDE_BUSINESS_HOURS', 'CLOSED_DAY',
+    'LINKED_DEDUCTION_REMAINS', 'POST_VISIT_ALREADY_SENT']);
   const schemaOf = (path, method, status) => crm.paths[path][method].responses[status].content['application/json'].schema.$ref;
   const base = '/api/shops/{shopId}/appointments';
   assert.equal(schemaOf(base, 'post', '201'), '#/components/schemas/AppointmentSaved');

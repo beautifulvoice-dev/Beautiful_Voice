@@ -71,7 +71,7 @@ function readListCursor(raw: ListQuery['cursor']) {
 }
 
 interface PreviewRow {
-  cardVersion: number; customerVersion: number; status: string; matches: boolean;
+  cardVersion: number; customerVersion: number; status: string; matches: boolean; appointmentId: string;
   customerId: string; customerName: string; phone: string | null; active: boolean; optedOut: boolean;
   startAt: Date; menuId: string | null; menuName: string | null; defaultPrice: number | null;
   shopName: string; shopLocation: string; timezone: string;
@@ -84,6 +84,7 @@ export async function previewCompletionAction(
   if (!UUID.test(id) || id.length !== 36) throw cardNotFound();
   const { rows: [card] } = await client.query<PreviewRow>(`
     SELECT c.version AS "cardVersion", u.version AS "customerVersion", c.status, u.id AS "customerId", u.name AS "customerName",
+      c.appointment_id AS "appointmentId",
       u.phone, u.active, u.sms_opt_out AS "optedOut", a.start_at AS "startAt", a.menu_id AS "menuId",
       a.menu_name_snapshot AS "menuName", m.default_price AS "defaultPrice", s.name AS "shopName", s.timezone,
       concat_ws(' ', nullif(btrim(ss.location_text),''), nullif(btrim(ss.naver_place_url),'')) AS "shopLocation",
@@ -113,6 +114,11 @@ export async function previewCompletionAction(
   const warnings: CompletionActionWarning[] = [...matchWarnings];
   const contact = contactWarning(card, patch.value.phone);
   if (contact) warnings.push({ code: contact });
+  // 완료를 되돌린 뒤 다시 연 회차: 앞 회차 차감이 남아 있으면 '중복 차감 주의'(rev.3.1 §5.3-4). 차감은 막지 않는다.
+  const { rows: [linked] } = await client.query<{ net: string | null }>(`
+    SELECT sum(signed_delta) AS net FROM crm.wallet_entry
+     WHERE shop_id = $1 AND appointment_id = $2 AND label IN ('deduct', 'deduct_cancel') AND deleted_at IS NULL`, [shopId, card.appointmentId]);
+  if (linked?.net !== null && linked?.net !== undefined && Number(linked.net) < 0) warnings.push({ code: 'DUPLICATE_DEDUCTION' });
   const { rows: [template] } = await client.query<{ id: string; body: string }>(
     'SELECT id, body FROM crm.sms_templates WHERE shop_id = $1 AND template_key = $2', [shopId, templateSlot]);
   const baseline = {

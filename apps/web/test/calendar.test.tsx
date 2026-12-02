@@ -616,6 +616,9 @@ describe('예약 보기 W2 — 웹 오른쪽 패널 / 폰 아래 시트 (캘린�
     await userEvent.click(within(tuesday).getByRole('button', { name: /최유나/ }));
     const panel = await screen.findByRole('dialog', { name: '최유나' });
     await userEvent.click(within(panel).getByRole('button', { name: '시술 완료' }));
+    // 카드 승인 없이 완료하면 차감·사후 문자가 없다는 확인을 한 번 거친다(QA#8).
+    expect(await screen.findByRole('alertdialog', { name: '카드 승인 없이 완료할까요?' })).toHaveTextContent('지갑 차감과 사후 문자가 생기지 않아요');
+    await userEvent.click(await screen.findByRole('button', { name: '완료만 하기' }));
     const card = () => within(screen.getByRole('region', { name: '11월 17일' })).getByRole('button', { name: /최유나/ });
     await waitFor(() => expect(card()).toHaveAttribute('data-status', 'completed'));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '최유나' })).not.toBeInTheDocument());
