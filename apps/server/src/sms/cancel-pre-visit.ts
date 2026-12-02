@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg';
 
-/** Call inside the shop's approval transaction, after acquiring its write lock. */
+/** Call inside the shop's completion transaction, after acquiring its write lock. */
 export async function cancelPreVisit(client: PoolClient, shopId: string, appointmentId: string): Promise<void> {
   await client.query(`
     UPDATE crm.sms_messages SET status = 'cancelled', cancel_reason = 'appointment_completed'

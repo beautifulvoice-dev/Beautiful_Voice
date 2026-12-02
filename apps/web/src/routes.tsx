@@ -26,9 +26,9 @@ export const routes: RouteObject[] = [
       </RequireSession>
     ),
     children: [
-      // ASSUMPTION: 첫 화면은 메뉴 첫 칸인 캘린더 — 와이어프레임(11/21)으로 확인.
-      { index: true, element: <Navigate to="/calendar" replace /> },
-      // ASSUMPTION: 홈(완료 카드)은 실제 모드에도 열되 첫 화면은 캘린더로 둔다 — 첫 화면을 홈으로 바꿀지는 명세 확인 후.
+      // 첫 화면은 홈(내가 허가할 일) — rev.3.1 웹 와이어프레임 머리줄이 `홈 [N] · 캘린더 · 고객 · 문자·설정` 순서이고
+      // 앱도 허가 탭이 초기 진입 화면이다(QA#16, 12/02).
+      { index: true, element: <Navigate to="/home" replace /> },
       { path: 'home', element: <CompletionHomePreview /> },
       { path: 'calendar', element: <CalendarPage /> },
       {

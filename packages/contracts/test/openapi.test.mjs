@@ -14,7 +14,7 @@ const ops = (doc) =>
   );
 
 test('모든 $ref가 풀린다', () => {
-  for (const f of ['crm.openapi.yaml', 'auth.openapi.yaml', 'actions.openapi.yaml', 'wallet.openapi.yaml', 'sms.openapi.yaml', 'imports.openapi.yaml']) {
+  for (const f of ['crm.openapi.yaml', 'auth.openapi.yaml', 'actions.openapi.yaml', 'wallet.openapi.yaml', 'sms.openapi.yaml', 'imports.openapi.yaml', 'ops-logs.openapi.yaml']) {
     const doc = load(f);
     const refs = [];
     (function walk(o) {
@@ -99,7 +99,7 @@ test('S3 rev.3.1: 예약 쓰기 응답은 warnings를 싣고, 시간 범위는 �
   const s = crm.components.schemas;
   const fields = s.AppointmentFields.properties;
   assert.deepEqual([fields.durationMin.minimum, fields.durationMin.maximum, fields.cleanupMin.minimum, fields.cleanupMin.maximum], [5, 600, 0, 180]);
-  assert.deepEqual(s.BookingWarning.properties.code.enum, ['OVERLAP_APPOINTMENT', 'OVERLAP_BLOCK', 'OUTSIDE_BUSINESS_HOURS', 'CLOSED_DAY']);
+  assert.deepEqual(s.BookingWarning.properties.code.enum, ['OVERLAP_APPOINTMENT', 'OVERLAP_BLOCK', 'OUTSIDE_BUSINESS_HOURS', 'CLOSED_DAY', 'PRE_VISIT_ALREADY_SENT']);
   const schemaOf = (path, method, status) => crm.paths[path][method].responses[status].content['application/json'].schema.$ref;
   const base = '/api/shops/{shopId}/appointments';
   assert.equal(schemaOf(base, 'post', '201'), '#/components/schemas/AppointmentSaved');
@@ -255,4 +255,13 @@ test('장부 가져오기 422: 실제 응답 code마다 oneOf 갈래가 정확�
   for (const code of ['CSV_INVALID', 'VALIDATION_FAILED', 'IDEMPOTENCY_KEY_REUSED']) {
     assert.equal(matchingBranches(imports, schemaOf('/api/customer-imports'), code), 1, `import ${code}`);
   }
+});
+
+test('운영 trace 조회는 전용 Bearer와 매장·추적 ID를 요구한다', () => {
+  const doc = load('ops-logs.openapi.yaml');
+  const get = doc.paths['/api/ops/logs'].get;
+  assert.deepEqual(get.security, [{ OpsBearer: [] }]);
+  assert.deepEqual(get.parameters.map(({ name, required }) => [name, required]),
+    [['tool', true], ['shop_id', true], ['trace_id', true]]);
+  assert.deepEqual(get.parameters[0].schema.enum, ['trace']);
 });
