@@ -152,3 +152,17 @@ test('되돌린 뒤 새 회차 카드를 미리 보면 앞 회차 차감이 남�
   const preview = await database.withShop(shop, (tx) => previewCompletionAction(tx, shop, cardId, { cardVersion: 1, customerVersion: version }));
   assert.ok(preview.warnings.some(({ code }) => code === 'DUPLICATE_DEDUCTION'));
 });
+
+test('[BEA-218] 되돌리기와 그로 인한 사후 문자 취소가 완료 카드 trace에 이어진다', async () => {
+  const card = await approvedWithSms('01000000450');
+  await setStatus(card.appointmentId, 'scheduled');
+  const { rows } = await admin.query(`SELECT id, causation_id, event_type || ':' || result_code AS event
+    FROM crm.action_logs WHERE trace_id = $1 ORDER BY recorded_at, id`, [card.cardId]);
+  const label = new Map(rows.map(({ id, event }) => [id, event]));
+  const tail = rows.slice(rows.findIndex(({ event }) => event === 'post_visit_queue:queued'));
+  assert.deepEqual(tail.map(({ event, causation_id }) => [event, label.get(causation_id) ?? null]), [
+    ['post_visit_queue:queued', 'completion_approval:approved'],
+    ['completion_revert:reverted', 'completion_approval:approved'],
+    ['post_visit_cancel:appointment_reverted', 'completion_revert:reverted'],
+  ]);
+});
