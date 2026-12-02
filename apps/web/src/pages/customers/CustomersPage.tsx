@@ -53,8 +53,9 @@ export function CustomersPage() {
   );
 
   return (
-    <div className="md:flex md:items-start md:gap-6 md:p-6">
-    <div data-testid="customer-list-column" className={`flex flex-col gap-4 px-4 pt-6 md:w-72 md:shrink-0 lg:w-80 md:px-0 md:pt-0 ${openId ? 'max-md:hidden' : ''}`}>
+    // 디자인 D-1: 웹은 목록과 상세를 흰 시트 하나(12px 곡률·1px 테두리)로 감싸고 가운데를 1px 선으로 나눈다.
+    <div className="md:m-6 md:flex md:items-stretch md:overflow-hidden md:rounded-xl md:border md:border-line md:bg-surface">
+    <div data-testid="customer-list-column" className={`flex flex-col gap-4 px-4 pt-6 md:w-72 md:shrink-0 md:border-r md:border-line md:p-4 lg:w-80 ${openId ? 'max-md:hidden' : ''}`}>
       <div className="flex items-start justify-between gap-3">
         <div className="flex flex-col">
           <PhoneShopName />
@@ -114,7 +115,7 @@ export function CustomersPage() {
       </ResponsiveDialog.Root>
       {/* 오른쪽 칸: 고른 고객 상세, 아니면 안내(L2). 폰에서는 고객을 연 때만 보인다. */}
       <div data-testid="customer-pane" className={`min-w-0 md:flex-1 ${openId ? '' : 'hidden md:block'}`}>
-        {openId ? <Outlet /> : <EmptyState title="왼쪽에서 고객을 골라 주세요" />}
+        {openId ? <Outlet /> : <div className="md:p-6"><EmptyState title="왼쪽에서 고객을 골라 주세요" /></div>}
       </div>
     </div>
   );

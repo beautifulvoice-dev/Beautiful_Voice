@@ -240,7 +240,7 @@ describe('등록 시트 주소 (#79 리뷰)', () => {
 });
 
 describe('고객 상세: 정보·예약·방문 이력 (명세 3 2A-2.4)', () => {
-  it('다가오는 예약과 지난 방문을 나눠, 원장이 표시한 상태 그대로 보인다. 문자는 자리만 있다(W6 디자인, 웹 두 칸 — 지갑은 customer-wallet.test)', async () => {
+  it('다가오는 예약과 지난 방문을 나눠, 원장이 표시한 상태 그대로 보인다. 웹은 시트 안 한 줄 — 지갑 → 기록 사항 → 예약 → 정보, 문자 칸 없음(D-1)', async () => {
     setTestWidth(1280);
     renderAt('/customers/c1');
     const upcoming = within(await screen.findByRole('list', { name: '다가오는 예약' })).getAllByRole('listitem');
@@ -250,7 +250,10 @@ describe('고객 상세: 정보·예약·방문 이력 (명세 3 2A-2.4)', () =>
     expect(past.map((v) => v.textContent?.match(/· (완료|취소|노쇼)/)?.[1])).toEqual(['완료', '취소', '노쇼', '완료']);
     expect(past[2]).toHaveAttribute('data-status', 'no_show');
     expect(screen.getByRole('region', { name: '지갑' })).toBeInTheDocument();
-    expect(screen.getByRole('region', { name: '문자' })).toHaveTextContent('준비 중');
+    expect(screen.queryByRole('region', { name: '문자' })).toBeNull();
+    expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label')).filter((n) => ['지갑', '기록 사항', '예약', '정보'].includes(n ?? '')))
+      .toEqual(['지갑', '기록 사항', '예약', '정보']);
+    expect(within(screen.getByRole('region', { name: '정보' })).getByText('보조 정보')).toBeInTheDocument();
     // 날짜는 캘린더와 같은 "11/24(화) 16:00" 형식
     expect(upcoming[0]!.textContent).toMatch(/^\d{1,2}\/\d{1,2}\([월화수목금토일]\) \d{2}:\d{2}/);
     expect(screen.queryByRole('tablist')).toBeNull();

@@ -1,5 +1,7 @@
 // 고객 상세 (W6, BEA-172·174). 디자인(11/20 인계 w5.png "W6 고객 상세"):
-// 머리(큰 이름 · 전화) · 버튼 · 폰은 탭 [정보 · 예약 · 지갑 · 문자], 웹은 두 칸(왼쪽 정보·예약, 오른쪽 지갑·문자).
+// 머리(큰 이름 · 전화) · 버튼 · 폰은 탭 [정보 · 기록 · 예약 · 지갑 · 문자].
+// 웹(≥768)은 디자인 D-1(설계 2026-11-29 ⑧): 목록과 같은 흰 시트 안에서 카드 없이 1px 선으로 한 줄 — 지갑 → 기록 사항 → 예약 → 보조 정보(펼치기).
+// 웹에는 "문자 준비 중" 칸을 두지 않는다(머리의 문자 버튼이 자리).
 // 예약 칸: "다가오는 예약"(예정) 카드와 "지난 방문"(시각 옆 완료·취소·노쇼 글자, 노쇼 행은 연한 빨강 — 디자인 D-2). 되돌린(voided) 예약은 보이지 않는다(명세 1 §3.3).
 // 지갑 칸은 WalletPanel(S4 지갑 API, rev.3.1 §4.3 D-4). 문자 칸은 아직 "준비 중" 자리만 있다(설계서 W6, 2A-2-B3).
 // 버튼(설계서 W6): 주 `예약 넣기`(캘린더의 예약 넣기 W3를 이 고객으로 채워 연다), `정보 고치기`, `문자 보내기`(M3라 꺼짐), ⋯(비활성으로 바꾸기·다시 활성으로).
@@ -10,7 +12,7 @@
 // 문자 수신 거부 스위치(켤 때만 확인 — 예약된 안내 문자가 취소된다), 배지 "수신 거부 고객"(warning)·"문자 수신 불가 번호"(neutral, 유선).
 import { ActionButton, AlertDialog, Badge, Icon, Popover, Switch, Tabs, useBreakpointValue } from '@seed-design/react';
 import { Ellipsis, MessageSquare } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { HttpError, NetworkError } from '@/lib/http';
 import { useRetryKey } from '@/lib/retryKey';
@@ -22,6 +24,7 @@ import {
   formatBirthdate, formatNoteTime, formatPhone, visitHistory, VISIT_STATUS_TEXT, type CustomerDetail, type CustomerNote,
 } from '@/features/customers/model';
 import { useLoad } from '@/lib/useLoad';
+import { DetailSection } from './DetailSection';
 import { WalletPanel } from './WalletPanel';
 
 type ShownStatus = keyof typeof VISIT_STATUS_TEXT;
@@ -33,7 +36,7 @@ export function CustomerDetailPage() {
   const { state, reload } = useLoad(load);
 
   return (
-    <div className="flex flex-col gap-4 px-4 pt-6 pb-8 md:px-0 md:pt-0">
+    <div className="flex flex-col gap-4 px-4 pt-6 pb-8 md:gap-0 md:px-0 md:pt-0 md:pb-0">
       {/* 웹은 왼쪽에 목록이 있어 숨긴다(2단 배치). */}
       <Link to="/customers" className="text-sm text-ink-soft md:hidden">
         ‹ 고객 목록
@@ -50,8 +53,8 @@ export function CustomerDetailPage() {
 const visitTime = (iso: string) => `${shortDate(shopDate(Date.parse(iso)))} ${shopTime(iso)}`;
 
 function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; onChanged: () => void }) {
-  // 2단 배치에서 상세는 오른쪽 칸 폭만 쓴다 — 상세 안의 두 칸 나누기는 1280px부터, 그보다 좁으면 탭(768px에서 이름이 세로로 쪼개지던 문제).
-  const isWeb = useBreakpointValue({ base: false, lg: true }) ?? false;
+  // 웹(≥768, 2단 배치)은 시트 안 한 줄(D-1), 폰은 탭.
+  const isWeb = useBreakpointValue({ base: false, md: true }) ?? false;
   const api = useCustomerApi();
   const navigate = useNavigate();
   const inactive = c.active === false;
@@ -130,7 +133,7 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
   };
   // 예약 넣기: 캘린더로 가서 W3를 이 고객으로 채워 연다(CalendarPage가 기록 상태 entryFor를 읽는다).
   const book = () => navigate('/calendar', { state: { entryFor: { id: c.id, name: c.name, phone: c.phone ?? null } } });
-  const info = <InfoCard customer={c} />;
+  const info = <InfoSection customer={c} collapsible={isWeb} />;
   const notes = <NotesCard customerId={c.id} />;
   const visits = <VisitsCard customer={c} />;
   const wallet = <WalletPanel customerId={c.id} />;
@@ -139,7 +142,7 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
 
   return (
     <>
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+      <div className="flex flex-col gap-3 md:border-b md:border-line md:p-4 lg:flex-row lg:items-end lg:justify-between">
         <div className="flex flex-col gap-0.5 lg:flex-row lg:items-baseline lg:gap-3">
           <div className="flex items-center gap-2">
             <h1 className="text-lg font-bold whitespace-nowrap text-ink">{c.name}</h1>
@@ -283,16 +286,12 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
       </AlertDialog.Root>
 
       {isWeb ? (
-        <div className="grid grid-cols-2 items-start gap-4">
-          <div className="flex flex-col gap-4">
-            {info}
-            {visits}
-          </div>
-          <div className="flex flex-col gap-4">
-            {wallet}
-            {notes}
-            {messages}
-          </div>
+        // 시안 03-customers-wallet 순서: 지갑 → 기록 사항 → 예약, 생년월일·거주지는 맨 아래 "보조 정보"(L4).
+        <div>
+          {wallet}
+          {notes}
+          {visits}
+          {info}
         </div>
       ) : (
         <Tabs.Root defaultValue="visits">
@@ -325,21 +324,9 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
   );
 }
 
-function Card({ title, aside, children }: { title: string; aside?: ReactNode; children: ReactNode }) {
-  return (
-    <section aria-label={title} className="rounded-xl border border-line bg-surface p-4">
-      <div className="mb-3 flex items-baseline justify-between gap-2">
-        <h2 className="text-base font-semibold text-ink">{title}</h2>
-        {aside && <span className="text-sm text-ink-soft">{aside}</span>}
-      </div>
-      {children}
-    </section>
-  );
-}
-
-function InfoCard({ customer: c }: { customer: CustomerDetail }) {
-  return (
-    <Card title="정보">
+/** 전화·생년월일·거주지. 웹은 맨 아래 "보조 정보"로 접어 두고(L4), 폰은 정보 탭에 펼쳐 보인다. */
+function InfoSection({ customer: c, collapsible }: { customer: CustomerDetail; collapsible: boolean }) {
+  const fields = (
       <dl className="grid grid-cols-[5rem_1fr] gap-y-2 text-sm">
         <dt className="text-ink-soft">전화</dt>
         <dd className="text-ink">{c.phone ? formatPhone(c.phone) : '없음'}</dd>
@@ -349,7 +336,15 @@ function InfoCard({ customer: c }: { customer: CustomerDetail }) {
         <dt className="text-ink-soft">거주지</dt>
         <dd className="text-ink">{c.neighborhood ?? '없음'}</dd>
       </dl>
-    </Card>
+  );
+  if (!collapsible) return <DetailSection title="정보">{fields}</DetailSection>;
+  return (
+    <section aria-label="정보" className="border-t border-line">
+      <details>
+        <summary className="flex min-h-11 cursor-pointer items-center bg-neutral-weak px-4 py-2 text-base font-semibold text-ink">보조 정보</summary>
+        <div className="border-t border-line px-4 py-3">{fields}</div>
+      </details>
+    </section>
   );
 }
 
@@ -404,15 +399,14 @@ function NotesCard({ customerId }: { customerId: string }) {
   };
 
   return (
-    <section aria-label="기록 사항" className="rounded-xl border border-line bg-surface p-4">
-      <div className="mb-3 flex items-baseline justify-between gap-2">
-        <h2 className="text-base font-semibold text-ink">기록 사항</h2>
-        {!writing && (
-          <button type="button" className="text-sm font-semibold text-brand-text" onClick={() => setWriting(true)}>
-            + 추가
-          </button>
-        )}
-      </div>
+    <DetailSection
+      title="기록 사항"
+      action={!writing && (
+        <button type="button" className="text-sm font-semibold text-brand-text" onClick={() => setWriting(true)}>
+          + 추가
+        </button>
+      )}
+    >
       {writing && (
         <div className="mb-3 flex flex-col gap-2">
           <textarea
@@ -464,7 +458,7 @@ function NotesCard({ customerId }: { customerId: string }) {
           더 보기
         </button>
       )}
-    </section>
+    </DetailSection>
   );
 }
 
@@ -472,9 +466,9 @@ function VisitsCard({ customer: c }: { customer: CustomerDetail }) {
   // 실제 API에는 아직 방문 이력 조회가 없다(null) — '없음'과 구분해 준비 중으로 보인다(#72 리뷰).
   if (c.visits === null) {
     return (
-      <Card title="예약">
+      <DetailSection title="예약">
         <p className="text-sm text-ink-soft">예약·방문 이력은 준비 중이에요</p>
-      </Card>
+      </DetailSection>
     );
   }
   const all = visitHistory(c.visits);
@@ -483,7 +477,7 @@ function VisitsCard({ customer: c }: { customer: CustomerDetail }) {
   const past = all.filter((v) => v.status !== 'scheduled');
 
   return (
-    <Card title="예약" aside={`다가오는 ${upcoming.length} · 지난 ${past.length}`}>
+    <DetailSection title="예약" aside={`다가오는 ${upcoming.length} · 지난 ${past.length}`}>
       {all.length === 0 ? (
         <p className="text-sm text-ink-soft">예약·방문 이력이 없어요</p>
       ) : (
@@ -512,7 +506,7 @@ function VisitsCard({ customer: c }: { customer: CustomerDetail }) {
           )}
         </div>
       )}
-    </Card>
+    </DetailSection>
   );
 }
 
@@ -532,8 +526,8 @@ function VisitText({ startsAt, menu, status }: { startsAt: string; menu: string;
 
 function ComingCard({ title, text }: { title: string; text: string }) {
   return (
-    <Card title={title}>
+    <DetailSection title={title}>
       <p className="text-sm text-ink-soft">{text}</p>
-    </Card>
+    </DetailSection>
   );
 }

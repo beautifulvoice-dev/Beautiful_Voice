@@ -11,6 +11,7 @@ import { useRetryKey } from '@/lib/retryKey';
 import { useLoad } from '@/lib/useLoad';
 import { cn } from '@/lib/utils';
 import { IssuePassDialog, RecordEntryDialog } from './WalletDialogs';
+import { DetailSection } from './DetailSection';
 
 export function WalletPanel({ customerId }: { customerId: string }) {
   const api = useWalletApi();
@@ -32,19 +33,17 @@ export function WalletPanel({ customerId }: { customerId: string }) {
   const summary = state.status === 'ok' ? state.data : null;
 
   return (
-    <section aria-label="지갑" className="rounded-xl border border-line bg-surface p-4">
-      <div className="mb-3 flex items-start justify-between gap-2">
-        <div className="flex flex-col gap-0.5">
-          <h2 className="text-base font-semibold text-ink">지갑</h2>
-          <p className="text-sm text-ink-soft">항목을 누르면 내역이 열려요</p>
+    // 디자인 D-1: 상세 시트 안의 한 칸(카드 테두리 없이 머리 줄 + 선). 안쪽 항목 카드(8px)는 그대로.
+    <DetailSection
+      title="지갑"
+      action={summary && (
+        <div className="flex shrink-0 gap-3 text-sm font-semibold">
+          <button type="button" className="text-ink-soft" onClick={() => setWriting('pass')}>+ 횟수권</button>
+          <button type="button" className="text-brand-text" onClick={() => setWriting('entry')}>+ 내역 추가</button>
         </div>
-        {summary && (
-          <div className="flex shrink-0 gap-3 text-sm font-semibold">
-            <button type="button" className="text-ink-soft" onClick={() => setWriting('pass')}>+ 횟수권</button>
-            <button type="button" className="text-brand-text" onClick={() => setWriting('entry')}>+ 내역 추가</button>
-          </div>
-        )}
-      </div>
+      )}
+    >
+      <p className="mb-3 text-sm text-ink-soft">항목을 누르면 내역이 열려요</p>
       {state.status === 'loading' ? (
         <p className="text-sm text-ink-soft">불러오는 중…</p>
       ) : state.status === 'error' ? (
@@ -63,7 +62,7 @@ export function WalletPanel({ customerId }: { customerId: string }) {
       {summary && writing === 'pass' && (
         <IssuePassDialog summary={summary} retryKey={passKey} onClose={() => setWriting(null)} onReload={reload} onSaved={() => after(null)} />
       )}
-    </section>
+    </DetailSection>
   );
 }
 
