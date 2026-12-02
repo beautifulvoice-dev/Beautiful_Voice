@@ -143,3 +143,81 @@ export type CompletionResolveResult =
 export type CompletionConflict =
   | (ErrorResponse<'COMPLETION_PREVIEW_REQUIRED'> & { details: { reason: 'INSTRUMENT_CHANGED' | 'AMOUNT_CHANGED' } })
   | ErrorResponse<'VERSION_CONFLICT' | 'INVALID_TRANSITION'>;
+
+// S10 완료 카드 후속 동작 (rev.3.1). 웹 [보류]와 앱 좌 슬라이드는 같은 dismiss → 3초 동안 undismiss 가능.
+export interface CardVersionRequest {
+  cardVersion: number;
+}
+
+export interface DismissRequest extends CardVersionRequest {
+  mode: 'soft';
+}
+
+export interface DismissingResult {
+  status: 'dismissing';
+  // 서버 시각 + 3초. 실행 취소 띠의 카운트다운 기준.
+  undoUntil: string;
+  cardVersion: number;
+}
+
+export interface UndismissResult {
+  status: 'pending';
+  cardVersion: number;
+}
+
+export interface DismissedCompletion
+  extends Pick<CompletionAction, 'id' | 'kind' | 'appointmentId' | 'appointmentStartAt' | 'cardVersion' | 'customerName' | 'menuName'> {
+  status: 'dismissed';
+  dismissReason: 'user';
+  dismissedAt: string;
+}
+
+export type DismissedCompletionPage = Page<DismissedCompletion>;
+
+export type CardActionConflict =
+  | (ErrorResponse<'VERSION_CONFLICT'> & { details: { currentVersion?: number } })
+  | ErrorResponse<'UNDO_EXPIRED'>
+  | (ErrorResponse<'INVALID_TRANSITION'> & {
+      details: { reason?: 'NOT_DISMISSED' | 'APPOINTMENT_NOT_SCHEDULED' | 'ACTIVE_CARD_EXISTS' };
+    });
+
+export interface ResolveBatchRequest {
+  mode: 'all_ready';
+  dateScope: 'today' | 'any';
+}
+
+export type BatchSkipReason =
+  | 'IN_PROGRESS'
+  | 'NEGATIVE_BALANCE'
+  | 'MISSING_INFO'
+  | 'INSTRUMENT_CHANGED'
+  | 'AMOUNT_CHANGED'
+  | 'NEEDS_CHOICE'
+  | 'TARGET_CHANGED'
+  | 'NOT_PENDING'
+  | 'STOPPED_BY_LIMIT';
+
+export interface BatchCard {
+  cardId: string;
+  customerName: string;
+}
+
+export interface ResolveBatchResult {
+  batchId: string;
+  // 승인 + 사후 문자 대기 등록. 발송 완료가 아니다.
+  queued: BatchCard[];
+  completedWithoutSms: BatchCard[];
+  skippedCounts: Partial<Record<BatchSkipReason, number>>;
+  // skippedCounts.INSTRUMENT_CHANGED와 같은 값(명세 필드명).
+  excludedInstrumentChanged: number;
+}
+
+// Tier 1 되돌리기 — 계약만 동결. 서버 구현은 AI 자동 반영과 함께.
+export interface UndoResult {
+  undoId: string;
+  outcome: 'undone';
+}
+
+export type UndoBlocked = ErrorResponse<'UNDO_BLOCKED'> & {
+  details: { reason: 'TARGET_CHANGED' | 'SMS_CLAIMED' | 'ALREADY_UNDONE' };
+};

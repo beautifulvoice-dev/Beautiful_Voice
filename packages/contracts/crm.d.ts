@@ -177,7 +177,9 @@ export interface Appointment extends AppointmentFields, LegacyAppointmentFields,
 
 /** 저장 판정 경고(rev.3.1 §4.2). 순서: 예약 겹침 → 차단 겹침 → 영업시간 밖/휴무. */
 export interface BookingWarning {
-  code: 'OVERLAP_APPOINTMENT' | 'OVERLAP_BLOCK' | 'OUTSIDE_BUSINESS_HOURS' | 'CLOSED_DAY';
+  code: 'OVERLAP_APPOINTMENT' | 'OVERLAP_BLOCK' | 'OUTSIDE_BUSINESS_HOURS' | 'CLOSED_DAY' | 'PRE_VISIT_ALREADY_SENT'
+    /** 관리 완료 되돌리기(상태 API)만: 남은 차감 거래 id / 이미 나간 사후 문자 id (rev.3.1 §5.3). */
+    | 'LINKED_DEDUCTION_REMAINS' | 'POST_VISIT_ALREADY_SENT';
   /** 겹치는 예약·차단 id(같은 매장). 영업시간·휴무는 빈 배열 */
   relatedIds: string[];
 }

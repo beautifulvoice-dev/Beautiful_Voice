@@ -30,6 +30,18 @@ it('목록은 받은 순서로 보이고 행을 열면 상세에서 미리 보�
   expect(screen.getByText('메뉴 불일치')).toBeInTheDocument();
 });
 
+it('앞 회차 차감이 남아 있으면 상세의 차감안에 경고를 보인다', async () => {
+  const api = createMockActions();
+  const preview = api.preview;
+  vi.spyOn(api, 'preview').mockImplementation(async (...args) => {
+    const result = await preview(...args);
+    return { ...result, warnings: [...result.warnings, { code: 'DUPLICATE_DEDUCTION' }] };
+  });
+  render(<CompletionHomePreview api={api} />);
+  await open('고객A');
+  expect(await screen.findByText('중복 차감 주의 · 앞 회차 차감이 남아 있어요')).toBeInTheDocument();
+});
+
 it('확인한 차감안으로 한 장만 허가하고 그 카드를 목록에서 뺀다', async () => {
   const api = createMockActions();
   const resolve = vi.spyOn(api, 'resolve');

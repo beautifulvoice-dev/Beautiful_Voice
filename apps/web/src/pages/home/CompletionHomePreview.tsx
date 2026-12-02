@@ -25,6 +25,8 @@ const versionMessage = '그사이 다른 곳에서 내용이 바뀌었어요. �
 const warningText: Record<string, string> = {
   MENU_MISMATCH: '메뉴 불일치', INSUFFICIENT_BALANCE: '잔액 부족', INVALID_OVERRIDE: '차감 방법을 다시 골라 주세요',
   missing_phone: '전화번호를 채워 주세요', missing_template: '사후 문자 문구가 없어요',
+  // 완료를 되돌린 뒤 다시 연 회차: 앞 회차 차감이 남아 있다(rev.3.1 §5.3-4).
+  DUPLICATE_DEDUCTION: '중복 차감 주의 · 앞 회차 차감이 남아 있어요',
 };
 type Notice = { text: string; alert?: boolean };
 // 차감 수단 드롭다운·수량 칸(8px 컨트롤 곡률).

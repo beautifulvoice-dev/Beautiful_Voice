@@ -7,7 +7,9 @@ import type { PoolClient } from 'pg';
 import { activeBlocksIn, blockedByOf, blocksInRange } from '../calendar-blocks/block-queries';
 import { ApiError } from '../common/api-error';
 import { lockShopWrites } from '../common/shop-lock';
-import { dismissPendingCompletion, lockPendingCompletion } from '../completion/appointment-card';
+import { cancelPreVisit } from '../sms/cancel-pre-visit';
+import { syncPreVisit } from '../sms/pre-visit-sync';
+import { dismissPendingCompletion, lockPendingCompletion, revertCompletedCycle } from '../completion/appointment-card';
 
 // M1 예약 쓰기(BEA-176·160) — `crm.appointment_m1`만 쓴다. 006 `crm.appointment`(옛 C-07 서비스, src/appointments)는
 // 이행 합의 전까지 건드리지 않는다. 모든 함수는 DatabaseService.withShop 트랜잭션의 client를 받고,
@@ -74,10 +76,15 @@ export class AppointmentM1Service {
       ? await judge(client, shopId, toFields(current), { hours: false, overlap: true, excludeId: id }) : [];
     await client.query('UPDATE crm.appointment_m1 SET status = $3 WHERE shop_id = $1 AND id = $2', [shopId, id, status]);
     if (cardId && current.status === 'scheduled') await dismissPendingCompletion(client, shopId, cardId, 'status_changed');
+    // 관리 완료에서 벗어나면 승인 카드·회차·대기 사후 문자를 정산하고, 남은 차감·이미 나간 문자를 경고로 알린다(§5.3).
+    if (current.status === 'completed') warnings.push(...await revertCompletedCycle(client, shopId, id));
+    // 사전 안내는 완료면 취소, 그 밖(되돌리기 포함)이면 지금 상태로 다시 맞춘다(#135, §5.3-3).
+    if (status !== 'completed') await syncPreVisit(client, shopId, id);
+    else await cancelPreVisit(client, shopId, id);
     return saved(await this.find(client, shopId, id), warnings);
   }
 
-  async create(client: PoolClient, shopId: string, input: unknown): Promise<AppointmentSaved> {
+  async create(client: PoolClient, shopId: string, input: unknown, aiAppliedAt: Date | null = null): Promise<AppointmentSaved> {
     const { values } = readInput(input, 'create');
     // 업무 조회 전에 매장 쓰기 잠금 — 차단 등록과 순서를 맞춘다(Q3). 이후 조회는 먼저 커밋된 예약·차단을 본다.
     await lockShopWrites(client, shopId);
@@ -89,11 +96,12 @@ export class AppointmentM1Service {
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (SELECT m.name FROM crm.menu m WHERE m.shop_id = $1 AND m.id = $3))
        RETURNING id`,
       [shopId, next.customerId, next.menuId, next.staffId, next.start, next.durationMin, next.cleanupMin, next.memo]);
+    await syncPreVisit(client, shopId, row!.id, aiAppliedAt);
     return saved(await this.find(client, shopId, row!.id), warnings);
   }
 
   /** 보낸 필드만 바꾼다. 상태는 /status(BEA-178)에서. */
-  async update(client: PoolClient, shopId: string, id: string, input: unknown): Promise<AppointmentSaved> {
+  async update(client: PoolClient, shopId: string, id: string, input: unknown, aiAppliedAt: Date | null = null): Promise<AppointmentSaved> {
     if (!UUID.test(id)) throw appointmentNotFound();
     const { values, version } = readInput(input, 'patch');
     await lockShopWrites(client, shopId);
@@ -113,6 +121,16 @@ export class AppointmentM1Service {
         [shopId, id, ...changed.map((k) => after[k])]);
       if (cardId && changed.some((field) => COMPLETION_FIELDS.includes(field))) {
         await dismissPendingCompletion(client, shopId, cardId, 'rescheduled');
+      }
+      if (current.status === 'scheduled' && changed.some((field) => field === 'start' || field === 'customerId' || field === 'menuId')) {
+        await syncPreVisit(client, shopId, id, aiAppliedAt);
+        if (changed.includes('start')) {
+          const { rows: [previouslySent] } = await client.query(`
+            SELECT 1 FROM crm.sms_messages WHERE shop_id = $1 AND appointment_id = $2
+              AND kind = 'pre_visit_auto' AND status = 'sent' AND appointment_start_at <> $3 LIMIT 1`,
+          [shopId, id, after.start]);
+          if (previouslySent) warnings.push({ code: 'PRE_VISIT_ALREADY_SENT', relatedIds: [] });
+        }
       }
     }
     return saved(await this.find(client, shopId, id), warnings);

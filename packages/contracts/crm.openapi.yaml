@@ -497,7 +497,7 @@ components:
       required: [code, relatedIds]
       description: '순서는 예약 겹침 → 차단 겹침 → 영업시간 밖/휴무. 영업시간·휴무는 시술 구간 기준(ASSUMPTION: 정리 시간 제외, M1 유지)'
       properties:
-        code: {enum: [OVERLAP_APPOINTMENT, OVERLAP_BLOCK, OUTSIDE_BUSINESS_HOURS, CLOSED_DAY]}
+        code: {enum: [OVERLAP_APPOINTMENT, OVERLAP_BLOCK, OUTSIDE_BUSINESS_HOURS, CLOSED_DAY, PRE_VISIT_ALREADY_SENT, LINKED_DEDUCTION_REMAINS, POST_VISIT_ALREADY_SENT], description: '뒤 둘은 상태 API에서 관리 완료를 되돌릴 때만(rev.3.1 §5.3). LINKED_DEDUCTION_REMAINS는 남은 차감 거래 id, POST_VISIT_ALREADY_SENT는 이미 나갔거나 나가는 중인 사후 문자 id'}
         relatedIds: {type: array, items: {type: string, format: uuid}, description: '겹치는 예약 id 또는 차단 id(같은 매장). 영업시간·휴무는 빈 배열'}
     AppointmentPreviewRequest:
       description: 'appointmentId가 없으면 새 예약(startAt·durationMin 필수, customerId는 선택), 있으면 기존 예약 수정(version 필수, 나머지는 바꿀 필드만)'
