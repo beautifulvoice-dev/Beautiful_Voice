@@ -19,15 +19,8 @@ const wallet = new WalletService();
 const shops = [randomUUID(), randomUUID()];
 const [shop] = shops;
 const menu = randomUUID();
-// 주드 #135의 cancelPendingSms와 같은 취소(아직 main에 없음). 이 PR은 그 뒤의 카드 쪽만 검사한다.
-class SyncWithJudeCancel extends CustomerSmsSync {
-  async cancelPendingSms(client, shopId, customerId, reason) {
-    await client.query(`UPDATE crm.sms_messages SET status = 'cancelled', cancel_reason = $3
-      WHERE shop_id = $1 AND customer_id = $2 AND kind = 'post_visit_approved' AND status = 'queued' AND claimed_at IS NULL`,
-    [shopId, customerId, reason]);
-  }
-}
-const customers = new CustomerService(new SyncWithJudeCancel());
+// 번호 변경·수신 거부의 문자 취소는 실제 CustomerSmsSync(#135)를 그대로 탄다.
+const customers = new CustomerService(new CustomerSmsSync());
 const service = (queuePostVisit = queueApprovedPostVisit) =>
   new CompletionResolveService(new AppointmentM1Service(), customers, wallet, { cancelPreVisit, queuePostVisit });
 
@@ -198,4 +191,27 @@ test('수신 거부를 켜면 그 고객의 미승인 문자 카드가 전부 �
   await optOut(card.customerId, false);
   await changePhone(card.customerId, '01000000353');
   assert.equal((await cardsOf(card.customerId)).length, 1, '수신 거부로 닫힌 문자는 다시 만들지 않는다');
+});
+
+test('미접수 재시도 대기 중인 사후 문자도 번호를 바꾸면 취소되고 [다시 보내기] 카드가 한 장만 생긴다', async () => {
+  const card = await approvedWithQueuedSms('01000000391');
+  await admin.query(`UPDATE crm.sms_messages SET claimed_at = now(), quota_reserved_at = now(), retry_count = 1
+    WHERE appointment_id = $1`, [card.appointmentId]);
+  await changePhone(card.customerId, '01000000392');
+  const { rows: [sms] } = await admin.query(`SELECT status, cancel_reason, retry_count, quota_reserved_at IS NOT NULL AS quota
+    FROM crm.sms_messages WHERE appointment_id = $1`, [card.appointmentId]);
+  assert.deepEqual(sms, { status: 'cancelled', cancel_reason: 'phone_changed', retry_count: 1, quota: true });
+  assert.deepEqual(await cardsOf(card.customerId), [{ reason: 'phone_changed', status: 'pending', dismiss_reason: null }]);
+  await changePhone(card.customerId, '01000000393');
+  assert.equal((await cardsOf(card.customerId)).filter(({ status }) => status === 'pending').length, 1);
+});
+
+test('발송 중(sending)인 사후 문자는 번호를 바꿔도 취소하지 않고 카드도 만들지 않는다', async () => {
+  const card = await approvedWithQueuedSms('01000000394');
+  await admin.query(`UPDATE crm.sms_messages SET status = 'sending', claimed_at = now(), quota_reserved_at = now()
+    WHERE appointment_id = $1`, [card.appointmentId]);
+  await changePhone(card.customerId, '01000000395');
+  const { rows: [sms] } = await admin.query('SELECT status FROM crm.sms_messages WHERE appointment_id = $1', [card.appointmentId]);
+  assert.equal(sms.status, 'sending');
+  assert.deepEqual(await cardsOf(card.customerId), []);
 });
