@@ -86,6 +86,7 @@ export async function resolveFollowUp(
     await log(client, shopId, card.id, 'needs_input');
     return { outcome: 'follow_up', cardStatus: 'pending', cardVersion: card.version, message };
   }
+  // ASSUMPTION: 수신 거부·유선번호(skipped)도 더 채울 것이 없으니 카드를 닫고 사유만 돌려준다.
   const cardVersion = await settle(client, shopId, card.id, 'resolved');
   await log(client, shopId, card.id, sms.outcome);
   return { outcome: 'follow_up', cardStatus: 'resolved', cardVersion, message };
