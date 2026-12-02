@@ -3,7 +3,9 @@ import { validateSmsTemplate } from '@bv/sms';
 import { Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { ApiError } from '../common/api-error';
+import { lockShopWrites } from '../common/shop-lock';
 import { invalid, UUID } from '../customers/customer.service';
+import { recoverPreVisitReminders } from '../sms/pre-visit-sync';
 
 // 문자 양식(BEA-169, sms.openapi.yaml, 설계 2026-11-30 F5 서버). 기본 4종만 다룬다 — 만들기·지우기는 없다(앱 권한 UPDATE body만).
 // 본문 검사는 화면과 같은 @bv/sms validateSmsTemplate. 서버 검사가 최종이다(§7.2).
@@ -37,6 +39,7 @@ export class SmsTemplateService {
   async update(client: PoolClient, shopId: string, templateId: string, input: unknown): Promise<SmsTemplate> {
     const { body, version } = parsePatch(input);
     if (!UUID.test(templateId)) throw templateNotFound();
+    await lockShopWrites(client, shopId);
     const { rows: [row] } = await client.query<TemplateRow>(
       `SELECT ${COLUMNS} FROM crm.sms_templates
         WHERE shop_id = $1 AND id = $2 AND template_key = ANY($3::text[]) FOR UPDATE`,
@@ -63,6 +66,7 @@ export class SmsTemplateService {
         RETURNING ${COLUMNS}`,
       [shopId, templateId, body, version],
     );
+    if (saved!.key === 'pre_visit') await recoverPreVisitReminders(client, shopId);
     return toTemplate(saved!);
   }
 }

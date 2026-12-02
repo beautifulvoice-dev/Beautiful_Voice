@@ -3,6 +3,7 @@ const { randomUUID } = require('node:crypto');
 const { test } = require('node:test');
 const { Client } = require('pg');
 const { lockShopWrites } = require('../dist/common/shop-lock.js');
+const { SmsTemplateService } = require('../dist/sms-templates/sms-template.service.js');
 const { syncPreVisit } = require('../dist/sms/pre-visit-sync.js');
 const { CustomerSmsSync } = require('../dist/customers/customer-sms-sync.js');
 const { cancelPreVisit } = require('../dist/sms/cancel-pre-visit.js');
@@ -167,6 +168,47 @@ test('customer phone changes cancel queued post-visit retries and preserve provi
       assert.equal(row.retry_count, 1);
       assert.equal(row.rendered_body, 'Approved');
     }
+  } finally {
+    await client.query('ROLLBACK').finally(() => client.end());
+  }
+});
+
+test('editing the pre-visit template revives future reminders without rescheduling them', async () => {
+  const client = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
+  await client.connect();
+  const upcoming = new Date();
+  upcoming.setUTCDate(upcoming.getUTCDate() + 7);
+  upcoming.setUTCHours(13, 0, 0, 0);
+  try {
+    await client.query('BEGIN');
+    const shop = await seedShop(client);
+    const future = await seedAppointment(client, shop, upcoming);
+    const overdue = await seedAppointment(client, shop, new Date(upcoming.getTime() + 86400_000));
+    const { rows: [template] } = await client.query(`
+      INSERT INTO crm.sms_templates (shop_id, template_key, body)
+      VALUES ($1, 'pre_visit', '{메뉴} 예약 안내') RETURNING id, version`, [shop.shopId]);
+    await client.query("UPDATE crm.customer SET phone = '01000000001' WHERE shop_id = $1 AND id = $2", [shop.shopId, shop.customerId]);
+    await client.query('SET LOCAL ROLE bv_app');
+    await client.query("SELECT set_config('app.shop_id', $1, true)", [shop.shopId]);
+    await lockShopWrites(client, shop.shopId);
+    await syncPreVisit(client, shop.shopId, future.appointmentId);
+    await syncPreVisit(client, shop.shopId, overdue.appointmentId);
+    await client.query("UPDATE crm.sms_messages SET scheduled_at = clock_timestamp() - interval '1 minute' WHERE shop_id = $1 AND appointment_id = $2",
+      [shop.shopId, overdue.appointmentId]);
+    const reminder = async ({ appointmentId }) => (await client.query(`
+      SELECT id, status, scheduled_at, quiet_hour_adjusted, rendered_body, claimed_at, quota_reserved_at
+      FROM crm.sms_messages WHERE shop_id = $1 AND appointment_id = $2`, [shop.shopId, appointmentId])).rows[0];
+    const blocked = await reminder(future);
+    assert.equal(blocked.status, 'blocked_missing_vars');
+    assert.equal(blocked.quiet_hour_adjusted, true);
+
+    const templates = new SmsTemplateService();
+    const unchanged = await templates.update(client, shop.shopId, template.id, { version: template.version, body: '{메뉴} 안내' });
+    assert.deepEqual(await reminder(future), blocked);
+    await templates.update(client, shop.shopId, template.id, { version: unchanged.version, body: '예약 안내' });
+
+    assert.deepEqual(await reminder(future), { ...blocked, status: 'scheduled', rendered_body: '예약 안내' });
+    assert.equal((await reminder(overdue)).status, 'blocked_missing_vars');
   } finally {
     await client.query('ROLLBACK').finally(() => client.end());
   }

@@ -26,26 +26,7 @@ interface ReminderInputs {
 export async function syncPreVisit(
   client: PoolClient, shopId: string, appointmentId: string, aiAppliedAt: Date | null = null,
 ): Promise<void> {
-  const { rows: [input] } = await client.query<ReminderInputs>(`
-    SELECT a.customer_id, a.start_at, a.status, a.menu_name_snapshot AS menu_name,
-      c.name AS customer_name, c.phone, c.active, c.sms_opt_out, s.timezone, s.name AS shop_name,
-      settings.pre_visit_hours AS lead_hours, template.body AS template_body,
-      concat_ws(' ', nullif(btrim(settings.location_text), ''), nullif(btrim(settings.naver_place_url), '')) AS shop_location,
-      (SELECT coalesce(sum(e.signed_delta), 0)::text FROM crm.wallet_entry e
-        WHERE e.shop_id = a.shop_id AND e.customer_id = a.customer_id
-          AND e.unit_type = 'amount' AND e.deleted_at IS NULL) AS wallet_balance,
-      pass.name AS pass_name,
-      CASE WHEN pass.id IS NOT NULL THEN (SELECT coalesce(sum(e.signed_delta), 0)::text FROM crm.wallet_entry e
-        WHERE e.shop_id = a.shop_id AND e.customer_id = a.customer_id AND e.pass_id = pass.id
-          AND e.unit_type = 'sessions' AND e.deleted_at IS NULL) END AS remaining_sessions
-    FROM crm.appointment_m1 a
-    JOIN crm.customer c ON c.shop_id = a.shop_id AND c.id = a.customer_id
-    JOIN crm.shop s ON s.id = a.shop_id
-    JOIN crm.shop_settings settings ON settings.shop_id = a.shop_id
-    LEFT JOIN crm.sms_templates template ON template.shop_id = a.shop_id AND template.template_key = 'pre_visit'
-    LEFT JOIN crm.customer_pass pass ON pass.shop_id = a.shop_id AND pass.customer_id = a.customer_id
-      AND pass.is_primary AND pass.is_active
-    WHERE a.shop_id = $1 AND a.id = $2`, [shopId, appointmentId]);
+  const input = await readReminderInputs(client, shopId, appointmentId);
 
   const now = new Date();
   const recipient = input?.phone ? normalizePhone(input.phone) : null;
@@ -60,18 +41,7 @@ export async function syncPreVisit(
 
   const plan = await planPreVisit(client, { startAt: input.start_at, now, timezone: input.timezone,
     leadHours: input.lead_hours, aiAppliedAt });
-  const rendered = input.template_body ? renderSmsTemplate('pre_visit', input.template_body, {
-    customerName: input.customer_name,
-    shopName: input.shop_name,
-    shopLocation: input.shop_location,
-    appointmentStart: input.start_at,
-    timezone: input.timezone,
-    menuName: input.menu_name,
-    walletBalance: Number(input.wallet_balance),
-    passName: input.pass_name,
-    remainingSessions: input.remaining_sessions === null ? null : Number(input.remaining_sessions),
-  }) : null;
-  const message = rendered?.ok ? rendered.value : null;
+  const message = renderReminder(input);
   const status = plan.status === 'scheduled' && !message ? 'blocked_missing_vars' : plan.status;
   // A known-not-accepted retry is safe to cancel if its appointment/recipient changes.
   // Keep the existing retry time if it is still valid, and never reset quota or a send result.
@@ -114,4 +84,68 @@ export async function syncPreVisit(
     plan.quietHourAdjusted, recipient.phone, message?.body ?? null, message?.byteLength ?? null, message?.messageType ?? null,
     message?.messageType === 'LMS' ? message.title : null,
   ]);
+}
+
+/** Called after saving the pre-visit template, under the same shop write lock. */
+export async function recoverPreVisitReminders(client: PoolClient, shopId: string): Promise<void> {
+  const { rows } = await client.query<{ id: string; appointment_id: string }>(`
+    SELECT id, appointment_id FROM crm.sms_messages
+    WHERE shop_id = $1 AND kind = 'pre_visit_auto' AND status = 'blocked_missing_vars'
+      AND scheduled_at > clock_timestamp() AND claimed_at IS NULL AND quota_reserved_at IS NULL
+    ORDER BY scheduled_at, id`, [shopId]);
+  for (const { id, appointment_id } of rows) {
+    const input = await readReminderInputs(client, shopId, appointment_id);
+    if (!input || input.status !== 'scheduled' || !input.active || input.sms_opt_out) continue;
+    const phone = input.phone ? normalizePhone(input.phone) : null;
+    if (!phone?.ok || phone.kind !== 'mobile') continue;
+    const message = renderReminder(input);
+    if (!message) continue;
+    // Keep the original schedule, including quiet-hours adjustment and AI undo delay.
+    await client.query(`
+      UPDATE crm.sms_messages SET status = 'scheduled', rendered_body = $3, byte_length = $4, message_type = $5, lms_title = $6
+      WHERE shop_id = $1 AND id = $2 AND status = 'blocked_missing_vars' AND scheduled_at > clock_timestamp()
+        AND customer_id = $7 AND appointment_start_at = $8 AND recipient_phone = $9
+        AND claimed_at IS NULL AND quota_reserved_at IS NULL`,
+    [shopId, id, message.body, message.byteLength, message.messageType,
+      message.messageType === 'LMS' ? message.title : null, input.customer_id, input.start_at, phone.phone]);
+  }
+}
+
+async function readReminderInputs(client: PoolClient, shopId: string, appointmentId: string): Promise<ReminderInputs | undefined> {
+  const { rows: [input] } = await client.query<ReminderInputs>(`
+    SELECT a.customer_id, a.start_at, a.status, a.menu_name_snapshot AS menu_name,
+      c.name AS customer_name, c.phone, c.active, c.sms_opt_out, s.timezone, s.name AS shop_name,
+      settings.pre_visit_hours AS lead_hours, template.body AS template_body,
+      concat_ws(' ', nullif(btrim(settings.location_text), ''), nullif(btrim(settings.naver_place_url), '')) AS shop_location,
+      (SELECT coalesce(sum(e.signed_delta), 0)::text FROM crm.wallet_entry e
+        WHERE e.shop_id = a.shop_id AND e.customer_id = a.customer_id
+          AND e.unit_type = 'amount' AND e.deleted_at IS NULL) AS wallet_balance,
+      pass.name AS pass_name,
+      CASE WHEN pass.id IS NOT NULL THEN (SELECT coalesce(sum(e.signed_delta), 0)::text FROM crm.wallet_entry e
+        WHERE e.shop_id = a.shop_id AND e.customer_id = a.customer_id AND e.pass_id = pass.id
+          AND e.unit_type = 'sessions' AND e.deleted_at IS NULL) END AS remaining_sessions
+    FROM crm.appointment_m1 a
+    JOIN crm.customer c ON c.shop_id = a.shop_id AND c.id = a.customer_id
+    JOIN crm.shop s ON s.id = a.shop_id
+    JOIN crm.shop_settings settings ON settings.shop_id = a.shop_id
+    LEFT JOIN crm.sms_templates template ON template.shop_id = a.shop_id AND template.template_key = 'pre_visit'
+    LEFT JOIN crm.customer_pass pass ON pass.shop_id = a.shop_id AND pass.customer_id = a.customer_id
+      AND pass.is_primary AND pass.is_active
+    WHERE a.shop_id = $1 AND a.id = $2`, [shopId, appointmentId]);
+  return input;
+}
+
+function renderReminder(input: ReminderInputs) {
+  const rendered = input.template_body ? renderSmsTemplate('pre_visit', input.template_body, {
+    customerName: input.customer_name,
+    shopName: input.shop_name,
+    shopLocation: input.shop_location,
+    appointmentStart: input.start_at,
+    timezone: input.timezone,
+    menuName: input.menu_name,
+    walletBalance: Number(input.wallet_balance),
+    passName: input.pass_name,
+    remainingSessions: input.remaining_sessions === null ? null : Number(input.remaining_sessions),
+  }) : null;
+  return rendered?.ok ? rendered.value : null;
 }
