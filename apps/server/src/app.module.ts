@@ -1,6 +1,7 @@
 import type { HealthResponse } from '@bv/contracts';
 import { Controller, Get, Module } from '@nestjs/common';
 import { APP_FILTER } from '@nestjs/core';
+import { CompletionDismissController } from './actions/completion-dismiss.controller';
 import { CompletionReadController } from './actions/completion-read.controller';
 import { CompletionResolveController } from './actions/completion-resolve.controller';
 import { AppointmentM1Controller, CalendarM1Controller } from './appointments-m1/appointment-m1.controller';
@@ -34,7 +35,7 @@ class HealthController {
 }
 
 @Module({
-  controllers: [HealthController, OwnerAuthController, SettingsController, CatalogController, CustomerController, AppointmentM1Controller, CalendarM1Controller, CalendarBlockController, WalletController, CompletionReadController, CompletionResolveController, SmsTemplateController],
+  controllers: [HealthController, OwnerAuthController, SettingsController, CatalogController, CustomerController, AppointmentM1Controller, CalendarM1Controller, CalendarBlockController, WalletController, CompletionReadController, CompletionResolveController, CompletionDismissController, SmsTemplateController],
   providers: [
     DatabaseService, SettingsService, CatalogService, CustomerService, CustomerNoteService, CustomerSmsSync, AppointmentM1Service, CalendarBlockService, WalletService, SmsTemplateService,
     CompletionPromotionScheduler, SmsDispatchScheduler,
