@@ -45,6 +45,8 @@ export function warningText(w: BookingWarning, ctx: WarningContext): string {
       const hours = (ctx.data.businessHours?.[key] ?? []).map((x) => `${x.open}–${x.close}`).join(', ');
       return `영업시간${hours ? `(${hours})` : ''} 밖이에요.`;
     }
+    case 'PRE_VISIT_ALREADY_SENT':
+      return '변경 전 시각으로 사전 안내가 발송됐어요.';
     case 'CLOSED_DAY':
       return `${shortDate(shopDate(Date.parse(ctx.startAt)))}은 휴무일이에요.`;
   }
