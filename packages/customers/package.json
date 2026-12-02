@@ -19,6 +19,9 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test test/*.test.ts"
   },
+  "dependencies": {
+    "@bv/wallet": "workspace:*"
+  },
   "devDependencies": {
     "@types/node": "^24.0.0"
   }

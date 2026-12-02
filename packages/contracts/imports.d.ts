@@ -18,6 +18,8 @@ export type ImportIssueCode =
   | 'BALANCE_INVALID'
   | 'SESSIONS_INVALID'
   | 'PASS_NAME_REQUIRED'
+  /** 머리글보다 칸이 많음(칸이 밀림). */
+  | 'TOO_MANY_CELLS'
   | 'MERGE_CONFLICT'
   | 'DUPLICATE_PASS'
   /** 같은 번호의 다른 행에 오류가 있어 이 행도 가져오지 않음(relatedLines = 오류 행). */

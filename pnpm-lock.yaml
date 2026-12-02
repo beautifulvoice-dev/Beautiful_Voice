@@ -162,6 +162,10 @@ importers:
         version: 4.3.2
 
   packages/customers:
+    dependencies:
+      '@bv/wallet':
+        specifier: workspace:*
+        version: link:../wallet
     devDependencies:
       '@types/node':
         specifier: ^24.0.0

@@ -120,6 +120,40 @@ describe("planImport — 한 행 검사", () => {
     assert.equal(p.report.totals.openingBalances, 2, "0은 세지 않는다");
   });
 
+  it("쉼표는 세 자리 묶음만 — 잘못 묶이면 오류(#146 리뷰)", () => {
+    const balance = (text: string) => plan([`김하늘,,${text},,,,,`]);
+    assert.equal(balance('"30,000"').customers[0].prepaidBalance, 30000);
+    assert.equal(balance('"1,234,567원"').customers[0].prepaidBalance, 1234567);
+    assert.equal(balance('" -30,000 "').customers[0].prepaidBalance, -30000);
+    for (const bad of ['"12,34"', '"1,2345"', '"30,00,0"', '"3 0"', '",300"']) {
+      assert.deepEqual(codes(balance(bad), 2), ["BALANCE_INVALID"], bad);
+    }
+    assert.deepEqual(codes(plan(['김하늘,,,윤곽,"1,0"회,,,']), 2), ["SESSIONS_INVALID"]);
+  });
+
+  it("지갑이 저장할 수 있는 범위(±2,147,483,647)만 — 미리 보기 통과 = 저장 통과(#146 리뷰)", () => {
+    const p = plan([
+      "김하늘,,2147483647원,윤곽,-2147483647회,,,",
+      "박지민,,2147483648원,,,,,",
+      "최유나,,,윤곽,-2147483648회,,,",
+      "정다은,,99999999999999999999,,,,,",
+    ]);
+    assert.equal(row(p, 2).status, "created");
+    assert.deepEqual(p.customers[0].passes, [{ name: "윤곽", remaining: -2147483647 }]);
+    assert.deepEqual(codes(p, 3), ["BALANCE_INVALID"]);
+    assert.deepEqual(codes(p, 4), ["SESSIONS_INVALID"]);
+    assert.deepEqual(codes(p, 5), ["BALANCE_INVALID"]);
+  });
+
+  it("머리글보다 칸이 많으면 TOO_MANY_CELLS — 따옴표 없는 30,000이 30원으로 들어가지 않게(#146 리뷰)", () => {
+    const p = plan(["고객A,30,000", '고객B,"30,000"', "고객C,30,,", "고객D,30,,000"], none, "이름,선불잔액");
+    assert.deepEqual(row(p, 2).issues, [{ code: "TOO_MANY_CELLS", severity: "error" }]);
+    assert.equal(row(p, 3).status, "created");
+    assert.equal(row(p, 4).status, "created", "끝의 빈 칸은 엑셀이 붙이는 것이라 괜찮음");
+    assert.deepEqual(codes(p, 5), ["TOO_MANY_CELLS"]);
+    assert.deepEqual(p.customers.map((c) => [c.values.name, c.prepaidBalance]), [["고객B", 30000], ["고객C", 30]]);
+  });
+
   it("번호 없음 → PHONE_MISSING 경고(등록은 됨), 유선 → LANDLINE 경고", () => {
     const p = plan(["김하늘,,,,,,,", "박지민,02-000-0001,,,,,,"]);
     assert.deepEqual(row(p, 2).issues, [{ code: "PHONE_MISSING", severity: "warning", column: "전화번호" }]);

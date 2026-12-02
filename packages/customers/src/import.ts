@@ -3,6 +3,7 @@
 // - 고객 칸 검사는 웹 등록과 같은 validateNewCustomer(절대 규칙 4).
 // - 매장에 이미 있는 번호·비슷한 고객은 서버가 매장 잠금 안에서 읽어 ExistingCustomers로 넘긴다(엣지 ③-2·④).
 // - 쓰기는 하지 않는다: 결과는 리포트 + 만들 고객 목록(계획)이다.
+import { normalizePassName, signedDeltaFor } from "@bv/wallet";
 import { type CustomerValues, nameKey, normalizeName, normalizePhone, validateNewCustomer } from "./customer.ts";
 
 export type ImportColumn = "이름" | "전화번호" | "선불잔액" | "횟수권명" | "잔여횟수" | "기록사항" | "생년월일" | "거주동네";
@@ -13,7 +14,7 @@ export const MAX_IMPORT_ROWS = 2000;
 
 export type ImportIssueCode =
   | "NAME_REQUIRED" | "PHONE_INVALID" | "BIRTHDATE_INVALID" | "BALANCE_INVALID" | "SESSIONS_INVALID" | "PASS_NAME_REQUIRED"
-  | "MERGE_CONFLICT" | "DUPLICATE_PASS" | "RELATED_ROW_ERROR"
+  | "TOO_MANY_CELLS" | "MERGE_CONFLICT" | "DUPLICATE_PASS" | "RELATED_ROW_ERROR"
   | "PHONE_EXISTS"
   | "PHONE_MISSING" | "SAME_PERSON_SUSPECTED" | "EXISTING_SIMILAR" | "LANDLINE";
 
@@ -175,14 +176,19 @@ interface ParsedRow {
 const err = (code: ImportIssueCode, column?: ImportColumn): ImportIssue => ({ code, severity: "error", ...(column && { column }) });
 const warn = (code: ImportIssueCode, column?: ImportColumn): ImportIssue => ({ code, severity: "warning", ...(column && { column }) });
 
-/** 정수 칸: 공백·쉼표와 끝의 단위(원·회)는 허용. 빈 칸 = null, 정수가 아니면 undefined. */
+/**
+ * 정수 칸(선불잔액·잔여횟수). 쉼표는 세 자리 묶음(30,000)만, 끝의 단위(원·회)와 앞뒤 공백은 허용(#146 리뷰 — "12,34"가 1234로 들어가지 않게).
+ * 값은 지갑이 opening_balance로 저장할 수 있는 범위여야 한다(같은 signedDeltaFor, 0은 거래 없음) — 미리 보기 통과 = 저장 통과.
+ * 빈 칸 = null, 받을 수 없으면 undefined.
+ */
 function integerCell(raw: string, unit: string): number | null | undefined {
-  const text = raw.normalize("NFKC").replace(/[\s,]/gu, "");
+  const text = raw.normalize("NFKC").trim();
   if (text === "") return null;
-  const m = new RegExp(`^([-+]?\\d+)${unit}?$`, "u").exec(text);
+  const m = new RegExp(`^([-+]?)\\s*(\\d{1,3}(?:,\\d{3})+|\\d+)\\s*(?:${unit})?$`, "u").exec(text);
   if (!m) return undefined;
-  const value = Number(m[1]);
-  return Number.isSafeInteger(value) ? value : undefined;
+  const value = Number(`${m[1]}${m[2].replaceAll(",", "")}`);
+  if (value === 0) return 0;
+  return signedDeltaFor("opening_balance", value) === null ? undefined : value;
 }
 
 /** 설계 D5: YYYY-MM-DD · YYYY.M.D · YYYY/M/D(점 뒤 공백, 끝 점 허용)를 YYYY-MM-DD로. 그 밖은 그대로 넘겨 validateNewCustomer가 거절한다. */
@@ -191,8 +197,10 @@ function birthdateCell(raw: string): string {
   return m ? `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}` : raw;
 }
 
-function readRow(line: number, get: (column: ImportColumn) => string): ParsedRow {
+function readRow(line: number, get: (column: ImportColumn) => string, overflow: boolean): ParsedRow {
   const issues: ImportIssue[] = [];
+  // 머리글보다 칸이 많으면 따옴표 없는 쉼표 금액(고객,30,000) 등으로 칸이 밀린 것 — 조용히 버리지 않고 행 오류(#146 리뷰).
+  if (overflow) issues.push(err("TOO_MANY_CELLS"));
   const name = normalizeName(get("이름"));
   const phoneRaw = get("전화번호");
   const checked = validateNewCustomer({
@@ -207,7 +215,7 @@ function readRow(line: number, get: (column: ImportColumn) => string): ParsedRow
   }
   const prepaidBalance = integerCell(get("선불잔액"), "원");
   if (prepaidBalance === undefined) issues.push(err("BALANCE_INVALID", "선불잔액"));
-  const passName = normalizeName(get("횟수권명"));
+  const passName = normalizePassName(get("횟수권명"));
   const remaining = integerCell(get("잔여횟수"), "회");
   if (remaining === undefined) issues.push(err("SESSIONS_INVALID", "잔여횟수"));
   else if (remaining !== null && passName === null) issues.push(err("PASS_NAME_REQUIRED", "횟수권명"));
@@ -254,10 +262,11 @@ export function planImport(content: string, existing: ExistingCustomers): PlanRe
   if (!index.has("이름")) return { ok: false, error: { reason: "NAME_COLUMN_MISSING" } };
   if (data.length > MAX_IMPORT_ROWS) return { ok: false, error: { reason: "TOO_MANY_ROWS", maxRows: MAX_IMPORT_ROWS } };
 
+  // 엑셀이 붙이는 끝의 빈 칸(고객,,,)은 넘침으로 보지 않는다.
   const rows = data.map((record) => readRow(record.line, (column) => {
     const i = index.get(column);
     return i === undefined ? "" : (record.cells[i] ?? "");
-  }));
+  }, record.cells.slice(header.cells.length).some((c) => c.trim() !== "")));
   const status = new Map<ParsedRow, ImportRowStatus>();
   const customers: PlannedCustomer[] = [];
 
