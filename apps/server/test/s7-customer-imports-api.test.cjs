@@ -152,6 +152,18 @@ test('같은 파일은 한 번만: 다른 키로 다시 올리면 200 + 처음 �
   assert.equal(await count('customer'), customers, '번호 없는 고객도 두 번 생기지 않는다');
 });
 
+test('엑셀에서 다시 저장해 BOM·줄바꿈(CRLF)만 바뀐 같은 장부도 같은 파일로 본다(#148 리뷰)', async () => {
+  const first = await run(csv('줄바꿈지민,,,,,,,', '줄바꿈하늘,010-0000-7601,,,,,,'));
+  assert.equal(first.status, 201);
+  const customers = await count('customer');
+  const resaved = await run('\uFEFF' + csv('줄바꿈지민,,,,,,,', '줄바꿈하늘,010-0000-7601,,,,,,').replaceAll('\n', '\r\n') + '\r\n');
+  assert.equal(resaved.status, 200);
+  assert.equal(resaved.body.id, first.body.id);
+  assert.equal(await count('customer'), customers, '번호 없는 고객이 두 번 생기지 않는다');
+  const edited = await run(csv('줄바꿈지민,,1000,,,,,', '줄바꿈하늘,010-0000-7601,,,,,,'));
+  assert.equal(edited.status, 201, '글자 내용이 다르면 다른 파일');
+});
+
 test('같은 키 재전송은 처음 응답 그대로, 같은 키에 다른 파일은 422', async () => {
   const key = randomUUID();
   const content = csv('재전송하늘,010-0000-7301,,,,,,');
