@@ -22,6 +22,7 @@ type ListRow = Omit<CompletionAction, 'kind' | 'status' | 'deduction' | 'warning
   sourceCardId: string | null;
   confirmedDeduction: ConfirmedDeduction | null;
   conflictingCustomer: FollowUpAction['conflictingCustomer'] | null;
+  messagePreview: string | null;
 };
 
 const originalRank = { pass: 1, prepaid: 2, skipped: 3 } as const;
@@ -44,6 +45,7 @@ export async function listCompletionActions(client: PoolClient, shopId: string, 
         to_char(coalesce(c.appointment_start_at, a.start_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "appointmentStartAt",
         c.initial_deduction AS "initialDeduction", c.follow_up_reason AS category, c.source_action_card_id AS "sourceCardId",
         c.confirmed_deduction AS "confirmedDeduction",
+        (SELECT m.rendered_body FROM crm.sms_messages m WHERE m.shop_id = c.shop_id AND m.id = c.source_sms_id) AS "messagePreview",
         CASE WHEN cc.id IS NOT NULL THEN jsonb_build_object('id', cc.id, 'name', cc.name, 'phone', cc.phone, 'active', cc.active) END
           AS "conflictingCustomer"
       FROM crm.action_cards c
@@ -66,13 +68,14 @@ export async function listCompletionActions(client: PoolClient, shopId: string, 
 
 function toActionCard(row: ListRow & { sortAt?: unknown }): ActionCard {
   const {
-    kind, initialDeduction, category, customerPhone, sourceCardId, confirmedDeduction, conflictingCustomer, sortAt, ...card
+    kind, initialDeduction, category, customerPhone, sourceCardId, confirmedDeduction, conflictingCustomer, messagePreview, sortAt, ...card
   } = row;
   void sortAt;
   if (kind !== 'completion_cycle') {
     return {
       ...card, kind, status: 'pending', category: category!, customerPhone, sourceCardId: sourceCardId!,
       ...(confirmedDeduction && { confirmedDeduction }), ...(conflictingCustomer && { conflictingCustomer }),
+      ...(messagePreview && { messagePreview }),
     };
   }
   if (!initialDeduction) throw new ApiError(409, 'INVALID_TRANSITION', '완료 카드를 새로 조회해 주세요.');

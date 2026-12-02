@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { normalizePhone } from '@bv/customers';
 import type { PoolClient } from 'pg';
 import { syncPreVisit } from '../sms/pre-visit-sync';
 
@@ -25,7 +26,13 @@ export class CustomerSmsSync {
 
   /** 옵마(완료 카드): 그 고객의 미승인 문자 카드·[다시 보내기] 카드를 무효로 한다. */
   async invalidateSmsCards(client: PoolClient, shopId: string, customerId: string, reason: CustomerSmsReason): Promise<void> {
-    void [client, shopId, customerId, reason];
+    // 문자 카드는 지금 sms_follow_up 하나다. 수신 거부면 전부 무효로 한다.
+    // 번호 변경이면 옛 번호로 만든 [다시 보내기](phone_changed)만 무효로 한다 — [빈칸 채우기](번호 없음·양식)는
+    // 처리할 때 그때 번호를 쓰므로 새 번호에도 그대로 맞다(지우면 사후 문자가 영영 안 나간다).
+    await client.query(`
+      UPDATE crm.action_cards SET status = 'dismissed', dismiss_reason = $3, resolved_at = clock_timestamp()
+      WHERE shop_id = $1 AND customer_id = $2 AND kind = 'sms_follow_up' AND status = 'pending'
+        AND ($3 = 'sms_opt_out' OR follow_up_reason = 'phone_changed')`, [shopId, customerId, reason]);
   }
 
   /**
@@ -33,7 +40,32 @@ export class CustomerSmsSync {
    * 새 번호로 보낼 [다시 보내기] 카드를 만든다(rev.3.1 §4.1-3 ②). 번호 변경 때만 부른다 — 카드 무효 뒤라 새 카드가 지워지지 않는다.
    */
   async reissueApprovedPostVisit(client: PoolClient, shopId: string, customerId: string): Promise<void> {
-    void [client, shopId, customerId];
+    const { rows: [customer] } = await client.query<{ phone: string | null; active: boolean; sms_opt_out: boolean }>(
+      'SELECT phone, active, sms_opt_out FROM crm.customer WHERE shop_id = $1 AND id = $2', [shopId, customerId]);
+    // 새 번호가 없거나 유선번호이거나 수신 거부면 만들지 않는다(§4.1-3 ②). 나중에 휴대폰 번호가 들어오면 그때 만든다.
+    const phone = customer?.phone ? normalizePhone(customer.phone) : null;
+    if (!customer?.active || customer.sms_opt_out || !phone?.ok || phone.kind !== 'mobile') return;
+    // 번호 변경으로 취소된 승인 사후 문자 중 아직 다시 보낼 카드가 없는 것마다 한 장. 원래 완료 카드가 그 회차에서
+    // 여전히 승인 상태여야 한다(완료를 되돌렸으면 다시 보내지 않는다).
+    // ASSUMPTION: 원장이 보류했거나 수신 거부로 닫힌 문자는 번호가 다시 바뀌어도 다시 만들지 않는다.
+    await client.query(`
+      INSERT INTO crm.action_cards (shop_id, customer_id, appointment_id, appointment_version, cycle_seq, kind, available_at,
+        source_action_card_id, follow_up_reason, source_sms_id)
+      SELECT m.shop_id, m.customer_id, m.appointment_id, a.version, a.cycle_seq, 'sms_follow_up', clock_timestamp(),
+        root.id, 'phone_changed', m.id
+      FROM crm.sms_messages m
+      JOIN crm.action_cards sender ON sender.shop_id = m.shop_id AND sender.id = m.action_card_id
+      JOIN crm.action_cards root ON root.shop_id = m.shop_id
+        AND root.id = CASE WHEN sender.kind = 'completion_cycle' THEN sender.id ELSE sender.source_action_card_id END
+      JOIN crm.appointment_m1 a ON a.shop_id = m.shop_id AND a.id = m.appointment_id
+      WHERE m.shop_id = $1 AND m.customer_id = $2 AND m.kind = 'post_visit_approved'
+        AND m.status = 'cancelled' AND m.cancel_reason = 'phone_changed'
+        AND root.kind = 'completion_cycle' AND root.status = 'resolved' AND root.customer_id = m.customer_id
+        AND a.status = 'completed' AND a.customer_id = m.customer_id AND a.cycle_seq = root.cycle_seq
+        AND NOT EXISTS (SELECT 1 FROM crm.action_cards r WHERE r.shop_id = m.shop_id AND r.source_sms_id = m.id
+          AND (r.status IN ('pending', 'resolved') OR r.dismiss_reason IN ('user', 'sms_opt_out')))
+      ORDER BY m.created_at, m.id
+      ON CONFLICT DO NOTHING`, [shopId, customerId]);
   }
 
   /** 주드(문자 엔진): 앞으로 예약의 사전 안내를 지금 번호·수신 거부 기준으로 다시 만든다. */
