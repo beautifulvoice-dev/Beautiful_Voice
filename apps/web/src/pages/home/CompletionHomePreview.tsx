@@ -36,7 +36,7 @@ const sourceOf = (plan: CompletionPlan) => plan.needsChoice ? undefined
 export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
   // 실제·가짜는 다른 창구처럼 apiMode로 고른다. 테스트는 api를 주입한다.
   const api = useActionsApi(supplied);
-  const { state, reload } = useLoad(api.list);
+  const { state, reload } = useLoad(api.list, true);
   const [selected, select] = useState<string>();
   const [notice, notify] = useState<Notice>();
   // 완료 카드 + S6-12 보완 카드([빈칸 채우기]·[다시 보내기]·병합 선택). 모르는 종류는 건너뛴다.
@@ -65,6 +65,9 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
           {notice && <p role={notice.alert ? 'alert' : 'status'} className="border-b border-line px-4 py-3 text-sm">{notice.text}</p>}
           {state.status === 'loading' && <p role="status" className="p-4 text-sm">불러오는 중이에요.</p>}
           {state.status === 'error' && <ErrorState onRetry={reload} />}
+          {state.status === 'ok' && state.refreshFailed && (
+            <p role="status" className="border-b border-line px-4 py-3 text-sm">최신 목록을 불러오지 못했어요.</p>
+          )}
           {state.status === 'ok' && (cards.length === 0 ? <EmptyState title="대기 중인 완료 카드가 없어요" /> : (
             <ul className="divide-y divide-line">
               {cards.map((item) => (
@@ -107,7 +110,9 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
 const MAX_USUAL_AMOUNT = 10_000_000;
 const MAX_USUAL_SESSIONS = 100;
 
-function Inspector({ api, card, report }: { api: ActionsApi; card: CompletionAction; report: (notice: Notice, close?: boolean) => void }) {
+function Inspector({ api, card: latestCard, report }: { api: ActionsApi; card: CompletionAction; report: (notice: Notice, close?: boolean) => void }) {
+  // 상세를 열 때 본 버전을 유지해 편집 중 다른 변경이 일어나면 서버가 충돌을 알려준다.
+  const [card] = useState(latestCard);
   const [name, setName] = useState<string>();
   const [phone, setPhone] = useState<string>();
   const [method, setMethod] = useState('');
@@ -126,10 +131,7 @@ function Inspector({ api, card, report }: { api: ActionsApi; card: CompletionAct
   const panel = useRef<HTMLElement>(null);
   const retryKey = useRetryKey();
   useEffect(() => { panel.current?.focus(); }, []);
-  // 10초 목록 새로 고침마다 카드 객체가 바뀌어도 같은 카드·버전이면 번호·지갑을 다시 읽지 않는다(번호 칸 깜빡임 방지).
-  const cardRef = useRef(card);
-  cardRef.current = card;
-  const { state: contactState } = useLoad(useCallback(() => api.contact(cardRef.current), [api, card.id, card.cardVersion, card.customerVersion]));
+  const { state: contactState } = useLoad(useCallback(() => api.contact(card), [api, card]));
   const contact = contactState.status === 'ok' ? contactState.data : undefined;
   const passId = passPick ?? contact?.passes[0]?.id;
   const sources = [...(contact?.passes ?? []).map(({ id }) => `pass:${id}`), 'prepaid', 'skipped'];

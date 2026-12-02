@@ -243,6 +243,42 @@ describe('S6-12 보완 카드·홈 표시(QA#9·10·15·17·18)', () => {
     expect(await within(panel).findByText(/예약에 메뉴가 없어 선불금에서 뺄 금액을 몰라 차감을 생략했어요/)).toBeInTheDocument();
   });
 
+  it.each(['고객A', '고객G'])('%s 편집은 목록 조회 실패와 최신 버전 갱신 뒤에도 처음 본 버전을 사용한다', async (name) => {
+    const api = createMockActions();
+    const list = vi.spyOn(api, 'list');
+    const preview = vi.spyOn(api, 'preview');
+    const fillIn = vi.spyOn(api, 'fillIn').mockRejectedValue(new HttpError(409, 'VERSION_CONFLICT'));
+    render(<CompletionHomePreview api={api} />);
+    const user = await open(name);
+    const editingCompletion = name === '고객A';
+    const input = screen.getByLabelText(editingCompletion ? '고객 이름' : '전화번호');
+    const typed = editingCompletion ? '고친 이름' : '010-0000-0201';
+    await user.clear(input);
+    await user.type(input, typed);
+    list.mockRejectedValueOnce(new Error('temporary'));
+    const focus = () => act(async () => { window.dispatchEvent(new Event('focus')); });
+    await focus();
+    expect(await screen.findByText('최신 목록을 불러오지 못했어요.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: new RegExp(name), expanded: true })).toBeInTheDocument();
+    expect(input).toHaveValue(typed);
+
+    const page = await api.list();
+    list.mockResolvedValueOnce({ ...page, items: page.items.map((item) => item.customerName === name
+      ? { ...item, customerName: '서버 새 이름', customerVersion: 2 } : item) });
+    await focus();
+    expect(await screen.findByRole('button', { name: /서버 새 이름/, expanded: true })).toBeInTheDocument();
+    expect(screen.queryByText('최신 목록을 불러오지 못했어요.')).not.toBeInTheDocument();
+    expect(input).toHaveValue(typed);
+    if (editingCompletion) {
+      await waitFor(() => expect(preview).toHaveBeenLastCalledWith(expect.any(String),
+        expect.objectContaining({ customerName: typed, customerVersion: 1 })));
+    } else {
+      await user.click(screen.getByRole('button', { name: '사후 문자 보내기' }));
+      expect(fillIn).toHaveBeenCalledWith(expect.any(String),
+        expect.objectContaining({ customerPhone: typed, customerVersion: 1 }), expect.any(String));
+    }
+  });
+
   it('10초마다, 그리고 화면으로 돌아오면 목록을 다시 읽는다', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {

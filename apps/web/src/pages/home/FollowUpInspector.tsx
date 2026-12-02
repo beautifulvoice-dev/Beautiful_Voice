@@ -24,9 +24,10 @@ const skippedText: Record<string, string> = {
 };
 type Notice = { text: string; alert?: boolean };
 
-export function FollowUpInspector({ api, card, report }: {
+export function FollowUpInspector({ api, card: latestCard, report }: {
   api: ActionsApi; card: FollowUpAction; report: (notice: Notice, close?: boolean) => void;
 }) {
+  const [card] = useState(latestCard);
   const asksPhone = card.category === 'missing_phone' || card.category === 'invalid_phone';
   const [phone, setPhone] = useState(card.customerPhone ? formatPhone(card.customerPhone) : '');
   const [notice, notify] = useState<Notice>();
