@@ -1,0 +1,52 @@
+openapi: 3.0.3
+info: { title: Beautiful Voice 운영 도구 행동 로그, version: 0.1.0 }
+paths:
+  /api/ops/logs:
+    get:
+      operationId: readActionTrace
+      summary: 지정한 매장의 인과 이벤트를 조회한다
+      security: [{ OpsBearer: [] }]
+      parameters:
+        - { in: query, name: tool, required: true, schema: { type: string, enum: [trace] } }
+        - { in: query, name: shop_id, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: trace_id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: 해당 매장에 속한 최근 90일의 이벤트
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [trace_id, events]
+                properties:
+                  trace_id: { type: string, format: uuid }
+                  events:
+                    type: array
+                    items:
+                      type: object
+                      required: [event_id, causation_id, event_type, result_code, recorded_at]
+                      properties:
+                        event_id: { type: string, format: uuid }
+                        causation_id: { type: string, format: uuid, nullable: true }
+                        event_type: { type: string }
+                        result_code: { type: string }
+                        recorded_at: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    OpsBearer: { type: http, scheme: bearer }
+  responses:
+    Error:
+      description: 공통 오류
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code, message, details]
+            properties:
+              code: { type: string }
+              message: { type: string }
+              details: { type: object, additionalProperties: true }

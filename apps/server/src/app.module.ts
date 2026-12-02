@@ -7,6 +7,7 @@ import { AppointmentM1Controller, CalendarM1Controller } from './appointments-m1
 import { CalendarBlockController } from './calendar-blocks/calendar-block.controller';
 import { CalendarBlockService } from './calendar-blocks/calendar-block.service';
 import { AppointmentM1Service } from './appointments-m1/appointment-m1.service';
+import { ActionTraceController } from './common/action-trace.controller';
 import { ApiExceptionFilter } from './common/api-exception.filter';
 import { CompletionPromotionScheduler } from './completion/promotion-scheduler';
 import { CustomerController } from './customers/customer.controller';
@@ -34,7 +35,7 @@ class HealthController {
 }
 
 @Module({
-  controllers: [HealthController, OwnerAuthController, SettingsController, CatalogController, CustomerController, AppointmentM1Controller, CalendarM1Controller, CalendarBlockController, WalletController, CompletionReadController, CompletionResolveController, SmsTemplateController],
+  controllers: [HealthController, ActionTraceController, OwnerAuthController, SettingsController, CatalogController, CustomerController, AppointmentM1Controller, CalendarM1Controller, CalendarBlockController, WalletController, CompletionReadController, CompletionResolveController, SmsTemplateController],
   providers: [
     DatabaseService, SettingsService, CatalogService, CustomerService, CustomerNoteService, CustomerSmsSync, AppointmentM1Service, CalendarBlockService, WalletService, SmsTemplateService,
     CompletionPromotionScheduler, SmsDispatchScheduler,
