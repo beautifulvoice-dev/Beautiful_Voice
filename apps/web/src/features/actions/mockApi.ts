@@ -1,4 +1,4 @@
-import type { CompletionAction, CompletionPlan, CompletionPreviewRequest, CompletionResolveResult } from '@bv/contracts';
+import type { CompletionAction, CompletionPlan, CompletionPreviewRequest, CompletionResolveResult, FollowUpAction } from '@bv/contracts';
 import { HttpError } from '@/lib/http';
 import { deductionText, expectedDeduction, type ActionsApi } from './api';
 
@@ -20,11 +20,25 @@ const cards: CompletionAction[] = cases.map(([n, priorityRank, menuName, deducti
   appointmentStartAt: `2026-12-01T${String(n + 4).padStart(2, '0')}:00:00Z`, menuName, deduction, warnings,
 }));
 
+// S6-12 보완 카드(합성): 번호 없음 [빈칸 채우기] · 번호 변경 [다시 보내기] · 병합 선택.
+const followUp = (n: number, category: FollowUpAction['category'], extra: Partial<FollowUpAction> = {}): FollowUpAction => ({
+  id: id(n), kind: category === 'merge_customers' ? 'choice' : 'sms_follow_up', category, status: 'pending',
+  appointmentId: id(n + 10), customerId: id(n + 20), sourceCardId: id(n + 30), cardVersion: 1, customerVersion: 1, priorityRank: 100,
+  appointmentStartAt: `2026-12-01T0${n - 40}:30:00Z`, customerName: `고객${' GHI'[n - 40]}`, customerPhone: null, menuName: '윤곽 관리',
+  ...extra,
+});
+const followUps: FollowUpAction[] = [
+  followUp(41, 'missing_phone', { confirmedDeduction: { kind: 'amount', amount: 30_000, walletBalance: 20_000 } }),
+  followUp(42, 'phone_changed', { customerPhone: '01000000042', messagePreview: '고객H님, 오늘 윤곽 관리 고맙습니다.' }),
+  followUp(43, 'merge_customers', { conflictingCustomer: { id: id(97), name: '고객J', phone: '01000000043', active: true } }),
+];
+
 // 고객D는 번호가 없는 고객(합성 데이터).
 const phoneOf = (cardId: string) => cardId === id(4) ? null : '010-0000-0000';
 
 export function createMockActions(): ActionsApi {
   const pending = new Map(cards.map((card) => [card.id, card]));
+  const pendingFollowUps = new Map(followUps.map((card) => [card.id, card]));
   const replays = new Map<string, CompletionResolveResult>();
   const get = (cardId: string, request: CompletionPreviewRequest) => {
     const card = pending.get(cardId);
@@ -56,9 +70,23 @@ export function createMockActions(): ActionsApi {
       cardVersion: card.cardVersion, customerVersion: card.customerVersion };
   };
   return {
-    list: async () => ({ items: [...pending.values()].sort((a, b) => b.priorityRank - a.priorityRank
+    list: async () => ({ items: [...pending.values(), ...pendingFollowUps.values()].sort((a, b) => b.priorityRank - a.priorityRank
       || a.appointmentStartAt.localeCompare(b.appointmentStartAt) || a.id.localeCompare(b.id)), nextCursor: null }),
     preview,
+    async fillIn(cardId, request, key) {
+      const replay = replays.get(key);
+      if (replay) return replay;
+      const card = pendingFollowUps.get(cardId);
+      if (!card || card.kind !== 'sms_follow_up' || card.cardVersion !== request.cardVersion) throw new HttpError(409, 'VERSION_CONFLICT');
+      const phone = request.customerPhone?.replaceAll('-', '') ?? card.customerPhone;
+      if (phone === '01000000009') throw new HttpError(409, 'PHONE_IN_USE');
+      const result: CompletionResolveResult = !phone
+        ? { outcome: 'follow_up', cardStatus: 'pending', cardVersion: card.cardVersion, message: { status: 'needs_input', reason: 'missing_phone' } }
+        : { outcome: 'follow_up', cardStatus: 'resolved', cardVersion: card.cardVersion + 1, message: { status: 'queued' } };
+      if (result.cardStatus === 'resolved') pendingFollowUps.delete(cardId);
+      replays.set(key, result);
+      return result;
+    },
     contact: async (card) => ({ phone: phoneOf(card.id), passes: [{ id: pass.passId, name: '윤곽 관리 10회권', remaining: 6 }], prepaidBalance: 20_000 }),
     async resolve(cardId, request, key) {
       const replay = replays.get(key);

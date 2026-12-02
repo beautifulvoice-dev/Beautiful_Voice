@@ -1,6 +1,6 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createMockActions } from '@/features/actions/mockApi';
 import { HttpError } from '@/lib/http';
 import { CompletionHomePreview } from '@/pages/home/CompletionHomePreview';
@@ -8,7 +8,7 @@ import { CompletionHomePreview } from '@/pages/home/CompletionHomePreview';
 const button = () => screen.getByRole('button', { name: '전부 허가' });
 async function open(name: string, user = userEvent.setup()) {
   await user.click(await screen.findByRole('button', { name: new RegExp(name) }));
-  await screen.findByRole('complementary', { name: '완료 카드 상세' });
+  await screen.findByRole('complementary', { name: /카드 상세/ });
   return user;
 }
 
@@ -18,7 +18,9 @@ it('목록은 받은 순서로 보이고 행을 열면 상세에서 미리 보�
   const queue = screen.getByRole('region', { name: /내가 허가할 일/ });
   await screen.findByRole('button', { name: /고객A/ });
   const rows = within(queue).getAllByRole('button');
-  expect(rows.map((row) => row.textContent?.match(/고객[A-F]/)?.[0])).toEqual(['고객A', '고객B', '고객C', '고객D', '고객E', '고객F']);
+  // 보완 카드(G·H·I)도 같은 우선순위·시각 순서로 섞여 보인다(S6-12).
+  expect(rows.map((row) => row.textContent?.match(/고객[A-I]/)?.[0]))
+    .toEqual(['고객G', '고객H', '고객I', '고객A', '고객B', '고객C', '고객D', '고객E', '고객F']);
   expect(screen.queryByRole('complementary')).not.toBeInTheDocument();
   await open('고객A');
   // 선택한 카드: 연보라 바탕 + 1px 브랜드 테두리 역할 토큰(통합 디자인 명세 #d4c9f7)
@@ -192,4 +194,117 @@ it('대기 중인 카드가 없으면 빈 상태를 표시한다', async () => {
   vi.spyOn(api, 'list').mockResolvedValue({ items: [], nextCursor: null });
   render(<CompletionHomePreview api={api} />);
   expect(await screen.findByText('대기 중인 완료 카드가 없어요')).toBeInTheDocument();
+});
+
+describe('S6-12 보완 카드·홈 표시(QA#9·10·15·17·18)', () => {
+  it('[빈칸 채우기] 카드는 승인한 차감을 보여 주고 번호를 넣어야 보낼 수 있으며, 보내면 목록에서 빠진다', async () => {
+    const api = createMockActions();
+    const fillIn = vi.spyOn(api, 'fillIn');
+    render(<CompletionHomePreview api={api} />);
+    const user = await open('고객G');
+    const panel = screen.getByRole('complementary', { name: '보완 카드 상세' });
+    expect(panel).toHaveTextContent('연락처 채우기');
+    expect(panel).toHaveTextContent('전화번호가 없어 사후 문자를 아직 못 보냈어요.');
+    expect(panel).toHaveTextContent('선불금 30,000원 차감 · 잔액 20,000원');
+    const send = within(panel).getByRole('button', { name: '사후 문자 보내기' });
+    expect(send).toBeDisabled();
+    await user.type(within(panel).getByLabelText('전화번호'), '010-0000-0201');
+    await user.click(send);
+    expect(fillIn).toHaveBeenCalledWith(expect.any(String),
+      { action: 'submit_fill_in', cardVersion: 1, customerVersion: 1, customerPhone: '010-0000-0201' }, expect.any(String));
+    expect(await screen.findByRole('status')).toHaveTextContent('사후 문자를 보낼 준비를 했어요.');
+    await waitFor(() => expect(screen.queryByRole('button', { name: /고객G/ })).not.toBeInTheDocument());
+  });
+
+  it('다른 고객이 쓰는 번호면 카드에 남아 안내한다', async () => {
+    render(<CompletionHomePreview api={createMockActions()} />);
+    const user = await open('고객G');
+    const panel = screen.getByRole('complementary', { name: '보완 카드 상세' });
+    await user.type(within(panel).getByLabelText('전화번호'), '01000000009');
+    await user.click(within(panel).getByRole('button', { name: '사후 문자 보내기' }));
+    expect(await within(panel).findByRole('alert')).toHaveTextContent('다른 고객이 쓰는 번호예요');
+  });
+
+  it('[다시 보내기]는 승인한 문자와 새 번호(하이픈)를 보여 주고, 병합 선택 카드는 안내만 한다', async () => {
+    render(<CompletionHomePreview api={createMockActions()} />);
+    const user = await open('고객H');
+    let panel = screen.getByRole('complementary', { name: '보완 카드 상세' });
+    expect(panel).toHaveTextContent('받는 번호 010-0000-0042');
+    expect(panel).toHaveTextContent('고객H님, 오늘 윤곽 관리 고맙습니다.');
+    expect(within(panel).getByRole('button', { name: '새 번호로 보내기' })).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: /고객I/ }));
+    panel = screen.getByRole('complementary', { name: '보완 카드 상세' });
+    expect(panel).toHaveTextContent('고객J(010-0000-0043) 고객과 번호가 같아요.');
+    expect(within(panel).queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it('승인 전 카드는 "허가하면 관리 완료"로 쓰고 번호는 하이픈으로 보인다', async () => {
+    render(<CompletionHomePreview api={createMockActions()} />);
+    await open('고객A');
+    const panel = screen.getByRole('complementary', { name: '완료 카드 상세' });
+    expect(panel).toHaveTextContent('허가하면 관리 완료');
+    await waitFor(() => expect(within(panel).getByLabelText('전화번호')).toHaveValue('010-0000-0000'));
+  });
+
+  it('선불금이 있는데 차감이 생략되면 이유를 보여 준다', async () => {
+    const api = createMockActions();
+    vi.spyOn(api, 'contact').mockResolvedValue({ phone: '01000000000', passes: [], prepaidBalance: 20_000 });
+    render(<CompletionHomePreview api={api} />);
+    await open('고객F');
+    const panel = screen.getByRole('complementary', { name: '완료 카드 상세' });
+    expect(await within(panel).findByText(/예약에 메뉴가 없어 선불금에서 뺄 금액을 몰라 차감을 생략했어요/)).toBeInTheDocument();
+  });
+
+  it.each(['고객A', '고객G'])('%s 편집은 목록 조회 실패와 최신 버전 갱신 뒤에도 처음 본 버전을 사용한다', async (name) => {
+    const api = createMockActions();
+    const list = vi.spyOn(api, 'list');
+    const preview = vi.spyOn(api, 'preview');
+    const fillIn = vi.spyOn(api, 'fillIn').mockRejectedValue(new HttpError(409, 'VERSION_CONFLICT'));
+    render(<CompletionHomePreview api={api} />);
+    const user = await open(name);
+    const editingCompletion = name === '고객A';
+    const input = screen.getByLabelText(editingCompletion ? '고객 이름' : '전화번호');
+    const typed = editingCompletion ? '고친 이름' : '010-0000-0201';
+    await user.clear(input);
+    await user.type(input, typed);
+    list.mockRejectedValueOnce(new Error('temporary'));
+    const focus = () => act(async () => { window.dispatchEvent(new Event('focus')); });
+    await focus();
+    expect(await screen.findByText('최신 목록을 불러오지 못했어요.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: new RegExp(name), expanded: true })).toBeInTheDocument();
+    expect(input).toHaveValue(typed);
+
+    const page = await api.list();
+    list.mockResolvedValueOnce({ ...page, items: page.items.map((item) => item.customerName === name
+      ? { ...item, customerName: '서버 새 이름', customerVersion: 2 } : item) });
+    await focus();
+    expect(await screen.findByRole('button', { name: /서버 새 이름/, expanded: true })).toBeInTheDocument();
+    expect(screen.queryByText('최신 목록을 불러오지 못했어요.')).not.toBeInTheDocument();
+    expect(input).toHaveValue(typed);
+    if (editingCompletion) {
+      await waitFor(() => expect(preview).toHaveBeenLastCalledWith(expect.any(String),
+        expect.objectContaining({ customerName: typed, customerVersion: 1 })));
+    } else {
+      await user.click(screen.getByRole('button', { name: '사후 문자 보내기' }));
+      expect(fillIn).toHaveBeenCalledWith(expect.any(String),
+        expect.objectContaining({ customerPhone: typed, customerVersion: 1 }), expect.any(String));
+    }
+  });
+
+  it('10초마다, 그리고 화면으로 돌아오면 목록을 다시 읽는다', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const api = createMockActions();
+      const list = vi.spyOn(api, 'list');
+      render(<CompletionHomePreview api={api} />);
+      await screen.findByRole('button', { name: /고객A/ });
+      const before = list.mock.calls.length;
+      await act(async () => { vi.advanceTimersByTime(10_000); });
+      expect(list.mock.calls.length).toBe(before + 1);
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      expect(list.mock.calls.length).toBe(before + 2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
