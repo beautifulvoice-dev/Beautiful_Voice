@@ -13,12 +13,14 @@ export type CustomerSmsReason = 'sms_opt_out' | 'phone_changed';
 @Injectable()
 export class CustomerSmsSync {
   /** 주드(문자 엔진): 그 고객의 예약됨·대기·재시도 대기 문자를 취소한다. */
+  // A failed provider attempt can return to queued with its original claim and quota.
+  // Only sending can have a provider request in flight.
   async cancelPendingSms(client: PoolClient, shopId: string, customerId: string, reason: CustomerSmsReason): Promise<void> {
     await client.query(`
       UPDATE crm.sms_messages SET status = 'cancelled', cancel_reason = $3
       WHERE shop_id = $1 AND customer_id = $2
         AND ((kind = 'pre_visit_auto' AND status IN ('scheduled', 'blocked_missing_vars'))
-          OR (kind = 'post_visit_approved' AND status = 'queued' AND claimed_at IS NULL))`, [shopId, customerId, reason]);
+          OR (kind = 'post_visit_approved' AND status = 'queued'))`, [shopId, customerId, reason]);
   }
 
   /** 옵마(완료 카드): 그 고객의 미승인 문자 카드·[다시 보내기] 카드를 무효로 한다. */

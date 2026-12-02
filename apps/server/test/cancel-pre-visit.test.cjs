@@ -135,3 +135,39 @@ test('pre-visit sync moves an unclaimed reminder and restores it after opt-out e
     await client.query('ROLLBACK').finally(() => client.end());
   }
 });
+
+test('customer phone changes cancel queued post-visit retries and preserve provider attempts', async () => {
+  const client = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
+  await client.connect();
+  try {
+    await client.query('BEGIN');
+    const { shopId, customerId, appointmentId } = await seedAppointment(client, await seedShop(client));
+    for (const status of ['queued', 'sending', 'sent', 'unknown']) {
+      await client.query(`
+        INSERT INTO crm.sms_messages
+          (shop_id, customer_id, appointment_id, operation_key, kind, status, scheduled_at, recipient_phone,
+           rendered_body, byte_length, message_type, claimed_at, quota_reserved_at, retry_count)
+        VALUES ($1,$2,$3,$4,'post_visit_approved',$4,$5,'01000000001','Approved',8,'SMS',$5,$5,1)`,
+      [shopId, customerId, appointmentId, status, startsAt]);
+    }
+    await client.query('SET LOCAL ROLE bv_app');
+    await client.query("SELECT set_config('app.shop_id', $1, true)", [shopId]);
+    await lockShopWrites(client, shopId);
+    await new CustomerSmsSync().cancelPendingSms(client, shopId, customerId, 'phone_changed');
+    const { rows } = await client.query(`
+      SELECT operation_key, status, cancel_reason, claimed_at, quota_reserved_at, retry_count, rendered_body
+      FROM crm.sms_messages WHERE shop_id = $1 AND appointment_id = $2`, [shopId, appointmentId]);
+    assert.equal(rows.length, 4);
+    for (const row of rows) {
+      const wasQueued = row.operation_key === 'queued';
+      assert.equal(row.status, wasQueued ? 'cancelled' : row.operation_key);
+      assert.equal(row.cancel_reason, wasQueued ? 'phone_changed' : null);
+      assert.equal(row.claimed_at.toISOString(), new Date(startsAt).toISOString());
+      assert.equal(row.quota_reserved_at.toISOString(), new Date(startsAt).toISOString());
+      assert.equal(row.retry_count, 1);
+      assert.equal(row.rendered_body, 'Approved');
+    }
+  } finally {
+    await client.query('ROLLBACK').finally(() => client.end());
+  }
+});
