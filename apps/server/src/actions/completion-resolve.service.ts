@@ -196,13 +196,14 @@ async function saveFollowUp(client: PoolClient, shopId: string, card: Card, appo
       source_action_card_id, follow_up_reason, confirmed_deduction, conflicting_customer_id)
     SELECT shop_id, customer_id, appointment_id, coalesce($3, appointment_version), cycle_seq, $4, clock_timestamp(),
       id, $5, $6, $7 FROM crm.action_cards WHERE shop_id = $1 AND id = $2
-    ON CONFLICT (shop_id, kind, appointment_id, cycle_seq) DO NOTHING RETURNING id`, [
+    ON CONFLICT DO NOTHING RETURNING id`, [
     shopId, card.id, appointmentVersion, followUp.kind, followUp.reason, followUp.kind === 'sms_follow_up' ? followUp.deduction : null,
     conflictingCustomerId,
   ]);
   if (created) return created.id;
   const { rows: [existing] } = await client.query<{ id: string; conflicting_customer_id: string | null }>(`
-    SELECT id, conflicting_customer_id FROM crm.action_cards WHERE shop_id = $1 AND source_action_card_id = $2 AND kind = $3`,
+    SELECT id, conflicting_customer_id FROM crm.action_cards WHERE shop_id = $1 AND source_action_card_id = $2 AND kind = $3
+      AND (kind = 'choice' OR status = 'pending') ORDER BY created_at DESC LIMIT 1`,
   [shopId, card.id, followUp.kind]);
   if (!existing || existing.conflicting_customer_id !== conflictingCustomerId) throw invalidTransition();
   return existing.id;
