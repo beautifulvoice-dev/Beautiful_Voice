@@ -82,11 +82,20 @@ export async function syncPreVisit(
       AND (appointment_start_at <> $3 OR customer_id <> $4 OR recipient_phone <> $5)`,
   [shopId, appointmentId, input.start_at, input.customer_id, recipient.phone]);
 
+  // A cancelled attempt keeps its claim/quota history. Its successor has its own
+  // key, and later syncs reuse that key until another attempted reminder is cancelled.
   await client.query(`
     INSERT INTO crm.sms_messages AS reminder
       (shop_id, appointment_id, customer_id, operation_key, kind, status, scheduled_at, appointment_start_at,
        quiet_hour_adjusted, recipient_phone, rendered_body, byte_length, message_type, lms_title)
-    SELECT $1,$2,$3,$4,'pre_visit_auto',$5,$6,$7,$8,$9,$10,$11,$12,$13
+    SELECT $1,$2,$3,coalesce((
+      SELECT CASE WHEN current.status = 'cancelled'
+        AND (current.claimed_at IS NOT NULL OR current.quota_reserved_at IS NOT NULL)
+        THEN $4::text || '_' || current.id::text ELSE current.operation_key END
+      FROM crm.sms_messages AS current
+      WHERE current.shop_id = $1 AND current.appointment_id = $2 AND current.kind = 'pre_visit_auto'
+      ORDER BY current.created_at DESC, current.id DESC LIMIT 1
+    ), $4::text),'pre_visit_auto',$5,$6,$7,$8,$9,$10,$11,$12,$13
     WHERE NOT EXISTS (
       SELECT 1 FROM crm.sms_messages AS prior
       WHERE prior.shop_id = $1 AND prior.appointment_id = $2 AND prior.kind = 'pre_visit_auto'

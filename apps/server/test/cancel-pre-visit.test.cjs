@@ -83,8 +83,8 @@ test('pre-visit sync moves an unclaimed reminder and restores it after opt-out e
     await client.query("SELECT set_config('app.shop_id', $1, true)", [shopId]);
     await lockShopWrites(client, shopId);
     const queue = () => client.query(`
-      SELECT id, status, cancel_reason, scheduled_at, quiet_hour_adjusted FROM crm.sms_messages
-      WHERE shop_id = $1 AND appointment_id = $2`, [shopId, appointmentId]);
+      SELECT id, status, cancel_reason, scheduled_at, quiet_hour_adjusted, quota_reserved_at, retry_count
+      FROM crm.sms_messages WHERE shop_id = $1 AND appointment_id = $2 ORDER BY created_at, id`, [shopId, appointmentId]);
     const sms = new CustomerSmsSync();
     await syncPreVisit(client, shopId, appointmentId);
     const first = (await queue()).rows[0];
@@ -104,6 +104,33 @@ test('pre-visit sync moves an unclaimed reminder and restores it after opt-out e
     await client.query('UPDATE crm.customer SET sms_opt_out = false WHERE shop_id = $1 AND id = $2', [shopId, customerId]);
     await sms.resyncPreVisit(client, shopId, customerId);
     assert.equal((await queue()).rows[0].status, 'scheduled');
+
+    // Model a provider rejection: the reminder is scheduled for retry with its claim
+    // and quota reservation intact. Resync must leave an unchanged retry alone.
+    await client.query('SET LOCAL ROLE bv_system');
+    await client.query(`
+      UPDATE crm.sms_messages SET claimed_at = $3, quota_reserved_at = $3, retry_count = 1
+      WHERE shop_id = $1 AND id = $2`, [shopId, first.id, startsAt]);
+    await client.query('SET LOCAL ROLE bv_app');
+    await syncPreVisit(client, shopId, appointmentId);
+    assert.equal((await queue()).rows.length, 1);
+    assert.equal((await queue()).rows[0].retry_count, 1);
+
+    const movedAgain = new Date(moved.getTime() + 86400_000);
+    await client.query('UPDATE crm.appointment_m1 SET start_at = $3 WHERE shop_id = $1 AND id = $2', [shopId, appointmentId, movedAgain]);
+    await syncPreVisit(client, shopId, appointmentId);
+    await syncPreVisit(client, shopId, appointmentId);
+    const [previous, replacement, ...duplicates] = (await queue()).rows;
+    assert.equal(duplicates.length, 0);
+    assert.equal(previous.id, first.id);
+    assert.equal(previous.status, 'cancelled');
+    assert.equal(previous.retry_count, 1);
+    assert.equal(previous.quota_reserved_at.toISOString(), new Date(startsAt).toISOString());
+    assert.notEqual(replacement.id, first.id);
+    assert.equal(replacement.status, 'scheduled');
+    assert.equal(replacement.retry_count, 0);
+    assert.equal(replacement.quota_reserved_at, null);
+    assert.equal(replacement.scheduled_at.getTime(), movedAgain.getTime() - 26 * 3600_000);
   } finally {
     await client.query('ROLLBACK').finally(() => client.end());
   }
