@@ -116,11 +116,40 @@ test('처리 가능한 카드만 승인하고 제외 사유별로 세며, 같은
     "SELECT count(*)::integer FROM crm.action_logs WHERE shop_id = $1 AND event_type = 'completion_batch_skip'", [s.shop]);
   assert.equal(count, 6);
 
+  await admin.query('UPDATE crm.customer SET name = $2 WHERE id = $1', [ready.customerId, 'Synthetic renamed']);
   const replay = await batch(s.shop, undefined, { key });
   assert.deepEqual(replay.result, result);
   assert.equal(replay.response.headers['Idempotent-Replayed'], 'true');
   assert.deepEqual(await cardState(ready.cardId), { status: 'resolved', debit: 1, sms: 1 });
   await assert.rejects(batch(s.shop, { mode: 'all_ready', dateScope: 'today' }, { key }), { status: 422, code: 'IDEMPOTENCY_KEY_REUSED' });
+});
+
+test('문자를 받지 않는 고객은 문자 정보가 없어도 승인한다', async () => {
+  const s = await newShop();
+  const optedOut = await card(s, 'Synthetic optional', { phone: null, optOut: true });
+  await card(s, 'Synthetic required');
+  await admin.query('DELETE FROM crm.sms_templates WHERE shop_id = $1', [s.shop]);
+  const { result } = await batch(s.shop);
+  assert.deepEqual(result.completedWithoutSms, [{ cardId: optedOut.cardId, customerName: optedOut.name }]);
+  assert.deepEqual(result.skippedCounts, { MISSING_INFO: 1 });
+  assert.deepEqual(await cardState(optedOut.cardId), { status: 'resolved', debit: 1, sms: 0 });
+});
+
+test('승인 중 문자 보완이 필요해진 카드만 되돌리고 다음 카드는 승인한다', async () => {
+  const s = await newShop();
+  const skipped = await card(s, 'Synthetic late missing info', { startedAgo: '80 min' });
+  const ready = await card(s, 'Synthetic next');
+  let queueCalls = 0;
+  const runner = service(async (...args) => ++queueCalls === 1
+    ? { outcome: 'needs_input', reason: 'missing_template' } : queueApprovedPostVisit(...args));
+  const { result } = await batch(s.shop, undefined, { runner });
+  assert.deepEqual(result.skippedCounts, { MISSING_INFO: 1 });
+  assert.deepEqual(result.queued, [{ cardId: ready.cardId, customerName: ready.name }]);
+  assert.deepEqual(await cardState(skipped.cardId), { status: 'pending', debit: 0, sms: 0 });
+  const { rows: [state] } = await admin.query(`SELECT a.status,
+    (SELECT count(*)::integer FROM crm.action_cards WHERE source_action_card_id = $2) AS follow_ups
+    FROM crm.appointment_m1 a WHERE a.id = $1`, [skipped.appointmentId, skipped.cardId]);
+  assert.deepEqual(state, { status: 'scheduled', follow_ups: 0 });
 });
 
 test('중간에 장애가 나면 결과를 남기지 않고 멈추고, 같은 키로 이어서 처리하며 이미 승인한 카드는 다시 승인하지 않는다', async () => {

@@ -14,12 +14,14 @@ CREATE TABLE crm.completion_batches (
   status text NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'done')),
   -- 처리 중인 요청이 잡고 있는 기한. 지나면 같은 키의 재요청이 이어받는다.
   lease_until timestamptz,
+  response_body jsonb,
   version integer NOT NULL DEFAULT 1 CHECK (version >= 1),
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   UNIQUE (shop_id, idempotency_key),
   UNIQUE (shop_id, id),
-  CHECK ((status = 'running') = (lease_until IS NOT NULL))
+  CHECK ((status = 'running') = (lease_until IS NOT NULL)),
+  CHECK ((status = 'done') = (response_body IS NOT NULL))
 );
 
 CREATE TABLE crm.completion_batch_items (
@@ -80,6 +82,6 @@ CREATE TRIGGER freeze_batch_item_result BEFORE UPDATE ON crm.completion_batch_it
 GRANT SELECT ON crm.completion_batches, crm.completion_batch_items TO bv_app;
 GRANT INSERT (shop_id, idempotency_key, request_fingerprint, date_scope, snapshot_at, lease_until)
   ON crm.completion_batches TO bv_app;
-GRANT UPDATE (status, lease_until) ON crm.completion_batches TO bv_app;
+GRANT UPDATE (status, lease_until, response_body) ON crm.completion_batches TO bv_app;
 GRANT INSERT (shop_id, batch_id, card_id, seq, card_version) ON crm.completion_batch_items TO bv_app;
 GRANT UPDATE (result_code, processed_at) ON crm.completion_batch_items TO bv_app;

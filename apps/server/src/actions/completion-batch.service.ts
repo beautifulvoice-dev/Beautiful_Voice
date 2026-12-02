@@ -36,10 +36,10 @@ export class CompletionBatchService {
     const fingerprint = requestFingerprint(request.method, requestTarget(request.originalUrl ?? request.url), request.body ?? null);
 
     const claim = await database.withShop(shopId, (client) => this.claim(client, shopId, key, fingerprint, body));
-    if (claim.done) {
+    if (claim.responseBody) {
       response.status(200);
       response.setHeader(IDEMPOTENT_REPLAYED_HEADER, 'true');
-      return database.withShop(shopId, (client) => summarize(client, shopId, claim.batchId));
+      return claim.responseBody;
     }
     const pending = await database.withShop(shopId, (client) => client.query<{ card_id: string }>(
       'SELECT card_id FROM crm.completion_batch_items WHERE shop_id = $1 AND batch_id = $2 AND result_code IS NULL ORDER BY seq',
@@ -56,27 +56,34 @@ export class CompletionBatchService {
     }
     response.status(200);
     return database.withShop(shopId, async (client) => {
-      await client.query(`UPDATE crm.completion_batches SET status = 'done', lease_until = NULL
-        WHERE shop_id = $1 AND id = $2 AND status = 'running'`, [shopId, claim.batchId]);
-      return summarize(client, shopId, claim.batchId);
+      await lockShopWrites(client, shopId);
+      const { rows: [batch] } = await client.query<{ response_body: ResolveBatchResult | null }>(
+        'SELECT response_body FROM crm.completion_batches WHERE shop_id = $1 AND id = $2', [shopId, claim.batchId]);
+      if (batch?.response_body) return batch.response_body;
+      const summary = await summarize(client, shopId, claim.batchId);
+      await client.query(`UPDATE crm.completion_batches SET status = 'done', lease_until = NULL, response_body = $3::jsonb
+        WHERE shop_id = $1 AND id = $2`, [shopId, claim.batchId, JSON.stringify(summary)]);
+      return summary;
     });
   }
 
   /** 같은 키의 기록을 찾거나 후보를 고정해 새로 만든다. 처리 중인 다른 요청이 있으면 409. */
   private async claim(client: PoolClient, shopId: string, key: string, fingerprint: string, request: ResolveBatchRequest) {
     await lockShopWrites(client, shopId);
-    const { rows: [existing] } = await client.query<{ id: string; fingerprint: string; status: string; leased: boolean }>(`
-      SELECT id, request_fingerprint AS fingerprint, status, lease_until > clock_timestamp() AS leased
+    const { rows: [existing] } = await client.query<{
+      id: string; fingerprint: string; response_body: ResolveBatchResult | null; leased: boolean;
+    }>(`
+      SELECT id, request_fingerprint AS fingerprint, response_body, lease_until > clock_timestamp() AS leased
         FROM crm.completion_batches WHERE shop_id = $1 AND idempotency_key = $2 FOR UPDATE`, [shopId, key]);
     if (existing) {
       if (existing.fingerprint !== fingerprint) {
         throw new ApiError(422, 'IDEMPOTENCY_KEY_REUSED', 'Idempotency-Key was used for a different request');
       }
-      if (existing.status === 'done') return { batchId: existing.id, done: true };
+      if (existing.response_body) return { batchId: existing.id, responseBody: existing.response_body };
       if (existing.leased) throw new ApiError(409, 'BATCH_IN_PROGRESS', '일괄 승인을 처리하고 있어요. 잠시 뒤 다시 시도해 주세요.');
       await client.query(`UPDATE crm.completion_batches SET lease_until = clock_timestamp() + ${LEASE} WHERE shop_id = $1 AND id = $2`,
         [shopId, existing.id]);
-      return { batchId: existing.id, done: false };
+      return { batchId: existing.id };
     }
     const { rows: [batch] } = await client.query<{ id: string }>(`
       INSERT INTO crm.completion_batches (shop_id, idempotency_key, request_fingerprint, date_scope, snapshot_at, lease_until)
@@ -92,7 +99,7 @@ export class CompletionBatchService {
          AND c.available_at <= b.snapshot_at AND c.created_at <= b.snapshot_at
          AND (b.date_scope = 'any' OR (c.appointment_start_at AT TIME ZONE coalesce(s.timezone, 'Asia/Seoul'))::date
            = (b.snapshot_at AT TIME ZONE coalesce(s.timezone, 'Asia/Seoul'))::date)`, [shopId, batch!.id]);
-    return { batchId: batch!.id, done: false };
+    return { batchId: batch!.id };
   }
 
   private async process(client: PoolClient, shopId: string, batchId: string, cardId: string): Promise<void> {
@@ -108,7 +115,10 @@ export class CompletionBatchService {
       WHERE i.shop_id = $1 AND i.batch_id = $2 AND i.card_id = $3 AND i.result_code IS NULL
       FOR UPDATE OF i, c`, [shopId, batchId, cardId]);
     if (!item) return;
+    await client.query('SAVEPOINT completion_batch_card');
     const result = await this.decide(client, shopId, item);
+    if (result === 'MISSING_INFO') await client.query('ROLLBACK TO SAVEPOINT completion_batch_card');
+    await client.query('RELEASE SAVEPOINT completion_batch_card');
     await record(client, shopId, batchId, cardId, result);
   }
 
@@ -132,7 +142,7 @@ export class CompletionBatchService {
     const latest = preview.deduction;
     if (!latest || latest.needsChoice) return 'NEEDS_CHOICE';
     if (codes.has('INSUFFICIENT_BALANCE')) return 'NEGATIVE_BALANCE';
-    if ([...codes].some((code) => SMS_MISSING.has(code)) || (!preview.valid && ![...codes].some((code) => SMS_OPTIONAL.has(code)))) {
+    if (![...codes].some((code) => SMS_OPTIONAL.has(code)) && (!preview.valid || [...codes].some((code) => SMS_MISSING.has(code)))) {
       return 'MISSING_INFO';
     }
     const original = item.initialDeduction;
@@ -142,6 +152,7 @@ export class CompletionBatchService {
     const outcome = await this.resolver.approve(client, shopId, item.cardId, request);
     if (outcome.outcome === 'failed') return 'TARGET_CHANGED';
     if (outcome.outcome === 'needs_input') return 'MISSING_INFO';
+    if (outcome.message.status === 'needs_input') return 'MISSING_INFO';
     return outcome.message.status === 'queued' || outcome.message.status === 'already_queued' ? 'queued' : 'completed_without_sms';
   }
 }
