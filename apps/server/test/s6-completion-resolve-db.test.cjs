@@ -7,6 +7,7 @@ const { CompletionResolveService } = require('../dist/actions/completion-resolve
 const { AppointmentM1Service } = require('../dist/appointments-m1/appointment-m1.service.js');
 const { CustomerService } = require('../dist/customers/customer.service.js');
 const { DatabaseService } = require('../dist/database.service.js');
+const { ActionTraceController } = require('../dist/common/action-trace.controller.js');
 const { cancelPreVisit } = require('../dist/sms/cancel-pre-visit.js');
 const { queueApprovedPostVisit } = require('../dist/sms/post-visit-queue.js');
 const { WalletService } = require('../dist/wallet/wallet.service.js');
@@ -72,7 +73,7 @@ async function state({ cardId, appointmentId }) {
   const { rows: [row] } = await admin.query(`SELECT a.status AS appointment, c.status AS card,
     (SELECT count(*)::integer FROM crm.wallet_entry w WHERE w.appointment_id = a.id AND w.label = 'deduct') AS debit,
     (SELECT count(*)::integer FROM crm.sms_messages s WHERE s.action_card_id = c.id) AS sms,
-    (SELECT count(*)::integer FROM crm.action_logs l WHERE l.trace_id = c.id) AS logs
+    (SELECT count(*)::integer FROM crm.action_logs l WHERE l.trace_id = c.id AND l.event_type = 'completion_approval') AS logs
     FROM crm.appointment_m1 a, crm.action_cards c WHERE a.id = $1 AND c.id = $2`, [appointmentId, cardId]);
   return row;
 }
@@ -232,4 +233,44 @@ test('실제 큐 INSERT 뒤 오류가 나면 예약·카드·원장·문자·사
   // 발송 전 대기만 취소하고, 발송을 위해 확보된 건은 그대로 둔다.
   assert.equal(await smsStatus(waiting), 'cancelled');
   assert.equal(await smsStatus(claimed), 'scheduled');
+});
+
+test('운영 도구만 자기 조회 범위에서 승인과 사후 문자 큐의 인과 관계를 읽는다', async (t) => {
+  const card = await fixture('01000000019');
+  await approve(card);
+  const savedToken = process.env.BV_OPS_LOG_TOKEN;
+  const savedUrl = process.env.DATABASE_SUPERVISION_URL;
+  const token = randomUUID();
+  process.env.BV_OPS_LOG_TOKEN = token;
+  process.env.DATABASE_SUPERVISION_URL = 'fixture';
+  t.after(() => {
+    if (savedToken === undefined) delete process.env.BV_OPS_LOG_TOKEN;
+    else process.env.BV_OPS_LOG_TOKEN = savedToken;
+    if (savedUrl === undefined) delete process.env.DATABASE_SUPERVISION_URL;
+    else process.env.DATABASE_SUPERVISION_URL = savedUrl;
+  });
+  const controller = new ActionTraceController({
+    async withSupervisor(run) {
+      await admin.query('BEGIN');
+      try {
+        await admin.query('SET LOCAL ROLE bv_ops');
+        const result = await run(admin);
+        await admin.query('COMMIT');
+        return result;
+      } catch (error) {
+        await admin.query('ROLLBACK');
+        throw error;
+      }
+    },
+  });
+  const req = { headers: { authorization: 'Bearer ' + token } };
+  await assert.rejects(controller.trace({ headers: {} }, 'trace', shop, card.cardId), { status: 401 });
+  await assert.rejects(controller.trace(req, 'trace', randomUUID(), card.cardId), { status: 404 });
+  const { events } = await controller.trace(req, 'trace', shop, card.cardId);
+  assert.deepEqual(events.map((event) => event.event_type), ['completion_approval', 'post_visit_queue']);
+  assert.equal(events[1].causation_id, events[0].event_id);
+  const { rows } = await admin.query(`
+    SELECT result_code FROM crm.action_logs WHERE shop_id = $1 AND trace_id = $2 AND event_type = 'ops.log_query'`,
+  [shop, card.cardId]);
+  assert.deepEqual(rows, [{ result_code: 'found' }]);
 });
