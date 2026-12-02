@@ -38,15 +38,19 @@ const sourceOf = (plan: CompletionPlan) => plan.needsChoice ? undefined
 export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
   // 실제·가짜는 다른 창구처럼 apiMode로 고른다. 테스트는 api를 주입한다.
   const api = useActionsApi(supplied);
-  const { state, reload } = useLoad(api.list, true);
+  const { state, reload, isLoading } = useLoad(api.list, true);
   const [selected, select] = useState<string>();
   const [notice, notify] = useState<Notice>();
   // 완료 카드 + S6-12 보완 카드([빈칸 채우기]·[다시 보내기]·병합 선택). 모르는 종류는 건너뛴다.
   const cards = state.status === 'ok'
     ? state.data.items.filter((item) => item.kind === 'completion_cycle' || item.kind === 'sms_follow_up' || item.kind === 'choice') : [];
   const card = cards.find(({ id }) => id === selected);
+  // 열어 둔 카드가 다른 기기에서 처리돼 새 목록에서 빠졌다 — 상세가 말없이 사라지지 않게 안내한다(입력값은 버린다).
+  const gone = selected !== undefined && state.status === 'ok' && !card;
   useEffect(() => {
-    const refresh = () => { if (document.visibilityState === 'visible') reload(); };
+    // 앞 요청이 아직 안 끝났으면 건너뛴다 — 다시 부르면 그 응답을 버려 느린 서버에서는 목록이 영영 안 바뀐다.
+    // focus·visibilitychange가 함께 와도 한 번만 부른다.
+    const refresh = () => { if (document.visibilityState === 'visible' && !isLoading()) reload(); };
     const timer = setInterval(refresh, REFRESH_MS);
     document.addEventListener('visibilitychange', refresh);
     window.addEventListener('focus', refresh);
@@ -55,7 +59,7 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
       document.removeEventListener('visibilitychange', refresh);
       window.removeEventListener('focus', refresh);
     };
-  }, [reload]);
+  }, [reload, isLoading]);
   return (
     <div className="px-4 py-6 md:px-6">
       {/* 웹 시트 12px 곡률, 안쪽은 1px 선으로만 나눈다(디자인 가이드 §3.2). */}
@@ -100,7 +104,10 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
             ? <Inspector key={card.id} api={api} card={card} report={report} />
             : <FollowUpInspector key={card.id} api={api} card={card} report={report} />;
         })()}
-        {!card && cards.length > 0 && (
+        {gone && (
+          <p role="status" className="border-t border-line p-4 text-sm text-ink-soft md:border-t-0 md:border-l">다른 곳에서 처리된 카드예요.</p>
+        )}
+        {!card && !gone && cards.length > 0 && (
           <p className="hidden border-l border-line p-4 text-sm text-ink-soft md:block">카드를 고르면 차감과 사후 문자를 확인할 수 있어요.</p>
         )}
       </div>
