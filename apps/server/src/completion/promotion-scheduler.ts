@@ -1,6 +1,7 @@
 import { Injectable, Logger, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { lockShopWrites } from '../common/shop-lock';
 import { DatabaseService } from '../database.service';
+import { finalizeExpiredDismissals } from '../actions/completion-dismiss.service';
 import { promoteCompletionCards } from './promotion';
 
 @Injectable()
@@ -37,6 +38,8 @@ export class CompletionPromotionScheduler implements OnApplicationBootstrap, OnM
           await this.db.withSystem(async (client) => {
             await client.query("SELECT set_config('app.shop_id', $1::uuid::text, true)", [id]);
             await lockShopWrites(client, id);
+            // 3초 실행 취소 기한이 지난 치우기를 먼저 확정한다(D3: 1분 틱 + API는 기한으로 즉시 판정).
+            await finalizeExpiredDismissals(client, id);
             await promoteCompletionCards(client, id, new Date());
           });
         } catch {

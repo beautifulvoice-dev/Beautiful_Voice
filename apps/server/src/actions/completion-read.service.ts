@@ -1,6 +1,6 @@
 import type {
   ActionCard, CompletionAction, CompletionActionPage, ConfirmedDeduction, FollowUpAction, FollowUpCategory, CompletionActionWarning, CompletionDeduction, CompletionPlan,
-  CompletionPreview, CompletionWalletOverride,
+  CompletionPreview, CompletionWalletOverride, DismissedCompletionPage,
 } from '@bv/contracts';
 import { normalizePhone, validateCustomerPatch } from '@bv/customers';
 import { matchCompletion, type CompletionPass, type WalletOverride } from '@bv/scheduling/completion';
@@ -12,6 +12,7 @@ import { invalid, UUID } from '../customers/customer.service';
 import { renderSmsTemplate } from '@bv/sms';
 import { WalletService } from '../wallet/wallet.service';
 import { readCompletionPreviewRequest } from './completion-approval';
+import { listDismissedCompletions } from './completion-dismiss.service';
 
 type ListQuery = Record<string, string | string[] | undefined>;
 type ListRow = Omit<CompletionAction, 'kind' | 'status' | 'deduction' | 'warnings'> & {
@@ -22,16 +23,20 @@ type ListRow = Omit<CompletionAction, 'kind' | 'status' | 'deduction' | 'warning
   sourceCardId: string | null;
   confirmedDeduction: ConfirmedDeduction | null;
   conflictingCustomer: FollowUpAction['conflictingCustomer'] | null;
+  messagePreview: string | null;
 };
 
 const originalRank = { pass: 1, prepaid: 2, skipped: 3 } as const;
 const wallet = new WalletService();
 
-export async function listCompletionActions(client: PoolClient, shopId: string, query: ListQuery): Promise<CompletionActionPage> {
+export async function listCompletionActions(
+  client: PoolClient, shopId: string, query: ListQuery,
+): Promise<CompletionActionPage | DismissedCompletionPage> {
   if (Object.keys(query).some((key) => !['status', 'cursor', 'limit'].includes(key))
-    || (query.status !== undefined && query.status !== 'pending')) {
+    || (query.status !== undefined && query.status !== 'pending' && query.status !== 'dismissed')) {
     throw new ApiError(400, 'BAD_REQUEST', '완료 카드 목록 필터를 확인해 주세요.');
   }
+  if (query.status === 'dismissed') return listDismissedCompletions(client, shopId, query);
   const limit = parseLimit(query.limit);
   const cursor = readListCursor(query.cursor);
   // S6-12: 보완 카드([빈칸 채우기]·병합 선택)는 예약 스냅샷이 없어 지금 예약 시각으로 정렬한다.
@@ -44,6 +49,7 @@ export async function listCompletionActions(client: PoolClient, shopId: string, 
         to_char(coalesce(c.appointment_start_at, a.start_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "appointmentStartAt",
         c.initial_deduction AS "initialDeduction", c.follow_up_reason AS category, c.source_action_card_id AS "sourceCardId",
         c.confirmed_deduction AS "confirmedDeduction",
+        (SELECT m.rendered_body FROM crm.sms_messages m WHERE m.shop_id = c.shop_id AND m.id = c.source_sms_id) AS "messagePreview",
         CASE WHEN cc.id IS NOT NULL THEN jsonb_build_object('id', cc.id, 'name', cc.name, 'phone', cc.phone, 'active', cc.active) END
           AS "conflictingCustomer"
       FROM crm.action_cards c
@@ -66,13 +72,14 @@ export async function listCompletionActions(client: PoolClient, shopId: string, 
 
 function toActionCard(row: ListRow & { sortAt?: unknown }): ActionCard {
   const {
-    kind, initialDeduction, category, customerPhone, sourceCardId, confirmedDeduction, conflictingCustomer, sortAt, ...card
+    kind, initialDeduction, category, customerPhone, sourceCardId, confirmedDeduction, conflictingCustomer, messagePreview, sortAt, ...card
   } = row;
   void sortAt;
   if (kind !== 'completion_cycle') {
     return {
       ...card, kind, status: 'pending', category: category!, customerPhone, sourceCardId: sourceCardId!,
       ...(confirmedDeduction && { confirmedDeduction }), ...(conflictingCustomer && { conflictingCustomer }),
+      ...(messagePreview && { messagePreview }),
     };
   }
   if (!initialDeduction) throw new ApiError(409, 'INVALID_TRANSITION', '완료 카드를 새로 조회해 주세요.');
@@ -99,7 +106,7 @@ function readListCursor(raw: ListQuery['cursor']) {
 }
 
 interface PreviewRow {
-  cardVersion: number; customerVersion: number; status: string; matches: boolean;
+  cardVersion: number; customerVersion: number; status: string; matches: boolean; appointmentId: string;
   customerId: string; customerName: string; phone: string | null; active: boolean; optedOut: boolean;
   startAt: Date; menuId: string | null; menuName: string | null; defaultPrice: number | null;
   shopName: string; shopLocation: string; timezone: string;
@@ -112,6 +119,7 @@ export async function previewCompletionAction(
   if (!UUID.test(id) || id.length !== 36) throw cardNotFound();
   const { rows: [card] } = await client.query<PreviewRow>(`
     SELECT c.version AS "cardVersion", u.version AS "customerVersion", c.status, u.id AS "customerId", u.name AS "customerName",
+      c.appointment_id AS "appointmentId",
       u.phone, u.active, u.sms_opt_out AS "optedOut", a.start_at AS "startAt", a.menu_id AS "menuId",
       a.menu_name_snapshot AS "menuName", m.default_price AS "defaultPrice", s.name AS "shopName", s.timezone,
       concat_ws(' ', nullif(btrim(ss.location_text),''), nullif(btrim(ss.naver_place_url),'')) AS "shopLocation",
@@ -141,6 +149,11 @@ export async function previewCompletionAction(
   const warnings: CompletionActionWarning[] = [...matchWarnings];
   const contact = contactWarning(card, patch.value.phone);
   if (contact) warnings.push({ code: contact });
+  // 완료를 되돌린 뒤 다시 연 회차: 앞 회차 차감이 남아 있으면 '중복 차감 주의'(rev.3.1 §5.3-4). 차감은 막지 않는다.
+  const { rows: [linked] } = await client.query<{ net: string | null }>(`
+    SELECT sum(signed_delta) AS net FROM crm.wallet_entry
+     WHERE shop_id = $1 AND appointment_id = $2 AND label IN ('deduct', 'deduct_cancel') AND deleted_at IS NULL`, [shopId, card.appointmentId]);
+  if (linked?.net !== null && linked?.net !== undefined && Number(linked.net) < 0) warnings.push({ code: 'DUPLICATE_DEDUCTION' });
   const { rows: [template] } = await client.query<{ id: string; body: string }>(
     'SELECT id, body FROM crm.sms_templates WHERE shop_id = $1 AND template_key = $2', [shopId, templateSlot]);
   const baseline = {
