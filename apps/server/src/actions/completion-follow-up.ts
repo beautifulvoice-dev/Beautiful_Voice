@@ -1,0 +1,108 @@
+import type { CompletionResolveResult, ConfirmedDeduction, FillInRequest } from '@bv/contracts';
+import type { PoolClient } from 'pg';
+import { versionConflict } from '../appointments-m1/appointment-m1.service';
+import { ApiError } from '../common/api-error';
+import { lockShopWrites } from '../common/shop-lock';
+import { invalid, UUID, type CustomerService } from '../customers/customer.service';
+import type { PostVisitResult } from './completion-approval';
+
+const FIELDS = ['cardVersion', 'customerVersion', 'customerPhone', 'action'];
+
+export function isFillInRequest(body: unknown): boolean {
+  return body !== null && typeof body === 'object' && (body as Record<string, unknown>).action === 'submit_fill_in';
+}
+
+export function readFillInRequest(input: unknown): FillInRequest {
+  const body = input as Record<string, unknown>;
+  if (Object.keys(body).some((key) => !FIELDS.includes(key))) throw invalid([{ field: '', code: 'UNKNOWN_FIELD' }]);
+  for (const field of ['cardVersion', 'customerVersion'] as const) {
+    const value = body[field];
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
+      throw invalid([{ field, code: value === undefined ? 'REQUIRED' : 'INVALID_VALUE' }]);
+    }
+  }
+  const { customerPhone } = body;
+  if (customerPhone !== undefined && typeof customerPhone !== 'string') throw invalid([{ field: 'customerPhone', code: 'INVALID_TYPE' }]);
+  return {
+    action: 'submit_fill_in', cardVersion: body.cardVersion as number, customerVersion: body.customerVersion as number,
+    ...(customerPhone !== undefined && { customerPhone }),
+  };
+}
+
+interface FollowUpCard {
+  id: string; kind: string; status: string; version: number;
+  customer_id: string; appointment_id: string; source_action_card_id: string;
+  confirmed_deduction: ConfirmedDeduction | null; source_ok: boolean;
+}
+
+export interface FollowUpDeps {
+  customers: Pick<CustomerService, 'update'>;
+  queuePostVisit(client: PoolClient, shopId: string, input: {
+    appointmentId: string; cardId: string; deduction: ConfirmedDeduction;
+  }): Promise<PostVisitResult>;
+}
+
+/**
+ * S6-12 [빈칸 채우기] 카드 보완 발송(rev.3.1 §5.4-1 ⑤). 원래 완료 카드 승인 때 확정한 차감 스냅샷으로 사후 문자를 다시 만들어
+ * 원래 완료 카드 이름으로 대기열에 올린다(회차 멱등키 post_visit_<예약>_<회차> 그대로 — 두 번 나가지 않는다).
+ * 번호를 같이 보내면 고객 번호를 먼저 같은 트랜잭션에서 저장한다. 병합 선택 카드는 아직 처리하지 않는다(S2-15 이월).
+ */
+export async function resolveFollowUp(
+  client: PoolClient, shopId: string, cardId: string, request: FillInRequest, deps: FollowUpDeps,
+): Promise<CompletionResolveResult> {
+  if (!UUID.test(cardId) || cardId.length !== 36) throw notFound();
+  await lockShopWrites(client, shopId);
+  const { rows: [card] } = await client.query<FollowUpCard>(`
+    SELECT c.id, c.kind, c.status, c.version, c.customer_id, c.appointment_id, c.source_action_card_id, c.confirmed_deduction,
+      coalesce(src.kind = 'completion_cycle' AND src.status = 'resolved' AND a.status = 'completed'
+        AND a.cycle_seq = c.cycle_seq AND a.customer_id = c.customer_id, false) AS source_ok
+    FROM crm.action_cards c
+    LEFT JOIN crm.action_cards src ON src.shop_id = c.shop_id AND src.id = c.source_action_card_id
+    JOIN crm.appointment_m1 a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
+    WHERE c.shop_id = $1 AND c.id = $2 FOR UPDATE OF c`, [shopId, cardId]);
+  if (!card) throw notFound();
+  if (card.kind !== 'sms_follow_up') throw new ApiError(409, 'INVALID_TRANSITION', '이 카드는 지금 처리할 수 없습니다.');
+  if (card.version !== request.cardVersion) throw versionConflict(card.version);
+  if (card.status !== 'pending') throw new ApiError(409, 'INVALID_TRANSITION', '이 카드는 지금 처리할 수 없습니다.');
+  const { rows: [customer] } = await client.query<{ version: number }>(
+    'SELECT version FROM crm.customer WHERE shop_id = $1 AND id = $2 FOR UPDATE', [shopId, card.customer_id]);
+  if (!customer || customer.version !== request.customerVersion) throw versionConflict(customer?.version ?? request.customerVersion);
+
+  // 그사이 완료가 되돌려졌거나(회차가 바뀜) 예약이 다른 고객으로 바뀌었으면 보내지 않는다.
+  if (!card.source_ok || !card.confirmed_deduction) {
+    const cardVersion = await settle(client, shopId, card.id, 'failed');
+    await log(client, shopId, card.id, 'target_changed');
+    return { outcome: 'failed', reason: 'TARGET_CHANGED', cardStatus: 'failed', cardVersion };
+  }
+  if (request.customerPhone !== undefined) {
+    await deps.customers.update(client, shopId, card.customer_id, { version: request.customerVersion, phone: request.customerPhone });
+  }
+  const sms = await deps.queuePostVisit(client, shopId, {
+    appointmentId: card.appointment_id, cardId: card.source_action_card_id, deduction: card.confirmed_deduction,
+  });
+  const message: { status: PostVisitResult['outcome']; reason?: string } = { status: sms.outcome };
+  if ('reason' in sms) message.reason = sms.reason;
+  if (sms.outcome === 'needs_input') {
+    await log(client, shopId, card.id, 'needs_input');
+    return { outcome: 'follow_up', cardStatus: 'pending', cardVersion: card.version, message };
+  }
+  const cardVersion = await settle(client, shopId, card.id, 'resolved');
+  await log(client, shopId, card.id, sms.outcome);
+  return { outcome: 'follow_up', cardStatus: 'resolved', cardVersion, message };
+}
+
+async function settle(client: PoolClient, shopId: string, id: string, status: 'resolved' | 'failed'): Promise<number> {
+  const { rows: [row] } = await client.query<{ version: number }>(`
+    UPDATE crm.action_cards SET status = $3, resolved_at = clock_timestamp(), failure_reason = $4
+    WHERE shop_id = $1 AND id = $2 AND status = 'pending' RETURNING version`,
+  [shopId, id, status, status === 'failed' ? 'target_changed' : null]);
+  if (!row) throw new ApiError(409, 'INVALID_TRANSITION', '이 카드는 지금 처리할 수 없습니다.');
+  return row.version;
+}
+
+async function log(client: PoolClient, shopId: string, cardId: string, result: string) {
+  await client.query("INSERT INTO crm.action_logs (shop_id, trace_id, event_type, result_code) VALUES ($1, $2, 'follow_up_fill_in', $3)",
+    [shopId, cardId, result]);
+}
+
+function notFound() { return new ApiError(404, 'NOT_FOUND', '카드를 찾을 수 없습니다.'); }
