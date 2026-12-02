@@ -17,7 +17,8 @@ export async function dismissPendingCompletion(
   await client.query(
     `UPDATE crm.action_cards
         SET status = 'dismissed', dismiss_reason = $3, resolved_at = clock_timestamp(), undo_until = NULL
-      WHERE shop_id = $1 AND id = $2 AND kind = 'completion_cycle' AND status IN ('pending', 'dismissing')`,
+      WHERE shop_id = $1 AND id = $2 AND kind = 'completion_cycle'
+        AND (status = 'pending' OR (status = 'dismissing' AND undo_until >= clock_timestamp()))`,
     [shopId, cardId, reason],
   );
 }

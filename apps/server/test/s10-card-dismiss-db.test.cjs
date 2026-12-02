@@ -196,3 +196,20 @@ test('다른 매장 카드는 없는 카드와 같은 404, 키 없음은 400, �
   await assert.rejects(call('undismiss', cardId, { cardVersion: 1, extra: true }), { status: 422, code: 'VALIDATION_FAILED' });
   assert.equal((await card(cardId)).status, 'pending');
 });
+
+test('3초가 지난 뒤 예약을 옮겨도 워커 확정 순서와 관계없이 원장 보류를 유지한다', async () => {
+  const appointments = new AppointmentM1Service();
+  for (const workerFirst of [false, true]) {
+    const { cardId, appointmentId } = await fixture();
+    await call('dismiss', cardId, soft(1));
+    await expire(cardId);
+    if (workerFirst) await finalizeAsSystem();
+    await database.withShop(shop, (client) => appointments.update(client, shop, appointmentId,
+      { version: 1, startAt: new Date(Date.now() + 60 * 60_000).toISOString() }));
+    if (!workerFirst) {
+      assert.ok((await list({ status: 'dismissed' })).items.some(({ id, dismissReason }) => id === cardId && dismissReason === 'user'));
+      await finalizeAsSystem();
+    }
+    assert.deepEqual(await card(cardId), { status: 'dismissed', dismiss_reason: 'user', version: 3, has_undo: true, logs: ['started', 'finalized'] });
+  }
+});
