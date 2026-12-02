@@ -1,5 +1,5 @@
 import type {
-  CompletionAction, CompletionActionPage, CompletionActionWarning, CompletionDeduction, CompletionPlan,
+  ActionCard, CompletionAction, CompletionActionPage, ConfirmedDeduction, FollowUpAction, FollowUpCategory, CompletionActionWarning, CompletionDeduction, CompletionPlan,
   CompletionPreview, CompletionWalletOverride,
 } from '@bv/contracts';
 import { normalizePhone, validateCustomerPatch } from '@bv/customers';
@@ -15,7 +15,13 @@ import { readCompletionPreviewRequest } from './completion-approval';
 
 type ListQuery = Record<string, string | string[] | undefined>;
 type ListRow = Omit<CompletionAction, 'kind' | 'status' | 'deduction' | 'warnings'> & {
+  kind: ActionCard['kind'];
   initialDeduction: CompletionDeduction | null;
+  category: FollowUpCategory | null;
+  customerPhone: string | null;
+  sourceCardId: string | null;
+  confirmedDeduction: ConfirmedDeduction | null;
+  conflictingCustomer: FollowUpAction['conflictingCustomer'] | null;
 };
 
 const originalRank = { pass: 1, prepaid: 2, skipped: 3 } as const;
@@ -28,29 +34,51 @@ export async function listCompletionActions(client: PoolClient, shopId: string, 
   }
   const limit = parseLimit(query.limit);
   const cursor = readListCursor(query.cursor);
+  // S6-12: 보완 카드([빈칸 채우기]·병합 선택)는 예약 스냅샷이 없어 지금 예약 시각으로 정렬한다.
+  // 병합 선택 카드는 원래 완료 카드가 아직 대기일 때만 보인다(다른 번호로 승인했으면 쓸모가 없다).
   const { rows } = await client.query<ListRow>(`
-    SELECT c.id, c.appointment_id AS "appointmentId", c.customer_id AS "customerId", c.version AS "cardVersion",
-      u.version AS "customerVersion", c.priority_rank AS "priorityRank", u.name AS "customerName", a.menu_name_snapshot AS "menuName",
-      to_char(c.appointment_start_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "appointmentStartAt",
-      c.initial_deduction AS "initialDeduction"
-    FROM crm.action_cards c
-    JOIN crm.customer u ON u.shop_id = c.shop_id AND u.id = c.customer_id
-    JOIN crm.appointment_m1 a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
-    WHERE c.shop_id = $1 AND c.kind = 'completion_cycle' AND c.status = 'pending'
-      AND ($2::integer IS NULL OR c.priority_rank < $2 OR
-        (c.priority_rank = $2 AND (c.appointment_start_at, c.id) > ($3::timestamptz, $4::uuid)))
-    ORDER BY c.priority_rank DESC, c.appointment_start_at ASC, c.id ASC LIMIT $5`,
+    SELECT * FROM (
+      SELECT c.id, c.kind, c.appointment_id AS "appointmentId", c.customer_id AS "customerId", c.version AS "cardVersion",
+        u.version AS "customerVersion", c.priority_rank AS "priorityRank", u.name AS "customerName", u.phone AS "customerPhone",
+        a.menu_name_snapshot AS "menuName", coalesce(c.appointment_start_at, a.start_at) AS "sortAt",
+        to_char(coalesce(c.appointment_start_at, a.start_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "appointmentStartAt",
+        c.initial_deduction AS "initialDeduction", c.follow_up_reason AS category, c.source_action_card_id AS "sourceCardId",
+        c.confirmed_deduction AS "confirmedDeduction",
+        CASE WHEN cc.id IS NOT NULL THEN jsonb_build_object('id', cc.id, 'name', cc.name, 'phone', cc.phone, 'active', cc.active) END
+          AS "conflictingCustomer"
+      FROM crm.action_cards c
+      JOIN crm.customer u ON u.shop_id = c.shop_id AND u.id = c.customer_id
+      JOIN crm.appointment_m1 a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
+      LEFT JOIN crm.action_cards src ON src.shop_id = c.shop_id AND src.id = c.source_action_card_id
+      LEFT JOIN crm.customer cc ON cc.shop_id = c.shop_id AND cc.id = c.conflicting_customer_id
+      WHERE c.shop_id = $1 AND c.status = 'pending'
+        AND (c.kind IN ('completion_cycle', 'sms_follow_up') OR (c.kind = 'choice' AND src.status = 'pending'))
+    ) card
+    WHERE $2::integer IS NULL OR "priorityRank" < $2 OR ("priorityRank" = $2 AND ("sortAt", id) > ($3::timestamptz, $4::uuid))
+    ORDER BY "priorityRank" DESC, "sortAt" ASC, id ASC LIMIT $5`,
   [shopId, cursor?.rank ?? null, cursor?.at ?? null, cursor?.id ?? null, limit + 1]);
   const page = toPage(rows, limit, ({ priorityRank, appointmentStartAt, id }) => ({ v: `${priorityRank}|${appointmentStartAt}`, id }));
   return {
     nextCursor: page.nextCursor,
-    items: page.items.map(({ initialDeduction, ...card }) => {
-      if (!initialDeduction) throw new ApiError(409, 'INVALID_TRANSITION', '완료 카드를 새로 조회해 주세요.');
-      const { instrument, quantity, passId } = initialDeduction;
-      const deduction = { instrument, quantity, rank: originalRank[instrument], ...(passId && { passId }) };
-      return { ...card, kind: 'completion_cycle', status: 'pending', deduction, warnings: [] };
-    }),
+    items: page.items.map(toActionCard),
   };
+}
+
+function toActionCard(row: ListRow & { sortAt?: unknown }): ActionCard {
+  const {
+    kind, initialDeduction, category, customerPhone, sourceCardId, confirmedDeduction, conflictingCustomer, sortAt, ...card
+  } = row;
+  void sortAt;
+  if (kind !== 'completion_cycle') {
+    return {
+      ...card, kind, status: 'pending', category: category!, customerPhone, sourceCardId: sourceCardId!,
+      ...(confirmedDeduction && { confirmedDeduction }), ...(conflictingCustomer && { conflictingCustomer }),
+    };
+  }
+  if (!initialDeduction) throw new ApiError(409, 'INVALID_TRANSITION', '완료 카드를 새로 조회해 주세요.');
+  const { instrument, quantity, passId } = initialDeduction;
+  const deduction = { instrument, quantity, rank: originalRank[instrument], ...(passId && { passId }) };
+  return { ...card, kind, status: 'pending', deduction, warnings: [] };
 }
 
 function readListCursor(raw: ListQuery['cursor']) {

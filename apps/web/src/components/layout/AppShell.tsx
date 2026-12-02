@@ -71,8 +71,13 @@ export function AppShell() {
   );
 }
 
+/** 로고를 누르면 홈으로 간다(QA#22). */
 function BrandLockup() {
-  return <p className="hidden shrink-0 text-xl md:block font-extrabold tracking-[-0.02em] text-brand-text">{BRAND_NAME}</p>;
+  return (
+    <NavLink to="/home" aria-label={`${BRAND_NAME} 홈`} className="hidden shrink-0 text-xl md:block font-extrabold tracking-[-0.02em] text-brand-text">
+      {BRAND_NAME}
+    </NavLink>
+  );
 }
 
 /** 화면 안에서 매장 이름(폰 제목 위 .p-shop 자리). 셸 밖(테스트에서 화면만 그릴 때)이면 자리 글자. */

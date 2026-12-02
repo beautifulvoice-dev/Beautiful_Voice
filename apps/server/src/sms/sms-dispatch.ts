@@ -1,7 +1,7 @@
 import { normalizePhone } from '@bv/customers';
 import { renderSmsTemplate, type RenderedSms } from '@bv/sms';
 import type { PoolClient } from 'pg';
-import { recordActionLog } from '../common/action-log';
+import { latestTraceEvent, recordActionLog } from '../common/action-log';
 import { lockShopWrites } from '../common/shop-lock';
 import type { DatabaseService } from '../database.service';
 import { preVisitDispatchTiming } from './pre-visit-schedule';
@@ -20,6 +20,7 @@ export type Deliver = (message: SmsDelivery) => Promise<
 >;
 
 interface DueMessage extends SmsDelivery {
+  actionCardId: string | null;
   kind: 'pre_visit_auto' | 'post_visit_approved';
   pendingStatus: 'scheduled' | 'queued';
   startAt: Date;
@@ -85,20 +86,19 @@ export async function dispatchSmsForShop(
           retry_count = retry_count + CASE WHEN $6::integer IS NULL THEN 0 ELSE 1 END
          WHERE shop_id = $1 AND id = $2 AND version = $3 AND status = 'sending' RETURNING id`,
       [shopId, id, version, outcome, result.status === 'sent' ? result.providerId : null, retryDelay ?? null, clock()]);
-      const eventType = claim.kind === 'pre_visit_auto' ? 'pre_visit_dispatch' : 'post_visit_dispatch';
       if (result.status === 'halt') {
         const { rows } = await client.query(
           'UPDATE crm.shop_settings SET sms_paused_at = $2 WHERE shop_id = $1 AND sms_paused_at IS NULL RETURNING shop_id',
           [shopId, clock()],
         );
         if (rows.length) {
-          await recordActionLog(client, shopId, id, { eventType, resultCode: 'provider_halt' });
+          await recordDispatch(client, shopId, claim, 'provider_halt');
         }
       } else if (settled) {
         const resultCode = retryDelay ? 'retry_scheduled'
           : result.status === 'sent' ? 'accepted'
           : result.status === 'unknown' ? 'unknown' : 'failed';
-        await recordActionLog(client, shopId, id, { eventType, resultCode });
+        await recordDispatch(client, shopId, claim, resultCode);
       }
     });
     if (result.status === 'halt') return 'halt';
@@ -108,7 +108,7 @@ export async function dispatchSmsForShop(
 async function claimDueSms(client: PoolClient, shopId: string, now: Date, testRecipient: string | null): Promise<DueMessage | false | null> {
   const { rows: [due] } = await client.query<DueMessage>(`
     SELECT m.id, m.recipient_phone AS recipient, m.rendered_body AS body, m.message_type AS type, m.lms_title AS title,
-      m.kind, m.status AS "pendingStatus", m.version, m.retry_count AS "retryCount",
+      m.kind, m.action_card_id AS "actionCardId", m.status AS "pendingStatus", m.version, m.retry_count AS "retryCount",
       m.claimed_at AS "claimedAt", m.quota_reserved_at AS "quotaReservedAt",
       a.start_at AS "startAt", s.timezone, c.phone AS "currentPhone",
       (a.customer_id = m.customer_id AND CASE m.kind
@@ -188,11 +188,21 @@ async function claimDueSms(client: PoolClient, shopId: string, now: Date, testRe
     [shopId, due.id, due.version, status, scheduledAt, now, due.pendingStatus]);
   const [updated] = claim.rows;
   if (updated && event) {
-    await recordActionLog(client, shopId, due.id, { eventType: due.kind === 'pre_visit_auto' ? 'pre_visit_dispatch' : 'post_visit_dispatch', resultCode: event });
+    await recordDispatch(client, shopId, due, event);
   }
   if (!updated || status !== 'sending') return false;
   const next = { ...due, version: updated.version };
   return refreshed ? { ...next, body: refreshed.body, type: refreshed.messageType, title } : next;
+}
+
+async function recordDispatch(
+  client: PoolClient, shopId: string, message: DueMessage,
+  resultCode: 'provider_halt' | 'quiet_hours' | 'rate_limited' | 'template_invalid' | 'retry_scheduled' | 'accepted' | 'unknown' | 'failed',
+): Promise<void> {
+  const traceId = message.actionCardId ?? message.id;
+  const eventType = message.kind === 'pre_visit_auto' ? 'pre_visit_dispatch' : 'post_visit_dispatch';
+  const parent = await latestTraceEvent(client, shopId, traceId, [eventType, 'post_visit_queue', 'completion_approval']);
+  await recordActionLog(client, shopId, traceId, { eventType, resultCode }, parent);
 }
 
 async function refreshReminder(client: PoolClient, due: DueMessage): Promise<RenderedSms | null> {

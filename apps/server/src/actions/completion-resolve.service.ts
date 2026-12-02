@@ -3,12 +3,14 @@ import { validateCustomerPatch } from '@bv/customers';
 import { matchCompletion, type CompletionPass, type WalletOverride } from '@bv/scheduling/completion';
 import type { PoolClient } from 'pg';
 import { AppointmentM1Service, versionConflict } from '../appointments-m1/appointment-m1.service';
+import { latestTraceEvent, recordActionLog } from '../common/action-log';
 import { ApiError } from '../common/api-error';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
 import { lockShopWrites } from '../common/shop-lock';
 import { CustomerService, invalid, UUID } from '../customers/customer.service';
 import type { DatabaseService } from '../database.service';
 import { WalletService, type WalletItem } from '../wallet/wallet.service';
+import { isFillInRequest, readFillInRequest, resolveFollowUp } from './completion-follow-up';
 import { finishCompletionApproval, previewRequired, readCompletionResolveRequest, type PostVisitResult } from './completion-approval';
 
 type ConfirmedDeduction =
@@ -44,8 +46,9 @@ export class CompletionResolveService {
   ) {}
 
   resolve(database: DatabaseService, shopId: string, cardId: string, request: WriteRequest, response: WriteResponse) {
-    return idempotentWrite(database, shopId, request, response, 200,
-      (client) => this.approve(client, shopId, cardId, readCompletionResolveRequest(request.body)));
+    return idempotentWrite(database, shopId, request, response, 200, (client) => isFillInRequest(request.body)
+      ? resolveFollowUp(client, shopId, cardId, readFillInRequest(request.body), { customers: this.customers, queuePostVisit: this.hooks.queuePostVisit })
+      : this.approve(client, shopId, cardId, readCompletionResolveRequest(request.body)));
   }
 
   async approve(client: PoolClient, shopId: string, cardId: string, request: CompletionResolveRequest): Promise<CompletionResolveResult> {
@@ -122,7 +125,12 @@ export class CompletionResolveService {
         kind: 'sms_follow_up', reason: issue.reason, deduction: confirmed(applied, passName, prepaidBalance),
       }),
     });
-    if (result.outcome === 'resolved') await recordApproval(client, shopId, card.id, 'approved');
+    if (result.outcome === 'resolved') {
+      const cause = await recordApproval(client, shopId, card.id, 'approved');
+      await recordActionLog(client, shopId, card.id, {
+        eventType: 'post_visit_queue', resultCode: result.message.status,
+      }, cause);
+    }
     return result;
   }
 
@@ -207,8 +215,8 @@ async function saveFollowUp(client: PoolClient, shopId: string, card: Card, appo
 }
 
 async function recordApproval(client: PoolClient, shopId: string, cardId: string, result: 'approved' | 'target_changed') {
-  await client.query("INSERT INTO crm.action_logs (shop_id, trace_id, event_type, result_code) VALUES ($1, $2, 'completion_approval', $3)",
-    [shopId, cardId, result]);
+  const cause = await latestTraceEvent(client, shopId, cardId, ['completion_promotion']);
+  return recordActionLog(client, shopId, cardId, { eventType: 'completion_approval', resultCode: result }, cause);
 }
 
 function cardNotFound() { return new ApiError(404, 'NOT_FOUND', '완료 카드를 찾을 수 없습니다.'); }

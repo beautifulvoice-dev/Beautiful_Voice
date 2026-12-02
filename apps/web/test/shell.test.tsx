@@ -1,3 +1,4 @@
+import { BRAND_NAME } from '@/brand';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter } from 'react-router';
@@ -30,10 +31,14 @@ describe('웹셸 내비게이션', () => {
     expect(links).toEqual(['홈', '캘린더', '고객', '설정']);
   });
 
-  it('첫 주소(/)는 캘린더로 보낸다', async () => {
+  it('첫 주소(/)는 홈으로 보내고, 로고를 누르면 홈으로 간다(QA#16·22)', async () => {
     const router = await renderAt('/');
-    expect(await screen.findByRole('heading', { level: 1, name: '캘린더' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1, name: /내가 허가할 일/ })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe('/home');
+    await userEvent.click(screen.getByRole('link', { name: '캘린더' }));
     expect(router.state.location.pathname).toBe('/calendar');
+    await userEvent.click(screen.getByRole('link', { name: `${BRAND_NAME} 홈` }));
+    expect(router.state.location.pathname).toBe('/home');
   });
 
   it('메뉴를 누르면 해당 화면으로 바뀌고 현재 메뉴가 표시된다', async () => {
