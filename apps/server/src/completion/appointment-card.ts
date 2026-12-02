@@ -26,7 +26,7 @@ export async function dismissPendingCompletion(
  * 관리 완료 이탈 정정(rev.3.1 §5.3 1~3단계, QA#6·7). setStatus가 완료 → 예정·취소·노쇼로 바꾼 같은 트랜잭션에서 부른다.
  * - 이 회차의 승인 완료 카드를 dismissed(reverted)로 바꾸고 회차를 하나 올린다. 같은 스냅샷이면 자동 승격이 다시 뜨지 않는다(§5.1-2).
  * - 그 예약의 대기 보완 카드([빈칸 채우기]·[다시 보내기]·병합 선택)를 무효로 한다.
- * - 아직 송신을 확보하지 않은 사후 문자를 취소한다. 이미 나가는 중·나간 문자는 그대로 두고 경고로 알린다.
+ * - 대기·재시도 대기(queued, 미접수 뒤 claimed_at 유지 포함) 사후 문자를 취소한다. 공급자에 나간 sending·sent·unknown만 그대로 둔다. 이미 나가는 중·나간 문자는 그대로 두고 경고로 알린다.
  * - 연결된 차감은 지우지 않는다(차감취소는 S4 이월). 남아 있으면 경고로 알린다.
  */
 export async function revertCompletedCycle(
@@ -42,7 +42,7 @@ export async function revertCompletedCycle(
      WHERE shop_id = $1 AND appointment_id = $2 AND kind IN ('sms_follow_up', 'choice') AND status = 'pending'`, [shopId, appointmentId]);
   await client.query(`
     UPDATE crm.sms_messages SET status = 'cancelled', cancel_reason = 'appointment_reverted'
-     WHERE shop_id = $1 AND appointment_id = $2 AND kind = 'post_visit_approved' AND status = 'queued' AND claimed_at IS NULL`,
+     WHERE shop_id = $1 AND appointment_id = $2 AND kind = 'post_visit_approved' AND status = 'queued'`,
   [shopId, appointmentId]);
   await client.query('UPDATE crm.appointment_m1 SET cycle_seq = cycle_seq + 1 WHERE shop_id = $1 AND id = $2', [shopId, appointmentId]);
 
@@ -59,7 +59,7 @@ export async function revertCompletedCycle(
   const { rows: sent } = await client.query<{ id: string }>(`
     SELECT id FROM crm.sms_messages
      WHERE shop_id = $1 AND appointment_id = $2 AND kind = 'post_visit_approved'
-       AND (status IN ('sending', 'sent', 'unknown') OR (status = 'queued' AND claimed_at IS NOT NULL))
+       AND status IN ('sending', 'sent', 'unknown')
      ORDER BY created_at, id`, [shopId, appointmentId]);
   if (sent.length > 0) warnings.push({ code: 'POST_VISIT_ALREADY_SENT', relatedIds: sent.map(({ id }) => id) });
   return warnings;
