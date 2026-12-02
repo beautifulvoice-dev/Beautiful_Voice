@@ -253,7 +253,7 @@ test('장부 가져오기 계약: 명세 §9의 지원 칸 8개와 엣지 규칙
   assert.deepEqual(schemas.ImportRowStatus.enum, ['created', 'merged', 'skipped_existing', 'error']);
   const codes = schemas.ImportIssue.properties.code.enum;
   // PHONE_MISSING: 번호 없는 단독 행도 경고를 받는다(AC-MS-28, #123 리뷰) — SAME_PERSON_SUSPECTED는 연속 행에만 붙는다.
-  for (const code of ['MERGE_CONFLICT', 'DUPLICATE_PASS', 'PHONE_EXISTS', 'PHONE_MISSING', 'SAME_PERSON_SUSPECTED', 'EXISTING_SIMILAR']) {
+  for (const code of ['MERGE_CONFLICT', 'DUPLICATE_PASS', 'RELATED_ROW_ERROR', 'PHONE_EXISTS', 'PHONE_MISSING', 'SAME_PERSON_SUSPECTED', 'EXISTING_SIMILAR']) {
     assert.ok(codes.includes(code), code);
   }
   assert.deepEqual(schemas.ImportIssue.properties.severity.enum, ['error', 'skip', 'warning']);

@@ -12,7 +12,8 @@
     "./duplicates": "./src/duplicates.ts",
     "./history": "./src/history.ts",
     "./activation": "./src/activation.ts",
-    "./notes": "./src/notes.ts"
+    "./notes": "./src/notes.ts",
+    "./import": "./src/import.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
