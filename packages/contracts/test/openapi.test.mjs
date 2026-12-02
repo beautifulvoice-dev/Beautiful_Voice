@@ -113,7 +113,10 @@ test('완료 카드 계약은 세션 기준이며 승인만 멱등키를 요구�
   assert.deepEqual(actions.security, [{ SessionCookie: [] }, { AppBearer: [] }]);
   const list = actions.paths['/api/actions'].get;
   assert.deepEqual(list.parameters.map(({ name }) => name), ['status', 'cursor', 'limit']);
-  for (const { $ref } of list.responses['200'].content['application/json'].schema.oneOf) {
+  const page = list.responses['200'].content['application/json'].schema;
+  // 빈 목록 {items:[],nextCursor:null}은 두 페이지 모양을 모두 만족한다. oneOf면 정상 빈 응답이 계약 위반이 된다.
+  assert.equal(page.oneOf, undefined);
+  for (const { $ref } of page.anyOf) {
     assert.deepEqual(resolve(actions, $ref).required, ['items', 'nextCursor'], $ref);
   }
   const preview = actions.paths['/api/actions/{id}/preview'].post;
