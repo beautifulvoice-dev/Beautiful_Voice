@@ -77,13 +77,10 @@ export class CustomerService {
     const v = checked.value;
     if (v.phone !== null) await this.refuseTakenPhone(client, shopId, v.phone, null);
     // created_source는 서버가 정한다: 원장 웹 등록 = manual(계약 #42).
-    const { rows: [row] } = await client.query<CustomerRow>(
-      `INSERT INTO crm.customer (shop_id, name, phone, notes, birthdate, address, neighborhood, created_source)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'manual') RETURNING ${COLUMNS}`,
-      [shopId, v.name, v.phone, v.memo, v.birthdate ?? null, v.address ?? null, v.neighborhood ?? null]).catch(phoneRace);
+    const row = await insertCustomer(client, shopId, v, 'manual');
     // 같은 트랜잭션: 등록이 거부되면 첫 기록도 남지 않는다.
-    if (firstNote !== null) await insertNote(client, shopId, row!.id, firstNote);
-    return toCustomer(row!);
+    if (firstNote !== null) await insertNote(client, shopId, row.id, firstNote);
+    return toCustomer(row);
   }
 
   /**
@@ -216,6 +213,20 @@ export class CustomerService {
     }
     return row;
   }
+}
+
+/**
+ * 검사를 마친 고객 값 한 줄을 넣는다 — 웹 등록과 CSV 가져오기(S7)가 같은 INSERT를 쓴다(절대 규칙 4).
+ * 같은 번호 검사·매장 쓰기 잠금은 부르는 쪽이 먼저 한다. 잠금을 우회한 쓰기와 부딪히면 DB UNIQUE가 409로 막는다.
+ */
+export async function insertCustomer(
+  client: PoolClient, shopId: string, v: CustomerValues, source: 'manual' | 'csv_import',
+): Promise<CustomerRow> {
+  const { rows: [row] } = await client.query<CustomerRow>(
+    `INSERT INTO crm.customer (shop_id, name, phone, notes, birthdate, address, neighborhood, created_source)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING ${COLUMNS}`,
+    [shopId, v.name, v.phone, v.memo, v.birthdate ?? null, v.address ?? null, v.neighborhood ?? null, source]).catch(phoneRace);
+  return row!;
 }
 
 // 계약 memo ↔ DB notes. date는 ::text로(서버 시간대 때문에 하루 밀리지 않게).
