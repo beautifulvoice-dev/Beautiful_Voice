@@ -283,7 +283,9 @@ export function startTimes(date: string, hours: BusinessHours | null, stepMin = 
 export function appointmentStartTimes(date: string, hours: BusinessHours | null, stepMin = 15): { all: string[]; inside: Set<string> } {
   const all = Array.from({ length: (24 * 60) / stepMin }, (_, i) => i * stepMin)
     .map((m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`);
-  return { all, inside: new Set(startTimes(date, hours, stepMin)) };
+  if (hours === null) return { all, inside: new Set(all) };
+  const windows = businessWindowsForDate(date, hours);
+  return { all, inside: new Set(all.filter((time) => windows.some(({ open, close }) => time >= open && time < close))) };
 }
 
 /** 세로 시간 범위의 기본값: 보이는 날들의 영업시간 ±1시간(설계서 W1). 영업시간이 없으면 9~21시. */
