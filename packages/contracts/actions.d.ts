@@ -56,7 +56,50 @@ export interface CompletionAction {
   warnings: CompletionActionWarning[];
 }
 
-export type CompletionActionPage = Page<CompletionAction>;
+export type ConfirmedDeduction =
+  | { kind: 'none' }
+  | { kind: 'amount'; amount: number; walletBalance: number }
+  | { kind: 'sessions'; sessions: number; remainingSessions: number; passName: string; walletBalance?: number };
+
+export type FollowUpCategory = 'missing_phone' | 'invalid_phone' | 'missing_template' | 'invalid_template' | 'merge_customers';
+
+/** 완료 카드 승인 뒤 서버가 만든 보완 카드 — [빈칸 채우기](sms_follow_up)·병합 선택(choice). */
+export interface FollowUpAction {
+  id: string;
+  kind: 'sms_follow_up' | 'choice';
+  category: FollowUpCategory;
+  status: 'pending';
+  appointmentId: string;
+  customerId: string;
+  sourceCardId: string;
+  cardVersion: number;
+  customerVersion: number;
+  priorityRank: number;
+  appointmentStartAt: string;
+  customerName: string;
+  customerPhone: string | null;
+  menuName: string | null;
+  confirmedDeduction?: ConfirmedDeduction;
+  conflictingCustomer?: { id: string; name: string; phone: string | null; active: boolean };
+}
+
+export type ActionCard = CompletionAction | FollowUpAction;
+
+export type CompletionActionPage = Page<ActionCard>;
+
+export interface FillInRequest {
+  cardVersion: number;
+  customerVersion: number;
+  customerPhone?: string;
+  action: 'submit_fill_in';
+}
+
+export interface FollowUpSettled {
+  outcome: 'follow_up';
+  cardStatus: 'resolved' | 'pending';
+  cardVersion: number;
+  message: { status: 'queued' | 'already_queued' | 'needs_input' | 'skipped'; reason?: string };
+}
 
 export interface CompletionPreview {
   renderedPreview: string;
@@ -91,7 +134,8 @@ export type CompletionResolveResult =
       cardStatus: 'pending';
       cardVersion: number;
       choiceCard: { id: string; kind: 'choice'; category: 'merge_customers' };
-    };
+    }
+  | FollowUpSettled;
 
 export type CompletionConflict =
   | (ErrorResponse<'COMPLETION_PREVIEW_REQUIRED'> & { details: { reason: 'INSTRUMENT_CHANGED' | 'AMOUNT_CHANGED' } })

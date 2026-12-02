@@ -225,6 +225,7 @@ function CalendarScreen() {
       fresh.some((w) => w.code === 'OVERLAP_BLOCK') && '관리 불가 시간과 겹침',
       fresh.some((w) => w.code === 'OUTSIDE_BUSINESS_HOURS') && '영업시간 밖',
       fresh.some((w) => w.code === 'CLOSED_DAY') && '휴무일',
+      fresh.some((w) => w.code === 'PRE_VISIT_ALREADY_SENT') && '변경 전 시각으로 사전 안내가 발송됐어요',
     ].filter(Boolean);
     const openDetail = () => {
       setEntry(null);

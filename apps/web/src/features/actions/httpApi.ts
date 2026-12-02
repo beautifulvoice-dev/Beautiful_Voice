@@ -1,6 +1,6 @@
 // 완료 카드(S6)의 실제 API 구현(서버 #121, actions.openapi.yaml). 카드 경로는 세션으로 매장이 정해진다(ADR-0009).
 // 화면은 HttpError의 VERSION_CONFLICT·COMPLETION_PREVIEW_REQUIRED만 구분하므로 서버 코드를 그 둘에 맞춘다.
-import type { CompletionAction, CompletionActionPage, CompletionPreview, CompletionResolveResult } from '@bv/contracts';
+import type { CompletionActionPage, CompletionPreview, CompletionResolveResult } from '@bv/contracts';
 import { createHttpCustomerApi } from '@/features/customers/httpApi';
 import { createHttpWalletApi } from '@/features/wallet/httpApi';
 import { HttpError, sessionPath, type Http } from '@/lib/http';
@@ -27,7 +27,7 @@ export function createHttpActionsApi(http: Http, shopId: string): ActionsApi {
   const mapped = <T,>(p: Promise<T>) => p.catch((e: unknown) => Promise.reject(toScreenError(e)));
   return {
     async list() {
-      const items: CompletionAction[] = [];
+      const items: CompletionActionPage['items'] = [];
       let cursor: string | null = null;
       for (let i = 0; i < MAX_PAGES; i++) {
         const page: CompletionActionPage = await http.get(sessionPath('actions'), { query: { status: 'pending', cursor, limit: PAGE } });

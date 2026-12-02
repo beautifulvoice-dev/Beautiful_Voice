@@ -1,5 +1,6 @@
 import { isPromotable, matchCompletion, type CompletionCardHistory, type CompletionPass } from '@bv/scheduling/completion';
 import type { PoolClient } from 'pg';
+import { latestTraceEvent, recordActionLog } from '../common/action-log';
 
 /** 매장 하나의 승격 결과. 워커가 로그·지표에 쓴다. */
 export interface PromotionSummary {
@@ -75,13 +76,18 @@ export async function promoteCompletionCards(client: PoolClient, shopId: string,
          WHERE shop_id = $1 AND id = $2 AND kind = 'completion_cycle' AND status = 'dismissed' AND dismiss_reason = 'rescheduled'`,
       [shopId, sameCycle.id, appointment.customerId, appointment.version, now, deduction]);
       // 예약 스냅샷 칸은 018 트리거(capture_completion_appointment)가 재활성화 때 현재 예약 값으로 채운다.
-      if (rowCount) summary.reopened += 1; else summary.skipped += 1;
+      if (rowCount) {
+        const cause = await latestTraceEvent(client, shopId, sameCycle.id, ['completion_promotion']);
+        await recordActionLog(client, shopId, sameCycle.id, { eventType: 'completion_promotion', resultCode: 'reopened' }, cause);
+        summary.reopened += 1;
+      } else summary.skipped += 1;
     } else {
-      await client.query(`
+      const { rows: [card] } = await client.query<{ id: string }>(`
         INSERT INTO crm.action_cards
           (shop_id, customer_id, appointment_id, appointment_version, cycle_seq, kind, available_at, initial_deduction)
-        VALUES ($1, $2, $3, $4, $5, 'completion_cycle', $6, $7::jsonb)`,
+        VALUES ($1, $2, $3, $4, $5, 'completion_cycle', $6, $7::jsonb) RETURNING id`,
       [shopId, appointment.customerId, appointment.id, appointment.version, appointment.cycleSeq, now, deduction]);
+      await recordActionLog(client, shopId, card!.id, { eventType: 'completion_promotion', resultCode: 'created' });
       summary.created += 1;
     }
   }

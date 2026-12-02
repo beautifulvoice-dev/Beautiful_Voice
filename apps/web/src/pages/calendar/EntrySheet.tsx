@@ -32,6 +32,7 @@ import {
   shopDate,
   shopTime,
   startTimes,
+  appointmentStartTimes,
   type CalendarAppointment,
   type CalendarData,
   type Menu,
@@ -653,6 +654,7 @@ function AppointmentForm({
     }
   };
 
+  const appointmentStarts = appointmentStartTimes(date, businessHours);
   return (
     <>
       <ResponsiveSidePanel.Body className={cn(sheetBodyClass(phone), 'gap-3.5')}>
@@ -789,7 +791,7 @@ function AppointmentForm({
             </div>
           </div>
         )}
-        {/* 날짜·시작은 누르기만(11/22 옵마): 달력 팝업 / 영업시간 안 15분 목록(폰 휠, 웹 펼치는 목록) */}
+        {/* 날짜·시작은 누르기만(11/22 옵마): 달력 팝업 / 하루 전체 15분 목록, 영업시간 밖은 표시(QA#20, 12/02 옵마) */}
         <div className="flex gap-2.5">
           <div className="grid min-w-0 flex-1 gap-1.5">
             <label htmlFor="entry-date" className="text-sm font-bold text-ink">
@@ -813,7 +815,8 @@ function AppointmentForm({
             <TimeField
               id="entry-time"
               value={time}
-              options={startTimes(date, businessHours)}
+              options={appointmentStarts.all}
+              inside={appointmentStarts.inside}
               onChange={(t) => {
                 touched(setTime)(t);
                 mark('startAt');
