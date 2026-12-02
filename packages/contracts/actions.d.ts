@@ -61,7 +61,8 @@ export type ConfirmedDeduction =
   | { kind: 'amount'; amount: number; walletBalance: number }
   | { kind: 'sessions'; sessions: number; remainingSessions: number; passName: string; walletBalance?: number };
 
-export type FollowUpCategory = 'missing_phone' | 'invalid_phone' | 'missing_template' | 'invalid_template' | 'merge_customers';
+export type FollowUpCategory =
+  | 'missing_phone' | 'invalid_phone' | 'missing_template' | 'invalid_template' | 'phone_changed' | 'merge_customers';
 
 /** 완료 카드 승인 뒤 서버가 만든 보완 카드 — [빈칸 채우기](sms_follow_up)·병합 선택(choice). */
 export interface FollowUpAction {
@@ -81,6 +82,8 @@ export interface FollowUpAction {
   menuName: string | null;
   confirmedDeduction?: ConfirmedDeduction;
   conflictingCustomer?: { id: string; name: string; phone: string | null; active: boolean };
+  /** phone_changed([다시 보내기])에만 — 원장이 승인한 사후 문자 본문. 새 번호로 그대로 보낸다. */
+  messagePreview?: string;
 }
 
 export type ActionCard = CompletionAction | FollowUpAction;

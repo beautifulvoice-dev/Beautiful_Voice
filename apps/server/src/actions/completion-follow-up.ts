@@ -1,4 +1,5 @@
 import type { CompletionResolveResult, ConfirmedDeduction, FillInRequest } from '@bv/contracts';
+import { normalizePhone } from '@bv/customers';
 import type { PoolClient } from 'pg';
 import { versionConflict } from '../appointments-m1/appointment-m1.service';
 import { ApiError } from '../common/api-error';
@@ -33,6 +34,7 @@ interface FollowUpCard {
   id: string; kind: string; status: string; version: number;
   customer_id: string; appointment_id: string; source_action_card_id: string;
   confirmed_deduction: ConfirmedDeduction | null; source_ok: boolean;
+  follow_up_reason: string; source_sms_id: string | null;
 }
 
 export interface FollowUpDeps {
@@ -46,6 +48,7 @@ export interface FollowUpDeps {
  * S6-12 [빈칸 채우기] 카드 보완 발송(rev.3.1 §5.4-1 ⑤). 원래 완료 카드 승인 때 확정한 차감 스냅샷으로 사후 문자를 다시 만들어
  * 원래 완료 카드 이름으로 대기열에 올린다(회차 멱등키 post_visit_<예약>_<회차> 그대로 — 두 번 나가지 않는다).
  * 번호를 같이 보내면 고객 번호를 먼저 같은 트랜잭션에서 저장한다. 병합 선택 카드는 아직 처리하지 않는다(S2-15 이월).
+ * 번호 변경 [다시 보내기](phone_changed) 카드도 같은 경로로 처리한다(requeueApproved).
  */
 export async function resolveFollowUp(
   client: PoolClient, shopId: string, cardId: string, request: FillInRequest, deps: FollowUpDeps,
@@ -54,6 +57,7 @@ export async function resolveFollowUp(
   await lockShopWrites(client, shopId);
   const { rows: [card] } = await client.query<FollowUpCard>(`
     SELECT c.id, c.kind, c.status, c.version, c.customer_id, c.appointment_id, c.source_action_card_id, c.confirmed_deduction,
+      c.follow_up_reason, c.source_sms_id,
       coalesce(src.kind = 'completion_cycle' AND src.status = 'resolved' AND a.status = 'completed'
         AND a.cycle_seq = c.cycle_seq AND a.customer_id = c.customer_id, false) AS source_ok
     FROM crm.action_cards c
@@ -69,7 +73,10 @@ export async function resolveFollowUp(
   if (!customer || customer.version !== request.customerVersion) throw versionConflict(customer?.version ?? request.customerVersion);
 
   // 그사이 완료가 되돌려졌거나(회차가 바뀜) 예약이 다른 고객으로 바뀌었으면 보내지 않는다.
-  if (!card.source_ok || !card.confirmed_deduction) {
+  const resend = card.follow_up_reason === 'phone_changed';
+  // [다시 보내기]는 번호가 바뀌어 생긴 카드라 번호를 다시 받지 않는다 — 번호는 고객 화면에서 고친다(고치면 새 카드가 생긴다).
+  if (resend && request.customerPhone !== undefined) throw invalid([{ field: 'customerPhone', code: 'NOT_ALLOWED' }]);
+  if (!card.source_ok || (!resend && !card.confirmed_deduction)) {
     const cardVersion = await settle(client, shopId, card.id, 'failed');
     await log(client, shopId, card.id, 'target_changed');
     return { outcome: 'failed', reason: 'TARGET_CHANGED', cardStatus: 'failed', cardVersion };
@@ -77,9 +84,10 @@ export async function resolveFollowUp(
   if (request.customerPhone !== undefined) {
     await deps.customers.update(client, shopId, card.customer_id, { version: request.customerVersion, phone: request.customerPhone });
   }
-  const sms = await deps.queuePostVisit(client, shopId, {
-    appointmentId: card.appointment_id, cardId: card.source_action_card_id, deduction: card.confirmed_deduction,
-  });
+  const sms = resend ? await requeueApproved(client, shopId, card)
+    : await deps.queuePostVisit(client, shopId, {
+      appointmentId: card.appointment_id, cardId: card.source_action_card_id, deduction: card.confirmed_deduction!,
+    });
   const message: { status: PostVisitResult['outcome']; reason?: string } = { status: sms.outcome };
   if ('reason' in sms) message.reason = sms.reason;
   if (sms.outcome === 'needs_input') {
@@ -90,6 +98,30 @@ export async function resolveFollowUp(
   const cardVersion = await settle(client, shopId, card.id, 'resolved');
   await log(client, shopId, card.id, sms.outcome);
   return { outcome: 'follow_up', cardStatus: 'resolved', cardVersion, message };
+}
+
+/**
+ * S2-14 [다시 보내기]: 번호 변경으로 취소된 승인 사후 문자의 본문을 그대로 지금 번호로 다시 대기열에 올린다.
+ * 원장이 이미 승인한 문장이라 다시 렌더링하지 않는다. 카드 이름으로 쌓아 발송 워커가 이 카드의 승인 상태로 확인한다.
+ */
+async function requeueApproved(client: PoolClient, shopId: string, card: FollowUpCard): Promise<PostVisitResult> {
+  const { rows: [row] } = await client.query<{ phone: string | null; active: boolean; sms_opt_out: boolean }>(
+    'SELECT phone, active, sms_opt_out FROM crm.customer WHERE shop_id = $1 AND id = $2', [shopId, card.customer_id]);
+  if (row!.sms_opt_out) return { outcome: 'skipped', reason: 'opted_out' };
+  if (!row!.active) return { outcome: 'skipped', reason: 'inactive_customer' };
+  if (!row!.phone) return { outcome: 'needs_input', reason: 'missing_phone' };
+  const phone = normalizePhone(row!.phone);
+  if (!phone.ok) return { outcome: 'needs_input', reason: 'invalid_phone' };
+  if (phone.kind !== 'mobile') return { outcome: 'skipped', reason: 'landline' };
+  const { rows: [created] } = await client.query<{ id: string }>(`
+    INSERT INTO crm.sms_messages (shop_id, customer_id, appointment_id, action_card_id, operation_key, kind, status, scheduled_at,
+      recipient_phone, rendered_body, byte_length, message_type, lms_title)
+    SELECT m.shop_id, $3, $4, $5::uuid, 'post_visit_resend_' || $5::text, 'post_visit_approved', 'queued', clock_timestamp(),
+      $6, m.rendered_body, m.byte_length, m.message_type, m.lms_title
+    FROM crm.sms_messages m WHERE m.shop_id = $1 AND m.id = $2
+    ON CONFLICT (shop_id, operation_key) DO NOTHING RETURNING id`,
+  [shopId, card.source_sms_id, card.customer_id, card.appointment_id, card.id, phone.phone]);
+  return created ? { outcome: 'queued', messageId: created.id } : { outcome: 'already_queued' };
 }
 
 async function settle(client: PoolClient, shopId: string, id: string, status: 'resolved' | 'failed'): Promise<number> {

@@ -389,8 +389,10 @@ components:
         kind: { type: string, enum: [sms_follow_up, choice] }
         category:
           type: string
-          enum: [missing_phone, invalid_phone, missing_template, invalid_template, merge_customers]
-          description: sms_follow_up은 앞의 넷, choice는 merge_customers입니다.
+          enum: [missing_phone, invalid_phone, missing_template, invalid_template, phone_changed, merge_customers]
+          description: |
+            sms_follow_up은 merge_customers를 뺀 다섯, choice는 merge_customers입니다.
+            phone_changed는 번호가 바뀌어 송신 전에 취소된 승인 사후 문자를 새 번호로 보내는 [다시 보내기] 카드입니다.
         status: { type: string, enum: [pending] }
         appointmentId: { $ref: '#/components/schemas/Id' }
         customerId: { $ref: '#/components/schemas/Id' }
@@ -403,6 +405,9 @@ components:
         customerPhone: { type: string, nullable: true }
         menuName: { type: string, nullable: true }
         confirmedDeduction: { $ref: '#/components/schemas/ConfirmedDeduction' }
+        messagePreview:
+          type: string
+          description: phone_changed 카드에만 있습니다. 원장이 승인한 본문이며 다시 렌더링하지 않고 새 번호로 그대로 보냅니다.
         conflictingCustomer:
           type: object
           description: choice 카드에만 있습니다.
@@ -417,6 +422,7 @@ components:
       description: |
         [빈칸 채우기] 카드의 사후 문자를 확정 차감 기준으로 대기열에 올립니다. customerPhone을 보내면 고객 번호를 먼저 저장합니다
         (다른 고객이 쓰는 번호면 409 PHONE_IN_USE). 번호·양식이 아직 부족하면 카드는 대기로 남고 message.status가 needs_input입니다.
+        phone_changed 카드는 customerPhone을 받지 않습니다(422). 번호는 고객 화면에서 고치며, 고치면 새 카드가 다시 생깁니다.
       required: [cardVersion, customerVersion, action]
       properties:
         cardVersion: { $ref: '#/components/schemas/Version' }
