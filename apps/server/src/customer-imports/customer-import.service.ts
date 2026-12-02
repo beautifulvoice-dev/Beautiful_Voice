@@ -42,7 +42,7 @@ export class CustomerImportService {
    */
   async run(client: PoolClient, shopId: string, userId: string, input: unknown): Promise<ImportOutcome> {
     const { fileName, content } = parseFile(input);
-    const sha = createHash('sha256').update(content, 'utf8').digest('hex');
+    const sha = fileFingerprint(content);
     await lockShopWrites(client, shopId);
 
     const { rows: [done] } = await client.query<{ id: string; file_name: string; report: ImportReport; created_at: Date }>(
@@ -68,6 +68,15 @@ export class CustomerImportService {
       [shopId, sha, fileName, JSON.stringify(plan.storedReport.totals), JSON.stringify(plan.storedReport), userId]);
     return { created: true, job: { ...plan.report, id: job!.id, fileName, createdAt: job!.created_at.toISOString(), alreadyImported: false } };
   }
+}
+
+/**
+ * 같은 파일 판단용 지문(SHA-256). BOM·줄바꿈(CRLF·CR → LF)·끝의 빈 줄만 맞춘 뒤 계산한다 — 같은 장부를 엑셀에서 다시 저장해
+ * 줄바꿈만 바뀌어도 "이미 가져온 파일"로 잡아, 번호 없는 고객이 두 번 생기지 않게(#148 리뷰). 글자 내용은 바꾸지 않는다.
+ */
+export function fileFingerprint(content: string): string {
+  const normalized = content.replace(/^\uFEFF/u, '').replace(/\r\n?/gu, '\n').replace(/\n+$/u, '');
+  return createHash('sha256').update(normalized, 'utf8').digest('hex');
 }
 
 function planned(content: string, existing: ExistingCustomers) {
