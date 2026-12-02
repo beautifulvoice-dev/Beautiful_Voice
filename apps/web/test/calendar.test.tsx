@@ -24,7 +24,7 @@ import {
   weekTitle,
   type CalendarAppointment,
   type CalendarBlock,
-  startTimes,
+  appointmentStartTimes, startTimes,
 } from '@/features/calendar/model';
 import { validDate } from '@/pages/calendar/CalendarPage';
 import { routes } from '@/routes';
@@ -195,6 +195,13 @@ describe('W1 디자인 규칙(SEED 옮기기)', () => {
 });
 
 describe('예약 넣기 시작 시각 목록(startTimes)', () => {
+  it('미설정 매장과 휴무일을 기본 시간대와 구분한다', () => {
+    const unconfigured = appointmentStartTimes('2026-11-17', null);
+    expect(unconfigured.inside.size).toBe(96);
+    const hours = { '1': [{ open: '10:00', close: '11:00' }] } as never;
+    expect(appointmentStartTimes('2026-11-17', hours).inside.size).toBe(0);
+    expect([...appointmentStartTimes('2026-11-16', hours).inside]).toEqual(['10:00', '10:15', '10:30', '10:45']);
+  });
   it('영업시간이 없으면 09:00~20:45, 있으면 그 요일 구간 안 15분 단위(끝 시각은 빼고)', () => {
     const none = startTimes('2026-11-16', null);
     expect([none[0], none.at(-1), none.length]).toEqual(['09:00', '20:45', 48]);
@@ -761,7 +768,7 @@ describe('예약 보기 W2 — 웹 오른쪽 패널 / 폰 아래 시트 (캘린�
 
 describe('예약 넣기 W3', () => {
   /** 웹 + 예약 → 고객·날짜·시작을 채운다. 담당자는 1명이라 칸이 없다(F1-4). */
-  async function openEntry(name: string, date: string, time: string) {
+  async function openEntry(name: string, date: string, time: string, outside = false) {
     await screen.findByRole('region', { name: '11월 16일' });
     await userEvent.click(screen.getByRole('button', { name: '예약' }));
     const sheet = await screen.findByRole('dialog', { name: '예약 넣기' });
@@ -772,7 +779,7 @@ describe('예약 넣기 W3', () => {
       }),
     );
     await pickDate(sheet, date);
-    await pickTime(sheet, time);
+    await pickTime(sheet, time, outside);
     return sheet;
   }
 
@@ -785,9 +792,9 @@ describe('예약 넣기 W3', () => {
   }
 
   /** 시작 칸(웹: 펼치는 목록)에서 15분 단위 시각을 고른다. */
-  async function pickTime(sheet: HTMLElement, hhmm: string) {
+  async function pickTime(sheet: HTMLElement, hhmm: string, outside = false) {
     await userEvent.click(sheet.querySelector<HTMLElement>('#entry-time')!);
-    await userEvent.click(await screen.findByRole('option', { name: hhmm }));
+    await userEvent.click(await screen.findByRole('option', { name: outside ? `${hhmm} · 영업시간 밖` : hhmm }));
     await waitFor(() => expect(sheet.querySelector('#entry-time')).toHaveTextContent(hhmm));
   }
 
@@ -798,9 +805,9 @@ describe('예약 넣기 W3', () => {
     ['관리 불가', '2026-11-19', '12:00', '관리 불가 시간(12:00–13:00 점심)과 겹쳐요.'],
     ['영업시간 밖', '2026-11-19', '21:30', '영업시간(10:00–22:00) 밖이에요.'],
     ['휴무일', '2026-11-22', '12:00', '11/22(일)은 휴무일이에요.'],
-  ])('%s이면 저장 버튼 위 빨간 안내를 보이고, 그대로 저장된다', async (_case, day, hhmm, text) => {
+  ])('%s이면 저장 버튼 위 빨간 안내를 보이고, 그대로 저장된다', async (kind, day, hhmm, text) => {
     renderAt('/calendar?date=2026-11-18');
-    const sheet = await openEntry('이서윤', day, hhmm);
+    const sheet = await openEntry('이서윤', day, hhmm, kind === '휴무일');
     expect(within(sheet).queryByRole('radiogroup', { name: '담당자' })).not.toBeInTheDocument();
     expect(await within(sheet).findByText(text)).toBeInTheDocument();
     await userEvent.click(within(sheet).getByRole('button', { name: '저장' }));
@@ -822,7 +829,7 @@ describe('예약 넣기 W3', () => {
     expect(within(tuesday).getByRole('button', { name: /이서윤/ })).toHaveTextContent('14:00');
   });
 
-  it('시작 시각 목록은 그날 영업시간 안 15분 단위, + 예약으로 열면 시각은 비어 있다', async () => {
+  it('시작 시각 목록은 하루 전체 15분 단위이고 영업시간 밖은 표시한다, + 예약으로 열면 시각은 비어 있다(QA#20)', async () => {
     renderAt('/calendar?date=2026-11-18');
     const monday = await screen.findByRole('region', { name: '11월 16일' });
     // 빈 칸 누르기(15분 단위로 맞춤) — 테스트에선 칸 크기가 없어 위치 계산 대신 + 예약으로 열고 기본 시각을 본다
@@ -832,9 +839,12 @@ describe('예약 넣기 W3', () => {
     expect(sheet.querySelector('#entry-time')).toHaveTextContent('시각 고르기');
     await userEvent.click(sheet.querySelector<HTMLElement>('#entry-time')!);
     const options = (await screen.findAllByRole('option')).map((o) => o.textContent);
-    expect(options[0]).toBe('10:00');
-    expect(options.at(-1)).toBe('21:45'); // 가짜 데이터 영업 10~22시
-    expect(options).toContain('10:15');
+    expect(options[0]).toBe('00:00 · 영업시간 밖');
+    expect(options.at(-1)).toBe('23:45 · 영업시간 밖');
+    expect(options).toContain('10:00'); // 가짜 데이터 영업 10~22시
+    expect(options).toContain('21:45');
+    expect(options).toContain('22:00 · 영업시간 밖');
+    expect(options).toHaveLength(96);
     expect(options).not.toContain('10:10');
     expect(monday).toBeInTheDocument();
   });

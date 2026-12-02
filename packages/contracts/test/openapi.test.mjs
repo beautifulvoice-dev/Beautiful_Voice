@@ -14,7 +14,7 @@ const ops = (doc) =>
   );
 
 test('모든 $ref가 풀린다', () => {
-  for (const f of ['crm.openapi.yaml', 'auth.openapi.yaml', 'actions.openapi.yaml', 'wallet.openapi.yaml', 'sms.openapi.yaml', 'imports.openapi.yaml']) {
+  for (const f of ['crm.openapi.yaml', 'auth.openapi.yaml', 'actions.openapi.yaml', 'wallet.openapi.yaml', 'sms.openapi.yaml', 'imports.openapi.yaml', 'ops-logs.openapi.yaml']) {
     const doc = load(f);
     const refs = [];
     (function walk(o) {
@@ -100,7 +100,7 @@ test('S3 rev.3.1: 예약 쓰기 응답은 warnings를 싣고, 시간 범위는 �
   const fields = s.AppointmentFields.properties;
   assert.deepEqual([fields.durationMin.minimum, fields.durationMin.maximum, fields.cleanupMin.minimum, fields.cleanupMin.maximum], [5, 600, 0, 180]);
   assert.deepEqual(s.BookingWarning.properties.code.enum, ['OVERLAP_APPOINTMENT', 'OVERLAP_BLOCK', 'OUTSIDE_BUSINESS_HOURS', 'CLOSED_DAY',
-    'LINKED_DEDUCTION_REMAINS', 'POST_VISIT_ALREADY_SENT']);
+    'PRE_VISIT_ALREADY_SENT', 'LINKED_DEDUCTION_REMAINS', 'POST_VISIT_ALREADY_SENT']);
   const schemaOf = (path, method, status) => crm.paths[path][method].responses[status].content['application/json'].schema.$ref;
   const base = '/api/shops/{shopId}/appointments';
   assert.equal(schemaOf(base, 'post', '201'), '#/components/schemas/AppointmentSaved');
@@ -139,7 +139,7 @@ test('완료 카드 승인은 업무 결과와 재확인 충돌을 구분한다'
   ]);
   const result = resolveAction.responses['200'].content['application/json'].schema;
   assert.deepEqual(result.oneOf.map(({ $ref }) => resolve(actions, $ref).properties.outcome.enum[0]),
-    ['resolved', 'failed', 'needs_input']);
+    ['resolved', 'failed', 'needs_input', 'follow_up']);
   assert.equal(schemas.TargetChanged.properties.reason.enum[0], 'TARGET_CHANGED');
   assert.equal(schemas.NeedsInput.properties.cardStatus.enum[0], 'pending');
   assert.equal(schemas.PreviewRequired.allOf[1].properties.code.enum[0], 'COMPLETION_PREVIEW_REQUIRED');
@@ -147,6 +147,22 @@ test('완료 카드 승인은 업무 결과와 재확인 충돌을 구분한다'
     ['INSTRUMENT_CHANGED', 'AMOUNT_CHANGED']);
   assert.ok(schemas.CompletionPreview.properties.deduction);
   assert.ok(!schemas.CompletionPreview.required.includes('deduction'));
+});
+
+test('대기 목록은 [빈칸 채우기]·병합 선택 카드도 kind로 구분해 내려 준다(S6-12)', () => {
+  const actions = load('actions.openapi.yaml');
+  const { schemas } = actions.components;
+  const items = actions.paths['/api/actions'].get.responses['200'].content['application/json'].schema.properties.items.items;
+  assert.deepEqual(items.oneOf.map(({ $ref }) => $ref.split('/').pop()), ['CompletionAction', 'FollowUpAction']);
+  assert.deepEqual(Object.keys(items.discriminator.mapping), ['completion_cycle', 'sms_follow_up', 'choice']);
+  assert.deepEqual(schemas.FollowUpAction.properties.kind.enum, ['sms_follow_up', 'choice']);
+  assert.ok(schemas.FollowUpAction.required.includes('customerPhone'));
+  const body = actions.paths['/api/actions/{id}/resolve'].post.requestBody.content['application/json'].schema;
+  assert.deepEqual(body.oneOf.map(({ $ref }) => $ref.split('/').pop()), ['ResolveRequest', 'FillInRequest']);
+  assert.deepEqual(schemas.FillInRequest.properties.action.enum, ['submit_fill_in']);
+  assert.equal(schemas.FillInRequest.additionalProperties, false);
+  const result = actions.paths['/api/actions/{id}/resolve'].post.responses['200'].content['application/json'].schema;
+  assert.equal(result.discriminator.mapping.follow_up, '#/components/schemas/FollowUpSettled');
 });
 
 test('문자 양식 계약은 세션 기준이고, 고치기만 version·멱등키를 받는다(만들기·지우기 없음)', () => {
@@ -240,4 +256,13 @@ test('장부 가져오기 422: 실제 응답 code마다 oneOf 갈래가 정확�
   for (const code of ['CSV_INVALID', 'VALIDATION_FAILED', 'IDEMPOTENCY_KEY_REUSED']) {
     assert.equal(matchingBranches(imports, schemaOf('/api/customer-imports'), code), 1, `import ${code}`);
   }
+});
+
+test('운영 trace 조회는 전용 Bearer와 매장·추적 ID를 요구한다', () => {
+  const doc = load('ops-logs.openapi.yaml');
+  const get = doc.paths['/api/ops/logs'].get;
+  assert.deepEqual(get.security, [{ OpsBearer: [] }]);
+  assert.deepEqual(get.parameters.map(({ name, required }) => [name, required]),
+    [['tool', true], ['shop_id', true], ['trace_id', true]]);
+  assert.deepEqual(get.parameters[0].schema.enum, ['trace']);
 });
