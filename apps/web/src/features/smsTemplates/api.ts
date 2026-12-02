@@ -33,7 +33,7 @@ const DEFAULTS: SmsTemplate[] = [
   { id: 't-pre', key: 'pre_visit', version: 1, body: '[{매장 이름}] {고객 이름}님, {예약 날짜·시간} {메뉴} 예약 안내드립니다.' },
   {
     id: 't-session', key: 'post_session', version: 1,
-    body: '[{매장 이름}] {고객 이름}님, 오늘 {메뉴} 관리 받으시느라 고생 많으셨습니다.\n오늘 {오늘 차감 횟수} 차감되어 남은 횟수는 {남은 횟수}입니다.',
+    body: '[{매장 이름}] {고객 이름}님, 오늘 {메뉴} 받으시느라 고생 많으셨습니다.\n오늘 {오늘 차감 횟수} 차감되어 남은 횟수는 {남은 횟수}입니다.',
   },
   { id: 't-amount', key: 'post_amount', version: 1, body: '[{매장 이름}] {고객 이름}님, 오늘 {오늘 차감 금액} 차감 후 잔액 {지갑 잔액}입니다.' },
   { id: 't-general', key: 'post_general', version: 1, body: '[{매장 이름}] {고객 이름}님, 오늘 방문해 주셔서 감사합니다.' },

@@ -1,4 +1,4 @@
-// F5 문자 양식 API(BEA-169, sms.openapi.yaml) + 019 기본 4종 채우기. 합성 데이터만.
+// F5 문자 양식 API(BEA-169, sms.openapi.yaml) + 019 기본 4종 채우기 + 027 사후 기본 문구 고침(S6-13). 합성 데이터만.
 require('reflect-metadata');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
@@ -23,6 +23,7 @@ const env = {
 const savedEnv = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
 const dir = join(__dirname, '..', 'db', 'migrations');
 const MIGRATION_019 = '019-f5-default-sms-templates.sql';
+const MIGRATION_027 = '027-s6-post-session-default-text.sql';
 const KEYS = ['pre_visit', 'post_session', 'post_amount', 'post_general'];
 const admin = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
 const [shopA, shopB, userA, userB] = Array.from({ length: 4 }, () => randomUUID());
@@ -87,7 +88,12 @@ async function defaultBodies() {
 }
 
 async function databaseBefore019(shopNames) {
-  const name = `bv_mig019_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
+  return databaseBefore('019', shopNames);
+}
+
+/** 임시 DB에 prefix보다 앞 번호 마이그레이션을 모두 적용하고 합성 매장을 넣는다. */
+async function databaseBefore(prefix, shopNames) {
+  const name = `bv_mig${prefix}_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
   await admin.query(`CREATE DATABASE ${name}`);
   tempDatabases.push(name);
   const url = new URL(process.env.DATABASE_MIGRATION_URL);
@@ -95,7 +101,7 @@ async function databaseBefore019(shopNames) {
   const client = new Client({ connectionString: url.toString() });
   await client.connect();
   await client.query('CREATE SCHEMA IF NOT EXISTS crm');
-  for (const file of (await readdir(dir)).filter((f) => f.endsWith('.sql') && f < '019').sort()) {
+  for (const file of (await readdir(dir)).filter((f) => f.endsWith('.sql') && f < prefix).sort()) {
     await client.query(await readFile(join(dir, file), 'utf8'));
   }
   for (const shopName of shopNames) await client.query('INSERT INTO crm.shop (name) VALUES ($1)', [shopName]);
@@ -103,9 +109,13 @@ async function databaseBefore019(shopNames) {
 }
 
 async function apply019(client) {
+  await applyMigration(client, MIGRATION_019);
+}
+
+async function applyMigration(client, file) {
   await client.query('BEGIN');
   try {
-    await client.query(await readFile(join(dir, MIGRATION_019), 'utf8'));
+    await client.query(await readFile(join(dir, file), 'utf8'));
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');
@@ -139,6 +149,34 @@ test('019: 지금 있는 매장마다 기본 4종을 채우고, 다시 돌려도
   assert.equal(rows.length, 8);
   assert.deepEqual(rows.filter((r) => r.name === 'Synthetic one').map((r) => r.template_key).sort(), [...KEYS].sort());
   assert.equal(rows.find((r) => r.name === 'Synthetic two' && r.template_key === 'pre_visit').body, '원장이 고친 합성 문구');
+  const { rows: [forced] } = await client.query(
+    "SELECT relforcerowsecurity FROM pg_class WHERE oid = 'crm.sms_templates'::regclass");
+  assert.equal(forced.relforcerowsecurity, true, 'RLS 강제를 다시 켠다');
+  await client.end();
+});
+
+test('027: 기본 문구 그대로인 사후(횟수권) 양식만 "{메뉴} 관리" → "{메뉴}"로 고치고, 원장이 고친 문구는 그대로 둔다', async () => {
+  const client = await databaseBefore('027', ['Synthetic one', 'Synthetic two']);
+  await apply019(client);
+  const { rows: [two] } = await client.query("SELECT id FROM crm.shop WHERE name = 'Synthetic two'");
+  const edited = '[{매장 이름}] {고객 이름}님, 오늘 {메뉴} 관리 받으시느라 고생하셨어요.';
+  await client.query("UPDATE crm.sms_templates SET body = $2 WHERE shop_id = $1 AND template_key = 'post_session'", [two.id, edited]);
+  const before = await client.query('SELECT shop_id, template_key, body, version FROM crm.sms_templates ORDER BY shop_id, template_key');
+  await applyMigration(client, MIGRATION_027);
+  await applyMigration(client, MIGRATION_027);
+  const { rows } = await client.query(
+    'SELECT s.name, t.template_key, t.body, t.version FROM crm.sms_templates t JOIN crm.shop s ON s.id = t.shop_id ORDER BY s.name, t.template_key');
+  const one = rows.find((r) => r.name === 'Synthetic one' && r.template_key === 'post_session');
+  assert.match(one.body, /오늘 \{메뉴\} 받으시느라/u);
+  assert.doesNotMatch(one.body, /\{메뉴\} 관리/u);
+  const old = before.rows.find((r) => r.shop_id !== two.id && r.template_key === 'post_session');
+  assert.equal(one.body, old.body.replace('{메뉴} 관리 받으시느라', '{메뉴} 받으시느라'), '바뀐 곳은 "관리 " 한 군데뿐');
+  assert.equal(one.version, old.version + 1, '열어 둔 화면이 409로 최신 문구를 받게 version이 오른다');
+  assert.equal(rows.find((r) => r.name === 'Synthetic two' && r.template_key === 'post_session').body, edited);
+  const untouched = rows.filter((r) => r.template_key !== 'post_session');
+  const otherBodies = (list) => list.filter((r) => r.template_key !== 'post_session').map((r) => r.body).sort();
+  assert.deepEqual(otherBodies(rows), otherBodies(before.rows));
+  assert.ok(untouched.every((r) => r.version === 1), '다른 종류는 그대로');
   const { rows: [forced] } = await client.query(
     "SELECT relforcerowsecurity FROM pg_class WHERE oid = 'crm.sms_templates'::regclass");
   assert.equal(forced.relforcerowsecurity, true, 'RLS 강제를 다시 켠다');
