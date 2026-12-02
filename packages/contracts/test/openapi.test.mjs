@@ -113,7 +113,9 @@ test('완료 카드 계약은 세션 기준이며 승인만 멱등키를 요구�
   assert.deepEqual(actions.security, [{ SessionCookie: [] }, { AppBearer: [] }]);
   const list = actions.paths['/api/actions'].get;
   assert.deepEqual(list.parameters.map(({ name }) => name), ['status', 'cursor', 'limit']);
-  assert.deepEqual(list.responses['200'].content['application/json'].schema.required, ['items', 'nextCursor']);
+  for (const { $ref } of list.responses['200'].content['application/json'].schema.oneOf) {
+    assert.deepEqual(resolve(actions, $ref).required, ['items', 'nextCursor'], $ref);
+  }
   const preview = actions.paths['/api/actions/{id}/preview'].post;
   const resolveAction = actions.paths['/api/actions/{id}/resolve'].post;
   assert.equal(preview.parameters, undefined);
@@ -146,6 +148,35 @@ test('완료 카드 승인은 업무 결과와 재확인 충돌을 구분한다'
     ['INSTRUMENT_CHANGED', 'AMOUNT_CHANGED']);
   assert.ok(schemas.CompletionPreview.properties.deduction);
   assert.ok(!schemas.CompletionPreview.required.includes('deduction'));
+});
+
+test('S10 카드 동작: 보류 목록·치우기·실행 취소·다시 열기·일괄 승인·되돌리기', () => {
+  const actions = load('actions.openapi.yaml');
+  const { schemas } = actions.components;
+  const status = actions.paths['/api/actions'].get.parameters.find(({ name }) => name === 'status');
+  assert.deepEqual(status.schema.enum, ['pending', 'dismissed']);
+  assert.equal(status.schema.default, 'pending');
+  const writes = ['/api/actions/{id}/dismiss', '/api/actions/{id}/undismiss', '/api/actions/{id}/reopen',
+    '/api/actions/resolve-batch', '/api/undo/{id}'];
+  for (const path of writes) {
+    const op = actions.paths[path].post;
+    assert.deepEqual(op.parameters, [{ $ref: '#/components/parameters/IdempotencyKey' }], path);
+    assert.equal(op.responses.default.$ref, '#/components/responses/Error', path);
+    assert.ok(op.responses['200'].headers['Idempotent-Replayed'], path);
+  }
+  assert.deepEqual(schemas.DismissRequest.required, ['mode', 'cardVersion']);
+  assert.deepEqual(schemas.DismissRequest.properties.mode.enum, ['soft']);
+  assert.deepEqual(schemas.DismissingResult.properties.status.enum, ['dismissing']);
+  assert.deepEqual(schemas.CardVersionRequest.required, ['cardVersion']);
+  assert.equal(actions.paths['/api/actions/{id}/reopen'].post.responses['200'].content['application/json'].schema.$ref,
+    '#/components/schemas/CompletionAction');
+  assert.deepEqual(schemas.CardActionConflict.allOf[1].properties.code.enum, ['VERSION_CONFLICT', 'INVALID_TRANSITION', 'UNDO_EXPIRED']);
+  assert.deepEqual(schemas.DismissedCompletion.properties.dismissReason.enum, ['user']);
+  for (const s of ['CardVersionRequest', 'DismissRequest', 'ResolveBatchRequest']) assert.equal(schemas[s].additionalProperties, false, s);
+  assert.deepEqual(schemas.ResolveBatchRequest.required, ['mode', 'dateScope']);
+  assert.deepEqual(schemas.ResolveBatchRequest.properties.dateScope.enum, ['today', 'any']);
+  assert.deepEqual(Object.keys(schemas.ResolveBatchResult.properties.skippedCounts.properties), schemas.BatchSkipReason.enum);
+  assert.deepEqual(schemas.UndoBlocked.allOf[1].properties.code.enum, ['UNDO_BLOCKED']);
 });
 
 test('문자 양식 계약은 세션 기준이고, 고치기만 version·멱등키를 받는다(만들기·지우기 없음)', () => {
