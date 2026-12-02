@@ -11,6 +11,8 @@ import { AppointmentM1Service } from './appointments-m1/appointment-m1.service';
 import { ActionTraceController } from './common/action-trace.controller';
 import { ApiExceptionFilter } from './common/api-exception.filter';
 import { CompletionPromotionScheduler } from './completion/promotion-scheduler';
+import { CustomerImportController } from './customer-imports/customer-import.controller';
+import { CustomerImportService } from './customer-imports/customer-import.service';
 import { CustomerController } from './customers/customer.controller';
 import { CustomerNoteService } from './customers/customer-notes.service';
 import { CustomerService } from './customers/customer.service';
@@ -36,9 +38,9 @@ class HealthController {
 }
 
 @Module({
-  controllers: [HealthController, ActionTraceController, OwnerAuthController, SettingsController, CatalogController, CustomerController, AppointmentM1Controller, CalendarM1Controller, CalendarBlockController, WalletController, CompletionReadController, CompletionResolveController, CompletionDismissController, SmsTemplateController],
+  controllers: [HealthController, ActionTraceController, OwnerAuthController, SettingsController, CatalogController, CustomerController, AppointmentM1Controller, CalendarM1Controller, CalendarBlockController, WalletController, CompletionReadController, CompletionResolveController, CompletionDismissController, SmsTemplateController, CustomerImportController],
   providers: [
-    DatabaseService, SettingsService, CatalogService, CustomerService, CustomerNoteService, CustomerSmsSync, AppointmentM1Service, CalendarBlockService, WalletService, SmsTemplateService,
+    DatabaseService, SettingsService, CatalogService, CustomerService, CustomerNoteService, CustomerSmsSync, AppointmentM1Service, CalendarBlockService, WalletService, SmsTemplateService, CustomerImportService,
     CompletionPromotionScheduler, SmsDispatchScheduler,
     { provide: APP_FILTER, useClass: ApiExceptionFilter },
   ],
