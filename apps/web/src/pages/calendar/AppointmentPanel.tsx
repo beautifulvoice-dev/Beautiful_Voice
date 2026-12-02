@@ -126,6 +126,9 @@ function Body({
   );
   // 예약 취소는 캘린더에서 빠지므로 한 번 더 묻는다(설계서 W2 확인, 원칙 8 — #68 리뷰).
   const [confirmCancel, setConfirmCancel] = useState(false);
+  // 예정 → 완료를 손으로 하면 카드 승인을 거치지 않아 차감·사후 문자가 생기지 않는다 — 한 번 알린다(rev.3.1 §5.3, QA#8 옵마 12/02).
+  const [confirmComplete, setConfirmComplete] = useState(false);
+  const complete = () => (a.status === 'scheduled' ? setConfirmComplete(true) : run('completed'));
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
   const [error, setError] = useState<string | null>(null);
@@ -286,7 +289,7 @@ function Body({
                   size={size}
                   flexGrow={1}
                   loading={busy}
-                  onClick={() => (s === 'cancelled' ? setConfirmCancel(true) : run(s))}
+                  onClick={() => (s === 'cancelled' ? setConfirmCancel(true) : s === 'completed' ? complete() : run(s))}
                 >
                   {STATUS_TEXT[s]}
                 </ActionButton>
@@ -294,7 +297,7 @@ function Body({
           </div>
         ) : scheduled ? (
           <div className="flex w-full gap-2">
-            <ActionButton variant="brandSolid" size={size} flexGrow={phone ? 2 : 1} loading={busy} onClick={() => run('completed')}>
+            <ActionButton variant="brandSolid" size={size} flexGrow={phone ? 2 : 1} loading={busy} onClick={complete}>
               시술 완료
             </ActionButton>
             <ActionButton variant="neutralWeak" size={size} flexGrow={phone ? 1 : 0} disabled={busy} onClick={() => run('no_show')}>
@@ -357,6 +360,45 @@ function Body({
                 }}
               >
                 예약 취소
+              </ActionButton>
+            </AlertDialog.Footer>
+          </AlertDialog.Content>
+        </AlertDialog.Positioner>
+      </AlertDialog.Root>
+      <AlertDialog.Root
+        open={confirmComplete}
+        closeOnInteractOutside={!busy}
+        onOpenChange={(open) => {
+          if (saving.current) return;
+          setConfirmComplete(open);
+        }}
+      >
+        <AlertDialog.Backdrop />
+        <AlertDialog.Positioner>
+          <AlertDialog.Content>
+            <AlertDialog.Header>
+              <AlertDialog.Title>카드 승인 없이 완료할까요?</AlertDialog.Title>
+              <AlertDialog.Description>
+                여기서 완료하면 지갑 차감과 사후 문자가 생기지 않아요. 차감과 문자까지 하려면 홈의 완료 카드에서 승인해 주세요.
+              </AlertDialog.Description>
+            </AlertDialog.Header>
+            <AlertDialog.Footer className="gap-[5px]">
+              <AlertDialog.Action asChild>
+                <ActionButton variant="neutralWeak" size="large" flexGrow={1} disabled={busy}>
+                  그만두기
+                </ActionButton>
+              </AlertDialog.Action>
+              <ActionButton
+                variant="brandSolid"
+                size="large"
+                flexGrow={1}
+                loading={busy}
+                onClick={async () => {
+                  await run('completed');
+                  setConfirmComplete(false);
+                }}
+              >
+                완료만 하기
               </ActionButton>
             </AlertDialog.Footer>
           </AlertDialog.Content>
