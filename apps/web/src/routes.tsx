@@ -9,6 +9,7 @@ import { CustomerDetailPage } from '@/pages/customers/CustomerDetailPage';
 import { CustomerFormPage } from '@/pages/customers/CustomerFormPage';
 import { CustomersPage } from '@/pages/customers/CustomersPage';
 import { ClosuresPage } from '@/pages/settings/ClosuresPage';
+import { CustomerImportPage } from '@/pages/settings/CustomerImportPage';
 import { HoursPage } from '@/pages/settings/HoursPage';
 import { MenusPage } from '@/pages/settings/MenusPage';
 import { StaffPage } from '@/pages/settings/StaffPage';
@@ -54,6 +55,7 @@ export const routes: RouteObject[] = [
           { path: 'menus', element: <MenusPage /> },
           { path: 'staff', element: <StaffPage /> },
           { path: 'templates', element: <TemplatesPage /> },
+          { path: 'customer-import', element: <CustomerImportPage /> },
         ],
       },
       { path: '*', element: <EmptyState title="없는 화면이에요" /> },
