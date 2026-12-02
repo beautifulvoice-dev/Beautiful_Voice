@@ -138,7 +138,7 @@ test('완료 카드 승인은 업무 결과와 재확인 충돌을 구분한다'
   ]);
   const result = resolveAction.responses['200'].content['application/json'].schema;
   assert.deepEqual(result.oneOf.map(({ $ref }) => resolve(actions, $ref).properties.outcome.enum[0]),
-    ['resolved', 'failed', 'needs_input']);
+    ['resolved', 'failed', 'needs_input', 'follow_up']);
   assert.equal(schemas.TargetChanged.properties.reason.enum[0], 'TARGET_CHANGED');
   assert.equal(schemas.NeedsInput.properties.cardStatus.enum[0], 'pending');
   assert.equal(schemas.PreviewRequired.allOf[1].properties.code.enum[0], 'COMPLETION_PREVIEW_REQUIRED');
@@ -146,6 +146,22 @@ test('완료 카드 승인은 업무 결과와 재확인 충돌을 구분한다'
     ['INSTRUMENT_CHANGED', 'AMOUNT_CHANGED']);
   assert.ok(schemas.CompletionPreview.properties.deduction);
   assert.ok(!schemas.CompletionPreview.required.includes('deduction'));
+});
+
+test('대기 목록은 [빈칸 채우기]·병합 선택 카드도 kind로 구분해 내려 준다(S6-12)', () => {
+  const actions = load('actions.openapi.yaml');
+  const { schemas } = actions.components;
+  const items = actions.paths['/api/actions'].get.responses['200'].content['application/json'].schema.properties.items.items;
+  assert.deepEqual(items.oneOf.map(({ $ref }) => $ref.split('/').pop()), ['CompletionAction', 'FollowUpAction']);
+  assert.deepEqual(Object.keys(items.discriminator.mapping), ['completion_cycle', 'sms_follow_up', 'choice']);
+  assert.deepEqual(schemas.FollowUpAction.properties.kind.enum, ['sms_follow_up', 'choice']);
+  assert.ok(schemas.FollowUpAction.required.includes('customerPhone'));
+  const body = actions.paths['/api/actions/{id}/resolve'].post.requestBody.content['application/json'].schema;
+  assert.deepEqual(body.oneOf.map(({ $ref }) => $ref.split('/').pop()), ['ResolveRequest', 'FillInRequest']);
+  assert.deepEqual(schemas.FillInRequest.properties.action.enum, ['submit_fill_in']);
+  assert.equal(schemas.FillInRequest.additionalProperties, false);
+  const result = actions.paths['/api/actions/{id}/resolve'].post.responses['200'].content['application/json'].schema;
+  assert.equal(result.discriminator.mapping.follow_up, '#/components/schemas/FollowUpSettled');
 });
 
 test('문자 양식 계약은 세션 기준이고, 고치기만 version·멱등키를 받는다(만들기·지우기 없음)', () => {

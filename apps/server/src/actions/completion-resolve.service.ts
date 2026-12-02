@@ -10,6 +10,7 @@ import { lockShopWrites } from '../common/shop-lock';
 import { CustomerService, invalid, UUID } from '../customers/customer.service';
 import type { DatabaseService } from '../database.service';
 import { WalletService, type WalletItem } from '../wallet/wallet.service';
+import { isFillInRequest, readFillInRequest, resolveFollowUp } from './completion-follow-up';
 import { finishCompletionApproval, previewRequired, readCompletionResolveRequest, type PostVisitResult } from './completion-approval';
 
 type ConfirmedDeduction =
@@ -45,8 +46,9 @@ export class CompletionResolveService {
   ) {}
 
   resolve(database: DatabaseService, shopId: string, cardId: string, request: WriteRequest, response: WriteResponse) {
-    return idempotentWrite(database, shopId, request, response, 200,
-      (client) => this.approve(client, shopId, cardId, readCompletionResolveRequest(request.body)));
+    return idempotentWrite(database, shopId, request, response, 200, (client) => isFillInRequest(request.body)
+      ? resolveFollowUp(client, shopId, cardId, readFillInRequest(request.body), { customers: this.customers, queuePostVisit: this.hooks.queuePostVisit })
+      : this.approve(client, shopId, cardId, readCompletionResolveRequest(request.body)));
   }
 
   async approve(client: PoolClient, shopId: string, cardId: string, request: CompletionResolveRequest): Promise<CompletionResolveResult> {

@@ -9,8 +9,11 @@ paths:
   /api/actions:
     get:
       operationId: listCompletionActions
-      summary: 현재 세션 매장의 대기 완료 카드 목록
-      description: 우선순위 내림차순, 예약 시작 시각 오름차순, 카드 ID 오름차순으로 정렬하며 커서도 이 순서를 사용합니다.
+      summary: 현재 세션 매장의 대기 카드 목록(완료 카드·[빈칸 채우기]·병합 선택)
+      description: |
+        우선순위 내림차순, 예약 시작 시각 오름차순, 카드 ID 오름차순으로 정렬하며 커서도 이 순서를 사용합니다.
+        kind로 카드 종류를 나눕니다. 모르는 kind는 건너뛰어 주세요(종류는 늘어날 수 있습니다).
+        병합 선택(choice) 카드는 원래 완료 카드가 아직 대기 중일 때만 내려갑니다.
       parameters:
         - name: status
           in: query
@@ -30,7 +33,18 @@ paths:
                 type: object
                 required: [items, nextCursor]
                 properties:
-                  items: { type: array, items: { $ref: '#/components/schemas/CompletionAction' } }
+                  items:
+                    type: array
+                    items:
+                      oneOf:
+                        - { $ref: '#/components/schemas/CompletionAction' }
+                        - { $ref: '#/components/schemas/FollowUpAction' }
+                      discriminator:
+                        propertyName: kind
+                        mapping:
+                          completion_cycle: '#/components/schemas/CompletionAction'
+                          sms_follow_up: '#/components/schemas/FollowUpAction'
+                          choice: '#/components/schemas/FollowUpAction'
                   nextCursor: { type: string, nullable: true }
         '400': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
@@ -55,13 +69,19 @@ paths:
     parameters: [{ $ref: '#/components/parameters/ActionId' }]
     post:
       operationId: resolveCompletionAction
-      summary: 사후 문자 대기열 등록까지 단건 승인
+      summary: 사후 문자 대기열 등록까지 단건 승인, 또는 [빈칸 채우기] 카드 보완 발송
+      description: |
+        완료 카드(completion_cycle)는 action=approve, [빈칸 채우기](sms_follow_up)는 action=submit_fill_in을 보냅니다.
+        병합 선택(choice) 카드는 아직 처리할 수 없어 409 INVALID_TRANSITION입니다(번호 병합은 다음 스프린트).
       parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/ResolveRequest' }
+            schema:
+              oneOf:
+                - { $ref: '#/components/schemas/ResolveRequest' }
+                - { $ref: '#/components/schemas/FillInRequest' }
       responses:
         '200':
           description: 본문의 outcome으로 업무 결과를 판별합니다. 같은 멱등키와 같은 요청의 재전송은 저장된 결과를 재생합니다.
@@ -73,12 +93,14 @@ paths:
                   - { $ref: '#/components/schemas/Resolved' }
                   - { $ref: '#/components/schemas/TargetChanged' }
                   - { $ref: '#/components/schemas/NeedsInput' }
+                  - { $ref: '#/components/schemas/FollowUpSettled' }
                 discriminator:
                   propertyName: outcome
                   mapping:
                     resolved: '#/components/schemas/Resolved'
                     failed: '#/components/schemas/TargetChanged'
                     needs_input: '#/components/schemas/NeedsInput'
+                    follow_up: '#/components/schemas/FollowUpSettled'
         '409':
           description: 카드 상태는 유지됩니다. COMPLETION_PREVIEW_REQUIRED이면 /preview를 다시 호출해 새 차감안을 확인합니다.
           content:
@@ -212,6 +234,87 @@ components:
         menuName: { type: string, nullable: true }
         deduction: { $ref: '#/components/schemas/CompletionPlan' }
         warnings: { type: array, items: { $ref: '#/components/schemas/ActionWarning' } }
+    ConfirmedDeduction:
+      description: 원래 완료 카드를 승인할 때 확정한 차감(사후 문자 변수의 근거). 다시 계산하지 않습니다.
+      oneOf:
+        - type: object
+          required: [kind]
+          properties: { kind: { type: string, enum: [none] } }
+        - type: object
+          required: [kind, amount, walletBalance]
+          properties:
+            kind: { type: string, enum: [amount] }
+            amount: { type: integer, minimum: 1 }
+            walletBalance: { type: integer }
+        - type: object
+          required: [kind, sessions, remainingSessions, passName]
+          properties:
+            kind: { type: string, enum: [sessions] }
+            sessions: { type: integer, minimum: 1 }
+            remainingSessions: { type: integer }
+            passName: { type: string }
+            walletBalance: { type: integer }
+    FollowUpAction:
+      type: object
+      description: |
+        완료 카드 승인 뒤 서버가 만든 보완 카드입니다.
+        sms_follow_up은 사후 문자를 보내려면 번호나 문자 양식을 채워야 하는 [빈칸 채우기] 카드,
+        choice는 입력한 번호가 다른 고객과 겹쳐 생긴 병합 선택 카드입니다.
+      required: [id, kind, category, status, appointmentId, customerId, sourceCardId, cardVersion, customerVersion, priorityRank,
+        appointmentStartAt, customerName, customerPhone, menuName]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        kind: { type: string, enum: [sms_follow_up, choice] }
+        category:
+          type: string
+          enum: [missing_phone, invalid_phone, missing_template, invalid_template, merge_customers]
+          description: sms_follow_up은 앞의 넷, choice는 merge_customers입니다.
+        status: { type: string, enum: [pending] }
+        appointmentId: { $ref: '#/components/schemas/Id' }
+        customerId: { $ref: '#/components/schemas/Id' }
+        sourceCardId: { $ref: '#/components/schemas/Id' }
+        cardVersion: { $ref: '#/components/schemas/Version' }
+        customerVersion: { $ref: '#/components/schemas/Version' }
+        priorityRank: { type: integer }
+        appointmentStartAt: { type: string, format: date-time }
+        customerName: { type: string }
+        customerPhone: { type: string, nullable: true }
+        menuName: { type: string, nullable: true }
+        confirmedDeduction: { $ref: '#/components/schemas/ConfirmedDeduction' }
+        conflictingCustomer:
+          type: object
+          description: choice 카드에만 있습니다.
+          required: [id, name, phone, active]
+          properties:
+            id: { $ref: '#/components/schemas/Id' }
+            name: { type: string }
+            phone: { type: string, nullable: true }
+            active: { type: boolean }
+    FillInRequest:
+      type: object
+      description: |
+        [빈칸 채우기] 카드의 사후 문자를 확정 차감 기준으로 대기열에 올립니다. customerPhone을 보내면 고객 번호를 먼저 저장합니다
+        (다른 고객이 쓰는 번호면 409 PHONE_IN_USE). 번호·양식이 아직 부족하면 카드는 대기로 남고 message.status가 needs_input입니다.
+      required: [cardVersion, customerVersion, action]
+      properties:
+        cardVersion: { $ref: '#/components/schemas/Version' }
+        customerVersion: { $ref: '#/components/schemas/Version' }
+        customerPhone: { type: string }
+        action: { type: string, enum: [submit_fill_in] }
+      additionalProperties: false
+    FollowUpSettled:
+      type: object
+      required: [outcome, cardStatus, cardVersion, message]
+      properties:
+        outcome: { type: string, enum: [follow_up] }
+        cardStatus: { type: string, enum: [resolved, pending] }
+        cardVersion: { $ref: '#/components/schemas/Version' }
+        message:
+          type: object
+          required: [status]
+          properties:
+            status: { type: string, enum: [queued, already_queued, needs_input, skipped] }
+            reason: { type: string }
     ActionWarning:
       type: object
       required: [code]
