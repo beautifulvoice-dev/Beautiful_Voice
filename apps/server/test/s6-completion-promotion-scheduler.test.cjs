@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const dismissal = require('../dist/actions/completion-dismiss.service.js');
 const promotion = require('../dist/completion/promotion.js');
 const { CompletionPromotionScheduler } = require('../dist/completion/promotion-scheduler.js');
 
@@ -29,6 +30,8 @@ test('a tick scopes and locks each shop, skips overlap and continues after a sho
   const scheduler = new CompletionPromotionScheduler(db);
   const logError = t.mock.method(scheduler.logger, 'error', () => {});
   const attempts = [];
+  const finalized = [];
+  t.mock.method(dismissal, 'finalizeExpiredDismissals', async (client, id) => { finalized.push({ queries: client.queries.length, id }); return 0; });
   t.mock.method(promotion, 'promoteCompletionCards', async (client, id, now) => {
     attempts.push({ queries: [...client.queries], id, now });
     if (id === shops[0]) throw new Error('promotion failed');
@@ -51,6 +54,8 @@ test('a tick scopes and locks each shop, skips overlap and continues after a sho
     beforeMidnight.toISOString(),
     afterMidnight.toISOString(),
   ]);
+  // 3초 기한이 지난 치우기 확정은 같은 매장 잠금 안에서 승격보다 먼저 돈다.
+  assert.deepEqual(finalized, shops.map((id) => ({ queries: 2, id })));
   assert.equal(logError.mock.callCount(), 1);
 
   scheduler.onModuleDestroy();

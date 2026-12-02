@@ -1,6 +1,6 @@
 import type {
   ActionCard, CompletionAction, CompletionActionPage, ConfirmedDeduction, FollowUpAction, FollowUpCategory, CompletionActionWarning, CompletionDeduction, CompletionPlan,
-  CompletionPreview, CompletionWalletOverride,
+  CompletionPreview, CompletionWalletOverride, DismissedCompletionPage,
 } from '@bv/contracts';
 import { normalizePhone, validateCustomerPatch } from '@bv/customers';
 import { matchCompletion, type CompletionPass, type WalletOverride } from '@bv/scheduling/completion';
@@ -12,6 +12,7 @@ import { invalid, UUID } from '../customers/customer.service';
 import { renderSmsTemplate } from '@bv/sms';
 import { WalletService } from '../wallet/wallet.service';
 import { readCompletionPreviewRequest } from './completion-approval';
+import { listDismissedCompletions } from './completion-dismiss.service';
 
 type ListQuery = Record<string, string | string[] | undefined>;
 type ListRow = Omit<CompletionAction, 'kind' | 'status' | 'deduction' | 'warnings'> & {
@@ -28,11 +29,14 @@ type ListRow = Omit<CompletionAction, 'kind' | 'status' | 'deduction' | 'warning
 const originalRank = { pass: 1, prepaid: 2, skipped: 3 } as const;
 const wallet = new WalletService();
 
-export async function listCompletionActions(client: PoolClient, shopId: string, query: ListQuery): Promise<CompletionActionPage> {
+export async function listCompletionActions(
+  client: PoolClient, shopId: string, query: ListQuery,
+): Promise<CompletionActionPage | DismissedCompletionPage> {
   if (Object.keys(query).some((key) => !['status', 'cursor', 'limit'].includes(key))
-    || (query.status !== undefined && query.status !== 'pending')) {
+    || (query.status !== undefined && query.status !== 'pending' && query.status !== 'dismissed')) {
     throw new ApiError(400, 'BAD_REQUEST', '완료 카드 목록 필터를 확인해 주세요.');
   }
+  if (query.status === 'dismissed') return listDismissedCompletions(client, shopId, query);
   const limit = parseLimit(query.limit);
   const cursor = readListCursor(query.cursor);
   // S6-12: 보완 카드([빈칸 채우기]·병합 선택)는 예약 스냅샷이 없어 지금 예약 시각으로 정렬한다.

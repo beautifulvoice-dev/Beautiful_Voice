@@ -98,7 +98,7 @@ export async function promoteCompletionCards(client: PoolClient, shopId: string,
  * 승격 시점의 최초 차감안(횟수권 → 선불금 → 생략). 승인은 이 값과 최신 계산을 비교한다.
  * ASSUMPTION: 원장 선택이 필요한 경우(D3, 카본 확인 대기)는 `skipped`로 저장하고, 미리 보기·승인이 선택을 요구한다.
  */
-async function initialDeduction(client: PoolClient, shopId: string, appointment: Candidate) {
+export async function initialDeduction(client: PoolClient, shopId: string, appointment: Pick<Candidate, 'customerId' | 'menuId'>) {
   const { rows: [menu] } = await client.query<{ defaultPrice: number }>(
     'SELECT default_price AS "defaultPrice" FROM crm.menu WHERE shop_id = $1 AND id = $2', [shopId, appointment.menuId]);
   const { rows: passRows } = await client.query<Omit<CompletionPass, 'remainingSessions'> & { remaining: string }>(`
