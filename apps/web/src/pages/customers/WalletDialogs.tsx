@@ -2,14 +2,17 @@
 // 값은 양수만 보내고 부호는 서버가 정한다. 같은 내용 재전송은 같은 Idempotency-Key(응답 유실 뒤 두 번 기록되지 않게, 절대 규칙 6).
 // 저장 결과를 모르면(연결 끊김·5xx) 키를 그대로 두고, 서버가 거절하면 키를 비운다.
 import type { Menu } from '@bv/contracts';
-import { ActionButton, ResponsiveDialog, SegmentedControl, SegmentedControlItemHiddenInput, Select, Switch } from '@seed-design/react';
-import { Check, ChevronDown } from 'lucide-react';
-import { createContext, useCallback, useContext, useEffect, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
+import { ActionButton, Icon, ResponsiveDialog, SegmentedControl, SegmentedControlItemHiddenInput, Select, Switch } from '@seed-design/react';
+import { Check, ChevronDown, X } from 'lucide-react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
+import { UnsavedChangesDialog } from '@/components/UnsavedChangesDialog';
 import { useSettingsApi } from '@/features/settings/api';
 import { toWalletProblem, useWalletApi } from '@/features/wallet/api';
 import { formatValue, itemKey, type WalletItem, type WalletSummary } from '@/features/wallet/model';
 import type { RetryKey } from '@/lib/retryKey';
+import { useEditorNavigation } from '@/lib/useEditorNavigation';
+import { useIsPhone } from '@/lib/useLayout';
 
 const FIELD = 'flex h-11 w-full items-center justify-between gap-2 rounded-lg border border-control-line bg-surface px-3 text-left text-base text-ink';
 const MAX = 2_147_483_647;
@@ -55,7 +58,8 @@ export function RecordEntryDialog({ summary, initial, retryKey, onClose, onReloa
     { item: { unitType: 'amount' }, text: `선불금 (지금 ${formatValue('amount', summary.prepaidBalance)})` },
     ...summary.passes.map((p) => ({ item: { unitType: 'sessions', passId: p.id } as WalletItem, text: `${p.name} (지금 ${formatValue('sessions', p.remainingSessions)})` })),
   ];
-  const [key, setKey] = useState(() => (initial && items.some((i) => itemKey(i.item) === itemKey(initial)) ? itemKey(initial) : 'amount'));
+  const [initialKey] = useState(() => (initial && items.some((i) => itemKey(i.item) === itemKey(initial)) ? itemKey(initial) : 'amount'));
+  const [key, setKey] = useState(initialKey);
   const [label, setLabel] = useState<'payment' | 'deduct'>('payment');
   const [raw, setRaw] = useState('');
   const [memo, setMemo] = useState('');
@@ -71,11 +75,12 @@ export function RecordEntryDialog({ summary, initial, retryKey, onClose, onReloa
       customerId: summary.customerId, unitType: item.unitType, ...(item.unitType === 'sessions' ? { passId: item.passId } : {}),
       label, value, memo: memo.trim() || null,
     };
-    if (await save.run(body, (idempotencyKey) => api.record(body, { idempotencyKey }))) onSaved(item);
+    if (await save.run(body, (idempotencyKey) => api.record(body, { idempotencyKey }))) return () => onSaved(item);
   }
 
   return (
-    <Dialog id="wallet-entry" title="내역 추가" submit="기록" saving={save.saving} onClose={onClose} onSubmit={submit}>
+    <Dialog id="wallet-entry" title="내역 추가" submit="기록" saving={save.saving}
+      dirty={key !== initialKey || label !== 'payment' || raw !== '' || memo !== ''} onClose={onClose} onSubmit={submit}>
       <Picker label="항목" value={key} options={items.map((i) => ({ value: itemKey(i.item), text: i.text }))} onChange={setKey} />
       <SegmentedControl.Root aria-label="종류" value={label} onValueChange={(v) => setLabel(v as 'payment' | 'deduct')}>
         <SegmentedControl.Indicator />
@@ -106,7 +111,8 @@ export function IssuePassDialog({ summary, retryKey, onClose, onReload, onSaved 
   const [name, setName] = useState('');
   const [raw, setRaw] = useState('');
   const hasPrimary = summary.passes.some((p) => p.isPrimary);
-  const [isPrimary, setPrimary] = useState(!hasPrimary);
+  const [initialPrimary] = useState(!hasPrimary);
+  const [isPrimary, setPrimary] = useState(initialPrimary);
   const [menusFailed, setMenusFailed] = useState(false);
   const save = useWalletSave(onReload, retryKey);
   useEffect(() => {
@@ -121,11 +127,12 @@ export function IssuePassDialog({ summary, retryKey, onClose, onReload, onSaved 
     if (!name.trim()) return save.setMessage('횟수권 이름을 적어 주세요.');
     if (sessions === null) return save.setMessage('횟수는 1 이상의 숫자로 적어 주세요.');
     const body = { customerId: summary.customerId, name: name.trim(), menuId, sessions, isPrimary };
-    if (await save.run(body, (idempotencyKey) => api.issuePass(body, { idempotencyKey }))) onSaved();
+    if (await save.run(body, (idempotencyKey) => api.issuePass(body, { idempotencyKey }))) return onSaved;
   }
 
   return (
-    <Dialog id="wallet-pass" title="횟수권 추가" submit="추가" saving={save.saving} onClose={onClose} onSubmit={submit}>
+    <Dialog id="wallet-pass" title="횟수권 추가" submit="추가" saving={save.saving}
+      dirty={menuId !== '' || name !== '' || raw !== '' || isPrimary !== initialPrimary} onClose={onClose} onSubmit={submit}>
       <Picker label="메뉴" placeholder={menus ? '메뉴를 골라 주세요' : '불러오는 중…'} value={menuId}
         options={(menus ?? []).map((m) => ({ value: m.id, text: m.name }))} onChange={setMenuId} />
       <Labeled text="횟수권 이름">
@@ -154,22 +161,51 @@ export function IssuePassDialog({ summary, retryKey, onClose, onReload, onSaved 
 /** 드롭다운 목록을 창 안에 그린다 — 창 밖(body)에 그리면 모달이 가려서 화면 읽기 프로그램이 항목을 못 읽는다. */
 const DialogBox = createContext<RefObject<HTMLDivElement | null> | undefined>(undefined);
 
-function Dialog({ id, title, submit, saving, onClose, onSubmit, children }: {
-  id: string; title: string; submit: string; saving: boolean; onClose: () => void; onSubmit: (e: FormEvent) => void; children: ReactNode;
+function Dialog({ id, title, submit, saving, dirty, onClose, onSubmit, children }: {
+  id: string; title: string; submit: string; saving: boolean; dirty: boolean;
+  onClose: () => void; onSubmit: (e: FormEvent) => Promise<void | (() => void)>; children: ReactNode;
 }) {
   // 창 칸이 붙은 뒤에 목록을 만든다 — 붙기 전에 만들면 목록이 다시 body로 간다.
   const [box, setBox] = useState<RefObject<HTMLDivElement | null>>();
   const attach = useCallback((el: HTMLDivElement | null) => {
     if (el) setBox((b) => (b?.current === el ? b : { current: el }));
   }, []);
+  const [asking, setAsking] = useState(false);
+  const phone = useIsPhone();
+  const { blocker, closingWithBack, finish } = useEditorNavigation({ open: true, dirty, busy: saving, phone, onBack: onClose });
+  const blocked = !saving && blocker.state === 'blocked';
+  const lastInput = useRef<HTMLElement | null>(null);
+  const close = () => {
+    if (saving) return;
+    if (dirty) setAsking(true);
+    else finish(onClose);
+  };
+  const keep = () => {
+    if (blocker.state === 'blocked') blocker.reset();
+    setAsking(false);
+  };
+  const discard = () => {
+    if (blocker.state === 'blocked') blocker.proceed();
+    else finish(onClose);
+  };
   // 폰에서는 지갑이 탭 칸 안에 있어 창이 탭 칸에 갇힌다 — body에 그린다.
   return createPortal(
-    <ResponsiveDialog.Root open onOpenChange={(open) => !open && !saving && onClose()}>
+    <ResponsiveDialog.Root open onOpenChange={(open) => !open && close()}>
       <ResponsiveDialog.Positioner>
         <ResponsiveDialog.Backdrop />
         <ResponsiveDialog.Content ref={attach}>
-          <ResponsiveDialog.Header><ResponsiveDialog.Title>{title}</ResponsiveDialog.Title></ResponsiveDialog.Header>
-          <form id={id} noValidate onSubmit={onSubmit}>
+          <ResponsiveDialog.Header>
+            <div className="flex items-center justify-between gap-2">
+              <ResponsiveDialog.Title>{title}</ResponsiveDialog.Title>
+              <ActionButton type="button" variant="ghost" size="small" layout="iconOnly" className="min-h-11 min-w-11 shrink-0"
+                aria-label="닫기" disabled={saving} onClick={close}>
+                <Icon svg={<X />} />
+              </ActionButton>
+            </div>
+          </ResponsiveDialog.Header>
+          <form id={id} noValidate onSubmit={(event) => {
+            void onSubmit(event).then((saved) => { if (saved) finish(saved); });
+          }} onFocusCapture={(event) => { lastInput.current = event.target; }}>
             <ResponsiveDialog.Body>
               <fieldset disabled={saving} className="flex flex-col gap-4 pb-2"><DialogBox.Provider value={box}>{children}</DialogBox.Provider></fieldset>
             </ResponsiveDialog.Body>
@@ -177,6 +213,7 @@ function Dialog({ id, title, submit, saving, onClose, onSubmit, children }: {
           <ResponsiveDialog.Footer>
             <ActionButton type="submit" form={id} variant="brandSolid" size="large" loading={saving} className="w-full">{submit}</ActionButton>
           </ResponsiveDialog.Footer>
+          <UnsavedChangesDialog open={asking || blocked} leaving={blocked && !closingWithBack} returnFocus={lastInput} onKeep={keep} onDiscard={discard} />
         </ResponsiveDialog.Content>
       </ResponsiveDialog.Positioner>
     </ResponsiveDialog.Root>,

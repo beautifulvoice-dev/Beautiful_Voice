@@ -330,7 +330,7 @@ describe('W3 저장 흐름(설계 06)', () => {
     expect(requests).toBe(1);
   });
 
-  it('입력을 바꾼 뒤 닫으면 한 번 묻고, 그대로 닫기를 고르면 닫힌다', async () => {
+  it('입력을 바꾼 뒤 닫으면 한 번 묻고, 변경 버리기를 고르면 닫힌다', async () => {
     renderAt(calendarApi());
     const sheet = await openSheet();
     await userEvent.type(within(sheet).getByPlaceholderText('이름 두 글자'), '이서');
@@ -339,7 +339,7 @@ describe('W3 저장 흐름(설계 06)', () => {
     await userEvent.click(within(ask).getByRole('button', { name: '계속 입력' }));
     expect(screen.getByRole('dialog', { name: '예약 넣기' })).toBeInTheDocument();
     await userEvent.click(within(screen.getByRole('dialog', { name: '예약 넣기' })).getByRole('button', { name: '닫기' }));
-    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '닫기' }));
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '변경 버리기' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '예약 넣기' })).not.toBeInTheDocument());
   });
 });

@@ -132,6 +132,7 @@ describe('지갑 — 결과 모름 뒤 창 닫기', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('저장 결과를 확인하지 못했어요');
     expect(summary).toHaveBeenCalledTimes(2);
     await userEvent.keyboard('{Escape}');
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '변경 버리기' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await fillEntry(await openEntry(region), '1000');
     expect(await within(region).findByRole('button', { name: '선불금 잔액 321,000원' })).toBeInTheDocument();
@@ -139,6 +140,19 @@ describe('지갑 — 결과 모름 뒤 창 닫기', () => {
     expect(keys).toHaveLength(2);
     expect(keys[1]).toBe(keys[0]);
   });
+});
+
+it.each(['내역 추가', '횟수권 추가'])('%s를 닫을 때 계속 입력하면 편집값과 초점이 돌아온다', async (title) => {
+  const region = await renderWallet();
+  await userEvent.click(await within(region).findByRole('button', { name: title === '내역 추가' ? '+ 내역 추가' : '+ 횟수권' }));
+  const dialog = await screen.findByRole('dialog', { name: title });
+  const input = within(dialog).getByLabelText(title === '내역 추가' ? '금액' : '횟수권 이름');
+  const value = title === '내역 추가' ? '15000' : '합성 횟수권';
+  await userEvent.type(input, value);
+  await userEvent.click(within(dialog).getByRole('button', { name: '닫기' }));
+  await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '계속 입력' }));
+  expect(input).toHaveValue(value);
+  await waitFor(() => expect(input).toHaveFocus());
 });
 
 describe('지갑 — 횟수권 발급', () => {

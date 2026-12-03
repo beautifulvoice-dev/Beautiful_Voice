@@ -765,9 +765,47 @@ describe('예약 보기 W2 — 웹 오른쪽 패널 / 폰 아래 시트 (캘린�
     const sheet = await screen.findByRole('dialog', { name: '이서윤' });
     expect(sheet).toHaveTextContent('정리 20분 · 15:20까지 일정이 잡혀요');
   });
+
+  it('폰 시간표의 정리 시간 띠에서 해당 예약 상세가 열린다', async () => {
+    setTestWidth(375);
+    renderAt('/calendar?date=2026-11-16');
+    const monday = await screen.findByRole('region', { name: '11월 16일' });
+    await userEvent.click(within(monday).getByRole('button', { name: '정리 20분 · 15:20까지' }));
+    expect(await screen.findByRole('dialog', { name: '이서윤' })).toHaveTextContent('정리 20분 · 15:20까지 일정이 잡혀요');
+  });
 });
 
 describe('예약 넣기 W3', () => {
+  it('폰에서는 브라우저 뒤로가기가 보던 날짜에 머물면서 입력 시트부터 닫는다', async () => {
+    setTestWidth(375);
+    const router = renderAt('/calendar?date=2026-11-18');
+    await userEvent.click(await screen.findByRole('button', { name: '예약' }));
+    const memo = within(await screen.findByRole('dialog', { name: '예약 넣기' })).getByRole('textbox', { name: /메모/ });
+    await userEvent.type(memo, '합성 메모');
+    await act(async () => { await router.navigate(-1); });
+    const ask = await screen.findByRole('alertdialog', { name: /닫을까요/ });
+    await userEvent.click(within(ask).getByRole('button', { name: '계속 입력' }));
+    expect(memo).toHaveValue('합성 메모');
+    await act(async () => { await router.navigate(-1); });
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '변경 버리기' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '예약 넣기' })).not.toBeInTheDocument());
+    expect(router.state.location.search).toBe('?date=2026-11-18');
+  });
+  it('작성 중 홈 로고를 눌러도 계속 입력하면 메모와 초점이 남고, 버리면 이동한다', async () => {
+    const router = renderAt('/calendar?date=2026-11-18');
+    await userEvent.click(await screen.findByRole('button', { name: '예약' }));
+    const memo = within(await screen.findByRole('dialog', { name: '예약 넣기' })).getByRole('textbox', { name: /메모/ });
+    await userEvent.type(memo, '합성 메모');
+    const logo = () => screen.getByRole('link', { name: 'Beautiful Voice 홈' });
+    await userEvent.click(logo());
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '계속 입력' }));
+    expect(memo).toHaveValue('합성 메모');
+    await waitFor(() => expect(memo).toHaveFocus());
+    await userEvent.click(logo());
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '변경 버리기' }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/home'));
+  });
+
   /** 웹 + 예약 → 고객·날짜·시작을 채운다. 담당자는 1명이라 칸이 없다(F1-4). */
   async function openEntry(name: string, date: string, time: string, outside = false) {
     await screen.findByRole('region', { name: '11월 16일' });
