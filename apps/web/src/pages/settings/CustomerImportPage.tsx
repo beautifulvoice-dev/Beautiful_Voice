@@ -91,13 +91,10 @@ function ImportView({ api }: { api: CustomerImportApi }) {
           <ActionButton variant="brandSolid" size="medium" onClick={() => input.current?.click()} loading={step.kind === 'previewing'}>
             CSV 파일 고르기
           </ActionButton>
-          <a
-            href={`data:text/csv;charset=utf-8,${encodeURIComponent(TEMPLATE_CSV)}`}
-            download="고객장부_양식.csv"
-            className="inline-flex h-10 items-center rounded-lg border border-line px-4 text-sm font-semibold text-ink"
-          >
-            양식 내려받기
-          </a>
+          {/* 옆 버튼과 같은 SEED 버튼 모양(손으로 꾸민 링크는 크기·테두리가 달랐음). */}
+          <ActionButton asChild variant="neutralWeak" size="medium">
+            <a href={`data:text/csv;charset=utf-8,${encodeURIComponent(TEMPLATE_CSV)}`} download="고객장부_양식.csv">양식 내려받기</a>
+          </ActionButton>
           <input ref={input} type="file" accept=".csv,text/csv" aria-label="CSV 파일" className="sr-only" onChange={(e) => void choose(e)} />
         </div>
         {problem && <p role="alert" className="text-sm text-critical-text">{problem}</p>}
