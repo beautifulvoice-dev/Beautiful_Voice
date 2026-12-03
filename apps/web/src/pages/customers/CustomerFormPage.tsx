@@ -6,8 +6,9 @@
 import { validateNewCustomer, type CustomerErrorCode, type CustomerField, type FieldError } from '@bv/customers';
 import type { Candidate } from '@bv/customers/duplicates';
 import { ActionButton, Callout, ResponsiveDialog } from '@seed-design/react';
-import { useCallback, useId, useRef, useState, type ReactNode, type SyntheticEvent } from 'react';
+import { useCallback, useId, useState, type ReactNode, type SyntheticEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
+import { DateField } from '@/components/DateTimeFields';
 import { EmptyState, ErrorState } from '@/components/states/DataState';
 import { CustomerConflictError, CustomerPhoneInUseError, CustomerValidationError, useCustomerApi } from '@/features/customers/api';
 import { formatPhone, shopToday, type Customer } from '@/features/customers/model';
@@ -23,7 +24,6 @@ const ERROR_TEXT: Record<CustomerErrorCode, string> = {
 };
 
 /** 달력 칸에 날짜를 덜 입력하면 브라우저가 값을 빈 문자열로 준다 — 지운 것과 구분해 저장을 막는다(#52 리뷰). */
-const BIRTHDATE_INCOMPLETE_TEXT = '생년월일을 끝까지 입력하거나, 지우려면 칸을 비워 주세요.';
 
 /** 저장 실패 문구(설계 05 오류와 문구). 응답을 못 받았으면 같은 내용으로 다시 시도 — 같은 키라 두 번 저장되지 않는다. */
 const FAILED_TEXT = {
@@ -93,8 +93,6 @@ export function CustomerForm({
   // 같은 번호 고객(409 PHONE_IN_USE). 번호를 고치면 지운다.
   const [phoneTaken, setPhoneTaken] = useState<{ customerId: string | null; active: boolean | null } | null>(null);
   const [errors, setErrors] = useState<FieldError[]>([]);
-  const birthdateInput = useRef<HTMLInputElement>(null);
-  const [birthdateIncomplete, setBirthdateIncomplete] = useState(false);
   // 동명이인 후보는 어떤 입력으로 조회했는지와 묶어 둔다 — 그 입력 그대로일 때만 "다른 고객이에요, 저장"이 통한다(#32 리뷰).
   const [sameName, setSameName] = useState<{ candidates: Candidate[]; name: string; phone: string | null } | null>(null);
   const [saving, setSaving] = useState(false);
@@ -124,11 +122,8 @@ export function CustomerForm({
   async function submit(e: SyntheticEvent, confirmedSameName = false) {
     e.preventDefault();
     setFailed(null);
-    const incomplete = birthdateInput.current?.validity.badInput ?? false;
-    setBirthdateIncomplete(incomplete);
     const checked = validateNewCustomer({ name, phone, birthdate, neighborhood });
     if (!checked.ok) return setErrors(checked.errors);
-    if (incomplete) return setErrors([]);
     setErrors([]);
     setSaving(true);
     try {
@@ -226,8 +221,12 @@ export function CustomerForm({
           )}
         </Field>
         {/* ASSUMPTION(설계 메모 6단계): 생년월일은 달력으로 고르고 오늘(매장 날짜)까지만. 미래 날짜 금지는 명세에 없어 화면에서만 막는다. */}
-        <Field label="생년월일" error={birthdateIncomplete ? BIRTHDATE_INCOMPLETE_TEXT : errorText('birthdate')}>
-          {(p) => <input {...p} ref={birthdateInput} value={birthdate} onChange={(e) => setBirthdate(e.target.value)} type="date" max={shopToday()} className={INPUT} />}
+        {/* 캘린더와 같은 SEED 달력(멘토링 12/01). 오늘(매장 날짜)까지만 고르고, 연·월은 달력 제목을 눌러 휠로 넘긴다. 비울 수 있다. */}
+        <Field label="생년월일" error={errorText('birthdate')}>
+          {(p) => (
+            <DateField id={p.id} describedBy={p['aria-describedby']} name="생년월일" value={birthdate} onChange={setBirthdate}
+              max={shopToday()} clearable plain placeholder="생년월일 고르기" />
+          )}
         </Field>
         <Field label="거주지">
           {(p) => <input {...p} value={neighborhood} onChange={(e) => setNeighborhood(e.target.value)} autoComplete="off" placeholder="예: 동네 이름" className={INPUT} />}

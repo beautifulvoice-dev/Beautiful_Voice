@@ -14,6 +14,7 @@ import { closureText } from '@/features/settings/messages';
 import { useSaveAction } from '@/features/settings/useSaveAction';
 import { useLoad } from '@/lib/useLoad';
 import { DialogHeader } from '@/components/DialogHeader';
+import { DateField } from '@/components/DateTimeFields';
 
 export const WEEKLY_MOVED_TEXT = '매주 쉬는 요일은 영업시간에서 정기 휴무로 정해요.';
 
@@ -214,12 +215,14 @@ function AddClosureSheet({
                 </SegmentedControl.Root>
 
                 <div className="grid grid-cols-2 gap-3">
-                  <FieldBox label="시작일">
-                    <input type="date" value={draft.startDate} onChange={(e) => change({ startDate: e.target.value })} className={INPUT} />
-                  </FieldBox>
-                  <FieldBox label="끝나는 날" help="비우면 하루만">
-                    <input type="date" value={draft.endDate} min={draft.startDate || undefined} onChange={(e) => change({ endDate: e.target.value })} className={INPUT} />
-                  </FieldBox>
+                  {/* 캘린더와 같은 SEED 달력(멘토링 12/01). 끝나는 날은 시작일부터 고를 수 있고, 비우면 하루만. */}
+                  <DateBox label="시작일" htmlFor="closure-start">
+                    <DateField id="closure-start" name="시작일" value={draft.startDate} onChange={(startDate) => change({ startDate })} plain />
+                  </DateBox>
+                  <DateBox label="끝나는 날" help="비우면 하루만" htmlFor="closure-end">
+                    <DateField id="closure-end" name="끝나는 날" value={draft.endDate} min={draft.startDate || undefined}
+                      onChange={(endDate) => change({ endDate })} clearable plain placeholder="하루만" />
+                  </DateBox>
                 </div>
                 <FieldBox label="메모 (선택)">
                   <input value={draft.note} onChange={(e) => change({ note: e.target.value })} placeholder="예: 연말 휴가" autoComplete="off" className={INPUT} />
@@ -245,6 +248,17 @@ function AddClosureSheet({
 }
 
 const INPUT = 'min-h-10 w-full rounded-md border border-control-line bg-surface px-3 text-base text-ink';
+
+/** 날짜 칸 묶음 — 달력 버튼을 label로 감싸면 글자 어디를 눌러도 달력이 열려서, 이름표만 htmlFor로 잇는다. */
+function DateBox({ label, help, htmlFor, children }: { label: string; help?: string; htmlFor: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1 text-sm font-medium text-ink">
+      <label htmlFor={htmlFor}>{label}</label>
+      {children}
+      {help && <span className="font-normal text-ink-soft">{help}</span>}
+    </div>
+  );
+}
 
 function FieldBox({ label, help, children }: { label: string; help?: string; children: ReactNode }) {
   return (

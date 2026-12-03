@@ -3,7 +3,7 @@
 // 저장 검사는 서버와 같은 함수(@bv/scheduling/shop-settings)가 창구 안에서 한다 — 화면은 오류를 문구로 바꿔 보여 주기만 한다.
 import type { BusinessHours, Closure } from '@bv/contracts';
 import { ActionButton, Callout, Switch } from '@seed-design/react';
-import { useCallback, useState } from 'react';
+import { useCallback, useId, useState } from 'react';
 import { Link } from 'react-router';
 import { ErrorState } from '@/components/states/DataState';
 import { SettingsNotFoundError, useSettingsApi } from '@/features/settings/api';
@@ -23,6 +23,8 @@ import {
 import { WEEKDAY_TEXT, type Weekday } from '@/features/settings/messages';
 import { useSaveAction } from '@/features/settings/useSaveAction';
 import { useLoad } from '@/lib/useLoad';
+import { TimeField } from '@/components/DateTimeFields';
+import { useIsPhone } from '@/lib/useLayout';
 
 export const HOURS_UNSET_TEXT = '아직 영업시간을 넣지 않았어요. 넣기 전에는 시간과 상관없이 예약을 받을 수 있어요. 아래 예시를 고쳐서 저장해 주세요.';
 export const HOURS_SAVED_TEXT = '영업시간을 저장했어요. 이미 잡힌 예약은 그대로예요.';
@@ -177,22 +179,14 @@ function DayRow({ day, value, message, onChange }: { day: Weekday; value: DayDra
 }
 
 /**
- * 시각 고르기. 폰에서는 OS 휠로 열리는 기본 select를 쓴다.
- * ASSUMPTION: SEED Select는 49칸 목록에 위치 계산이 붙어 무겁고, 폰에서는 기본 select가 더 익숙하다 — W13 디자인을 받으면 다시 본다.
+ * 시각 고르기 — 캘린더 예약 시각과 같은 SEED 칸(멘토링 12/01 "캘린더와 맞추기"): 폰은 휠, 웹은 펼치는 목록.
+ * 한 줄에 여는·닫는 시각 두 칸이 들어가서 칸만 작게 쓴다.
  */
 function TimeSelect({ label, value, options, onChange }: { label: string; value: string; options: string[]; onChange: (v: string) => void }) {
+  const id = useId();
+  const phone = useIsPhone();
   return (
-    <select
-      aria-label={label}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      className="min-h-10 rounded-md border border-control-line bg-surface px-2 text-base text-ink tabular-nums"
-    >
-      {options.map((t) => (
-        <option key={t} value={t}>
-          {t}
-        </option>
-      ))}
-    </select>
+    <TimeField id={id} name={label} value={value} options={options} onChange={onChange} phone={phone}
+      className="h-10 w-[104px] gap-1 rounded-md px-3" />
   );
 }
