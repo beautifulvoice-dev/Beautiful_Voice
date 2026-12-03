@@ -9,7 +9,8 @@ export function useEditorNavigation({ open, dirty, busy, phone, onBack }: {
   const editor = useId();
   const originKey = useRef<string | null>(null);
   const finishBack = useRef<(() => void) | null>(null);
-  const historyEntry = location.state?.bvEditor === editor;
+  const historyEntry = originKey.current !== null && location.key !== originKey.current
+    && location.state?.bvEditor === editor;
   const blocker = useBlocker(({ currentLocation, nextLocation, historyAction }) => {
     if (!open || (!dirty && !busy)) return false;
     if (historyAction === 'POP' && nextLocation.key === originKey.current) return finishBack.current === null;
@@ -32,14 +33,18 @@ export function useEditorNavigation({ open, dirty, busy, phone, onBack }: {
 
   const hadHistoryEntry = useRef(false);
   useEffect(() => {
+    if (!open) {
+      hadHistoryEntry.current = false;
+      return;
+    }
     if (historyEntry) hadHistoryEntry.current = true;
-    if (!historyEntry && hadHistoryEntry.current && location.key === originKey.current) {
+    if (hadHistoryEntry.current && location.key === originKey.current) {
       hadHistoryEntry.current = false;
       const action = finishBack.current ?? onBack;
       finishBack.current = null;
       action();
     }
-  }, [historyEntry, location.key, onBack]);
+  }, [historyEntry, location.key, onBack, open]);
 
   useEffect(() => {
     if (busy && blocker.state === 'blocked') blocker.reset();

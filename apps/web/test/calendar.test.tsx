@@ -776,6 +776,24 @@ describe('예약 보기 W2 — 웹 오른쪽 패널 / 폰 아래 시트 (캘린�
 });
 
 describe('예약 넣기 W3', () => {
+  it('폰에서 앞으로가기로 되살린 기록에서 새 입력을 열어도 정상적으로 닫힌다', async () => {
+    setTestWidth(375);
+    const router = renderAt('/calendar?date=2026-11-18');
+    const open = async () => {
+      await userEvent.click(await screen.findByRole('button', { name: '예약' }));
+      return screen.findByRole('dialog', { name: '예약 넣기' });
+    };
+    const close = async (sheet: HTMLElement) => {
+      await userEvent.click(within(sheet).getByRole('button', { name: '닫기' }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: '예약 넣기' })).not.toBeInTheDocument());
+    };
+
+    await close(await open());
+    await act(async () => { await router.navigate(1); });
+    expect(screen.queryByRole('dialog', { name: '예약 넣기' })).not.toBeInTheDocument();
+    await close(await open());
+  });
+
   it('폰에서는 브라우저 뒤로가기가 보던 날짜에 머물면서 입력 시트부터 닫는다', async () => {
     setTestWidth(375);
     const router = renderAt('/calendar?date=2026-11-18');
