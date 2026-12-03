@@ -307,4 +307,50 @@ describe('S6-12 보완 카드·홈 표시(QA#9·10·15·17·18)', () => {
       vi.useRealTimers();
     }
   });
+
+  it('앞 갱신이 늦으면 다음 주기·focus 갱신을 건너뛰고, 늦은 응답으로도 목록이 바뀐다', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const api = createMockActions();
+      const first = await api.list();
+      const slower = { ...first, items: first.items.filter(({ customerName }) => customerName !== '고객B') };
+      const list = vi.spyOn(api, 'list')
+        .mockResolvedValueOnce(first)
+        .mockImplementation(() => new Promise((done) => setTimeout(() => done(slower), 15_000)));
+      render(<CompletionHomePreview api={api} />);
+      await screen.findByRole('button', { name: /고객B/ });
+      await act(async () => { vi.advanceTimersByTime(10_000); });
+      expect(list).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+        document.dispatchEvent(new Event('visibilitychange'));
+        vi.advanceTimersByTime(4_000);
+      });
+      expect(list).toHaveBeenCalledTimes(2);
+      // 응답 전(20초)의 주기 갱신도 건너뛰고, 요청 15초 뒤 늦은 응답이 목록을 바꾼다.
+      await act(async () => { vi.advanceTimersByTime(11_500); });
+      await waitFor(() => expect(screen.queryByRole('button', { name: /고객B/ })).not.toBeInTheDocument());
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('열어 둔 카드가 다른 곳에서 처리돼 목록에서 빠지면 상세 자리에 안내한다', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const api = createMockActions();
+      const first = await api.list();
+      render(<CompletionHomePreview api={api} />);
+      await open('고객A');
+      vi.spyOn(api, 'list').mockResolvedValue({ ...first, items: first.items.filter(({ customerName }) => customerName !== '고객A') });
+      await act(async () => { vi.advanceTimersByTime(10_000); });
+      expect(await screen.findByText('다른 곳에서 처리된 카드예요.')).toBeInTheDocument();
+      expect(screen.queryByRole('complementary', { name: /카드 상세/ })).not.toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button', { name: /고객C/ }));
+      expect(screen.queryByText('다른 곳에서 처리된 카드예요.')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
