@@ -16,6 +16,7 @@ import { useCustomerApi } from '@/features/customers/api';
 import { formatPhone } from '@/features/customers/model';
 import { useLoad } from '@/lib/useLoad';
 import { CustomerForm } from './CustomerFormPage';
+import { DialogHeader } from '@/components/DialogHeader';
 
 type Show = 'active' | 'inactive';
 
@@ -103,13 +104,9 @@ export function CustomersPage() {
         <ResponsiveDialog.Positioner>
           <ResponsiveDialog.Backdrop />
           <ResponsiveDialog.Content>
-            <ResponsiveDialog.Header>
-              <ResponsiveDialog.Title>고객 등록</ResponsiveDialog.Title>
-            </ResponsiveDialog.Header>
-            <ResponsiveDialog.Body>
-              {/* 열 때마다 새로 만든다 — 지난번 입력이 남지 않게(#61 리뷰). 저장하면 그 고객 상세로 간다. */}
-              {adding && <CustomerForm initial={null} onCancel={closeAdd} />}
-            </ResponsiveDialog.Body>
+            <DialogHeader title="고객 등록" onClose={closeAdd} />
+            {/* 열 때마다 새로 만든다 — 지난번 입력이 남지 않게(#61 리뷰). 저장하면 그 고객 상세로 간다. Body·Footer는 폼이 그린다. */}
+            {adding && <CustomerForm initial={null} onCancel={closeAdd} inDialog />}
           </ResponsiveDialog.Content>
         </ResponsiveDialog.Positioner>
       </ResponsiveDialog.Root>

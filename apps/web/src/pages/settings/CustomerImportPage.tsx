@@ -144,7 +144,7 @@ function ImportView({ api }: { api: CustomerImportApi }) {
                   가져온 선불 잔액·횟수권은 '장부에서 옮김'으로 남아요.
                 </AlertDialog.Description>
               </AlertDialog.Header>
-              <AlertDialog.Footer>
+              <AlertDialog.Footer className="gap-[5px]">
                 <AlertDialog.Action asChild>
                   <ActionButton variant="neutralWeak" size="large" flexGrow={1} disabled={running}>그만두기</ActionButton>
                 </AlertDialog.Action>

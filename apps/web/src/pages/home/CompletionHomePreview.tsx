@@ -392,7 +392,7 @@ function Inspector({ api, card: latestCard, report }: { api: ActionsApi; card: C
                 <AlertDialog.Title>{plan && `${plan.quantity.toLocaleString('ko-KR')}${unit}`} 차감이 맞나요?</AlertDialog.Title>
                 <AlertDialog.Description>평소보다 아주 큰 값이에요. 맞으면 그대로 허가해 주세요.</AlertDialog.Description>
               </AlertDialog.Header>
-              <AlertDialog.Footer>
+              <AlertDialog.Footer className="gap-[5px]">
                 <AlertDialog.Action asChild>
                   <ActionButton variant="neutralWeak" size="large" flexGrow={1}>고치기</ActionButton>
                 </AlertDialog.Action>

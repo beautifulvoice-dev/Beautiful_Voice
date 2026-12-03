@@ -247,7 +247,7 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
                 </p>
               )}
             </AlertDialog.Header>
-            <AlertDialog.Footer>
+            <AlertDialog.Footer className="gap-[5px]">
               <AlertDialog.Action asChild>
                 <ActionButton variant="neutralWeak" size="large" flexGrow={1}>
                   그만두기
@@ -271,7 +271,7 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
                 켜면 이 고객에게 예약된 안내 문자가 취소돼요. 끌 때까지 문자를 보내지 않아요.
               </AlertDialog.Description>
             </AlertDialog.Header>
-            <AlertDialog.Footer>
+            <AlertDialog.Footer className="gap-[5px]">
               <AlertDialog.Action asChild>
                 <ActionButton variant="neutralWeak" size="large" flexGrow={1}>
                   그만두기
