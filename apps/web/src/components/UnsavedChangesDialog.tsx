@@ -22,8 +22,9 @@ export function UnsavedChangesDialog({ open, leaving, returnFocus, onKeep, onDis
       keeping.current = true;
       onKeep();
     }}>
-      <AlertDialog.Backdrop />
-      <AlertDialog.Positioner>
+      {/* 지갑 다이얼로그 안에서도 배경과 위치자를 같은 층에 놓아 뒤에 그린 버튼을 누를 수 있게 한다. */}
+      <AlertDialog.Backdrop className="z-40" />
+      <AlertDialog.Positioner className="z-40">
         <AlertDialog.Content ref={attach}>
           <AlertDialog.Header>
             <div className="flex items-start justify-between gap-2">
