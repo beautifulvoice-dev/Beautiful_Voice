@@ -14,7 +14,7 @@ import { seedDesignScene, SCENE_MENUS } from './mockData';
 import { dayStart, type AppointmentStatus, type CalendarAppointment, type CalendarBlock, type CalendarData, type Menu } from './model';
 
 /** 가짜 저장소에 넣는 값. 영업시간·휴무를 빼면 "안 넣은 매장"으로 본다. */
-export type CalendarSeed = Omit<CalendarData, 'businessHours' | 'closures' | 'hoursUnavailable'> &
+export type CalendarSeed = Omit<CalendarData, 'businessHours' | 'closures' | 'hoursUnavailable' | 'blocksUnavailable'> &
   Partial<Pick<CalendarData, 'businessHours' | 'closures'>>;
 
 /** 예약 넣기(W3) 입력. 시각은 UTC ISO. */

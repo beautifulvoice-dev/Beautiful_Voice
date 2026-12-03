@@ -224,6 +224,31 @@ test('조회: 기간과 겹치는 활성 차단만 시작·id 순, 숨긴 담당
   assert.deepEqual(day.blocks[0].staffIds, [hidden]);
   assert.ok(day.staff.some((s) => s.id === hidden && s.active === false), '숨긴 담당자 이름을 보낸다');
   assert.ok(!(await calendar('2027-02-10')).body.staff.some((s) => s.id === hidden), '그 차단이 없는 날엔 안 보낸다');
+  const path = `${A}/calendar-blocks?from=2027-02-09&to=2027-02-09`;
+  const first = await call('GET', path + '&limit=1');
+  assert.equal(first.status, 200);
+  assert.deepEqual(first.body.items, [day.blocks[0]]);
+  assert.ok(first.body.nextCursor);
+  assert.deepEqual((await call('GET', path + '&limit=1&cursor=' + first.body.nextCursor)).body, { items: [day.blocks[1]], nextCursor: null });
+  assert.deepEqual((await call('GET', path, { cookie: ownerB })).status, 404);
+  assert.deepEqual((await call('GET', path, { cookie: '' })).status, 401);
+  assert.equal((await call('GET', path + '&limit=0')).body.code, 'INVALID_LIMIT');
+  assert.equal((await call('GET', path + '&cursor=*')).body.code, 'INVALID_CURSOR');
+  assert.equal((await call('GET', `${A}/calendar-blocks?from=2027-02-30&to=2027-02-30`)).body.code, 'INVALID_RANGE');
+});
+
+test('차단 조회는 시작 날짜의 경계를 지키고 커서는 같은 밀리초 안의 차단도 구분한다', async () => {
+  const path = `${A}/calendar-blocks?from=2027-03-05&to=2027-03-05&limit=1`;
+  const start = '2027-03-05T00:00:00+09:00';
+  await block({ startAt: '2027-03-04T23:00:00+09:00', endAt: start });
+  const first = await block({ startAt: start, endAt: '2027-03-05T01:00:00+09:00' });
+  const second = await block({ startAt: start, endAt: '2027-03-05T01:00:00+09:00' });
+  await admin.query("UPDATE crm.calendar_block SET start_at = start_at + interval '100 microseconds' WHERE id = $1", [second.body.id]);
+  const firstPage = (await call('GET', path)).body;
+  assert.deepEqual(firstPage.items.map(({ id }) => id), [first.body.id]);
+  const secondPage = (await call('GET', path + '&cursor=' + firstPage.nextCursor)).body;
+  assert.deepEqual(secondPage.items.map(({ id }) => id), [second.body.id]);
+  assert.equal(secondPage.nextCursor, null);
 });
 
 test('RLS: 앱 역할은 다른 매장 차단을 보지 못하고, 부모 차단을 물리 삭제할 수 없다', async () => {
