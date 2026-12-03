@@ -9,7 +9,7 @@ import { shopDate, shopTime, type CalendarBlock, type CalendarData } from '@/fea
 import { useRetryKey } from '@/lib/retryKey';
 import { useIsPhone } from '@/lib/useLayout';
 import { cn } from '@/lib/utils';
-import { CalendarSheet, sheetBodyClass, sheetFootClass, sheetHeadClass, titleClass } from './Sheet';
+import { CalendarConfirmTitle, CalendarSheet, calendarIconButtonClass, sheetBodyClass, sheetFootClass, sheetHeadClass, titleClass } from './Sheet';
 
 interface Props {
   block: CalendarBlock | null;
@@ -77,7 +77,7 @@ function Body({ b, data, onClose, onRemoved }: { b: CalendarBlock; data: Props['
       <ResponsiveSidePanel.Header className={sheetHeadClass(phone)}>
         <div className="flex items-center justify-between gap-2">
           <ResponsiveSidePanel.Title className={cn(titleClass, 'text-xl font-bold tracking-[-0.02em]')}>관리 불가 시간</ResponsiveSidePanel.Title>
-          <ActionButton variant="ghost" size="small" layout="iconOnly" aria-label="닫기" disabled={busy} onClick={onClose}>
+          <ActionButton variant="ghost" size="small" layout="iconOnly" className={calendarIconButtonClass} aria-label="닫기" disabled={busy} onClick={onClose}>
             <Icon svg={<X />} />
           </ActionButton>
         </div>
@@ -117,10 +117,10 @@ function Body({ b, data, onClose, onRemoved }: { b: CalendarBlock; data: Props['
         <AlertDialog.Positioner>
           <AlertDialog.Content>
             <AlertDialog.Header>
-              <AlertDialog.Title>{blockPeriodText(b)} 관리 불가 시간을 지울까요?</AlertDialog.Title>
+              <CalendarConfirmTitle disabled={busy}>{blockPeriodText(b)} 관리 불가 시간을 지울까요?</CalendarConfirmTitle>
               <AlertDialog.Description>지우면 이 시간에 다시 예약을 넣을 수 있어요.</AlertDialog.Description>
             </AlertDialog.Header>
-            <AlertDialog.Footer>
+            <AlertDialog.Footer className="gap-[5px]">
               <AlertDialog.Action asChild>
                 <ActionButton variant="neutralWeak" size="large" flexGrow={1} disabled={busy}>
                   그만두기
