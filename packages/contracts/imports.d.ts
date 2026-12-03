@@ -73,7 +73,7 @@ export interface ImportJob extends ImportReport {
   alreadyImported: boolean;
 }
 
-export type CsvInvalidReason = 'EMPTY_FILE' | 'NAME_COLUMN_MISSING' | 'DUPLICATE_COLUMN' | 'UNCLOSED_QUOTE' | 'TOO_MANY_ROWS';
+export type CsvInvalidReason = 'EMPTY_FILE' | 'NAME_COLUMN_MISSING' | 'DUPLICATE_COLUMN' | 'UNCLOSED_QUOTE' | 'HEADER_QUOTE_INVALID' | 'TOO_MANY_ROWS';
 
 export type CsvInvalidError = ErrorResponse<'CSV_INVALID'> & {
   details: { reason: CsvInvalidReason; line?: number; column?: string; maxRows?: 2000 };

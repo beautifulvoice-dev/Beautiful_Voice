@@ -62,6 +62,10 @@ describe("planImport — 파일 단위 오류(CSV_INVALID)", () => {
     assert.deepEqual(fail(" \n\n"), { reason: "EMPTY_FILE" });
   });
   it("이름 칸 없음", () => assert.deepEqual(fail("전화번호\n01000000001"), { reason: "NAME_COLUMN_MISSING" }));
+  it("닫는 따옴표 뒤 글자가 붙은 머리글은 열을 매핑하기 전에 파일 오류", () => {
+    assert.deepEqual(fail('\n이름,"선불잔"액\n가나다,30000\n'), { reason: "HEADER_QUOTE_INVALID", line: 2 });
+    assert.equal(planImport('이름,"선불잔액" \n가나다,30000\n', none).ok, true);
+  });
   it("지원 칸 머리글이 두 번", () => assert.deepEqual(fail("이름, 이름 \n김하늘,김하늘"), { reason: "DUPLICATE_COLUMN", column: "이름" }));
   it(`데이터 ${MAX_IMPORT_ROWS}행까지, 넘으면 TOO_MANY_ROWS(빈 줄은 세지 않음)`, () => {
     const rows = Array.from({ length: MAX_IMPORT_ROWS }, (_, i) => `고객${i}`);

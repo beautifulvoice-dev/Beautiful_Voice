@@ -45,6 +45,7 @@ const CSV_INVALID_TEXT: Record<string, string> = {
   NAME_COLUMN_MISSING: "첫 줄(머리글)에 '이름' 칸이 없어요. 양식을 내려받아 머리글을 맞춰 주세요.",
   DUPLICATE_COLUMN: '머리글에 같은 칸이 두 번 있어요.',
   UNCLOSED_QUOTE: '따옴표(")가 닫히지 않은 줄이 있어요.',
+  HEADER_QUOTE_INVALID: '머리글에서 닫는 따옴표 뒤에 글자가 붙어 있어요. 머리글을 확인해 주세요.',
   TOO_MANY_ROWS: '한 번에 2,000줄까지 가져올 수 있어요. 파일을 나눠 주세요.',
 };
 

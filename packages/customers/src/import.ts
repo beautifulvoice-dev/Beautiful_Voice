@@ -83,7 +83,7 @@ export type CsvInvalid =
   | { reason: "EMPTY_FILE" }
   | { reason: "NAME_COLUMN_MISSING" }
   | { reason: "DUPLICATE_COLUMN"; column: ImportColumn }
-  | { reason: "UNCLOSED_QUOTE"; line: number }
+  | { reason: "UNCLOSED_QUOTE" | "HEADER_QUOTE_INVALID"; line: number }
   | { reason: "TOO_MANY_ROWS"; maxRows: number };
 
 export type PlanResult = { ok: true; plan: ImportPlan } | { ok: false; error: CsvInvalid };
@@ -267,6 +267,7 @@ export function planImport(content: string, existing: ExistingCustomers): PlanRe
   if (records.length === 0) return { ok: false, error: { reason: "EMPTY_FILE" } };
 
   const [header, ...data] = records;
+  if (header.badCells?.length) return { ok: false, error: { reason: "HEADER_QUOTE_INVALID", line: header.line } };
   const index = new Map<ImportColumn, number>();
   const ignoredColumns: string[] = [];
   for (const [i, raw] of header.cells.entries()) {

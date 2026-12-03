@@ -216,8 +216,8 @@ components:
               properties:
                 reason:
                   type: string
-                  enum: [EMPTY_FILE, NAME_COLUMN_MISSING, DUPLICATE_COLUMN, UNCLOSED_QUOTE, TOO_MANY_ROWS]
-                # UNCLOSED_QUOTE: 따옴표가 시작된 줄 / DUPLICATE_COLUMN: 겹친 머리글
+                  enum: [EMPTY_FILE, NAME_COLUMN_MISSING, DUPLICATE_COLUMN, UNCLOSED_QUOTE, HEADER_QUOTE_INVALID, TOO_MANY_ROWS]
+                # UNCLOSED_QUOTE: 따옴표 시작 줄 / HEADER_QUOTE_INVALID: 머리글 줄 / DUPLICATE_COLUMN: 겹친 머리글
                 line: { type: integer, minimum: 1 }
                 column: { type: string }
                 maxRows: { type: integer, enum: [2000] }
