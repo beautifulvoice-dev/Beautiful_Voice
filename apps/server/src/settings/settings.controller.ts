@@ -1,4 +1,4 @@
-import type { AppointmentRules, BusinessHoursBody, Closure, ShopInfo } from '@bv/contracts';
+import type { AppointmentRules, BusinessHoursBody, BusinessHoursResponse, Closure, ShopInfo } from '@bv/contracts';
 import { Body, Controller, Delete, Get, Header, Param, Post, Put, Req, Res, UseGuards } from '@nestjs/common';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
 import { OwnerShopGuard } from '../common/owner-shop.guard';
@@ -14,7 +14,7 @@ export class SettingsController {
 
   @Get('settings/business-hours')
   @Header('Cache-Control', 'no-store')
-  businessHours(@Param('shopId') shopId: string): Promise<BusinessHoursBody> {
+  businessHours(@Param('shopId') shopId: string): Promise<BusinessHoursResponse> {
     return this.database.withShop(shopId, (client) => this.settings.businessHours(client, shopId));
   }
 

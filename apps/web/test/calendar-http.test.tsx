@@ -97,6 +97,22 @@ describe('캘린더 조회', () => {
     expect(data.appointments).toHaveLength(1);
     await expect(api.range('2026-12-01', '2026-11-01')).rejects.toMatchObject({ code: 'INVALID_RANGE' });
   });
+
+  it.each([
+    [[{ weekday: 4, windows: [{ open: '09:00', close: '18:00' }] }], { 4: [{ open: '09:00', close: '18:00' }] }],
+    [[], {}],
+    [null, null],
+  ])('요일 배열을 우선 읽고 빈 배열과 미설정을 구분한다 (%j)', async (businessHoursByDay, expected) => {
+    const { api } = fake({
+      'GET /calendar': [json(200, { staff: [], appointments: [], blocks: [] })],
+      'GET /calendar-blocks': [json(200, { items: [], nextCursor: null })],
+      'GET /settings/business-hours': [json(200, { ...hours, businessHoursByDay })],
+      'GET /closures': [json(200, { items: [] })],
+    });
+    const data = await api.range('2026-12-01', '2026-12-01');
+    expect(data.businessHours).toEqual(expected);
+    expect(data.blocksUnavailable).toBeUndefined();
+  });
 });
 
 describe('상태 바꾸기', () => {

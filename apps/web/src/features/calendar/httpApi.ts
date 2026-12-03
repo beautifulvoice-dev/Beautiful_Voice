@@ -9,7 +9,7 @@ import type {
   AppointmentPreviewResponse,
   AppointmentRules,
   AppointmentSaved,
-  BusinessHoursBody,
+  BusinessHoursResponse,
   CalendarBlock as ContractBlock,
   CalendarResponse,
   Closure,
@@ -94,7 +94,7 @@ export function createHttpCalendarApi(http: Http, shopId: string): CalendarApi {
     supportsBlocks: true,
     async range(from, to) {
       const settings = Promise.all([
-        http.get<BusinessHoursBody>(path('settings', 'business-hours')),
+        http.get<BusinessHoursResponse>(path('settings', 'business-hours')),
         http.get<{ items: Closure[] }>(path('closures')),
       ]).catch(() => null);
       const [calendar, hours, blocks] = await Promise.all([
@@ -107,13 +107,15 @@ export function createHttpCalendarApi(http: Http, shopId: string): CalendarApi {
         && calendar.blocks.every(({ id, version }, index) => blocks[index]?.id === id && blocks[index]?.version === version);
       const appointments = calendar.appointments.map(toAppointment).map(remember);
       const shownStaff = new Set(appointments.filter(isShown).map((a) => a.staffId));
+      const byDay = hours?.[0].businessHoursByDay;
       return {
         staff: calendar.staff.filter((s) => s.active || shownStaff.has(s.id)).map((s) => ({ id: s.id, name: s.name, active: s.active })),
         appointments,
         // 활성 차단(BEA-179). 숨긴 담당자에게만 걸린 차단은 그 담당자 열이 없으면 보이지 않는다(04 D7과 같은 기준).
         blocks: (matchingBlocks ? blocks : calendar.blocks).map(toBlock),
         ...(matchingBlocks ? {} : { blocksUnavailable: true }),
-        businessHours: hours?.[0].businessHours ?? null,
+        businessHours: byDay ? Object.fromEntries(byDay.map(({ weekday, windows }) => [weekday, windows]))
+          : byDay === null ? null : hours?.[0].businessHours ?? null,
         closures: hours ? hours[1].items : [],
         ...(hours ? {} : { hoursUnavailable: true }),
       };

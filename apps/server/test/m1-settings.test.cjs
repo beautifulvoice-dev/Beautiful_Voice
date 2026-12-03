@@ -79,25 +79,30 @@ test('로그인 없으면 401, 다른 매장 경로는 404(존재 여부를 숨�
 });
 
 test('영업시간: 처음엔 null(미입력), 저장하면 다시 읽어도 그대로, 잘못된 값은 422', async () => {
-  assert.deepEqual((await call('GET', `${A}/settings/business-hours`)).body, { businessHours: null });
+  assert.deepEqual((await call('GET', `${A}/settings/business-hours`)).body, { businessHours: null, businessHoursByDay: null });
   const hours = { 1: [{ open: '14:00', close: '19:00' }, { open: '10:00', close: '13:00' }], 6: [{ open: '10:00', close: '24:00' }] };
   const saved = await call('PUT', `${A}/settings/business-hours`, { body: { businessHours: hours } });
   assert.equal(saved.status, 200);
   const sorted = { 1: [{ open: '10:00', close: '13:00' }, { open: '14:00', close: '19:00' }], 6: [{ open: '10:00', close: '24:00' }] };
   assert.deepEqual(saved.body, { businessHours: sorted });
-  assert.deepEqual((await call('GET', `${A}/settings/business-hours`)).body, { businessHours: sorted });
+  const read = { businessHours: sorted, businessHoursByDay: [{ weekday: 1, windows: sorted[1] }, { weekday: 6, windows: sorted[6] }] };
+  assert.deepEqual((await call('GET', `${A}/settings/business-hours`)).body, read);
 
   const bad = await call('PUT', `${A}/settings/business-hours`, { body: { businessHours: { 2: [{ open: '18:00', close: '10:00' }] } } });
   assert.equal(bad.status, 422);
   assert.deepEqual(bad.body.details, { reason: 'OPEN_NOT_BEFORE_CLOSE', at: '2[0]' });
-  assert.deepEqual((await call('GET', `${A}/settings/business-hours`)).body, { businessHours: sorted }, '실패한 저장은 아무것도 바꾸지 않는다');
+  assert.deepEqual((await call('GET', `${A}/settings/business-hours`)).body, read, '실패한 저장은 아무것도 바꾸지 않는다');
 
   const { rows: [before] } = await admin.query('SELECT updated_at FROM crm.shop_settings WHERE shop_id = $1', [shopA]);
   assert.deepEqual((await call('PUT', `${A}/settings/business-hours`, { body: { businessHours: null } })).body, { businessHours: null });
   const { rows: [after] } = await admin.query('SELECT updated_at FROM crm.shop_settings WHERE shop_id = $1', [shopA]);
   assert.ok(after.updated_at > before.updated_at, '영업시간 저장도 updated_at을 갱신한다(shop_settings에는 트리거 없음)');
   // 다른 매장 설정은 그대로
-  assert.deepEqual((await call('GET', `/api/shops/${shopB}/settings/business-hours`, { cookie: ownerB })).body, { businessHours: null });
+  assert.deepEqual((await call('GET', `/api/shops/${shopB}/settings/business-hours`, { cookie: ownerB })).body,
+    { businessHours: null, businessHoursByDay: null });
+  await call('PUT', `${A}/settings/business-hours`, { body: { businessHours: {} } });
+  assert.deepEqual((await call('GET', `${A}/settings/business-hours`)).body, { businessHours: {}, businessHoursByDay: [] });
+  await call('PUT', `${A}/settings/business-hours`, { body: { businessHours: null } });
 });
 
 test('쓰기는 Idempotency-Key 필수 — 없거나 잘못되면 400', async () => {
