@@ -16,6 +16,7 @@ const ISSUE_TEXT: Record<string, string> = {
   BALANCE_INVALID: '선불잔액은 숫자로 적어 주세요(예: 30,000)',
   SESSIONS_INVALID: '잔여횟수를 숫자로 적어 주세요(예: 3)',
   PASS_NAME_REQUIRED: '잔여횟수가 있으면 횟수권명도 적어 주세요',
+  QUOTE_INVALID: '따옴표(") 뒤에 글자가 더 붙어 있어요 — 칸 내용을 다시 확인해 주세요',
   TOO_MANY_CELLS: '칸이 머리글보다 많아요 — 쉼표가 든 금액은 따옴표로 감싸 주세요',
   MERGE_CONFLICT: '같은 번호 줄끼리 내용이 달라요',
   DUPLICATE_PASS: '같은 번호에 같은 횟수권이 두 번 있어요',
