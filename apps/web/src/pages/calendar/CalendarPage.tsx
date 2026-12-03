@@ -328,6 +328,12 @@ function CalendarScreen() {
           </button>
         </p>
       )}
+      {data?.blocksUnavailable && (
+        <p role="status" className={cn('text-sm text-ink-soft', phone && 'px-5')}>
+          최신 관리 불가 시간을 확인하지 못해 캘린더와 함께 받은 정보를 표시해요.{' '}
+          <button type="button" className="font-bold underline" onClick={reload}>다시 불러오기</button>
+        </p>
+      )}
       {shown && view === 'week' && (
         <>
           {phone && <WeekStrip days={days} data={shown} selected={date} today={today} onPick={(d) => go({ date: d })} onStep={step} />}

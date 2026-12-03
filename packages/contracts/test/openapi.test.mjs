@@ -32,6 +32,15 @@ test('CRM 경로는 모두 /api/shops/{shopId} 아래다(매장 격리)', () => 
   for (const path of Object.keys(crm.paths)) assert.match(path, /^\/api\/shops\/\{shopId\}\//);
 });
 
+test('차단 목록은 날짜 범위로 조회하고 다음 페이지 커서를 반환한다', () => {
+  const list = crm.paths['/api/shops/{shopId}/calendar-blocks'].get;
+  assert.deepEqual(list.parameters.map(({ name, required }) => [name, required === true]),
+    [['from', true], ['to', true], ['cursor', false], ['limit', false]]);
+  const page = list.responses['200'].content['application/json'].schema;
+  assert.deepEqual(page.required, ['items', 'nextCursor']);
+  assert.equal(page.properties.items.items.$ref, '#/components/schemas/CalendarBlock');
+});
+
 test('쓰기(POST·PUT·PATCH·DELETE)는 Idempotency-Key를 받는다 — 저장하지 않는 조회 same-name-check·preview-warnings만 예외', () => {
   const missing = ops(crm)
     .filter(({ method }) => ['post', 'put', 'patch', 'delete'].includes(method))

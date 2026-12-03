@@ -1,8 +1,10 @@
-import type { CalendarBlock } from '@bv/contracts';
-import { Body, Controller, Delete, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import type { CalendarBlock, Page } from '@bv/contracts';
+import { Body, Controller, Delete, Get, Header, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { readCalendarRange } from '../common/calendar-range';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
 import { OwnerShopGuard } from '../common/owner-shop.guard';
 import { DatabaseService } from '../database.service';
+import { listActiveBlocks } from './block-queries';
 import { CalendarBlockService } from './calendar-block.service';
 
 // 계약 #42 캘린더 차단 등록·수정·제거(BEA-179, 설계 09 D2).
@@ -10,6 +12,16 @@ import { CalendarBlockService } from './calendar-block.service';
 @UseGuards(OwnerShopGuard)
 export class CalendarBlockController {
   constructor(private readonly database: DatabaseService, private readonly blocks: CalendarBlockService) {}
+
+  @Get()
+  @Header('Cache-Control', 'no-store')
+  list(
+    @Param('shopId') shopId: string, @Query('from') from: unknown, @Query('to') to: unknown,
+    @Query('cursor') cursor?: string | string[], @Query('limit') limit?: string | string[],
+  ): Promise<Page<CalendarBlock>> {
+    const range = readCalendarRange(from, to);
+    return this.database.withShopSnapshot(shopId, (client) => listActiveBlocks(client, shopId, range, cursor, limit));
+  }
 
   @Post()
   create(
