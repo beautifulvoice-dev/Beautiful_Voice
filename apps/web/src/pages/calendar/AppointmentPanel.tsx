@@ -31,7 +31,7 @@ import {
 } from '@/features/calendar/model';
 import { useIsPhone } from '@/lib/useLayout';
 import { cn } from '@/lib/utils';
-import { CalendarSheet, sheetBodyClass, sheetFootClass, sheetHeadClass, titleClass } from './Sheet';
+import { CalendarConfirmTitle, CalendarSheet, calendarIconButtonClass, sheetBodyClass, sheetFootClass, sheetHeadClass, titleClass } from './Sheet';
 import { STATUS_TONE } from './styles';
 
 export { PANEL_WIDTH } from './Sheet';
@@ -116,6 +116,7 @@ function Body({
       variant="ghost"
       size={sz}
       layout="iconOnly"
+      className={phone ? calendarIconButtonClass : undefined}
       aria-label="더보기"
       aria-expanded={more}
       disabled={!onEdit || busy}
@@ -149,9 +150,9 @@ function Body({
   };
 
   const name = (
-    <span className="inline-flex items-center gap-1">
-      {a.customerName}
-      <ChevronRight aria-hidden size={20} strokeWidth={2} />
+    <span className="inline-flex min-w-0 max-w-full items-center gap-1">
+      <span className="min-w-0 [overflow-wrap:anywhere]">{a.customerName}</span>
+      <ChevronRight aria-hidden size={20} strokeWidth={2} className="shrink-0" />
     </span>
   );
 
@@ -170,15 +171,23 @@ function Body({
               </Badge.Root>
             )}
           </span>
-          {/* 닫기 ×는 폰 시트에도 늘 보인다(11/22 옵마) */}
-          <ResponsiveSidePanel.CloseButton asChild>
-            <ActionButton variant="ghost" size="small" layout="iconOnly" aria-label="닫기">
-              <Icon svg={<X />} />
-            </ActionButton>
-          </ResponsiveSidePanel.CloseButton>
+          <div className="flex shrink-0 items-center gap-2">
+            {phone && scheduled && moreButton('small')}
+            <ResponsiveSidePanel.CloseButton asChild>
+              <ActionButton
+                variant="ghost"
+                size="small"
+                layout="iconOnly"
+                className={phone ? cn('static', calendarIconButtonClass) : undefined}
+                aria-label="닫기"
+              >
+                <Icon svg={<X />} />
+              </ActionButton>
+            </ResponsiveSidePanel.CloseButton>
+          </div>
         </div>
         <div className="flex items-center justify-between gap-2">
-          <ResponsiveSidePanel.Title className={cn(titleClass, phone ? 'text-xl font-bold tracking-[-0.02em]' : 'text-[22px] font-bold')}>
+          <ResponsiveSidePanel.Title className={cn(titleClass, 'min-w-0 [overflow-wrap:anywhere]', phone ? 'text-xl font-bold tracking-[-0.02em]' : 'text-[22px] font-bold')}>
             {/* 고객 상세(W6)로. 고객 id가 없는 예약(테스트 데이터)은 이름만. */}
             {a.customerId ? (
               <Link to={`/customers/${a.customerId}`} className="text-inherit">
@@ -188,7 +197,6 @@ function Body({
               a.customerName
             )}
           </ResponsiveSidePanel.Title>
-          {phone && scheduled && moreButton('small')}
         </div>
         {a.customerPhone && <p className="text-[15px] text-ink-soft tabular-nums">{phoneText(a.customerPhone)}</p>}
       </ResponsiveSidePanel.Header>
@@ -339,9 +347,9 @@ function Body({
         <AlertDialog.Positioner>
           <AlertDialog.Content>
             <AlertDialog.Header>
-              <AlertDialog.Title>
+              <CalendarConfirmTitle disabled={busy}>
                 {shortDate(shopDate(Date.parse(a.startAt)))} {shopTime(a.startAt)} {a.customerName} 님 예약을 취소할까요?
-              </AlertDialog.Title>
+              </CalendarConfirmTitle>
             </AlertDialog.Header>
             <AlertDialog.Footer className="gap-[5px]">
               <AlertDialog.Action asChild>
@@ -377,7 +385,7 @@ function Body({
         <AlertDialog.Positioner>
           <AlertDialog.Content>
             <AlertDialog.Header>
-              <AlertDialog.Title>카드 승인 없이 완료할까요?</AlertDialog.Title>
+              <CalendarConfirmTitle disabled={busy}>카드 승인 없이 완료할까요?</CalendarConfirmTitle>
               <AlertDialog.Description>
                 여기서 완료하면 지갑 차감과 사후 문자가 생기지 않아요. 차감과 문자까지 하려면 홈의 완료 카드에서 승인해 주세요.
               </AlertDialog.Description>
