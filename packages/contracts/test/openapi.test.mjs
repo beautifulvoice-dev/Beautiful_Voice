@@ -41,6 +41,17 @@ test('차단 목록은 날짜 범위로 조회하고 다음 페이지 커서를 
   assert.equal(page.properties.items.items.$ref, '#/components/schemas/CalendarBlock');
 });
 
+test('영업시간 요일 배열은 GET 응답에만 추가한다', () => {
+  const hours = crm.paths['/api/shops/{shopId}/settings/business-hours'];
+  const readRef = hours.get.responses['200'].content['application/json'].schema.$ref;
+  assert.equal(readRef, '#/components/schemas/BusinessHoursResponse');
+  const [legacy, byDay] = resolve(crm, readRef).allOf;
+  assert.equal(legacy.$ref, hours.put.requestBody.content['application/json'].schema.$ref);
+  assert.equal(legacy.$ref, hours.put.responses['200'].content['application/json'].schema.$ref);
+  assert.deepEqual(byDay.required, ['businessHoursByDay']);
+  assert.deepEqual(byDay.properties.businessHoursByDay.type, ['array', 'null']);
+});
+
 test('쓰기(POST·PUT·PATCH·DELETE)는 Idempotency-Key를 받는다 — 저장하지 않는 조회 same-name-check·preview-warnings만 예외', () => {
   const missing = ops(crm)
     .filter(({ method }) => ['post', 'put', 'patch', 'delete'].includes(method))

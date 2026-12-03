@@ -1,4 +1,4 @@
-import type { AppointmentRules, BusinessHours, BusinessHoursBody, Closure, ShopInfo } from '@bv/contracts';
+import type { AppointmentRules, BusinessHours, BusinessHoursBody, BusinessHoursResponse, Closure, ShopInfo } from '@bv/contracts';
 import { validateBusinessHours, validateClosure, validateShopInfo } from '@bv/scheduling/shop-settings';
 import { Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
@@ -13,11 +13,16 @@ import { lockShopWrites } from '../common/shop-lock';
 @Injectable()
 export class SettingsService {
   // ── 영업시간 ──
-  async businessHours(client: PoolClient, shopId: string): Promise<BusinessHoursBody> {
+  async businessHours(client: PoolClient, shopId: string): Promise<BusinessHoursResponse> {
     const { rows: [row] } = await client.query<{ business_hours: BusinessHours | null }>(
       'SELECT business_hours FROM crm.shop_settings WHERE shop_id = $1', [shopId]);
     if (!row) throw shopNotFound();
-    return { businessHours: row.business_hours };
+    const businessHours = row.business_hours;
+    const businessHoursByDay = businessHours === null ? null : ([1, 2, 3, 4, 5, 6, 7] as const).flatMap((weekday) => {
+      const windows = businessHours[weekday];
+      return windows?.length ? [{ weekday, windows }] : [];
+    });
+    return { businessHours, businessHoursByDay };
   }
 
   async saveBusinessHours(client: PoolClient, shopId: string, input: unknown): Promise<BusinessHoursBody> {

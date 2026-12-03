@@ -26,6 +26,10 @@ export interface BusinessHoursBody {
   /** null = 아직 넣지 않음 → 예약 저장 때 영업시간 검사 안 함 */
   businessHours: BusinessHours | null;
 }
+export interface BusinessHoursResponse extends BusinessHoursBody {
+  /** 월~일 순서로 영업하는 요일만 포함. 빈 배열은 모두 휴무, null은 미설정. */
+  businessHoursByDay: { weekday: 1 | 2 | 3 | 4 | 5 | 6 | 7; windows: OpenWindow[] }[] | null;
+}
 
 /**
  * 매장 안내 정보(shop_settings, BEA-166). GET 응답·PUT 본문이 같은 모양이고 모든 칸이 온다(없으면 null).
