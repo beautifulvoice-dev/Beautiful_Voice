@@ -55,6 +55,7 @@ describe('캘린더 조회', () => {
       })],
       'GET /settings/business-hours': [json(200, hours)],
       'GET /closures': [json(200, { items: [{ id: 'cl', kind: 'weekly', weekday: 7, note: null }] })],
+      'GET /calendar-blocks': [json(200, { items: [], nextCursor: null })],
     });
     const data = await api.range('2026-11-30', '2026-12-06');
     expect(sent.find((s) => s.url.includes('/calendar'))!.url).toBe('/api/shops/shop-1/calendar?from=2026-11-30&to=2026-12-06');
@@ -63,6 +64,26 @@ describe('캘린더 조회', () => {
     expect(data.businessHours).toEqual(hours.businessHours);
     expect(data.closures).toHaveLength(1);
     expect(data.hoursUnavailable).toBeUndefined();
+    expect(data.blocksUnavailable).toBeUndefined();
+  });
+
+  it('차단 커서를 이어 읽고, 실패하거나 조회 사이에 바뀌면 집계의 차단을 유지한다', async () => {
+    const block = { id: 'b1', startAt: '2026-12-01T01:00:00Z', endAt: '2026-12-01T02:00:00Z', allStaff: true, staffIds: [], memo: null, version: 1, ...meta };
+    const snapshot = { staff: [staff('s1')], appointments: [appt('a1', { blockedBy: ['b1'] })], blocks: [block] };
+    const { api, sent } = fake({
+      'GET /calendar': [json(200, snapshot), json(200, snapshot), json(200, snapshot)],
+      'GET /calendar-blocks': [json(200, { items: [], nextCursor: 'next' }), json(200, { items: [block], nextCursor: null }),
+        fail(503, 'UNKNOWN'), json(200, { items: [], nextCursor: null })],
+      'GET /settings/business-hours': [json(200, hours), json(200, hours), json(200, hours)],
+      'GET /closures': [json(200, { items: [] }), json(200, { items: [] }), json(200, { items: [] })],
+    });
+    const range = () => api.range('2026-12-01', '2026-12-01');
+    expect((await range()).blocksUnavailable).toBeUndefined();
+    expect(sent.find(({ url }) => url.includes('cursor=next'))?.url)
+      .toBe('/api/shops/shop-1/calendar-blocks?from=2026-12-01&to=2026-12-01&cursor=next&limit=100');
+    for (let index = 0; index < 2; index += 1) {
+      expect(await range()).toMatchObject({ blocks: [{ id: 'b1' }], blocksUnavailable: true });
+    }
   });
 
   it('설정만 실패하면 예약은 주고 hoursUnavailable, 캘린더가 실패하면 던진다', async () => {

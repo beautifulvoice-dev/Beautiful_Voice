@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import { latestTraceEvent, recordActionLog } from '../common/action-log';
+import { ROOT_CARD_OF_SENDER, latestTraceEvent, recordActionLog, recordAfter } from '../common/action-log';
 
 /** 매장 쓰기 잠금 안에서 호출한다. 예약 행보다 미승인(대기·치우는 중) 카드 행을 먼저 잠근다. */
 export async function lockPendingCompletion(client: PoolClient, shopId: string, appointmentId: string): Promise<string | undefined> {
@@ -38,18 +38,37 @@ export async function dismissPendingCompletion(
 export async function revertCompletedCycle(
   client: PoolClient, shopId: string, appointmentId: string,
 ): Promise<{ code: 'LINKED_DEDUCTION_REMAINS' | 'POST_VISIT_ALREADY_SENT'; relatedIds: string[] }[]> {
-  await client.query(`
+  const { rows: reverted } = await client.query<{ id: string }>(`
     UPDATE crm.action_cards c SET status = 'dismissed', dismiss_reason = 'reverted'
       FROM crm.appointment_m1 a
      WHERE c.shop_id = $1 AND c.appointment_id = $2 AND a.shop_id = c.shop_id AND a.id = c.appointment_id
-       AND c.kind = 'completion_cycle' AND c.status = 'resolved' AND c.cycle_seq = a.cycle_seq`, [shopId, appointmentId]);
-  await client.query(`
+       AND c.kind = 'completion_cycle' AND c.status = 'resolved' AND c.cycle_seq = a.cycle_seq
+    RETURNING c.id`, [shopId, appointmentId]);
+  // BEA-218: 되돌리기와 그로 인한 카드 무효·문자 취소를 원래 완료 카드의 trace에 이어서 남긴다.
+  for (const { id } of reverted) {
+    await recordAfter(client, shopId, id, { eventType: 'completion_revert', resultCode: 'reverted' }, ['completion_approval']);
+  }
+  const { rows: dismissed } = await client.query<{ trace: string | null }>(`
     UPDATE crm.action_cards SET status = 'dismissed', dismiss_reason = 'reverted', resolved_at = clock_timestamp()
-     WHERE shop_id = $1 AND appointment_id = $2 AND kind IN ('sms_follow_up', 'choice') AND status = 'pending'`, [shopId, appointmentId]);
-  await client.query(`
-    UPDATE crm.sms_messages SET status = 'cancelled', cancel_reason = 'appointment_reverted'
-     WHERE shop_id = $1 AND appointment_id = $2 AND kind = 'post_visit_approved' AND status = 'queued'`,
+     WHERE shop_id = $1 AND appointment_id = $2 AND kind IN ('sms_follow_up', 'choice') AND status = 'pending'
+    RETURNING source_action_card_id AS trace`, [shopId, appointmentId]);
+  for (const { trace } of dismissed) {
+    if (trace) await recordAfter(client, shopId, trace, { eventType: 'follow_up_card', resultCode: 'dismissed' }, ['completion_revert']);
+  }
+  const { rows: cancelled } = await client.query<{ trace: string | null }>(`
+    WITH cancelled AS (
+      UPDATE crm.sms_messages SET status = 'cancelled', cancel_reason = 'appointment_reverted'
+       WHERE shop_id = $1 AND appointment_id = $2 AND kind = 'post_visit_approved' AND status = 'queued'
+      RETURNING id, action_card_id, created_at)
+    SELECT ${ROOT_CARD_OF_SENDER} AS trace
+      FROM cancelled m JOIN crm.action_cards sender ON sender.shop_id = $1 AND sender.id = m.action_card_id
+     ORDER BY m.created_at, m.id`,
   [shopId, appointmentId]);
+  for (const { trace } of cancelled) {
+    if (trace) {
+      await recordAfter(client, shopId, trace, { eventType: 'post_visit_cancel', resultCode: 'appointment_reverted' }, ['completion_revert']);
+    }
+  }
   await client.query('UPDATE crm.appointment_m1 SET cycle_seq = cycle_seq + 1 WHERE shop_id = $1 AND id = $2', [shopId, appointmentId]);
 
   const warnings: { code: 'LINKED_DEDUCTION_REMAINS' | 'POST_VISIT_ALREADY_SENT'; relatedIds: string[] }[] = [];

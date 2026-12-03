@@ -215,3 +215,25 @@ test('발송 중(sending)인 사후 문자는 번호를 바꿔도 취소하지 �
   assert.equal(sms.status, 'sending');
   assert.deepEqual(await cardsOf(card.customerId), []);
 });
+
+// BEA-218: 문자·카드 변경도 원래 완료 카드의 trace에 인과(causation)로 이어진다.
+async function traceAfterQueue(traceId) {
+  const { rows } = await admin.query(`SELECT id, causation_id, event_type || ':' || result_code AS event
+    FROM crm.action_logs WHERE trace_id = $1 ORDER BY recorded_at, id`, [traceId]);
+  const label = new Map(rows.map(({ id, event }) => [id, event]));
+  const start = rows.findIndex(({ event }) => event === 'post_visit_queue:queued');
+  return rows.slice(start).map(({ event, causation_id }) => [event, label.get(causation_id) ?? null]);
+}
+
+test('[BEA-218] 번호 변경: 사후 문자 취소 → [다시 보내기] 카드 생성·무효가 완료 카드 trace에 이어진다', async () => {
+  const card = await approvedWithQueuedSms('01000000396');
+  await changePhone(card.customerId, '01000000397');
+  await changePhone(card.customerId, '01000000398');
+  assert.deepEqual(await traceAfterQueue(card.cardId), [
+    ['post_visit_queue:queued', 'completion_approval:approved'],
+    ['post_visit_cancel:phone_changed', 'post_visit_queue:queued'],
+    ['follow_up_card:created', 'post_visit_cancel:phone_changed'],
+    ['follow_up_card:dismissed', 'follow_up_card:created'],
+    ['follow_up_card:created', 'post_visit_cancel:phone_changed'],
+  ]);
+});

@@ -323,6 +323,27 @@ paths:
   # 차단 API는 calendar_block 테이블이 생기는 BEA-179에서 구현한다(#43 시연 범위 밖). 11/25 시연에는 없다.
   /api/shops/{shopId}/calendar-blocks:
     parameters: [{$ref: '#/components/parameters/ShopId'}]
+    get:
+      summary: 캘린더 기간과 겹치는 활성 차단 목록
+      description: from과 to는 매장 날짜(마지막 날 포함, 최대 42일). 차단 끝이 기간 시작에 닿기만 하면 제외한다. 원래 시작·끝을 유지하고 시작·ID 오름차순으로 반환한다.
+      parameters:
+        - {in: query, name: from, required: true, schema: {type: string, format: date}}
+        - {in: query, name: to, required: true, schema: {type: string, format: date}}
+        - {in: query, name: cursor, schema: {type: string}, description: 같은 기간의 이전 페이지가 돌려준 불투명 커서}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/CalendarBlock'}}
+                  nextCursor: {type: [string, 'null']}
+        '400': {$ref: '#/components/responses/Error'} # INVALID_RANGE / INVALID_CURSOR / INVALID_LIMIT
+        default: {$ref: '#/components/responses/Error'}
     post:
       summary: 차단 등록. 기존 예약은 막지 않고 캘린더에서 충돌로 보인다(결정 R50)
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]

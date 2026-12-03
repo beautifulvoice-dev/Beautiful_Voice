@@ -39,6 +39,16 @@ describe('완료 카드 HTTP 어댑터', () => {
     expect(sent.map(({ url }) => url)).toEqual(['/api/actions?status=pending&limit=100', '/api/actions?status=pending&cursor=c2&limit=100']);
   });
 
+  it('열 쪽 이후에도 서버 커서를 돌려주고 그 위치에서 이어 읽는다', async () => {
+    const { api, sent } = fakeFetch(...Array.from({ length: 11 }, (_, index) =>
+      json(200, { items: [{ id: String(index) }], nextCursor: index === 10 ? null : `c${index + 1}` })));
+    const first = await api.list();
+    expect(first.items).toHaveLength(10);
+    expect(first.nextCursor).toBe('c10');
+    expect(await api.list(first.nextCursor!)).toEqual({ items: [{ id: '10' }], nextCursor: null });
+    expect(sent[10]?.url).toBe('/api/actions?status=pending&cursor=c10&limit=100');
+  });
+
   it('미리 보기는 버전과 고친 값만 보내고 키를 붙이지 않는다(읽기 전용)', async () => {
     const { api, sent } = fakeFetch(json(200, { renderedPreview: '' }));
     await api.preview(CARD, { cardVersion: 3, customerVersion: 7, walletOverride: { instrument: 'prepaid', amount: 30_000 } });

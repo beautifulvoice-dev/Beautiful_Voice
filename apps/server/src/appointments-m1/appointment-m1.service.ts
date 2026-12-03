@@ -6,6 +6,7 @@ import { Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { activeBlocksIn, blockedByOf, blocksInRange } from '../calendar-blocks/block-queries';
 import { ApiError } from '../common/api-error';
+import { readCalendarRange } from '../common/calendar-range';
 import { lockShopWrites } from '../common/shop-lock';
 import { cancelPreVisit } from '../sms/cancel-pre-visit';
 import { syncPreVisit } from '../sms/pre-visit-sync';
@@ -34,17 +35,15 @@ export class AppointmentM1Service {
    * 컨트롤러가 한 스냅샷에서 부른다.
    */
   async calendar(client: PoolClient, shopId: string, query: { from?: unknown; to?: unknown }): Promise<CalendarResponse> {
-    const range = readRange(query.from, query.to);
-    // ASSUMPTION: M1 매장 시간대는 Asia/Seoul 고정(설계 04, 운영 중 시간대 변경은 범위 밖).
+    const range = readCalendarRange(query.from, query.to);
     const { rows } = await client.query<ViewRow>(
       `${VIEW_SELECT}
         WHERE a.shop_id = $1
-          AND a.occupied && tstzrange($2::date::timestamp AT TIME ZONE '${SHOP_TIME_ZONE}',
-                                      ($3::date + 1)::timestamp AT TIME ZONE '${SHOP_TIME_ZONE}', '[)')
+          AND a.occupied && tstzrange($2::date::timestamp AT TIME ZONE 'Asia/Seoul',
+                                      ($3::date + 1)::timestamp AT TIME ZONE 'Asia/Seoul', '[)')
         ORDER BY a.start_at, a.id`, [shopId, range.from, range.to]);
     const appointments = await withConflicts(client, shopId, rows);
-    // ASSUMPTION: 매장 시간대 Asia/Seoul(+09:00, 일광절약 없음) 고정 — 위 SQL과 같은 경계.
-    const blocks = await blocksInRange(client, shopId, new Date(`${range.from}T00:00:00+09:00`), new Date(`${nextDay(range.to)}T00:00:00+09:00`));
+    const blocks = await blocksInRange(client, shopId, range.start, range.end);
     const staffIds = [...appointments.map((a) => a.staffId), ...blocks.flatMap((b) => b.staffIds)].filter((v): v is string => v !== null);
     const { rows: staff } = await client.query<Staff>(
       `SELECT id, version, created_at AS "createdAt", updated_at AS "updatedAt", name, active
@@ -349,30 +348,7 @@ export function parseInstant(value: unknown): Date | null {
   return Number.isNaN(at.getTime()) ? null : at;
 }
 
-const SHOP_TIME_ZONE = 'Asia/Seoul';
-const MAX_RANGE_DAYS = 42;
-const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const SETTABLE: readonly AppointmentStatus[] = ['scheduled', 'completed', 'cancelled', 'no_show'];
-
-/** 매장 날짜 'YYYY-MM-DD'를 날짜 번호(1970-01-01부터 며칠째)로. 없는 날짜·다른 모양은 null. */
-function dayNumber(value: unknown): number | null {
-  if (typeof value !== 'string') return null;
-  const m = DATE.exec(value);
-  if (!m) return null;
-  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  const day = new Date(Date.UTC(y, mo - 1, d));
-  if (day.getUTCFullYear() !== y || day.getUTCMonth() !== mo - 1 || day.getUTCDate() !== d) return null;
-  return day.getTime() / 86_400_000;
-}
-
-/** 빠짐·없는 날짜·역순·42일 초과는 400 INVALID_RANGE(설계 04 보강 §캘린더 기간 조회). */
-function readRange(from: unknown, to: unknown): { from: string; to: string } {
-  const [f, t] = [dayNumber(from), dayNumber(to)];
-  if (f === null || t === null || t < f || t - f + 1 > MAX_RANGE_DAYS) {
-    throw new ApiError(400, 'INVALID_RANGE', `조회 기간은 매장 날짜 from~to(양 끝 포함) 1~${MAX_RANGE_DAYS}일이어야 합니다.`);
-  }
-  return { from: from as string, to: to as string };
-}
 
 function readStatusInput(input: unknown): { version: number; status: AppointmentStatus } {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) throw invalid([{ field: '', code: 'INVALID_SHAPE' }]);
@@ -464,11 +440,4 @@ function appointmentNotFound(): ApiError<'NOT_FOUND'> {
 
 export function notFound(message: string): ApiError<'NOT_FOUND'> {
   return new ApiError(404, 'NOT_FOUND', message);
-}
-
-/** 'YYYY-MM-DD' 다음 날. */
-function nextDay(date: string): string {
-  const d = new Date(`${date}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + 1);
-  return d.toISOString().slice(0, 10);
 }

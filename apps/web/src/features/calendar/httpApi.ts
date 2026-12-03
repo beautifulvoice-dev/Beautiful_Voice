@@ -14,6 +14,7 @@ import type {
   CalendarResponse,
   Closure,
   Menu as ContractMenu,
+  Page,
 } from '@bv/contracts';
 import { randomKey } from '@/features/settings/useSaveAction';
 import { HttpError, NetworkError, shopPath, type Http } from '@/lib/http';
@@ -66,6 +67,19 @@ const DISPLAY_ONLY = new Set(['customerName', 'customerPhone', 'menuName']);
 
 export function createHttpCalendarApi(http: Http, shopId: string): CalendarApi {
   const path = (...s: string[]) => shopPath(shopId, ...s);
+  async function listBlocks(from: string, to: string) {
+    const blocks: ContractBlock[] = [];
+    const seen = new Set<string>();
+    let cursor: string | null = null;
+    do {
+      const page: Page<ContractBlock> = await http.get(path('calendar-blocks'), { query: { from, to, cursor, limit: 100 } });
+      blocks.push(...page.items);
+      cursor = page.nextCursor;
+      if (cursor && seen.has(cursor)) throw new Error('Calendar block cursor did not advance');
+      if (cursor) seen.add(cursor);
+    } while (cursor);
+    return blocks;
+  }
   /** 예약 id → 마지막으로 본 version. */
   const versions = new Map<string, number>();
   const remember = <T extends CalendarAppointment>(a: T): T => {
@@ -83,14 +97,22 @@ export function createHttpCalendarApi(http: Http, shopId: string): CalendarApi {
         http.get<BusinessHoursBody>(path('settings', 'business-hours')),
         http.get<{ items: Closure[] }>(path('closures')),
       ]).catch(() => null);
-      const [calendar, hours] = await Promise.all([http.get<CalendarResponse>(path('calendar'), { query: { from, to } }), settings]);
+      const [calendar, hours, blocks] = await Promise.all([
+        http.get<CalendarResponse>(path('calendar'), { query: { from, to } }),
+        settings,
+        listBlocks(from, to).catch(() => null),
+      ]);
+      // 조회 사이에 차단이 바뀌면 예약 경고와 일치하는 캘린더 스냅샷을 쓴다.
+      const matchingBlocks = blocks !== null && blocks.length === calendar.blocks.length
+        && calendar.blocks.every(({ id, version }, index) => blocks[index]?.id === id && blocks[index]?.version === version);
       const appointments = calendar.appointments.map(toAppointment).map(remember);
       const shownStaff = new Set(appointments.filter(isShown).map((a) => a.staffId));
       return {
         staff: calendar.staff.filter((s) => s.active || shownStaff.has(s.id)).map((s) => ({ id: s.id, name: s.name, active: s.active })),
         appointments,
         // 활성 차단(BEA-179). 숨긴 담당자에게만 걸린 차단은 그 담당자 열이 없으면 보이지 않는다(04 D7과 같은 기준).
-        blocks: calendar.blocks.map(toBlock),
+        blocks: (matchingBlocks ? blocks : calendar.blocks).map(toBlock),
+        ...(matchingBlocks ? {} : { blocksUnavailable: true }),
         businessHours: hours?.[0].businessHours ?? null,
         closures: hours ? hours[1].items : [],
         ...(hours ? {} : { hoursUnavailable: true }),

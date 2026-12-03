@@ -1,6 +1,8 @@
-import type { CalendarBlock } from '@bv/contracts';
+import type { CalendarBlock, Page } from '@bv/contracts';
 import type { ActiveBlock, Interval } from '@bv/scheduling/booking';
 import type { PoolClient } from 'pg';
+import { ApiError } from '../common/api-error';
+import { decodeCursor, parseLimit, toPage, type CursorPosition } from '../common/pagination';
 
 // 차단 읽기(설계 09). 모든 쿼리는 withShop 트랜잭션 안 + shop_id 조건(절대 규칙 5). 제거된 차단은 읽지 않는다.
 
@@ -33,11 +35,37 @@ export async function findActiveBlock(client: PoolClient, shopId: string, id: st
 
 /** [from, to)와 겹치는 활성 차단. 원래 시작·끝 그대로, 시작·id 순(설계 09 §캘린더 조회). */
 export async function blocksInRange(client: PoolClient, shopId: string, from: Date, to: Date): Promise<CalendarBlock[]> {
-  const { rows } = await client.query<BlockRow>(
-    `${BLOCK_SELECT}
-      WHERE b.shop_id = $1 AND b.status = 'active' AND tstzrange(b.start_at, b.end_at, '[)') && tstzrange($2, $3, '[)')
-      GROUP BY b.id ORDER BY b.start_at, b.id`, [shopId, from, to]);
+  const rows = await blockRowsInRange(client, shopId, { start: from, end: to });
   return rows.map(toBlock);
+}
+
+export async function listActiveBlocks(
+  client: PoolClient, shopId: string, range: Interval, rawCursor?: string | string[], rawLimit?: string | string[],
+): Promise<Page<CalendarBlock>> {
+  const limit = parseLimit(rawLimit);
+  const cursor = decodeCursor(rawCursor);
+  if (cursor && (
+    typeof cursor.v !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(cursor.v)
+    || !Number.isFinite(Date.parse(cursor.v)) || new Date(cursor.v).toISOString() !== cursor.v.slice(0, 23) + 'Z'
+    || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(cursor.id)
+  )) throw new ApiError(400, 'INVALID_CURSOR', 'cursor is invalid');
+  const rows = await blockRowsInRange(client, shopId, range, cursor, limit + 1);
+  const { items, nextCursor } = toPage(rows, limit, (row) => ({ v: row.start_cursor, id: row.id }));
+  return { items: items.map(toBlock), nextCursor };
+}
+
+async function blockRowsInRange(
+  client: PoolClient, shopId: string, range: Interval, cursor: CursorPosition | null = null, limit: number | null = null,
+) {
+  // Date로 변환하기 전의 마이크로초 정밀도로 다음 페이지 위치를 비교한다.
+  const { rows } = await client.query<BlockRow & { start_cursor: string }>(
+    `SELECT listed.*, to_char(listed.start_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS start_cursor
+       FROM (${BLOCK_SELECT}
+         WHERE b.shop_id = $1 AND b.status = 'active' AND tstzrange(b.start_at, b.end_at, '[)') && tstzrange($2, $3, '[)')
+           AND ($4::timestamptz IS NULL OR (b.start_at, b.id) > ($4::timestamptz, $5::uuid))
+         GROUP BY b.id ORDER BY b.start_at, b.id LIMIT $6) listed
+       ORDER BY listed.start_at, listed.id`, [shopId, range.start, range.end, cursor?.v ?? null, cursor?.id ?? null, limit]);
+  return rows;
 }
 
 /**
