@@ -131,6 +131,21 @@ it('버전 충돌은 목록을 다시 읽고 변경 안내를 남긴다', async 
   expect(screen.queryByRole('complementary')).not.toBeInTheDocument();
 });
 
+it('폰에서 번호가 충돌하면 상세에 이유를 표시하고 입력을 유지한다', async () => {
+  setTestWidth(375);
+  render(<CompletionHomePreview api={createMockActions()} />);
+  const user = await open('고객A');
+  const phone = screen.getByLabelText('전화번호');
+  await user.clear(phone);
+  await user.type(phone, '010-0000-0009');
+  await waitFor(() => expect(button()).toBeEnabled());
+  await user.click(button());
+  expect(await screen.findByRole('alert')).toBeVisible();
+  expect(screen.getByRole('alert')).toHaveTextContent('같은 번호의 고객이 있어요');
+  expect(phone).toHaveValue('010-0000-0009');
+  expect(screen.getByRole('button', { name: '목록으로' })).toBeVisible();
+});
+
 it('번호 충돌은 카드를 유지하고 예약이 바뀐 카드는 실패 안내 후 뺀다', async () => {
   render(<CompletionHomePreview api={createMockActions()} />);
   const user = await open('고객A');

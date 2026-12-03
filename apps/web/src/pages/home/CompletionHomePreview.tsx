@@ -74,6 +74,9 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
   };
   const [selected, select] = useState<string>();
   const [notice, notify] = useState<Notice>();
+  const resultNotice = notice && (
+    <p role={notice.alert ? 'alert' : 'status'} className="border-b border-line px-4 py-3 text-sm">{notice.text}</p>
+  );
   const queueHeading = useRef<HTMLHeadingElement>(null);
   const showMobileDetail = phone && selected !== undefined;
   const returnToQueue = () => {
@@ -121,7 +124,7 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
           <h1 id="completion-queue-heading" ref={queueHeading} tabIndex={-1} className="border-b border-line bg-neutral-weak px-4 py-3 text-base font-bold">
             내가 허가할 일 <span className="ml-2 tabular-nums text-brand-text">{cards.length}</span>
           </h1>
-          {notice && <p role={notice.alert ? 'alert' : 'status'} className="border-b border-line px-4 py-3 text-sm">{notice.text}</p>}
+          {!showMobileDetail && resultNotice}
           {state.status === 'loading' && <p role="status" className="p-4 text-sm">불러오는 중이에요.</p>}
           {state.status === 'error' && <ErrorState onRetry={reload} />}
           {!showMobileDetail && state.status === 'ok' && state.refreshFailed && (
@@ -159,6 +162,7 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
             <button type="button" className="flex min-h-11 items-center gap-1 text-sm font-semibold text-brand-text" onClick={returnToQueue}>
               <ChevronLeft aria-hidden size={18} /> 목록으로
             </button>
+            {resultNotice}
             {state.status === 'ok' && state.refreshFailed && (
               <p role="status" className="pb-2 text-sm text-ink-soft">최신 목록을 불러오지 못했어요.</p>
             )}
