@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createMockActions } from '@/features/actions/mockApi';
 import { HttpError } from '@/lib/http';
 import { CompletionHomePreview } from '@/pages/home/CompletionHomePreview';
+import { setTestWidth } from './setup';
 
 const button = () => screen.getByRole('button', { name: '전부 허가' });
 async function open(name: string, user = userEvent.setup()) {
@@ -28,6 +29,40 @@ it('목록은 받은 순서로 보이고 행을 열면 상세에서 미리 보�
   expect(await screen.findByText(/고객A님, 오늘/)).toBeInTheDocument();
   expect(screen.getByLabelText('고객 이름')).toHaveValue('고객A');
   expect(screen.getByText('메뉴 불일치')).toBeInTheDocument();
+});
+
+it('폰에서 상세를 연 뒤 목록으로 돌아오면 골랐던 카드에 초점이 돌아온다', async () => {
+  setTestWidth(375);
+  render(<CompletionHomePreview api={createMockActions()} />);
+  const user = await open('고객A');
+  expect(screen.queryByRole('region', { name: /내가 허가할 일/ })).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '목록으로' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: /고객A/ })).toHaveFocus());
+});
+
+it('다음 쪽이 실패하면 기존 목록을 유지하고 같은 커서로 이어 본 뒤 자동 갱신에도 새 쪽을 유지한다', async () => {
+  const api = createMockActions();
+  const initial = await api.list();
+  const items = ['고객A', '고객B', '고객C'].map((name) => initial.items.find((item) => item.customerName === name)!);
+  let failNext = true;
+  const list = vi.spyOn(api, 'list').mockImplementation(async (cursor) => {
+    if (!cursor) return { items: items.slice(0, 2), nextCursor: 'next-page' };
+    if (failNext) { failNext = false; throw new Error('temporary'); }
+    return { items: items.slice(1), nextCursor: null };
+  });
+  render(<CompletionHomePreview api={api} />);
+  const user = userEvent.setup();
+  const more = () => screen.findByRole('button', { name: '더 보기' });
+  await user.click(await more());
+  expect(await screen.findByText('다음 카드를 불러오지 못했어요.')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /고객A/ })).toBeInTheDocument();
+  await user.click(await more());
+  expect(await screen.findByRole('button', { name: /고객C/ })).toBeInTheDocument();
+  expect(screen.getAllByRole('button', { name: /고객B/ })).toHaveLength(1);
+  expect(screen.queryByRole('button', { name: '더 보기' })).not.toBeInTheDocument();
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(list.mock.calls).toEqual([[], ['next-page'], ['next-page'], [], ['next-page']]);
+  expect(screen.getByRole('button', { name: /고객C/ })).toBeInTheDocument();
 });
 
 it('앞 회차 차감이 남아 있으면 상세의 차감안에 경고를 보인다', async () => {
