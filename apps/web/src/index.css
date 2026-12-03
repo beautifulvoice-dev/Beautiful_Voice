@@ -137,6 +137,16 @@
   z-index: 40;
 }
 
+/* 확인 창(AlertDialog)·입력 창(Dialog)은 화면 안에서 그려지기도 해서(고객 상세의 수신 거부 확인 등), z-index가 없으면
+   뒤에 오는 relative 요소(폰 탭 줄·칸 머리)가 어두운 배경 위로 하얗게 떠 보인다. 아래 탭(30)·아래 시트(40)보다 위에.
+   시트 안에서 여는 확인 창도 있어 50으로 둔다. 같은 50끼리는 나중에 연 창(DOM 뒤)이 위. */
+.seed-alert-dialog__backdrop,
+.seed-alert-dialog__positioner,
+.seed-dialog__backdrop,
+.seed-dialog__positioner {
+  z-index: 50;
+}
+
 /* 배지는 SEED Badge size="large"를 쓰고 글자만 13px로 올린다(rev.3.1 D-5 보조 글자, 레시피 기본 12px). */
 .seed-badge__root--size_large {
   font-size: 13px;

@@ -9,6 +9,7 @@ import { useCustomerImportApi, type CustomerImportApi, type ImportFile } from '@
 import { csvInvalidText, issueText, problemRows, readCsvFile, STATUS_TEXT, TEMPLATE_CSV } from '@/features/customerImports/model';
 import { HttpError } from '@/lib/http';
 import { useRetryKey } from '@/lib/retryKey';
+import { ConfirmTitle } from '@/components/ConfirmTitle';
 
 type Step =
   | { kind: 'idle' }
@@ -138,7 +139,7 @@ function ImportView({ api }: { api: CustomerImportApi }) {
           <AlertDialog.Positioner>
             <AlertDialog.Content>
               <AlertDialog.Header>
-                <AlertDialog.Title>고객 {step.report.totals.customersCreated}명을 가져올까요?</AlertDialog.Title>
+                <ConfirmTitle disabled={running}>고객 {step.report.totals.customersCreated}명을 가져올까요?</ConfirmTitle>
                 <AlertDialog.Description>
                   {step.report.totals.rowsWithErrors > 0 ? `오류 ${step.report.totals.rowsWithErrors}줄은 빼고 가져와요. ` : ''}
                   가져온 선불 잔액·횟수권은 '장부에서 옮김'으로 남아요.
