@@ -685,7 +685,7 @@ describe('예약 보기 W2 — 웹 오른쪽 패널 / 폰 아래 시트 (캘린�
     expect(wide).not.toHaveClass('text-xs');
   });
 
-  it.each(['그만두기', '바깥 누르기'] as const)('취소 확인에서 %s: 예약 상태를 유지하고 패널을 닫는다', async (action) => {
+  it.each(['그만두기', '확인 창 닫기', '바깥 누르기'] as const)('취소 확인에서 %s: 예약 상태를 유지하고 패널을 닫는다', async (action) => {
     renderAt('/calendar?date=2026-11-18');
     const monday = await screen.findByRole('region', { name: '11월 16일' });
     await userEvent.click(within(monday).getByRole('button', { name: /김하늘/ }));
@@ -693,8 +693,8 @@ describe('예약 보기 W2 — 웹 오른쪽 패널 / 폰 아래 시트 (캘린�
     await userEvent.click(within(panel).getByRole('button', { name: '상태 고치기' }));
     await userEvent.click(within(panel).getByRole('button', { name: '취소' }));
     const confirm = await screen.findByRole('alertdialog', { name: '11/16(월) 10:00 김하늘 님 예약을 취소할까요?' });
-    if (action === '그만두기') await userEvent.click(within(confirm).getByRole('button', { name: action }));
-    else await userEvent.click(confirm.parentElement!);
+    if (action === '바깥 누르기') await userEvent.click(confirm.parentElement!);
+    else await userEvent.click(within(confirm).getByRole('button', { name: action }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
     const card = within(screen.getByRole('region', { name: '11월 16일' })).getByRole('button', { name: /김하늘/ });
     expect(card).toHaveAttribute('data-status', 'completed');
@@ -722,6 +722,7 @@ describe('예약 보기 W2 — 웹 오른쪽 패널 / 폰 아래 시트 (캘린�
     const confirm = await screen.findByRole('alertdialog');
     await userEvent.click(within(confirm).getByRole('button', { name: '예약 취소' }));
     expect(within(confirm).getByRole('button', { name: '그만두기' })).toBeDisabled();
+    expect(within(confirm).getByRole('button', { name: '확인 창 닫기' })).toBeDisabled();
     await userEvent.keyboard('{Escape}');
     expect(confirm).toBeInTheDocument();
     finish();

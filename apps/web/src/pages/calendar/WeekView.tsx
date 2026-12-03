@@ -142,12 +142,12 @@ export function WeekView({ days, data, today, now, onOpen, staffName, onEmpty, o
         ))}
         {/* 빈 칸 누르기 층: 줄·회색 위, 예약·차단 아래 */}
         {onEmpty && <div aria-hidden data-kind="empty" className="absolute inset-0 cursor-pointer" onClick={empty(d)} />}
-        {byDay[i]!.map((s) => renderSegment(s))}
         {nowPos && (
-          <div data-kind="now" aria-hidden className="absolute right-0 left-0 z-[3] h-0.5 bg-cal-now" style={{ top: nowPos.top }}>
+          <div data-kind="now" aria-hidden className="pointer-events-none absolute inset-x-0 h-0.5 bg-cal-now" style={{ top: nowPos.top }}>
             <span className="absolute -top-[3px] -left-1 size-2 rounded-full bg-cal-now" />
           </div>
         )}
+        {byDay[i]!.map((s) => renderSegment(s))}
       </section>
     );
   };

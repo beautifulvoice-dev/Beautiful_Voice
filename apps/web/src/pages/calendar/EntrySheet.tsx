@@ -45,7 +45,7 @@ import { useRetryKey } from '@/lib/retryKey';
 import { useIsPhone } from '@/lib/useLayout';
 import { cn } from '@/lib/utils';
 import { DateField, TimeField } from './DateTimeFields';
-import { CalendarSheet, sheetBodyClass, sheetFootClass, sheetHeadClass, titleClass } from './Sheet';
+import { CalendarConfirmTitle, CalendarSheet, calendarIconButtonClass, sheetBodyClass, sheetFootClass, sheetHeadClass, titleClass } from './Sheet';
 
 export interface EntryStart {
   /** 매장 날짜 'YYYY-MM-DD'. */
@@ -123,7 +123,7 @@ export function EntrySheet({ start, suspended = false, staff, businessHours = nu
               <ResponsiveSidePanel.Title className={cn(titleClass, 'text-xl font-bold tracking-[-0.02em]')}>
                 {start.editId ? '예약 바꾸기' : kind === 'appointment' ? '예약 넣기' : '관리 불가 시간'}
               </ResponsiveSidePanel.Title>
-              <ActionButton variant="ghost" size="small" layout="iconOnly" aria-label="닫기" disabled={busy} onClick={close}>
+              <ActionButton variant="ghost" size="small" layout="iconOnly" className={calendarIconButtonClass} aria-label="닫기" disabled={busy} onClick={close}>
                 <Icon svg={<X />} />
               </ActionButton>
             </div>
@@ -179,11 +179,11 @@ export function EntrySheet({ start, suspended = false, staff, businessHours = nu
             <AlertDialog.Positioner>
               <AlertDialog.Content>
                 <AlertDialog.Header>
-                  <AlertDialog.Title>
+                  <CalendarConfirmTitle>
                     입력한 내용이 사라져요. {pendingKind === 'block' ? '관리 불가 시간' : '예약'}으로 바꿀까요?
-                  </AlertDialog.Title>
+                  </CalendarConfirmTitle>
                 </AlertDialog.Header>
-                <AlertDialog.Footer>
+                <AlertDialog.Footer className="gap-[5px]">
                   <AlertDialog.Action asChild>
                     <ActionButton variant="neutralWeak" size="large" flexGrow={1}>
                       계속 입력
@@ -212,7 +212,7 @@ export function EntrySheet({ start, suspended = false, staff, businessHours = nu
             <AlertDialog.Positioner>
               <AlertDialog.Content>
                 <AlertDialog.Header>
-                  <AlertDialog.Title>입력한 내용이 저장되지 않았어요. 닫을까요?</AlertDialog.Title>
+                  <CalendarConfirmTitle disabled={busy}>입력한 내용이 저장되지 않았어요. 닫을까요?</CalendarConfirmTitle>
                 </AlertDialog.Header>
                 <AlertDialog.Footer className="gap-[5px]">
                   <AlertDialog.Action asChild>
@@ -657,7 +657,7 @@ function AppointmentForm({
   const appointmentStarts = appointmentStartTimes(date, businessHours);
   return (
     <>
-      <ResponsiveSidePanel.Body className={cn(sheetBodyClass(phone), 'gap-3.5')}>
+      <ResponsiveSidePanel.Body className={cn(sheetBodyClass(phone), 'gap-2')} style={{ maskImage: 'none' }}>
         {editing && !base && (
           <p role="status" className="text-[15px] text-ink-soft">
             {loadFailed ? '예약을 불러오지 못했어요. ' : '예약을 불러오는 중…'}
@@ -828,28 +828,30 @@ function AppointmentForm({
         </div>
 
         {/* 시술 5~600분, 정리 0~180분(rev.3.1, DB CHECK와 같음) */}
-        <Stepper
-          label="시술 시간"
-          value={duration}
-          step={10}
-          min={10}
-          max={600}
-          onChange={(v) => {
-            touched(setDuration)(v);
-            mark('durationMin');
-          }}
-        />
-        <Stepper
-          label="정리 시간"
-          value={cleanup}
-          step={5}
-          min={0}
-          max={180}
-          onChange={(v) => {
-            touched(setCleanup)(v);
-            mark('cleanupMin');
-          }}
-        />
+        <div className="grid grid-cols-2 gap-2.5">
+          <Stepper
+            label="시술 시간"
+            value={duration}
+            step={10}
+            min={10}
+            max={600}
+            onChange={(v) => {
+              touched(setDuration)(v);
+              mark('durationMin');
+            }}
+          />
+          <Stepper
+            label="정리 시간"
+            value={cleanup}
+            step={5}
+            min={0}
+            max={180}
+            onChange={(v) => {
+              touched(setCleanup)(v);
+              mark('cleanupMin');
+            }}
+          />
+        </div>
 
         {staff.length === 0 && !unassignedOk && (
           <Callout.Root tone="warning">
@@ -899,7 +901,7 @@ function AppointmentForm({
           <TextField.Root size="large">
             <TextField.Textarea
               autoresize
-              className="min-h-12"
+              className="min-h-12 scroll-mb-2"
               value={memo}
               onChange={(e) => {
                 touched(setMemo)(e.target.value);
@@ -908,60 +910,58 @@ function AppointmentForm({
             />
           </TextField.Root>
         </Field.Root>
+
+        {/* 점유 미리보기(결정 R33) */}
+        {startAt && staffValue !== undefined && (
+          <p aria-live="polite" className="flex items-start gap-2 rounded-xl bg-brand-weak px-3 py-2.5 text-[15px] text-cal-appt-text">
+            <CalendarDays aria-hidden size={20} className="mt-px flex-none" />
+            {occupancyText(startAt, duration, cleanup, staffName)}
+          </p>
+        )}
+        {/* 경고 4종(설계 12 §5-1): 막지 않는다 — 확인 창 없이 아래 저장 버튼으로 그대로 저장. */}
+        {startAt && shownWarnings.length > 0 && (
+          <Callout.Root tone="critical" aria-label="저장 전 확인">
+            <Callout.Content>
+              <Callout.Title>확인해 주세요 · 그대로 저장할 수 있어요</Callout.Title>
+              <Callout.Description>
+                <ul className="m-0 grid gap-0.5 p-0">
+                  {shownWarnings.map((w) => (
+                    <li key={w.code} data-warning={w.code} className="list-none">
+                      {warningText(w, { data: around ?? { appointments: [], blocks: [], businessHours }, startAt })}
+                    </li>
+                  ))}
+                </ul>
+              </Callout.Description>
+            </Callout.Content>
+          </Callout.Root>
+        )}
+        {error && (
+          <Callout.Root tone="critical" role="alert">
+            <Callout.Content>
+              <Callout.Title>저장하지 못했어요</Callout.Title>
+              <Callout.Description>
+                {error}
+                {conflict && (
+                  <button
+                    type="button"
+                    className="ml-1 font-bold underline"
+                    onClick={async () => {
+                      await loadLatest(false);
+                      setError(null);
+                    }}
+                  >
+                    최신 값 불러오기
+                  </button>
+                )}
+              </Callout.Description>
+            </Callout.Content>
+          </Callout.Root>
+        )}
       </ResponsiveSidePanel.Body>
       <ResponsiveSidePanel.Footer className={sheetFootClass(phone)}>
-        {/* 미리보기·거부 알림은 저장 버튼 바로 위(F1-5·6) — 메모 칸이 길어도 가려지지 않게 발에 둔다. */}
-        <div className="grid w-full gap-3.5">
-          {/* 점유 미리보기(결정 R33) */}
-          {startAt && staffValue !== undefined && (
-            <p aria-live="polite" className="flex items-start gap-2 rounded-xl bg-brand-weak px-3 py-2.5 text-[15px] text-cal-appt-text">
-              <CalendarDays aria-hidden size={20} className="mt-px flex-none" />
-              {occupancyText(startAt, duration, cleanup, staffName)}
-            </p>
-          )}
-          {/* 경고 4종(설계 12 §5-1): 막지 않는다 — 확인 창 없이 아래 저장 버튼으로 그대로 저장. */}
-          {startAt && shownWarnings.length > 0 && (
-            <Callout.Root tone="critical" aria-label="저장 전 확인">
-              <Callout.Content>
-                <Callout.Title>확인해 주세요 · 그대로 저장할 수 있어요</Callout.Title>
-                <Callout.Description>
-                  <ul className="m-0 grid gap-0.5 p-0">
-                    {shownWarnings.map((w) => (
-                      <li key={w.code} data-warning={w.code} className="list-none">
-                        {warningText(w, { data: around ?? { appointments: [], blocks: [], businessHours }, startAt })}
-                      </li>
-                    ))}
-                  </ul>
-                </Callout.Description>
-              </Callout.Content>
-            </Callout.Root>
-          )}
-          {error && (
-            <Callout.Root tone="critical" role="alert">
-              <Callout.Content>
-                <Callout.Title>저장하지 못했어요</Callout.Title>
-                <Callout.Description>
-                  {error}
-                  {conflict && (
-                    <button
-                      type="button"
-                      className="ml-1 font-bold underline"
-                      onClick={async () => {
-                        await loadLatest(false);
-                        setError(null);
-                      }}
-                    >
-                      최신 값 불러오기
-                    </button>
-                  )}
-                </Callout.Description>
-              </Callout.Content>
-            </Callout.Root>
-          )}
-          <ActionButton variant="brandSolid" size="large" disabled={!ready} loading={busy} onClick={() => save()}>
-            저장
-          </ActionButton>
-        </div>
+        <ActionButton variant="brandSolid" size="large" flexGrow={1} disabled={!ready} loading={busy} onClick={() => save()}>
+          저장
+        </ActionButton>
       </ResponsiveSidePanel.Footer>
       {/* 폰에서는 팝업을 모달 안에 두되 스크롤 영역 밖에 렌더링한다. */}
       {phone && <div ref={datePopoverContainer} />}
@@ -986,9 +986,9 @@ function Stepper({
   onChange: (v: number) => void;
 }) {
   return (
-    <div className="flex items-center justify-between">
+    <div className="grid min-w-0 gap-1">
       <span className="pl-0.5 text-sm font-medium">{label}</span>
-      <span role="group" aria-label={label} className="inline-flex h-12 items-center rounded-xl shadow-[inset_0_0_0_1px_var(--line)]">
+      <span role="group" aria-label={label} className="flex h-12 items-center justify-between rounded-xl shadow-[inset_0_0_0_1px_var(--line)]">
         <button
           type="button"
           aria-label={`${step}분 줄이기`}
@@ -998,7 +998,7 @@ function Stepper({
         >
           <Minus aria-hidden size={20} />
         </button>
-        <span aria-live="polite" className="min-w-16 text-center font-bold tabular-nums">
+        <span aria-live="polite" className="min-w-0 whitespace-nowrap text-center font-bold tabular-nums">
           {value}분
         </span>
         <button
@@ -1132,7 +1132,7 @@ function BlockForm({
 
   return (
     <>
-      <ResponsiveSidePanel.Body className={cn(sheetBodyClass(phone), 'gap-3.5')}>
+      <ResponsiveSidePanel.Body className={cn(sheetBodyClass(phone), 'gap-3.5')} style={{ maskImage: 'none' }}>
         <div className="grid gap-1.5">
           <label htmlFor="block-date" className="text-sm font-bold text-ink">
             날짜
