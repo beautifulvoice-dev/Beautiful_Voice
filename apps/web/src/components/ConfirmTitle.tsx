@@ -6,13 +6,16 @@ import type { ReactNode } from 'react';
 
 export function ConfirmTitle({ children, disabled }: { children: ReactNode; disabled?: boolean }) {
   return (
-    <div className="flex items-start justify-between gap-2">
+    // X는 제목 윗줄 오른쪽 — 제목이 X와 폭을 나누지 않고 한 줄을 다 쓴다("고객 4명을 가져올까요?"가 두 줄로 꺾이지 않게, 해나 12/03).
+    <div className="flex flex-col">
+      <div className="-mt-2 -mr-2 flex justify-end">
+        <AlertDialog.Action asChild>
+          <ActionButton variant="ghost" size="small" layout="iconOnly" className="min-h-11 min-w-11 shrink-0" aria-label="확인 창 닫기" disabled={disabled}>
+            <Icon svg={<X />} />
+          </ActionButton>
+        </AlertDialog.Action>
+      </div>
       <AlertDialog.Title className="min-w-0 break-keep [overflow-wrap:anywhere]">{children}</AlertDialog.Title>
-      <AlertDialog.Action asChild>
-        <ActionButton variant="ghost" size="small" layout="iconOnly" className="min-h-11 min-w-11 shrink-0" aria-label="확인 창 닫기" disabled={disabled}>
-          <Icon svg={<X />} />
-        </ActionButton>
-      </AlertDialog.Action>
     </div>
   );
 }

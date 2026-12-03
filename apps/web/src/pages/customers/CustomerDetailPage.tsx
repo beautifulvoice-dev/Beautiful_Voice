@@ -179,11 +179,13 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {/* 폰에서는 스위치가 한 줄을 따로 쓰되, 글씨와 스위치는 붙여 둔다(줄 끝으로 벌어지면 어느 글씨의 스위치인지 헷갈림, 해나 12/03). */}
+          <div className="max-lg:basis-full">
           <Switch.Root
             checked={c.smsOptOut === true}
             disabled={busy}
             onCheckedChange={(on) => (on ? setConfirmingOptOut(true) : void setSmsOptOut(false))}
-            className="mr-1 shrink-0 max-lg:basis-full"
+            className="mr-1 w-fit shrink-0 justify-start gap-3"
           >
             <Switch.HiddenInput aria-label="문자 수신 거부" />
             <Switch.Label>수신 거부</Switch.Label>
@@ -191,6 +193,7 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
               <Switch.Thumb />
             </Switch.Control>
           </Switch.Root>
+          </div>
           <ActionButton variant="brandSolid" size="medium" disabled={inactive} onClick={book} className="max-lg:flex-1">
             예약 넣기
           </ActionButton>
