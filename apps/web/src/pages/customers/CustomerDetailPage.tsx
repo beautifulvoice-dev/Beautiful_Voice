@@ -179,8 +179,8 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {/* 폰에서는 스위치가 한 줄을 따로 쓰되, 글씨와 스위치는 붙여 둔다(줄 끝으로 벌어지면 어느 글씨의 스위치인지 헷갈림, 해나 12/03). */}
-          <div className="max-lg:basis-full">
+          {/* 폰에서는 스위치가 한 줄을 따로 쓰고 오른쪽 끝에 둔다. 글씨와 스위치는 붙여서 짝이 보이게(해나 12/03). */}
+          <div className="max-lg:flex max-lg:basis-full max-lg:justify-end">
           <Switch.Root
             checked={c.smsOptOut === true}
             disabled={busy}

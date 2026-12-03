@@ -146,6 +146,12 @@
 .seed-dialog__positioner {
   z-index: 50;
 }
+/* 입력 창(ResponsiveDialog)은 배경을 위치자 '안'에 둔다. 안쪽 배경까지 50이면 창 내용보다 위에 깔려
+   창 안을 누르는 순간 배경 클릭으로 창이 닫힌다(12/03 고객 등록에서 발견) — 안쪽 배경은 층을 따로 갖지 않는다. */
+.seed-dialog__positioner > .seed-dialog__backdrop,
+.seed-alert-dialog__positioner > .seed-alert-dialog__backdrop {
+  z-index: auto;
+}
 
 /* 배지는 SEED Badge size="large"를 쓰고 글자만 13px로 올린다(rev.3.1 D-5 보조 글자, 레시피 기본 12px). */
 .seed-badge__root--size_large {
