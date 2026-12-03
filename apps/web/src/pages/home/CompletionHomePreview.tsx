@@ -1,7 +1,7 @@
-import type { CompletionAction, CompletionPreviewRequest, CompletionResolveRequest, CompletionWalletOverride } from '@bv/contracts';
+import type { CompletionAction, CompletionActionPage, CompletionPreviewRequest, CompletionResolveRequest, CompletionWalletOverride } from '@bv/contracts';
 import type { CompletionPlan } from '@bv/contracts';
 import { ActionButton, AlertDialog, Badge, Field, Select, TextField } from '@seed-design/react';
-import { Check, ChevronDown } from 'lucide-react';
+import { Check, ChevronDown, ChevronLeft } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EmptyState, ErrorState } from '@/components/states/DataState';
 import { deductionText, expectedDeduction, followUpTitle, type ActionsApi } from '@/features/actions/api';
@@ -9,6 +9,7 @@ import { formatPhone } from '@/features/customers/model';
 import { useActionsApi } from '@/features/actions/useActionsApi';
 import { HttpError } from '@/lib/http';
 import { useRetryKey } from '@/lib/retryKey';
+import { useIsPhone } from '@/lib/useLayout';
 import { useLoad } from '@/lib/useLoad';
 import { cn } from '@/lib/utils';
 import { FollowUpInspector } from './FollowUpInspector';
@@ -38,19 +39,68 @@ const sourceOf = (plan: CompletionPlan) => plan.needsChoice ? undefined
 export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
   // 실제·가짜는 다른 창구처럼 apiMode로 고른다. 테스트는 api를 주입한다.
   const api = useActionsApi(supplied);
-  const { state, reload, isLoading } = useLoad(api.list, true);
+  const phone = useIsPhone();
+  const chunks = useRef(1);
+  const more = useRef<CompletionActionPage | null>(null);
+  const refreshAfter = useRef(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const load = useCallback(async (): Promise<CompletionActionPage & { appendFailed?: true }> => {
+    const previous = more.current;
+    more.current = null;
+    if (previous?.nextCursor) {
+      try {
+        const next = await api.list(previous.nextCursor);
+        chunks.current += 1;
+        return appendPage(previous, next);
+      } catch {
+        return { ...previous, appendFailed: true };
+      } finally {
+        setLoadingMore(false);
+      }
+    }
+    let page = await api.list();
+    for (let i = 1; i < chunks.current && page.nextCursor; i += 1) {
+      page = appendPage(page, await api.list(page.nextCursor));
+    }
+    return page;
+  }, [api]);
+  const { state, reload, isLoading } = useLoad(load, true);
+  const nextCursor = state.status === 'ok' ? state.data.nextCursor : null;
+  const loadMore = () => {
+    if (state.status !== 'ok' || !nextCursor || isLoading() || more.current) return;
+    more.current = state.data;
+    setLoadingMore(true);
+    reload();
+  };
   const [selected, select] = useState<string>();
   const [notice, notify] = useState<Notice>();
+  const resultNotice = notice && (
+    <p role={notice.alert ? 'alert' : 'status'} className="border-b border-line px-4 py-3 text-sm">{notice.text}</p>
+  );
+  const queueHeading = useRef<HTMLHeadingElement>(null);
+  const showMobileDetail = phone && selected !== undefined;
+  const returnToQueue = () => {
+    const rowId = `completion-card-${selected}`;
+    select(undefined);
+    requestAnimationFrame(() => (document.getElementById(rowId) ?? queueHeading.current)?.focus());
+  };
   // 완료 카드 + S6-12 보완 카드([빈칸 채우기]·[다시 보내기]·병합 선택). 모르는 종류는 건너뛴다.
   const cards = state.status === 'ok'
     ? state.data.items.filter((item) => item.kind === 'completion_cycle' || item.kind === 'sms_follow_up' || item.kind === 'choice') : [];
   const card = cards.find(({ id }) => id === selected);
   // 열어 둔 카드가 다른 기기에서 처리돼 새 목록에서 빠졌다 — 상세가 말없이 사라지지 않게 안내한다(입력값은 버린다).
   const gone = selected !== undefined && state.status === 'ok' && !card;
+  function report(result: Notice, close?: boolean) {
+    notify(result);
+    if (!close || !card) return;
+    select((id) => id === card.id ? undefined : id);
+    if (isLoading() || more.current) refreshAfter.current = true;
+    else reload();
+  }
   useEffect(() => {
     // 앞 요청이 아직 안 끝났으면 건너뛴다 — 다시 부르면 그 응답을 버려 느린 서버에서는 목록이 영영 안 바뀐다.
     // focus·visibilitychange가 함께 와도 한 번만 부른다.
-    const refresh = () => { if (document.visibilityState === 'visible' && !isLoading()) reload(); };
+    const refresh = () => { if (document.visibilityState === 'visible' && !isLoading() && !more.current) reload(); };
     const timer = setInterval(refresh, REFRESH_MS);
     document.addEventListener('visibilitychange', refresh);
     window.addEventListener('focus', refresh);
@@ -60,25 +110,31 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
       window.removeEventListener('focus', refresh);
     };
   }, [reload, isLoading]);
+  useEffect(() => {
+    if (refreshAfter.current && !isLoading()) {
+      refreshAfter.current = false;
+      reload();
+    }
+  }, [state, isLoading, reload]);
   return (
     <div className="px-4 py-6 md:px-6">
       {/* 웹 시트 12px 곡률, 안쪽은 1px 선으로만 나눈다(디자인 가이드 §3.2). */}
       <div className="grid items-start overflow-hidden rounded-xl border border-line md:grid-cols-[7fr_5fr]">
-        <section aria-labelledby="completion-queue-heading">
-          <h1 id="completion-queue-heading" className="border-b border-line bg-neutral-weak px-4 py-3 text-base font-bold">
+        <section aria-labelledby="completion-queue-heading" hidden={showMobileDetail}>
+          <h1 id="completion-queue-heading" ref={queueHeading} tabIndex={-1} className="border-b border-line bg-neutral-weak px-4 py-3 text-base font-bold">
             내가 허가할 일 <span className="ml-2 tabular-nums text-brand-text">{cards.length}</span>
           </h1>
-          {notice && <p role={notice.alert ? 'alert' : 'status'} className="border-b border-line px-4 py-3 text-sm">{notice.text}</p>}
+          {!showMobileDetail && resultNotice}
           {state.status === 'loading' && <p role="status" className="p-4 text-sm">불러오는 중이에요.</p>}
           {state.status === 'error' && <ErrorState onRetry={reload} />}
-          {state.status === 'ok' && state.refreshFailed && (
+          {!showMobileDetail && state.status === 'ok' && state.refreshFailed && (
             <p role="status" className="border-b border-line px-4 py-3 text-sm">최신 목록을 불러오지 못했어요.</p>
           )}
-          {state.status === 'ok' && (cards.length === 0 ? <EmptyState title="대기 중인 완료 카드가 없어요" /> : (
+          {state.status === 'ok' && (cards.length === 0 && !nextCursor ? <EmptyState title="대기 중인 완료 카드가 없어요" /> : (
             <ul className="divide-y divide-line">
               {cards.map((item) => (
                 <li key={item.id}>
-                  <button type="button" aria-expanded={item.id === selected} onClick={() => { select(item.id); notify(undefined); }}
+                  <button type="button" id={`completion-card-${item.id}`} aria-expanded={item.id === selected} onClick={() => { select(item.id); notify(undefined); }}
                     className={`block min-h-20 w-full px-4 py-3 text-left ${item.id === selected ? 'bg-brand-weak ring-1 ring-inset ring-brand-line' : 'hover:bg-neutral-weak'}`}>
                     <span className="flex flex-wrap items-center gap-x-2 text-sm">
                       <strong className="text-base">{item.customerName}</strong> {item.menuName}
@@ -94,18 +150,31 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
               ))}
             </ul>
           ))}
+          {nextCursor && (
+            <div className="grid gap-2 border-t border-line p-3">
+              {state.status === 'ok' && state.data.appendFailed && <p role="status" className="text-sm">다음 카드를 불러오지 못했어요.</p>}
+              <ActionButton variant="neutralWeak" size="medium" loading={loadingMore} onClick={loadMore}>더 보기</ActionButton>
+            </div>
+          )}
         </section>
-        {card && (() => {
-          const report = (result: Notice, close?: boolean) => {
-            notify(result);
-            if (close) { select((id) => id === card.id ? undefined : id); reload(); }
-          };
-          return card.kind === 'completion_cycle'
+        {showMobileDetail && (
+          <div className="border-b border-line px-4 py-1">
+            <button type="button" className="flex min-h-11 items-center gap-1 text-sm font-semibold text-brand-text" onClick={returnToQueue}>
+              <ChevronLeft aria-hidden size={18} /> 목록으로
+            </button>
+            {resultNotice}
+            {state.status === 'ok' && state.refreshFailed && (
+              <p role="status" className="pb-2 text-sm text-ink-soft">최신 목록을 불러오지 못했어요.</p>
+            )}
+          </div>
+        )}
+        {card && (card.kind === 'completion_cycle'
             ? <Inspector key={card.id} api={api} card={card} report={report} />
-            : <FollowUpInspector key={card.id} api={api} card={card} report={report} />;
-        })()}
+            : <FollowUpInspector key={card.id} api={api} card={card} report={report} />)}
         {gone && (
-          <p role="status" className="border-t border-line p-4 text-sm text-ink-soft md:border-t-0 md:border-l">다른 곳에서 처리된 카드예요.</p>
+          <p role="status" className="border-t border-line p-4 text-sm text-ink-soft md:border-t-0 md:border-l">
+            {nextCursor ? '현재 목록에서 이 카드를 찾을 수 없어요.' : '다른 곳에서 처리된 카드예요.'}
+          </p>
         )}
         {!card && !gone && cards.length > 0 && (
           <p className="hidden border-l border-line p-4 text-sm text-ink-soft md:block">카드를 고르면 차감과 사후 문자를 확인할 수 있어요.</p>
@@ -113,6 +182,11 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
       </div>
     </div>
   );
+}
+
+function appendPage(first: CompletionActionPage, next: CompletionActionPage): CompletionActionPage {
+  const seen = new Set(first.items.map(({ id }) => id));
+  return { items: [...first.items, ...next.items.filter(({ id }) => !seen.has(id))], nextCursor: next.nextCursor };
 }
 
 // 명세 인라인 수정: 금액 1,000만 원 또는 100회를 넘으면 한 번 확인한다.

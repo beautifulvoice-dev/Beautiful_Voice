@@ -13,7 +13,7 @@ export interface CompletionContact {
 }
 
 export interface ActionsApi {
-  list(): Promise<CompletionActionPage>;
+  list(cursor?: string): Promise<CompletionActionPage>;
   preview(id: string, request: CompletionPreviewRequest): Promise<CompletionPreview>;
   resolve(id: string, request: CompletionResolveRequest, key: string): Promise<CompletionResolveResult>;
   /** S6-12 [빈칸 채우기]·[다시 보내기] 카드 보완 발송 — 같은 /resolve에 action=submit_fill_in. */
