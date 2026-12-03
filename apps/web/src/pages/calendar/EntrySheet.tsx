@@ -21,7 +21,8 @@ import {
   TextField,
 } from '@seed-design/react';
 import { CalendarDays, Minus, Plus, Search, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type FocusEventHandler } from 'react';
+import { UnsavedChangesDialog } from '@/components/UnsavedChangesDialog';
 import { useCalendarApi, type AppointmentChange, type NewAppointment, type SavedAppointment, type WarningPreview } from '@/features/calendar/api';
 import { newWarnings, occupancyText, rejectText, shopIso, shortDate, warningText } from '@/features/calendar/bookingText';
 import {
@@ -41,6 +42,7 @@ import {
 import { CustomerValidationError, useCustomerApi } from '@/features/customers/api';
 import type { Customer } from '@/features/customers/model';
 import { HttpError, NetworkError } from '@/lib/http';
+import { useEditorNavigation } from '@/lib/useEditorNavigation';
 import { useRetryKey } from '@/lib/retryKey';
 import { useIsPhone } from '@/lib/useLayout';
 import { cn } from '@/lib/utils';
@@ -99,6 +101,11 @@ export function EntrySheet({ start, suspended = false, staff, businessHours = nu
   };
   const saving = useRef(false);
   const [busy, setBusy] = useState(false);
+  const lastInput = useRef<HTMLElement | null>(null);
+  const rememberFocus: FocusEventHandler<HTMLDivElement> = (event) => {
+    if (event.target instanceof HTMLElement) lastInput.current = event.target;
+  };
+  const { blocker, closingWithBack, finish } = useEditorNavigation({ open: start !== null, dirty, busy, phone, onBack: back });
   const setSaving = (next: boolean) => {
     saving.current = next;
     setBusy(next);
@@ -106,13 +113,30 @@ export function EntrySheet({ start, suspended = false, staff, businessHours = nu
   const close = () => {
     if (saving.current) return;
     if (dirty) setAsking(true);
-    else onClose();
+    else finish(back);
   };
-  const reset = () => {
+  function reset() {
     setDirty(false);
     setAsking(false);
     setPendingKind(null);
     setKind('appointment');
+    lastInput.current = null;
+  }
+  function back() {
+    reset();
+    onClose();
+  }
+  const blocked = !busy && blocker.state === 'blocked';
+  const keep = () => {
+    if (blocker.state === 'blocked') blocker.reset();
+    setAsking(false);
+  };
+  const discard = () => {
+    if (saving.current) return;
+    if (blocker.state === 'blocked') {
+      reset();
+      blocker.proceed();
+    } else finish(back);
   };
   return (
     <CalendarSheet open={start !== null && !suspended} onClose={close} full keepMounted={start !== null}>
@@ -150,13 +174,14 @@ export function EntrySheet({ start, suspended = false, staff, businessHours = nu
               staff={staff}
               businessHours={businessHours}
               onDirty={setDirty}
+              onFieldFocus={rememberFocus}
               busy={busy}
               saving={saving}
               setSaving={setSaving}
-              onSaved={(d) => {
+              onSaved={(d) => finish(() => {
                 reset();
                 onSaved(d);
-              }}
+              })}
             />
           ) : (
             <AppointmentForm
@@ -165,13 +190,14 @@ export function EntrySheet({ start, suspended = false, staff, businessHours = nu
               staff={staff}
               businessHours={businessHours}
               onDirty={setDirty}
+              onFieldFocus={rememberFocus}
               busy={busy}
               saving={saving}
               setSaving={setSaving}
-              onSaved={(d, saved) => {
+              onSaved={(d, saved) => finish(() => {
                 reset();
                 onSaved(d, saved);
-              }}
+              })}
             />
           )}
           <AlertDialog.Root open={pendingKind !== null} onOpenChange={(open) => !open && setPendingKind(null)}>
@@ -206,37 +232,7 @@ export function EntrySheet({ start, suspended = false, staff, businessHours = nu
               </AlertDialog.Content>
             </AlertDialog.Positioner>
           </AlertDialog.Root>
-          {/* 확인 창은 시트 안에 둔다 — 밖에 두면 폰 아래 시트 뒤로 가려진다(W2 취소 확인과 같은 자리). */}
-          <AlertDialog.Root open={asking} onOpenChange={setAsking}>
-            <AlertDialog.Backdrop />
-            <AlertDialog.Positioner>
-              <AlertDialog.Content>
-                <AlertDialog.Header>
-                  <CalendarConfirmTitle disabled={busy}>입력한 내용이 저장되지 않았어요. 닫을까요?</CalendarConfirmTitle>
-                </AlertDialog.Header>
-                <AlertDialog.Footer className="gap-[5px]">
-                  <AlertDialog.Action asChild>
-                    <ActionButton variant="neutralWeak" size="large" flexGrow={1}>
-                      계속 입력
-                    </ActionButton>
-                  </AlertDialog.Action>
-                  <ActionButton
-                    variant="criticalSolid"
-                    size="large"
-                    flexGrow={1}
-                    disabled={busy}
-                    onClick={() => {
-                      if (saving.current) return;
-                      reset();
-                      onClose();
-                    }}
-                  >
-                    닫기
-                  </ActionButton>
-                </AlertDialog.Footer>
-              </AlertDialog.Content>
-            </AlertDialog.Positioner>
-          </AlertDialog.Root>
+          <UnsavedChangesDialog open={asking || blocked} leaving={blocked && !closingWithBack} returnFocus={lastInput} onKeep={keep} onDiscard={discard} />
         </>
       )}
     </CalendarSheet>
@@ -277,6 +273,7 @@ function AppointmentForm({
   start,
   staff: allStaff,
   onDirty,
+  onFieldFocus,
   busy,
   saving,
   setSaving,
@@ -286,6 +283,7 @@ function AppointmentForm({
   start: EntryStart;
   staff: Staff[];
   onDirty: (dirty: boolean) => void;
+  onFieldFocus: FocusEventHandler<HTMLDivElement>;
   busy: boolean;
   saving: { readonly current: boolean };
   setSaving: (busy: boolean) => void;
@@ -657,7 +655,7 @@ function AppointmentForm({
   const appointmentStarts = appointmentStartTimes(date, businessHours);
   return (
     <>
-      <ResponsiveSidePanel.Body className={cn(sheetBodyClass(phone), 'gap-2')} style={{ maskImage: 'none' }}>
+      <ResponsiveSidePanel.Body onFocusCapture={onFieldFocus} className={cn(sheetBodyClass(phone), 'gap-2')} style={{ maskImage: 'none' }}>
         {editing && !base && (
           <p role="status" className="text-[15px] text-ink-soft">
             {loadFailed ? '예약을 불러오지 못했어요. ' : '예약을 불러오는 중…'}
@@ -1057,6 +1055,7 @@ function BlockForm({
   staff,
   businessHours,
   onDirty,
+  onFieldFocus,
   busy,
   saving,
   setSaving,
@@ -1066,6 +1065,7 @@ function BlockForm({
   staff: Staff[];
   businessHours: CalendarData['businessHours'];
   onDirty: (dirty: boolean) => void;
+  onFieldFocus: FocusEventHandler<HTMLDivElement>;
   busy: boolean;
   saving: { readonly current: boolean };
   setSaving: (busy: boolean) => void;
@@ -1132,7 +1132,7 @@ function BlockForm({
 
   return (
     <>
-      <ResponsiveSidePanel.Body className={cn(sheetBodyClass(phone), 'gap-3.5')} style={{ maskImage: 'none' }}>
+      <ResponsiveSidePanel.Body onFocusCapture={onFieldFocus} className={cn(sheetBodyClass(phone), 'gap-3.5')} style={{ maskImage: 'none' }}>
         <div className="grid gap-1.5">
           <label htmlFor="block-date" className="text-sm font-bold text-ink">
             날짜

@@ -179,7 +179,12 @@ export function WeekView({ days, data, today, now, onOpen, staffName, onEmpty, o
     }
     const a = appt.get(s.sourceId)!;
     if (s.kind === 'cleanup') {
-      return <div key={key} data-kind="cleanup" aria-hidden className={cn('absolute rounded-b-md', KIND_CLASS.cleanup)} style={pos} />;
+      const end = shopTime(Date.parse(a.startAt) + (a.durationMin + a.cleanupMin) * MIN);
+      return (
+        <button key={key} type="button" data-kind="cleanup" onClick={() => onOpen(a)} style={pos}
+          aria-label={`정리 ${a.cleanupMin}분 · ${end}까지`} aria-description={a.customerName}
+          className={cn('absolute rounded-b-md focus-visible:z-[2] focus-visible:outline-2 focus-visible:outline-brand', KIND_CLASS.cleanup)} />
+      );
     }
     const overlap = hasOverlap(a, data);
     const start = Date.parse(a.startAt);
