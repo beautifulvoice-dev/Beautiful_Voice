@@ -84,7 +84,7 @@ async function call(method, path, { cookie = ownerA, body, key = randomUUID() } 
   return { status: res.status, body: text ? JSON.parse(text) : null, replayed: res.headers.get('idempotent-replayed') };
 }
 const calendar = (from, to, cookie) => call('GET', `${A}/calendar?from=${from}&to=${to}`, { cookie });
-const setStatus = (id, body, opts = {}) => call('PUT', `${A}/appointments/${id}/status`, { body, ...opts });
+const setStatus = (id, body, opts = {}) => call('PATCH', `${A}/appointments/${id}`, { body, ...opts });
 
 /** 영업시간 검사를 거치지 않고 행을 직접 넣는다(자정 근처·휴무일 예약 — 설정을 바꾸기 전 예약과 같은 상태). */
 async function insert({ shop = shopA, customer = customerA, staff = staff1, start, duration = 60, cleanup = 0, status = 'scheduled', menu = null }) {
@@ -222,6 +222,12 @@ test('상태 오류: 오래된 version 409, 같은 상태 409 NO_CHANGE, voided 
   const toVoid = await setStatus(id, { version: 1, status: 'voided' });
   assert.equal(toVoid.status, 422);
   assert.deepEqual(toVoid.body.details.fields, [{ field: 'status', code: 'INVALID_STATUS' }]);
+  const malformed = await setStatus(id, { version: 0, status: null });
+  assert.equal(malformed.status, 422);
+  assert.deepEqual(malformed.body.details.fields, [{ field: 'version', code: 'INVALID_VERSION' }, { field: 'status', code: 'INVALID_STATUS' }]);
+  const mixed = await setStatus(id, { version: 1, status: 'cancelled', memo: '그대로 둘 메모' });
+  assert.equal(mixed.status, 422);
+  assert.deepEqual(mixed.body.details.fields, [{ field: 'memo', code: 'UNKNOWN_FIELD' }]);
   const extra = await setStatus(id, { status: 'cancelled', memo: 'x' });
   assert.deepEqual(extra.body.details.fields, [{ field: 'memo', code: 'UNKNOWN_FIELD' }, { field: 'version', code: 'REQUIRED' }]);
 
@@ -244,8 +250,23 @@ test('같은 키·같은 요청은 재생, 같은 키·다른 상태는 422 IDEM
   assert.equal(again.status, 200);
   assert.equal(again.replayed, 'true');
   assert.deepEqual(again.body, first.body);
+  const differentEdit = await call('PATCH', `${A}/appointments/${id}`, { body: { version: 2, memo: '합성 수정' }, key });
+  assert.deepEqual([differentEdit.status, differentEdit.body.code], [422, 'IDEMPOTENCY_KEY_REUSED']);
   assert.equal((await setStatus(id, { version: 1, status: 'completed' }, { key })).body.code, 'IDEMPOTENCY_KEY_REUSED');
   assert.equal((await setStatus(id, { version: 2, status: 'completed' }, { key: null })).body.code, 'INVALID_IDEMPOTENCY_KEY');
+});
+
+test('전환 전 PUT 재전송은 같은 주소에서 재생되고 PATCH로 키를 옮기면 거절된다', async () => {
+  const id = await insert({ start: '2027-01-22T01:00:00Z' });
+  const path = `${A}/appointments/${id}/status`;
+  const key = randomUUID();
+  const body = { version: 1, status: 'cancelled' };
+  const first = await call('PUT', path, { body, key });
+  assert.deepEqual([first.status, first.body.status, first.body.version], [200, 'cancelled', 2]);
+  const wrongRoute = await setStatus(id, body, { key });
+  assert.deepEqual([wrongRoute.status, wrongRoute.body.code], [422, 'IDEMPOTENCY_KEY_REUSED']);
+  const replay = await call('PUT', path, { body, key });
+  assert.deepEqual([replay.status, replay.replayed, replay.body], [200, 'true', first.body]);
 });
 
 async function seedCompletionCard(appointmentId) {

@@ -6,7 +6,7 @@ import { OwnerShopGuard } from '../common/owner-shop.guard';
 import { DatabaseService } from '../database.service';
 import { AppointmentM1Service } from './appointment-m1.service';
 
-// 계약 #42 예약 등록·상세·변경(BEA-176)과 상태 바꾸기(/status — 취소 BEA-176, 완료·노쇼·정정 BEA-178).
+// 계약 #42 예약 등록·상세·변경과 상태 바꾸기. 이전 요청의 재시도를 위해 PUT /status도 제공한다.
 // OwnerShopGuard가 경로의 shopId = 로그인한 원장의 매장임을 확인한 뒤에만 들어온다.
 @Controller('api/shops/:shopId/appointments')
 @UseGuards(OwnerShopGuard)
@@ -51,8 +51,9 @@ export class AppointmentM1Controller {
     @Param('shopId') shopId: string, @Param('appointmentId') id: string, @Body() body: unknown,
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
   ): Promise<AppointmentSaved> {
-    return idempotentWrite(this.database, shopId, request, response, 200,
-      (client) => this.appointments.update(client, shopId, id, body));
+    const changesStatus = body !== null && typeof body === 'object' && Object.hasOwn(body, 'status');
+    return idempotentWrite(this.database, shopId, request, response, 200, (client) =>
+      changesStatus ? this.appointments.setStatus(client, shopId, id, body) : this.appointments.update(client, shopId, id, body));
   }
 
   @Put(':appointmentId/status')

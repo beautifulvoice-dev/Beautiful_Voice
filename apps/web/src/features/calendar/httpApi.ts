@@ -199,7 +199,7 @@ export function createHttpCalendarApi(http: Http, shopId: string): CalendarApi {
       const idempotencyKey = statusKeys.get(request) ?? randomKey();
       statusKeys.set(request, idempotencyKey);
       try {
-        const saved = await http.send<AppointmentSaved>('PUT', path('appointments', id, 'status'), { body: { version, status: to }, idempotencyKey });
+        const saved = await http.send<AppointmentSaved>('PATCH', path('appointments', id), { body: { version, status: to }, idempotencyKey });
         statusKeys.delete(request);
         return { ok: true, value: remember(toSaved(saved)) };
       } catch (err) {
