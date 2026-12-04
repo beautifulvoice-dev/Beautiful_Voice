@@ -71,3 +71,15 @@ export interface WalletEntryRecorded extends WalletEntry {
   prepaidBalance: number | null;
   remainingSessions: number | null;
 }
+
+export type CustomerWalletSummary = Omit<WalletSummary, 'customerId'>;
+export type CustomerWalletEntry = Omit<WalletEntry, 'customerId'>;
+export interface WalletReadResponse<T> {
+  success: true;
+  data: T;
+  error: null;
+}
+export interface CustomerWalletEntries {
+  walletEntries: CustomerWalletEntry[];
+  nextCursor: string | null;
+}

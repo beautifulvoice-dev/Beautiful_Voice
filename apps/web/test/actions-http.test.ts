@@ -23,7 +23,7 @@ const json = (status: number, body: unknown) => new Response(JSON.stringify(body
 const fail = (status: number, code: string, details: unknown = {}) => json(status, { code, message: '서버 문구', details });
 
 const CARD = 'card-1';
-const card = { id: CARD, customerId: 'cust-1' } as Parameters<ReturnType<typeof createHttpActionsApi>['contact']>[0];
+const card = { id: CARD, customerId: 'cust-1' } as Parameters<ReturnType<typeof createHttpActionsApi>['phone']>[0];
 const request: CompletionResolveRequest = {
   action: 'approve', completionStep: 'all', cardVersion: 3, customerVersion: 7, customerName: '고객A', customerPhone: undefined,
   expectedDeduction: { instrument: 'pass', passId: 'pass-1', quantity: 1 },
@@ -100,16 +100,16 @@ describe('완료 카드 HTTP 어댑터', () => {
 
   it('번호·지갑은 고객 상세와 지갑 요약을 읽어 횟수권(남은 회수)·선불금을 넘긴다', async () => {
     const customer = { id: 'cust-1', name: '고객A', phone: '010-0000-0000', version: 7, active: true };
-    const wallet = { customerId: 'cust-1', prepaidBalance: 20_000, passes: [
+    const wallet = { prepaidBalance: 20_000, passes: [
       { id: 'pass-1', name: '윤곽 관리 10회권', menuId: null, menuName: null, isPrimary: true, version: 1, remainingSessions: 6 },
     ] };
-    const { api, sent } = fakeFetch(json(200, customer), json(200, wallet));
-    expect(await api.contact(card)).toEqual({ phone: '010-0000-0000', passes: [{ id: 'pass-1', name: '윤곽 관리 10회권', remaining: 6 }], prepaidBalance: 20_000 });
-    expect(sent.map(({ url }) => url).sort()).toEqual(['/api/shops/shop-1/customers/cust-1', '/api/wallets/cust-1']);
+    const { api, sent } = fakeFetch(json(200, customer), json(200, { success: true, data: wallet, error: null }));
+    expect(await Promise.all([api.phone(card), api.wallet(card.customerId)])).toEqual(['010-0000-0000', wallet]);
+    expect(sent.map(({ method, url }) => `${method} ${url}`)).toEqual(['GET /api/shops/shop-1/customers/cust-1', 'GET /api/customers/cust-1/wallet']);
   });
 
   it('번호가 없는 고객은 phone을 null로 둔다', async () => {
-    const { api } = fakeFetch(json(200, { id: 'cust-1', name: '고객D', version: 1, active: true }), json(200, { customerId: 'cust-1', prepaidBalance: 0, passes: [] }));
-    expect(await api.contact(card)).toEqual({ phone: null, passes: [], prepaidBalance: 0 });
+    const { api } = fakeFetch(json(200, { id: 'cust-1', name: '고객D', version: 1, active: true }));
+    expect(await api.phone(card)).toBeNull();
   });
 });

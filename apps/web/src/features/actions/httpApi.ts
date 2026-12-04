@@ -46,13 +46,9 @@ export function createHttpActionsApi(http: Http, shopId: string): ActionsApi {
     fillIn(id, request, key) {
       return mapped(http.send<CompletionResolveResult>('POST', sessionPath('actions', id, 'resolve'), { body: request, idempotencyKey: key }));
     },
-    async contact(card) {
-      const [customer, wallet] = await Promise.all([customers.get(card.customerId), wallets.summary(card.customerId)]);
-      return {
-        phone: customer?.phone ?? null,
-        passes: wallet.passes.map(({ id, name, remainingSessions }) => ({ id, name, remaining: remainingSessions })),
-        prepaidBalance: wallet.prepaidBalance,
-      };
+    async phone(card) {
+      return (await customers.get(card.customerId))?.phone ?? null;
     },
+    wallet: wallets.summary,
   };
 }

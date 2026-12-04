@@ -23,7 +23,11 @@ export class ApiExceptionFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost): void {
     const response = host.switchToHttp().getResponse<HttpResponse>();
     const { status, body } = this.toErrorResponse(exception);
-    response.status(status).json(body);
+    response.status(status).json(this.format(body));
+  }
+
+  protected format(body: ErrorResponse<string>): unknown {
+    return body;
   }
 
   private toErrorResponse(exception: unknown): { status: number; body: ErrorResponse<string> } {
