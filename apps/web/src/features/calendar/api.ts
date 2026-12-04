@@ -14,7 +14,7 @@ import { seedDesignScene, SCENE_MENUS } from './mockData';
 import { dayStart, type AppointmentStatus, type CalendarAppointment, type CalendarBlock, type CalendarData, type Menu } from './model';
 
 /** 가짜 저장소에 넣는 값. 영업시간·휴무를 빼면 "안 넣은 매장"으로 본다. */
-export type CalendarSeed = Omit<CalendarData, 'businessHours' | 'closures' | 'hoursUnavailable' | 'blocksUnavailable'> &
+export type CalendarSeed = Omit<CalendarData, 'businessHours' | 'closures'> &
   Partial<Pick<CalendarData, 'businessHours' | 'closures'>>;
 
 /** 예약 넣기(W3) 입력. 시각은 UTC ISO. */
@@ -81,6 +81,14 @@ export interface CalendarWriteOptions {
   idempotencyKey?: string;
 }
 
+export interface CalendarReads {
+  appointments(from: string, to: string): Promise<CalendarData['appointments']>;
+  blocks(from: string, to: string): Promise<CalendarData['blocks']>;
+  staff(): Promise<CalendarData['staff']>;
+  businessHours(): Promise<CalendarData['businessHours']>;
+  closures(): Promise<CalendarData['closures']>;
+}
+
 export interface CalendarApi {
   /** 실제 예약 저장 API가 연결됐을 때만 true. */
   readonly persistsAppointments?: true;
@@ -88,6 +96,7 @@ export interface CalendarApi {
   readonly supportsBlocks?: true;
   /** 매장 날짜 from ~ to(마지막 날 포함). 즉 from 0시 ~ to 다음 날 0시 사이에 점유·차단이 걸치는 것. 예약 API 계약도 같은 뜻으로 둔다. */
   range(from: string, to: string): Promise<CalendarData>;
+  readonly reads?: CalendarReads;
   menus(): Promise<Menu[]>;
   /** 예약 규칙(settings/appointment-rules). 켜면 새 예약·시간·담당자 변경에 담당자 필수. */
   appointmentRules(): Promise<{ requireStaffSelection: boolean }>;

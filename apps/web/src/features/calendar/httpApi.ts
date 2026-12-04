@@ -1,5 +1,5 @@
 // 캘린더 창구의 실제 API 구현(#42 calendar·appointments·status, 서버 #55·#71). 화면은 CalendarApi만 안다.
-// - 조회: 캘린더(예약·담당자·차단)와 설정(영업시간·휴무)을 함께 읽는다. 설정만 실패하면 예약은 보이고 음영만 보류(설계 05 D3).
+// - 예약·담당자·차단·영업시간·휴무는 독립 조회한다.
 // - 취소·무효는 그대로 받고 화면이 뺀다(04 D6). 화면에 남는 예약이 없는 비활성 담당자는 열을 만들지 않는다(04 D7).
 // - 상태 바꾸기는 마지막으로 읽은(또는 방금 저장한) version을 보낸다 → 스낵바 되돌리기도 방금 저장한 version으로(04 §W2).
 // - 관리 불가 시간(BEA-179 서버 #84): 넣기·지우기. 예약의 겹침은 서버가 준 blockedBy·overlappingAppointmentIds를 쓴다(설계 09 D5·12 §3).
@@ -7,19 +7,20 @@
 import type {
   Appointment,
   AppointmentPreviewResponse,
+  AppointmentListResponse,
   AppointmentRules,
   AppointmentSaved,
   BusinessHoursResponse,
   CalendarBlock as ContractBlock,
-  CalendarResponse,
   Closure,
   Menu as ContractMenu,
   Page,
+  Staff as ContractStaff,
 } from '@bv/contracts';
 import { randomKey } from '@/features/settings/useSaveAction';
 import { HttpError, NetworkError, shopPath, type Http } from '@/lib/http';
-import type { CalendarApi, SavedAppointment, SaveReject, SaveResult } from './api';
-import { isShown, type CalendarAppointment, type CalendarBlock, type Menu } from './model';
+import type { CalendarApi, CalendarReads, SavedAppointment, SaveReject, SaveResult } from './api';
+import { visibleStaff, type CalendarAppointment, type CalendarBlock, type Menu } from './model';
 
 const REJECTS: readonly string[] = ['INVALID_TRANSITION', 'NO_CHANGE', 'VERSION_CONFLICT', 'NOT_FOUND'] satisfies SaveReject[];
 
@@ -67,58 +68,65 @@ const DISPLAY_ONLY = new Set(['customerName', 'customerPhone', 'menuName']);
 
 export function createHttpCalendarApi(http: Http, shopId: string): CalendarApi {
   const path = (...s: string[]) => shopPath(shopId, ...s);
-  async function listBlocks(from: string, to: string) {
-    const blocks: ContractBlock[] = [];
-    const seen = new Set<string>();
-    let cursor: string | null = null;
-    do {
-      const page: Page<ContractBlock> = await http.get(path('calendar-blocks'), { query: { from, to, cursor, limit: 100 } });
-      blocks.push(...page.items);
-      cursor = page.nextCursor;
-      if (cursor && seen.has(cursor)) throw new Error('Calendar block cursor did not advance');
-      if (cursor) seen.add(cursor);
-    } while (cursor);
-    return blocks;
-  }
   /** 예약 id → 마지막으로 본 version. */
   const versions = new Map<string, number>();
   const remember = <T extends CalendarAppointment>(a: T): T => {
-    if (a.version !== undefined) versions.set(a.id, a.version);
+    if (a.version !== undefined) versions.set(a.id, Math.max(versions.get(a.id) ?? 0, a.version));
     return a;
   };
   /** 같은 상태 요청(id·목표·version)을 응답 없이 다시 보내면 같은 키(설계 05 D5). */
   const statusKeys = new Map<string, string>();
 
+  async function list<T>(fetchPage: (cursor: string | null) => Promise<Page<T>>): Promise<T[]> {
+    const items: T[] = [];
+    const seen = new Set<string>();
+    let cursor: string | null = null;
+    do {
+      const page = await fetchPage(cursor);
+      items.push(...page.items);
+      cursor = page.nextCursor;
+      if (cursor && seen.has(cursor)) throw new Error('Calendar cursor did not advance');
+      if (cursor) seen.add(cursor);
+    } while (cursor);
+    return items;
+  }
+  const reads: CalendarReads = {
+    async appointments(from, to) {
+      const items = await list(async (cursor) => {
+        const { data } = await http.get<AppointmentListResponse>(path('appointments'), { query: { from, to, cursor, limit: 100 } });
+        return { items: data.appointments, nextCursor: data.nextCursor };
+      });
+      return items.map(toAppointment).map(remember);
+    },
+    async blocks(from, to) {
+      return (await list<ContractBlock>((cursor) =>
+        http.get(path('calendar-blocks'), { query: { from, to, cursor, limit: 100 } }))).map(toBlock);
+    },
+    async staff() {
+      const { items } = await http.get<{ items: ContractStaff[] }>(path('staff'), { query: { includeInactive: true } });
+      return items.map(({ id, name, active }) => ({ id, name, active }));
+    },
+    async businessHours() {
+      const hours = await http.get<BusinessHoursResponse>(path('settings', 'business-hours'));
+      const byDay = hours.businessHoursByDay;
+      return byDay ? Object.fromEntries(byDay.map(({ weekday, windows }) => [weekday, windows]))
+        : byDay === null ? null : hours.businessHours;
+    },
+    async closures() {
+      return (await http.get<{ items: Closure[] }>(path('closures'))).items;
+    },
+  };
+
   return {
     persistsAppointments: true,
     supportsBlocks: true,
+    reads,
     async range(from, to) {
-      const settings = Promise.all([
-        http.get<BusinessHoursResponse>(path('settings', 'business-hours')),
-        http.get<{ items: Closure[] }>(path('closures')),
-      ]).catch(() => null);
-      const [calendar, hours, blocks] = await Promise.all([
-        http.get<CalendarResponse>(path('calendar'), { query: { from, to } }),
-        settings,
-        listBlocks(from, to).catch(() => null),
+      const [appointments, blocks, staff, businessHours, closures] = await Promise.all([
+        reads.appointments(from, to), reads.blocks(from, to).catch(() => []), reads.staff().catch(() => []),
+        reads.businessHours().catch(() => null), reads.closures().catch(() => []),
       ]);
-      // 조회 사이에 차단이 바뀌면 예약 경고와 일치하는 캘린더 스냅샷을 쓴다.
-      const matchingBlocks = blocks !== null && blocks.length === calendar.blocks.length
-        && calendar.blocks.every(({ id, version }, index) => blocks[index]?.id === id && blocks[index]?.version === version);
-      const appointments = calendar.appointments.map(toAppointment).map(remember);
-      const shownStaff = new Set(appointments.filter(isShown).map((a) => a.staffId));
-      const byDay = hours?.[0].businessHoursByDay;
-      return {
-        staff: calendar.staff.filter((s) => s.active || shownStaff.has(s.id)).map((s) => ({ id: s.id, name: s.name, active: s.active })),
-        appointments,
-        // 활성 차단(BEA-179). 숨긴 담당자에게만 걸린 차단은 그 담당자 열이 없으면 보이지 않는다(04 D7과 같은 기준).
-        blocks: (matchingBlocks ? blocks : calendar.blocks).map(toBlock),
-        ...(matchingBlocks ? {} : { blocksUnavailable: true }),
-        businessHours: byDay ? Object.fromEntries(byDay.map(({ weekday, windows }) => [weekday, windows]))
-          : byDay === null ? null : hours?.[0].businessHours ?? null,
-        closures: hours ? hours[1].items : [],
-        ...(hours ? {} : { hoursUnavailable: true }),
-      };
+      return { staff: visibleStaff(staff, appointments), appointments, blocks, businessHours, closures };
     },
     async menus(): Promise<Menu[]> {
       const { items } = await http.get<{ items: ContractMenu[] }>(path('menus'));

@@ -459,13 +459,18 @@ function AppointmentForm({
   /** 지금 입력에 맞는 미리 보기 경고(입력이 바뀌었는데 아직 새 결과가 없으면 빈 목록). */
   const shownWarnings = preview && preview.key === previewKey ? preview.warnings : [];
   // 경고 문구에 겹친 예약 이름·차단 메모를 넣으려고 그 날 앞뒤 캘린더를 읽는다.
-  const [around, setAround] = useState<CalendarData | null>(null);
+  const [around, setAround] = useState<Pick<CalendarData, 'appointments' | 'blocks'> | null>(null);
   const day = startAt ? shopDate(Date.parse(startAt)) : null;
   const warned = shownWarnings.length > 0;
   useEffect(() => {
     if (!day || !warned) return;
     let alive = true;
-    api.range(addDays(day, -1), addDays(day, 1)).then(
+    const from = addDays(day, -1);
+    const to = addDays(day, 1);
+    const read = api.reads ? Promise.all([
+      api.reads.appointments(from, to).catch(() => []), api.reads.blocks(from, to).catch(() => []),
+    ]).then(([appointments, blocks]) => ({ appointments, blocks })) : api.range(from, to);
+    read.then(
       (d) => alive && setAround(d),
       () => alive && setAround(null),
     );
@@ -925,7 +930,7 @@ function AppointmentForm({
                 <ul className="m-0 grid gap-0.5 p-0">
                   {shownWarnings.map((w) => (
                     <li key={w.code} data-warning={w.code} className="list-none">
-                      {warningText(w, { data: around ?? { appointments: [], blocks: [], businessHours }, startAt })}
+                      {warningText(w, { data: { appointments: around?.appointments ?? [], blocks: around?.blocks ?? [], businessHours }, startAt })}
                     </li>
                   ))}
                 </ul>
@@ -1080,7 +1085,7 @@ function BlockForm({
   const [who, setWho] = useState<string[]>(start.staffId ? [start.staffId] : staff.length === 1 ? [staff[0]!.id] : []);
   const [memo, setMemo] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [around, setAround] = useState<CalendarData | null>(null);
+  const [around, setAround] = useState<Pick<CalendarData, 'appointments'> | null>(null);
   // 응답을 못 받으면 같은 내용·같은 키로 다시(설계 05 D5) — 차단이 두 개 생기지 않게.
   const blockKey = useRetryKey();
   const touch = () => onDirty(true);
@@ -1094,7 +1099,8 @@ function BlockForm({
 
   useEffect(() => {
     let alive = true;
-    api.range(date, date).then(
+    const read = api.reads ? api.reads.appointments(date, date).then((appointments) => ({ appointments })) : api.range(date, date);
+    read.then(
       (d) => alive && setAround(d),
       () => alive && setAround(null),
     );

@@ -1,5 +1,5 @@
 // 설계 04 보강·05 D3·D5: 캘린더 실제 어댑터(조회·설정 실패 분리·담당자 열·상태 version·재시도 키·거부 이유). 합성 데이터만.
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
@@ -11,8 +11,9 @@ import { createHttpCalendarApi } from '@/features/calendar/httpApi';
 import { seedCalendar } from '@/features/calendar/mockData';
 import { createHttp, type Fetcher } from '@/lib/http';
 import { routes } from '@/routes';
+import { setTestWidth } from './setup';
 
-type Reply = Response | Error | ((url: string) => Response);
+type Reply = Response | Error | ((url: string) => Response | Promise<Response>);
 interface Sent {
   url: string;
   method: string;
@@ -45,57 +46,47 @@ const appt = (id: string, over: Record<string, unknown> = {}) => ({
 });
 const hours = { businessHours: { '2': [{ open: '10:00', close: '20:00' }] } };
 
+const block = { id: 'b1', startAt: '2026-12-01T01:00:00Z', endAt: '2026-12-01T02:00:00Z', allStaff: true, staffIds: [], memo: '합성 차단', version: 1, ...meta };
+const appointments = (rows: unknown[] = [], nextCursor: string | null = null) =>
+  json(200, { success: true, data: { appointments: rows, nextCursor }, error: null });
+const defaults = () => ({
+  'GET /appointments': [appointments([appt('a1')])],
+  'GET /staff': [json(200, { items: [staff('s1')] })],
+  'GET /calendar-blocks': [json(200, { items: [block], nextCursor: null })],
+  'GET /settings/business-hours': [json(200, hours)],
+  'GET /closures': [json(200, { items: [] })],
+});
+
 describe('캘린더 조회', () => {
-  it('기간을 쿼리로 보내고, 설정과 함께 읽고, 예약이 남지 않은 비활성 담당자는 열을 만들지 않는다', async () => {
+  it('집계 없이 예약·차단의 커서를 잇고 비활성 담당자 표시 기준을 유지한다', async () => {
     const { api, sent } = fake({
-      'GET /calendar': [json(200, {
-        staff: [staff('s1'), staff('off-shown', false), staff('off-cancelled', false)],
-        appointments: [appt('a1'), appt('a2', { staffId: 'off-shown' }), appt('a3', { staffId: 'off-cancelled', status: 'cancelled' })],
-        blocks: [],
-      })],
-      'GET /settings/business-hours': [json(200, hours)],
-      'GET /closures': [json(200, { items: [{ id: 'cl', kind: 'weekly', weekday: 7, note: null }] })],
-      'GET /calendar-blocks': [json(200, { items: [], nextCursor: null })],
+      ...defaults(),
+      'GET /appointments': [appointments([appt('a1')], 'a-next'), appointments([
+        appt('a2', { staffId: 'off-shown' }), appt('a3', { staffId: 'off-cancelled', status: 'cancelled' }),
+      ])],
+      'GET /staff': [json(200, { items: [staff('s1'), staff('off-shown', false), staff('off-cancelled', false)] })],
+      'GET /calendar-blocks': [json(200, { items: [], nextCursor: 'b-next' }), json(200, { items: [block], nextCursor: null })],
     });
     const data = await api.range('2026-11-30', '2026-12-06');
-    expect(sent.find((s) => s.url.includes('/calendar'))!.url).toBe('/api/shops/shop-1/calendar?from=2026-11-30&to=2026-12-06');
+    const range = 'from=2026-11-30&to=2026-12-06';
+    expect(sent.map(({ url }) => url)).toEqual(expect.arrayContaining([
+      `/api/shops/shop-1/appointments?${range}&limit=100`,
+      `/api/shops/shop-1/appointments?${range}&cursor=a-next&limit=100`,
+      `/api/shops/shop-1/calendar-blocks?${range}&cursor=b-next&limit=100`,
+      '/api/shops/shop-1/staff?includeInactive=true',
+    ]));
+    expect(sent.some(({ url }) => url.includes('/calendar?'))).toBe(false);
     expect(data.staff.map((s) => s.id)).toEqual(['s1', 'off-shown']);
-    expect(data.appointments.map((a) => [a.id, a.status, a.version])).toEqual([['a1', 'scheduled', 1], ['a2', 'scheduled', 1], ['a3', 'cancelled', 1]]);
-    expect(data.businessHours).toEqual(hours.businessHours);
-    expect(data.closures).toHaveLength(1);
-    expect(data.hoursUnavailable).toBeUndefined();
-    expect(data.blocksUnavailable).toBeUndefined();
+    expect(data.appointments.map((a) => a.status)).toEqual(['scheduled', 'scheduled', 'cancelled']);
+    expect(data.blocks.map((b) => b.id)).toEqual(['b1']);
   });
 
-  it('차단 커서를 이어 읽고, 실패하거나 조회 사이에 바뀌면 집계의 차단을 유지한다', async () => {
-    const block = { id: 'b1', startAt: '2026-12-01T01:00:00Z', endAt: '2026-12-01T02:00:00Z', allStaff: true, staffIds: [], memo: null, version: 1, ...meta };
-    const snapshot = { staff: [staff('s1')], appointments: [appt('a1', { blockedBy: ['b1'] })], blocks: [block] };
-    const { api, sent } = fake({
-      'GET /calendar': [json(200, snapshot), json(200, snapshot), json(200, snapshot)],
-      'GET /calendar-blocks': [json(200, { items: [], nextCursor: 'next' }), json(200, { items: [block], nextCursor: null }),
-        fail(503, 'UNKNOWN'), json(200, { items: [], nextCursor: null })],
-      'GET /settings/business-hours': [json(200, hours), json(200, hours), json(200, hours)],
-      'GET /closures': [json(200, { items: [] }), json(200, { items: [] }), json(200, { items: [] })],
-    });
-    const range = () => api.range('2026-12-01', '2026-12-01');
-    expect((await range()).blocksUnavailable).toBeUndefined();
-    expect(sent.find(({ url }) => url.includes('cursor=next'))?.url)
-      .toBe('/api/shops/shop-1/calendar-blocks?from=2026-12-01&to=2026-12-01&cursor=next&limit=100');
-    for (let index = 0; index < 2; index += 1) {
-      expect(await range()).toMatchObject({ blocks: [{ id: 'b1' }], blocksUnavailable: true });
-    }
-  });
-
-  it('설정만 실패하면 예약은 주고 hoursUnavailable, 캘린더가 실패하면 던진다', async () => {
+  it.each(['appointments', 'blocks'] as const)('%s 다음 페이지 실패는 전체 목록 성공으로 취급하지 않는다', async (resource) => {
     const { api } = fake({
-      'GET /calendar': [json(200, { staff: [staff('s1')], appointments: [appt('a1')], blocks: [] }), fail(400, 'INVALID_RANGE')],
-      'GET /settings/business-hours': [fail(500, 'UNKNOWN'), json(200, hours)],
-      'GET /closures': [json(200, { items: [] }), json(200, { items: [] })],
+      'GET /appointments': [appointments([appt('a1')], 'next'), json(503, { success: false, data: null, error: { code: 'UNAVAILABLE' } })],
+      'GET /calendar-blocks': [json(200, { items: [block], nextCursor: 'next' }), fail(503, 'UNAVAILABLE')],
     });
-    const data = await api.range('2026-12-01', '2026-12-01');
-    expect(data).toMatchObject({ businessHours: null, closures: [], hoursUnavailable: true });
-    expect(data.appointments).toHaveLength(1);
-    await expect(api.range('2026-12-01', '2026-11-01')).rejects.toMatchObject({ code: 'INVALID_RANGE' });
+    await expect(api.reads![resource]('2026-12-01', '2026-12-01')).rejects.toMatchObject({ status: 503, code: 'UNAVAILABLE' });
   });
 
   it.each([
@@ -103,22 +94,16 @@ describe('캘린더 조회', () => {
     [[], {}],
     [null, null],
   ])('요일 배열을 우선 읽고 빈 배열과 미설정을 구분한다 (%j)', async (businessHoursByDay, expected) => {
-    const { api } = fake({
-      'GET /calendar': [json(200, { staff: [], appointments: [], blocks: [] })],
-      'GET /calendar-blocks': [json(200, { items: [], nextCursor: null })],
-      'GET /settings/business-hours': [json(200, { ...hours, businessHoursByDay })],
-      'GET /closures': [json(200, { items: [] })],
-    });
-    const data = await api.range('2026-12-01', '2026-12-01');
-    expect(data.businessHours).toEqual(expected);
-    expect(data.blocksUnavailable).toBeUndefined();
+    const { api } = fake({ 'GET /settings/business-hours': [json(200, { ...hours, businessHoursByDay })] });
+    expect(await api.reads!.businessHours()).toEqual(expected);
   });
 });
 
 describe('상태 바꾸기', () => {
   it('읽은 version으로 취소하고, 되돌리기는 방금 저장한 version으로 보낸다', async () => {
     const { api, sent } = fake({
-      'GET /calendar': [json(200, { staff: [staff('s1')], appointments: [appt('a1', { version: 4 })], blocks: [] })],
+      ...defaults(),
+      'GET /appointments': [appointments([appt('a1', { version: 4 })])],
       'GET /settings/business-hours': [json(200, hours)],
       'GET /closures': [json(200, { items: [] })],
       'PUT /appointments/a1/status': [json(200, appt('a1', { status: 'cancelled', version: 5 })), json(200, appt('a1', { version: 6 }))],
@@ -154,11 +139,12 @@ describe('상태 바꾸기', () => {
 describe('처리하지 않은 서버 오류(#73 리뷰)', () => {
   it('W2: 409 뒤 같은 예약을 다시 조회하고 최신 version으로 재시도한다', async () => {
     const booking = appt('a1');
-    const response = (version: number) => json(200, {
-      staff: [staff('s1')], appointments: [{ ...booking, version }], blocks: [],
-    });
+    const response = (version: number) => appointments([{ ...booking, version }]);
     const { api, sent } = fake({
-      'GET /calendar': [response(1), response(2), response(3)],
+      ...defaults(),
+      'GET /appointments': [response(1), response(2), response(3)],
+      'GET /staff': Array.from({ length: 3 }, () => json(200, { items: [staff('s1')] })),
+      'GET /calendar-blocks': Array.from({ length: 3 }, () => json(200, { items: [], nextCursor: null })),
       'GET /settings/business-hours': [json(200, hours), json(200, hours), json(200, hours)],
       'GET /closures': Array.from({ length: 3 }, () => json(200, { items: [] })),
       'PUT /appointments/a1/status': [
@@ -175,12 +161,12 @@ describe('처리하지 않은 서버 오류(#73 리뷰)', () => {
       </SessionLoaderProvider>,
     );
     const day = await screen.findByRole('region', { name: '12월 1일' });
-    await userEvent.click(within(day).getByRole('button', { name: /합성 고객/ }));
+    await userEvent.click(await within(day).findByRole('button', { name: /합성 고객/ }));
     const panel = await screen.findByRole('dialog', { name: '합성 고객' });
     await userEvent.click(within(panel).getByRole('button', { name: '시술 완료' }));
     await userEvent.click(await screen.findByRole('button', { name: '완료만 하기' }));
     expect(await within(panel).findByText(/그사이 다른 곳에서 이 예약이 바뀌었어요/)).toBeInTheDocument();
-    await waitFor(() => expect(sent.filter((request) => request.url.includes('/calendar?'))).toHaveLength(2));
+    await waitFor(() => expect(sent.filter((request) => request.url.includes('/appointments?'))).toHaveLength(2));
     await userEvent.click(within(panel).getByRole('button', { name: '시술 완료' }));
     await userEvent.click(await screen.findByRole('button', { name: '완료만 하기' }));
     expect(sent.filter((request) => request.method === 'PUT').map((request) => request.body)).toEqual([
@@ -298,20 +284,51 @@ describe('예약 등록', () => {
   });
 });
 
-describe('캘린더 화면 — 설정만 실패(D3)', () => {
-  it('예약은 보이고, 영업시간·휴무를 못 불러왔다고 따로 알린다', async () => {
-    const base = createMemoryCalendarApi(seedCalendar('2026-11-18'));
-    const api: CalendarApi = { ...base, range: async (f, t) => ({ ...(await base.range(f, t)), businessHours: null, closures: [], hoursUnavailable: true }) };
-    const router = createMemoryRouter(routes, { initialEntries: ['/calendar?view=week&date=2026-11-18'] });
-    render(
-      <SessionLoaderProvider value={async () => ({ shopId: 'shop-1' })}>
-        <CalendarApiProvider value={api}>
-          <RouterProvider router={router} />
-        </CalendarApiProvider>
-      </SessionLoaderProvider>,
-    );
-    expect(await screen.findByText(/영업시간·휴무를 불러오지 못해/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '다시 불러오기' })).toBeInTheDocument();
-    expect(screen.getAllByRole('button', { name: /김하늘|이서윤|박지민|최유진|정다은/ }).length).toBeGreaterThan(0);
+function renderCalendar(api: CalendarApi, view = 'week') {
+  const router = createMemoryRouter(routes, { initialEntries: [`/calendar?view=${view}&date=2026-12-01`] });
+  render(
+    <SessionLoaderProvider value={async () => ({ shopId: 'shop-1' })}>
+      <CalendarApiProvider value={api}><RouterProvider router={router} /></CalendarApiProvider>
+    </SessionLoaderProvider>,
+  );
+  return router;
+}
+
+describe('캘린더 화면의 독립 조회', () => {
+  it.each([
+    ['appointments', '예약'], ['staff', '담당자'], ['calendar-blocks', '관리 불가 시간'],
+    ['settings/business-hours', '영업시간'], ['closures', '휴무'],
+  ])('%s 503에서 다른 데이터는 유지하고 실패한 요청만 재시도한다', async (resource, label) => {
+    const replies = defaults();
+    const route = `GET /${resource}` as keyof typeof replies;
+    replies[route].unshift(fail(503, 'UNAVAILABLE'));
+    const { api, sent } = fake(replies);
+    renderCalendar(api);
+
+    const error = (await screen.findByText(`${label} 조회를 완료하지 못했어요.`)).closest('[role="status"]')!;
+    if (resource !== 'appointments') expect(await screen.findByRole('button', { name: /합성 고객/ })).toBeInTheDocument();
+    if (resource !== 'calendar-blocks') expect(await screen.findByRole('button', { name: /합성 차단/ })).toBeInTheDocument();
+    expect(document.querySelector('[data-kind="empty"]')).toBeNull();
+    await userEvent.click(within(error as HTMLElement).getByRole('button', { name: '다시 불러오기' }));
+    await waitFor(() => expect(screen.queryByText(`${label} 조회를 완료하지 못했어요.`)).not.toBeInTheDocument());
+    await waitFor(() => expect(document.querySelector('[data-kind="empty"]')).not.toBeNull());
+    expect(sent).toHaveLength(6);
+    expect(sent.filter(({ url }) => url.split('?')[0]?.endsWith(`/${resource}`))).toHaveLength(2);
+  });
+
+  it('모바일에서 지연된 예약은 빈 결과와 구분하고, 전 주의 늦은 응답은 버린다', async () => {
+    setTestWidth(375);
+    let resolvePrior!: (reply: Response) => void;
+    const delayed = new Promise<Response>((resolve) => { resolvePrior = resolve; });
+    const replies = defaults();
+    const { api } = fake({ ...replies, 'GET /appointments': [() => delayed, appointments()] });
+    const router = renderCalendar(api, 'month');
+    expect(await screen.findByText('예약 불러오는 중…')).toBeInTheDocument();
+    expect(screen.queryByText('예약이 없어요')).not.toBeInTheDocument();
+    await act(() => router.navigate('/calendar?view=month&date=2027-02-01'));
+    expect(await screen.findByText('예약이 없어요')).toBeInTheDocument();
+    await act(async () => { resolvePrior(appointments([appt('a1')])); await delayed; });
+    expect(screen.queryByText('합성 고객')).not.toBeInTheDocument();
+    expect(screen.getByText('예약이 없어요')).toBeInTheDocument();
   });
 });

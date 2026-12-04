@@ -81,10 +81,6 @@ export interface CalendarData {
   businessHours: BusinessHours | null;
   /** 휴무(계약 #42 closures). 그날은 격자 전체를 회색으로 덮는다(결정 S2). */
   closures: Closure[];
-  /** 영업시간·휴무만 못 불러옴(설계 05 D3). 예약은 보이고, 회색 덮기는 보류하고 따로 다시 시도한다. */
-  hoursUnavailable?: boolean;
-  /** 독립 차단 조회에 실패했거나 캘린더와 응답 시점이 달라 캘린더 스냅샷을 사용 중이다. */
-  blocksUnavailable?: boolean;
 }
 
 // ── 날짜 계산(매장 날짜 'YYYY-MM-DD') ─────────────────────────────
@@ -356,6 +352,11 @@ export function appointmentPanelTime(a: CalendarAppointment): [string, string | 
   const main = `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}(${dow}) ${shopTime(start)}–${shopTime(start + a.durationMin * MIN)} · ${a.durationMin}분`;
   const cleanup = a.cleanupMin > 0 ? `정리 ${a.cleanupMin}분 · ${shopTime(occupiedMs(a)[1])}까지 일정이 잡혀요` : null;
   return [main, cleanup];
+}
+
+export function visibleStaff(staff: Staff[], appointments: CalendarAppointment[]): Staff[] {
+  const shownStaff = new Set(appointments.filter(isShown).map((a) => a.staffId));
+  return staff.filter((s) => s.active || shownStaff.has(s.id));
 }
 
 /** 담당자 거르기. null = 전체. 매장 전체 차단과 담당자 미지정 예약은 누구를 골라도 보인다(ASSUMPTION: 미지정은 모두와 겹칠 수 있어서). */
