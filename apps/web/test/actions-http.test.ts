@@ -32,21 +32,18 @@ const resolved = { outcome: 'resolved', cardStatus: 'resolved', cardVersion: 4, 
   deduction: { instrument: 'pass', passId: 'pass-1', quantity: 1, prepaidBalance: null, remainingSessions: 5 }, message: { status: 'queued' } };
 
 describe('완료 카드 HTTP 어댑터', () => {
-  it('목록은 세션 경로(/api/actions)에서 대기 카드를 끝 쪽까지 따라간다 — 주소에 매장 ID가 없다', async () => {
-    const { api, sent } = fakeFetch(json(200, { items: [{ id: 'a' }], nextCursor: 'c2' }), json(200, { items: [{ id: 'b' }], nextCursor: null }));
-    const page = await api.list();
-    expect(page.items.map(({ id }) => id)).toEqual(['a', 'b']);
-    expect(sent.map(({ url }) => url)).toEqual(['/api/actions?status=pending&limit=100', '/api/actions?status=pending&cursor=c2&limit=100']);
-  });
-
-  it('열 쪽 이후에도 서버 커서를 돌려주고 그 위치에서 이어 읽는다', async () => {
-    const { api, sent } = fakeFetch(...Array.from({ length: 11 }, (_, index) =>
-      json(200, { items: [{ id: String(index) }], nextCursor: index === 10 ? null : `c${index + 1}` })));
+  it('카드 목록은 한 쪽만 받고, 실패하면 같은 서버 커서부터 다시 요청한다', async () => {
+    const { api, sent } = fakeFetch(
+      json(200, { items: [{ id: 'a' }], nextCursor: 'c2' }),
+      fail(503, 'UNAVAILABLE'),
+      json(200, { items: [{ id: 'b' }], nextCursor: null }),
+    );
     const first = await api.list();
-    expect(first.items).toHaveLength(10);
-    expect(first.nextCursor).toBe('c10');
-    expect(await api.list(first.nextCursor!)).toEqual({ items: [{ id: '10' }], nextCursor: null });
-    expect(sent[10]?.url).toBe('/api/actions?status=pending&cursor=c10&limit=100');
+    expect(first).toEqual({ items: [{ id: 'a' }], nextCursor: 'c2' });
+    expect(sent.map(({ url }) => url)).toEqual(['/api/actions?status=pending&limit=100']);
+    await expect(api.list(first.nextCursor!)).rejects.toMatchObject({ status: 503 });
+    expect(await api.list(first.nextCursor!)).toEqual({ items: [{ id: 'b' }], nextCursor: null });
+    expect(sent.slice(1).map(({ url }) => url)).toEqual(Array(2).fill('/api/actions?status=pending&cursor=c2&limit=100'));
   });
 
   it('미리 보기는 버전과 고친 값만 보내고 키를 붙이지 않는다(읽기 전용)', async () => {
