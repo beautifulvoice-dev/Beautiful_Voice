@@ -16,7 +16,7 @@ import { DetailSection } from './DetailSection';
 export function WalletPanel({ customerId }: { customerId: string }) {
   const api = useWalletApi();
   const load = useCallback(() => api.summary(customerId), [api, customerId]);
-  const { state, reload } = useLoad(load);
+  const { state, reload } = useLoad(load, true);
   const [open, setOpen] = useState<WalletItem | null>(null);
   const [writing, setWriting] = useState<'entry' | 'pass' | null>(null);
   // 창보다 오래 사는 저장 키(결과 모름 → 창을 닫고 다시 보내도 같은 키). 결제·차감과 발급은 따로.
@@ -44,30 +44,31 @@ export function WalletPanel({ customerId }: { customerId: string }) {
       )}
     >
       <p className="mb-3 text-sm text-ink-soft">항목을 누르면 내역이 열려요</p>
-      {state.status === 'loading' ? (
-        <p className="text-sm text-ink-soft">불러오는 중…</p>
-      ) : state.status === 'error' ? (
-        <p className="text-sm text-ink-soft">
+      {state.status === 'loading' && <p className="text-sm text-ink-soft">불러오는 중…</p>}
+      {(state.status === 'error' || (state.status === 'ok' && state.refreshFailed)) && (
+        <p role="status" className="text-sm text-ink-soft">
           지갑을 불러오지 못했어요.{' '}
           <button type="button" className="underline" onClick={reload}>
             다시 불러오기
           </button>
         </p>
-      ) : (
-        <WalletCards summary={state.data} open={open} saved={saved} onToggle={(item) => setOpen((o) => (o && itemKey(o) === itemKey(item) ? null : item))} />
+      )}
+      {summary && (
+        <WalletCards customerId={customerId} summary={summary} open={open} saved={saved}
+          onToggle={(item) => setOpen((o) => (o && itemKey(o) === itemKey(item) ? null : item))} />
       )}
       {summary && writing === 'entry' && (
-        <RecordEntryDialog summary={summary} initial={open} retryKey={entryKey} onClose={() => setWriting(null)} onReload={reload} onSaved={after} />
+        <RecordEntryDialog customerId={customerId} summary={summary} initial={open} retryKey={entryKey} onClose={() => setWriting(null)} onReload={reload} onSaved={after} />
       )}
       {summary && writing === 'pass' && (
-        <IssuePassDialog summary={summary} retryKey={passKey} onClose={() => setWriting(null)} onReload={reload} onSaved={() => after(null)} />
+        <IssuePassDialog customerId={customerId} summary={summary} retryKey={passKey} onClose={() => setWriting(null)} onReload={reload} onSaved={() => after(null)} />
       )}
     </DetailSection>
   );
 }
 
-function WalletCards({ summary, open, saved, onToggle }: {
-  summary: WalletSummary; open: WalletItem | null; saved: number; onToggle: (item: WalletItem) => void;
+function WalletCards({ customerId, summary, open, saved, onToggle }: {
+  customerId: string; summary: WalletSummary; open: WalletItem | null; saved: number; onToggle: (item: WalletItem) => void;
 }) {
   const cards = [
     ...summary.passes.map((p) => ({
@@ -122,7 +123,7 @@ function WalletCards({ summary, open, saved, onToggle }: {
         })}
       </ul>
       {open && openCard && (
-        <History key={`${openKey}:${saved}`} customerId={summary.customerId} item={open} title={openCard.name ?? openCard.kind} />
+        <History key={`${openKey}:${saved}`} customerId={customerId} item={open} title={openCard.name ?? openCard.kind} />
       )}
     </div>
   );
