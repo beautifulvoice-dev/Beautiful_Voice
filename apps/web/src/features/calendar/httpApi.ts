@@ -18,7 +18,7 @@ import type {
   Staff as ContractStaff,
 } from '@bv/contracts';
 import { randomKey } from '@/features/settings/useSaveAction';
-import { HttpError, NetworkError, shopPath, type Http } from '@/lib/http';
+import { envelopeField, HttpError, NetworkError, shopPath, type Http } from '@/lib/http';
 import type { CalendarApi, CalendarReads, SavedAppointment, SaveReject, SaveResult } from './api';
 import { visibleStaff, type CalendarAppointment, type CalendarBlock, type Menu } from './model';
 
@@ -41,6 +41,10 @@ const toAppointment = (a: Appointment): CalendarAppointment => ({
   blockedBy: a.blockedBy ?? [],
   overlappingAppointmentIds: a.overlappingAppointmentIds ?? [],
 });
+const savedData = (data: unknown): AppointmentSaved => {
+  const { appointment, warnings } = data as { appointment: Appointment; warnings: AppointmentSaved['warnings'] };
+  return { ...appointment, warnings };
+};
 const toSaved = (a: AppointmentSaved): SavedAppointment => ({ ...toAppointment(a), warnings: a.warnings ?? [] });
 
 const toBlock = (b: ContractBlock): CalendarBlock => ({
@@ -100,7 +104,13 @@ export function createHttpCalendarApi(http: Http, shopId: string): CalendarApi {
     },
     async blocks(from, to) {
       return (await list<ContractBlock>((cursor) =>
-        http.get(path('calendar-blocks'), { query: { from, to, cursor, limit: 100 } }))).map(toBlock);
+        http.get(path('calendar-blocks'), {
+          query: { from, to, cursor, limit: 100 },
+          envelope(data) {
+            const { calendarBlocks, nextCursor } = data as { calendarBlocks: ContractBlock[]; nextCursor: Page<ContractBlock>['nextCursor'] };
+            return { items: calendarBlocks, nextCursor };
+          },
+        }))).map(toBlock);
     },
     async staff() {
       const { items } = await http.get<{ items: ContractStaff[] }>(path('staff'), { query: { includeInactive: true } });
@@ -144,7 +154,7 @@ export function createHttpCalendarApi(http: Http, shopId: string): CalendarApi {
     },
     async previewWarnings(input) {
       // 읽기 전용이라 Idempotency-Key 없이 보낸다(계약 preview-warnings).
-      const r = await http.send<AppointmentPreviewResponse>('POST', path('appointments', 'preview-warnings'), { body: input });
+      const r = await http.send<AppointmentPreviewResponse>('POST', path('appointments', 'preview-warnings'), { body: input, envelope: true });
       return r.warnings;
     },
     async createAppointment(input, options) {
@@ -152,6 +162,7 @@ export function createHttpCalendarApi(http: Http, shopId: string): CalendarApi {
       if (!input.customerId) throw new Error('CUSTOMER_REQUIRED');
       try {
         const created = await http.send<AppointmentSaved>('POST', path('appointments'), {
+          envelope: savedData,
           body: {
             customerId: input.customerId,
             staffId: input.staffId,
@@ -170,7 +181,7 @@ export function createHttpCalendarApi(http: Http, shopId: string): CalendarApi {
     },
     async appointment(id) {
       try {
-        return remember(toAppointment(await http.get<Appointment>(path('appointments', id))));
+        return remember(toAppointment(await http.get<Appointment>(path('appointments', id), { envelope: envelopeField('appointment') })));
       } catch (err) {
         if (err instanceof HttpError && err.status === 404) return null;
         throw err;
@@ -180,7 +191,7 @@ export function createHttpCalendarApi(http: Http, shopId: string): CalendarApi {
       // 화면 표시용 이름 칸은 보내지 않는다 — 계약에 없는 칸은 서버가 거부한다(UNKNOWN_FIELD).
       const body = Object.fromEntries(Object.entries(change).filter(([k]) => !DISPLAY_ONLY.has(k)));
       try {
-        const saved = await http.send<AppointmentSaved>('PATCH', path('appointments', id), { body, idempotencyKey: options?.idempotencyKey ?? randomKey() });
+        const saved = await http.send<AppointmentSaved>('PATCH', path('appointments', id), { body, envelope: savedData, idempotencyKey: options?.idempotencyKey ?? randomKey() });
         return { ok: true, value: remember(toSaved(saved)) };
       } catch (err) {
         return toReject(err);
@@ -190,7 +201,7 @@ export function createHttpCalendarApi(http: Http, shopId: string): CalendarApi {
       let version = versions.get(id);
       if (version === undefined) {
         try {
-          version = remember(toAppointment(await http.get<Appointment>(path('appointments', id)))).version!;
+          version = remember(toAppointment(await http.get<Appointment>(path('appointments', id), { envelope: envelopeField('appointment') }))).version!;
         } catch (err) {
           return toReject(err);
         }
@@ -199,7 +210,7 @@ export function createHttpCalendarApi(http: Http, shopId: string): CalendarApi {
       const idempotencyKey = statusKeys.get(request) ?? randomKey();
       statusKeys.set(request, idempotencyKey);
       try {
-        const saved = await http.send<AppointmentSaved>('PATCH', path('appointments', id), { body: { version, status: to }, idempotencyKey });
+        const saved = await http.send<AppointmentSaved>('PATCH', path('appointments', id), { body: { version, status: to }, envelope: savedData, idempotencyKey });
         statusKeys.delete(request);
         return { ok: true, value: remember(toSaved(saved)) };
       } catch (err) {
@@ -209,6 +220,7 @@ export function createHttpCalendarApi(http: Http, shopId: string): CalendarApi {
     },
     async createBlock(input, options) {
       const b = await http.send<ContractBlock>('POST', path('calendar-blocks'), {
+        envelope: envelopeField('calendarBlock'),
         body: { startAt: input.startAt, endAt: input.endAt, allStaff: input.allStaff, staffIds: input.allStaff ? [] : input.staffIds, memo: input.memo },
         idempotencyKey: options?.idempotencyKey ?? randomKey(),
       });
@@ -217,7 +229,7 @@ export function createHttpCalendarApi(http: Http, shopId: string): CalendarApi {
     async removeBlock(id, version, options) {
       if (version === undefined) return { ok: false, reason: 'VERSION_CONFLICT' };
       try {
-        await http.send<void>('DELETE', path('calendar-blocks', id), { query: { version }, idempotencyKey: options?.idempotencyKey ?? randomKey() });
+        await http.send<void>('DELETE', path('calendar-blocks', id), { query: { version }, envelope: true, idempotencyKey: options?.idempotencyKey ?? randomKey() });
         return { ok: true, value: null };
       } catch (err) {
         return toReject(err);

@@ -78,13 +78,17 @@ const ownerA = cookieOf(userA, shopA);
 const ownerB = cookieOf(userB, shopB);
 const A = `/api/shops/${shopA}`;
 
-async function call(method, path, { cookie = ownerA, body, key = randomUUID() } = {}) {
+const envelope = 'application/vnd.beautifulvoice.envelope+json';
+
+async function call(method, path, { cookie = ownerA, body, accept, key = randomUUID() } = {}) {
   const headers = { Cookie: cookie };
+  if (accept) headers.Accept = accept;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (key && method !== 'GET') headers['Idempotency-Key'] = key;
   const res = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await res.text();
-  return { status: res.status, body: text ? JSON.parse(text) : null, replayed: res.headers.get('idempotent-replayed') };
+  return { status: res.status, body: text ? JSON.parse(text) : null, replayed: res.headers.get('idempotent-replayed'),
+    type: res.headers.get('content-type'), vary: res.headers.get('vary') };
 }
 // 서울 시각. 2027-02-01은 월요일.
 const at = (day, hhmm) => `2027-02-${day}T${hhmm}:00+09:00`;
@@ -195,11 +199,12 @@ test('제거(D3): 같은 키·같은 버전 204 재생, 같은 키·다른 버�
   const key = randomUUID();
   const first = await removeBlock(b.body.id, 1, { key });
   assert.equal(first.status, 204);
-  const replay = await removeBlock(b.body.id, 1, { key });
-  assert.deepEqual([replay.status, replay.replayed], [204, 'true']);
+  const replay = await removeBlock(b.body.id, 1, { key, accept: envelope });
+  assert.deepEqual([replay.status, replay.replayed, replay.body, replay.type], [204, 'true', null, null]);
   assert.equal((await removeBlock(b.body.id, 2, { key })).body.code, 'IDEMPOTENCY_KEY_REUSED');
-  const stale = await removeBlock(b.body.id, 1);
-  assert.deepEqual([stale.status, stale.body.code, stale.body.details], [409, 'VERSION_CONFLICT', { currentVersion: 2 }]);
+  const stale = await removeBlock(b.body.id, 1, { accept: envelope });
+  assert.deepEqual([stale.body.success, stale.body.data], [false, null]);
+  assert.deepEqual([stale.status, stale.body.error.code, stale.body.error.details], [409, 'VERSION_CONFLICT', { currentVersion: 2 }]);
   const gone = await removeBlock(b.body.id, 2);
   assert.deepEqual([gone.status, gone.body.code], [404, 'NOT_FOUND']);
   assert.equal((await call('DELETE', `${A}/calendar-blocks/${b.body.id}`)).body.details.fields[0].code, 'REQUIRED');

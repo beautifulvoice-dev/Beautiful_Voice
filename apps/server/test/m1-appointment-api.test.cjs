@@ -77,13 +77,17 @@ const ownerA = cookieOf(userA, shopA);
 const ownerB = cookieOf(userB, shopB);
 const A = `/api/shops/${shopA}/appointments`;
 
-async function call(method, path, { cookie = ownerA, body, key = randomUUID() } = {}) {
+const envelope = 'application/vnd.beautifulvoice.envelope+json';
+
+async function call(method, path, { cookie = ownerA, body, accept, key = randomUUID() } = {}) {
   const headers = { Cookie: cookie };
+  if (accept) headers.Accept = accept;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (key && method !== 'GET') headers['Idempotency-Key'] = key;
   const res = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await res.text();
-  return { status: res.status, body: text ? JSON.parse(text) : null, replayed: res.headers.get('idempotent-replayed') };
+  return { status: res.status, body: text ? JSON.parse(text) : null, replayed: res.headers.get('idempotent-replayed'),
+    type: res.headers.get('content-type'), vary: res.headers.get('vary') };
 }
 // 서울 시각으로 적는다. 2026-12-01은 화요일.
 const at = (day, hhmm) => `2026-12-${day}T${hhmm}:00+09:00`;
@@ -285,12 +289,35 @@ test('같은 키·같은 요청은 같은 응답 재생, 같은 키·다른 요�
   assert.equal(again.status, 201);
   assert.equal(again.replayed, 'true');
   assert.deepEqual(again.body, first.body);
+  const wrapped = await call('POST', A, { body, key, accept: envelope });
+  const { warnings, ...appointment } = first.body;
+  assert.deepEqual([wrapped.status, wrapped.replayed, wrapped.vary], [201, 'true', 'Accept']);
+  assert.ok(wrapped.type.startsWith(envelope));
+  assert.deepEqual(wrapped.body, { success: true, data: { appointment, warnings }, error: null });
+  assert.deepEqual((await call('GET', `${A}/${appointment.id}`, { accept: `${envelope};q=0, application/json` })).body, appointment);
+  const guarded = await call('GET', `${A}/${appointment.id}`, { cookie: ownerB, accept: envelope });
+  assert.equal(guarded.status, 404);
+  assert.deepEqual([guarded.body.success, guarded.body.data, guarded.body.error.code], [false, null, 'SHOP_NOT_FOUND']);
   const reused = await call('POST', A, { body: { ...body, durationMin: 45 }, key });
   assert.equal(reused.status, 422);
   assert.equal(reused.body.code, 'IDEMPOTENCY_KEY_REUSED');
   const { rows } = await admin.query("SELECT id FROM crm.appointment_m1 WHERE shop_id = $1 AND start_at = '2026-12-07T01:00:00Z'", [shopA]);
   assert.equal(rows.length, 1);
   assert.equal((await call('POST', A, { body, key: null })).body.code, 'INVALID_IDEMPOTENCY_KEY');
+});
+
+test('잘못된 JSON은 공통 표현에서 파서 메시지를 노출하지 않는다', async () => {
+  const malformed = (accept) => fetch(base + A, {
+    method: 'POST', headers: { Cookie: ownerA, Accept: accept, 'Content-Type': 'application/json' },
+    body: '합성 입력',
+  });
+  const wrapped = await malformed(envelope);
+  assert.equal(wrapped.status, 400);
+  assert.ok(wrapped.headers.get('content-type').startsWith(envelope));
+  const error = await wrapped.json();
+  assert.deepEqual([error.success, error.data, error.error.code, error.error.details], [false, null, 'BAD_REQUEST', {}]);
+  assert.ok(!error.error.message.includes('합성 입력'));
+  assert.equal((await (await malformed('application/json')).json()).code, 'BAD_REQUEST');
 });
 
 // 015에서 배타 제약을 없앴다 — 동시 저장은 매장 쓰기 잠금(lockShopWrites)이 줄 세우고, 뒤 요청은 먼저 커밋된 예약을 보고 판정한다.
@@ -344,7 +371,7 @@ test('변경: 자기 자신과는 겹치지 않고 조금 옮길 수 있다, 오
   assert.equal(stale.status, 409);
   assert.deepEqual(stale.body.details, { currentVersion: 2 });
   assert.equal((await patch(made.body.id, { memo: 'x' })).body.details.fields[0].code, 'REQUIRED');
-  assert.equal((await patch(made.body.id, { version: 2, status: 'cancelled' })).body.details.fields[0].code, 'UNKNOWN_FIELD');
+  assert.equal((await patch(made.body.id, { version: 2, status: 'cancelled', memo: 'x' })).body.details.fields[0].code, 'UNKNOWN_FIELD');
   const cleared = await patch(made.body.id, { version: 2, menuId: null, memo: null });
   assert.deepEqual([cleared.body.menuId, cleared.body.menuName, cleared.body.memo, cleared.body.version], [null, null, null, 3]);
   assert.equal((await patch(randomUUID(), { version: 1, memo: 'x' })).status, 404);

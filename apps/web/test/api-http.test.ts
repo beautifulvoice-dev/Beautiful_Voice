@@ -50,6 +50,23 @@ describe('공통 요청부', () => {
     expect(sent[1]!.headers).toMatchObject({ 'Idempotency-Key': 'k1', 'Content-Type': 'application/json' });
   });
 
+  it('공통 표현을 요청하고 새 응답과 이전 JSON을 같은 값으로 읽는다', async () => {
+    const media = 'application/vnd.beautifulvoice.envelope+json';
+    const data = { appointment: { id: 'a' } };
+    const wrap = (status: number, body: unknown) => new Response(JSON.stringify(body), {
+      status, headers: { 'Content-Type': `${media}; charset=utf-8` },
+    });
+    const error = { code: 'VERSION_CONFLICT', message: '다시 확인해 주세요.', details: { currentVersion: 2 } };
+    const { fetcher, sent } = fakeFetch(wrap(200, { success: true, data, error: null }), json(200, data.appointment),
+      wrap(409, { success: false, data: null, error }));
+    const h = createHttp(fetcher);
+    const options = { envelope: (value: unknown) => (value as typeof data).appointment };
+    expect(await h.get('/a', options)).toEqual(data.appointment);
+    expect(await h.get('/a', options)).toEqual(data.appointment);
+    expect(sent[0]!.headers.Accept).toBe(`${media}, application/json;q=0.9`);
+    await expect(h.get('/a', options)).rejects.toMatchObject({ status: 409, code: error.code, details: error.details });
+  });
+
   it('오류 본문의 code·details를 읽고, 못 읽으면 UNKNOWN, 연결 실패는 NetworkError, 취소는 그대로', async () => {
     const { fetcher } = fakeFetch(
       fail(409, 'STAFF_OVERLAP', { conflictingIds: ['a1'] }),

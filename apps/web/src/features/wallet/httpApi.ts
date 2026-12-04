@@ -2,7 +2,7 @@
 import type {
   CustomerPass, CustomerWalletEntries, CustomerWalletSummary, WalletEntryRecorded, WalletReadResponse,
 } from '@bv/contracts';
-import { sessionPath, type Http } from '@/lib/http';
+import { envelopeField, sessionPath, type Http } from '@/lib/http';
 import type { WalletApi } from './api';
 
 export function createHttpWalletApi(http: Http): WalletApi {
@@ -18,10 +18,10 @@ export function createHttpWalletApi(http: Http): WalletApi {
       return { items: data.walletEntries, nextCursor: data.nextCursor };
     },
     record(input, { idempotencyKey }) {
-      return http.send<WalletEntryRecorded>('POST', sessionPath('wallet-entries'), { body: input, idempotencyKey });
+      return http.send<WalletEntryRecorded>('POST', sessionPath('wallet-entries'), { envelope: envelopeField('walletEntry'), body: input, idempotencyKey });
     },
     issuePass(input, { idempotencyKey }) {
-      return http.send<CustomerPass>('POST', sessionPath('passes'), { body: input, idempotencyKey });
+      return http.send<CustomerPass>('POST', sessionPath('passes'), { envelope: envelopeField('pass'), body: input, idempotencyKey });
     },
   };
 }

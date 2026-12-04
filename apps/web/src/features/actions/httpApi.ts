@@ -26,16 +26,22 @@ export function createHttpActionsApi(http: Http, shopId: string): ActionsApi {
   const mapped = <T,>(p: Promise<T>) => p.catch((e: unknown) => Promise.reject(toScreenError(e)));
   return {
     list(cursor) {
-      return http.get<CompletionActionPage>(sessionPath('actions'), { query: { status: 'pending', cursor, limit: PAGE } });
+      return http.get<CompletionActionPage>(sessionPath('actions'), {
+        query: { status: 'pending', cursor, limit: PAGE },
+        envelope(data) {
+          const { actions, nextCursor } = data as { actions: CompletionActionPage['items']; nextCursor: CompletionActionPage['nextCursor'] };
+          return { items: actions, nextCursor };
+        },
+      });
     },
     preview(id, request) {
-      return mapped(http.send<CompletionPreview>('POST', sessionPath('actions', id, 'preview'), { body: request }));
+      return mapped(http.send<CompletionPreview>('POST', sessionPath('actions', id, 'preview'), { body: request, envelope: true }));
     },
     resolve(id, request, key) {
-      return mapped(http.send<CompletionResolveResult>('POST', sessionPath('actions', id, 'resolve'), { body: request, idempotencyKey: key }));
+      return mapped(http.send<CompletionResolveResult>('POST', sessionPath('actions', id, 'resolve'), { body: request, envelope: true, idempotencyKey: key }));
     },
     fillIn(id, request, key) {
-      return mapped(http.send<CompletionResolveResult>('POST', sessionPath('actions', id, 'resolve'), { body: request, idempotencyKey: key }));
+      return mapped(http.send<CompletionResolveResult>('POST', sessionPath('actions', id, 'resolve'), { body: request, envelope: true, idempotencyKey: key }));
     },
     async phone(card) {
       return (await customers.get(card.customerId))?.phone ?? null;

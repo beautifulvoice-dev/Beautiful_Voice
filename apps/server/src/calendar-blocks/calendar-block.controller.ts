@@ -2,10 +2,13 @@ import type { CalendarBlock, Page } from '@bv/contracts';
 import { Body, Controller, Delete, Get, Header, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { readCalendarRange } from '../common/calendar-range';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
+import { JsonRepresentation, pageData } from '../common/json-representation';
 import { OwnerShopGuard } from '../common/owner-shop.guard';
 import { DatabaseService } from '../database.service';
 import { listActiveBlocks } from './block-queries';
 import { CalendarBlockService } from './calendar-block.service';
+
+const blockData = (calendarBlock: CalendarBlock) => ({ calendarBlock });
 
 // 계약 #42 캘린더 차단 등록·수정·제거(BEA-179, 설계 09 D2).
 @Controller('api/shops/:shopId/calendar-blocks')
@@ -14,6 +17,7 @@ export class CalendarBlockController {
   constructor(private readonly database: DatabaseService, private readonly blocks: CalendarBlockService) {}
 
   @Get()
+  @JsonRepresentation(pageData<CalendarBlock>('calendarBlocks'))
   @Header('Cache-Control', 'no-store')
   list(
     @Param('shopId') shopId: string, @Query('from') from: unknown, @Query('to') to: unknown,
@@ -24,6 +28,7 @@ export class CalendarBlockController {
   }
 
   @Post()
+  @JsonRepresentation(blockData)
   create(
     @Param('shopId') shopId: string, @Body() body: unknown,
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
@@ -32,6 +37,7 @@ export class CalendarBlockController {
   }
 
   @Patch(':blockId')
+  @JsonRepresentation(blockData)
   update(
     @Param('shopId') shopId: string, @Param('blockId') id: string, @Body() body: unknown,
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
@@ -40,6 +46,7 @@ export class CalendarBlockController {
   }
 
   @Delete(':blockId')
+  @JsonRepresentation()
   async remove(
     @Param('shopId') shopId: string, @Param('blockId') id: string, @Query('version') version: unknown,
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
