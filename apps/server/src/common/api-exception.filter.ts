@@ -23,7 +23,11 @@ export class ApiExceptionFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost): void {
     const response = host.switchToHttp().getResponse<HttpResponse>();
     const { status, body } = this.toErrorResponse(exception);
-    response.status(status).json(body);
+    response.status(status).json(this.format(body));
+  }
+
+  protected format(body: ErrorResponse<string>): unknown {
+    return body;
   }
 
   private toErrorResponse(exception: unknown): { status: number; body: ErrorResponse<string> } {
@@ -42,6 +46,13 @@ export class ApiExceptionFilter implements ExceptionFilter {
       status: 500,
       body: { code: 'INTERNAL_ERROR', message: 'An unexpected error occurred', details: {} },
     };
+  }
+}
+
+@Catch()
+export class AppointmentListExceptionFilter extends ApiExceptionFilter {
+  protected override format(error: ErrorResponse<string>) {
+    return { success: false, data: null, error };
   }
 }
 
