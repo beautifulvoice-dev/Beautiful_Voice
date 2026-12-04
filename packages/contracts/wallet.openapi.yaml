@@ -86,10 +86,14 @@ paths:
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/WalletEntryInput'}}}}
       responses:
-        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/WalletEntryRecorded'}}}}
-        '400': {$ref: '#/components/responses/Error'} # INVALID_IDEMPOTENCY_KEY — Idempotency-Key 없음·형식 오류
-        '422': {$ref: '#/components/responses/Error'} # VALIDATION_FAILED · IDEMPOTENCY_KEY_REUSED — 같은 키로 다른 요청
-        default: {$ref: '#/components/responses/Error'}
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/WalletEntryRecorded'}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [walletEntry], properties: {walletEntry: {$ref: '#/components/schemas/WalletEntryRecorded'}}}}}]}}
+        '400': {$ref: '#/components/responses/NegotiatedError'} # INVALID_IDEMPOTENCY_KEY — Idempotency-Key 없음·형식 오류
+        '422': {$ref: '#/components/responses/NegotiatedError'} # VALIDATION_FAILED · IDEMPOTENCY_KEY_REUSED — 같은 키로 다른 요청
+        default: {$ref: '#/components/responses/NegotiatedError'}
   /api/passes:
     post:
       summary: 횟수권 구매·발급 — 횟수권 + 첫 결제 +N회를 함께 기록. 선불금은 바뀌지 않는다
@@ -97,10 +101,14 @@ paths:
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PassInput'}}}}
       responses:
-        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/CustomerPass'}}}}
-        '400': {$ref: '#/components/responses/Error'} # INVALID_IDEMPOTENCY_KEY — Idempotency-Key 없음·형식 오류
-        '422': {$ref: '#/components/responses/Error'} # VALIDATION_FAILED · IDEMPOTENCY_KEY_REUSED — 같은 키로 다른 요청
-        default: {$ref: '#/components/responses/Error'}
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/CustomerPass'}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [pass], properties: {pass: {$ref: '#/components/schemas/CustomerPass'}}}}}]}}
+        '400': {$ref: '#/components/responses/NegotiatedError'} # INVALID_IDEMPOTENCY_KEY — Idempotency-Key 없음·형식 오류
+        '422': {$ref: '#/components/responses/NegotiatedError'} # VALIDATION_FAILED · IDEMPOTENCY_KEY_REUSED — 같은 키로 다른 요청
+        default: {$ref: '#/components/responses/NegotiatedError'}
 
 components:
   securitySchemes:
@@ -109,6 +117,11 @@ components:
     CustomerId: {in: path, name: customerId, required: true, schema: {type: string, format: uuid}}
     IdempotencyKey: {in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 1, maxLength: 255}}
   responses:
+    NegotiatedError:
+      description: 요청 실패
+      content:
+        application/json: {schema: {$ref: '#/components/schemas/Error'}}
+        application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonFailure'}, {properties: {error: {$ref: '#/components/schemas/Error'}}}]}}
     WalletReadError:
       description: 고객 하위 지갑 조회 실패
       content:
@@ -124,6 +137,15 @@ components:
       description: '{code, message, details}. message·details에 개인정보를 넣지 않는다'
       content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
   schemas:
+    JsonSuccess:
+      description: application/vnd.beautifulvoice.envelope+json을 Accept에 지정하면 이 표현을 받습니다.
+      type: object
+      required: [success, data, error]
+      properties: {success: {const: true}, error: {type: 'null'}}
+    JsonFailure:
+      type: object
+      required: [success, data, error]
+      properties: {success: {const: false}, data: {type: 'null'}}
     Error:
       type: object
       required: [code, message, details]

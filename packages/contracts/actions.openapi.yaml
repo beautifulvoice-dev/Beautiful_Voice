@@ -38,8 +38,9 @@ paths:
                 anyOf:
                   - { $ref: '#/components/schemas/CompletionActionPage' }
                   - { $ref: '#/components/schemas/DismissedCompletionPage' }
-        '400': { $ref: '#/components/responses/Error' }
-        default: { $ref: '#/components/responses/Error' }
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [actions, nextCursor], properties: {actions: {type: array, items: {anyOf: [{$ref: '#/components/schemas/CompletionAction'}, {$ref: '#/components/schemas/FollowUpAction'}, {$ref: '#/components/schemas/DismissedCompletion'}]}}, nextCursor: {type: string, nullable: true}}}}}]}}
+        '400': { $ref: '#/components/responses/NegotiatedError' }
+        default: { $ref: '#/components/responses/NegotiatedError' }
   /api/actions/{id}/dismiss:
     parameters: [{ $ref: '#/components/parameters/ActionId' }]
     post:
@@ -61,8 +62,9 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/DismissingResult' }
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {$ref: '#/components/schemas/DismissingResult'}}}]}}
         '409': { $ref: '#/components/responses/CardConflict' }
-        default: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/NegotiatedError' }
   /api/actions/{id}/undismiss:
     parameters: [{ $ref: '#/components/parameters/ActionId' }]
     post:
@@ -85,8 +87,9 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/UndismissResult' }
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {$ref: '#/components/schemas/UndismissResult'}}}]}}
         '409': { $ref: '#/components/responses/CardConflict' }
-        default: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/NegotiatedError' }
   /api/actions/{id}/reopen:
     parameters: [{ $ref: '#/components/parameters/ActionId' }]
     post:
@@ -109,8 +112,9 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CompletionAction' }
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {$ref: '#/components/schemas/CompletionAction'}}}]}}
         '409': { $ref: '#/components/responses/CardConflict' }
-        default: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/NegotiatedError' }
   /api/actions/resolve-batch:
     post:
       operationId: resolveCompletionActionsBatch
@@ -134,12 +138,14 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ResolveBatchResult' }
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {$ref: '#/components/schemas/ResolveBatchResult'}}}]}}
         '409':
           description: 같은 멱등키의 일괄 승인이 아직 진행 중(BATCH_IN_PROGRESS). 잠시 뒤 같은 키로 다시 보냅니다.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
-        default: { $ref: '#/components/responses/Error' }
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonFailure'}, {properties: {error: {$ref: '#/components/schemas/Error'}}}]}}
+        default: { $ref: '#/components/responses/NegotiatedError' }
   /api/undo/{id}:
     parameters:
       - { in: path, name: id, required: true, schema: { $ref: '#/components/schemas/Id' }, description: Tier 1 자동 반영 원복 기록 ID(undoId) }
@@ -179,7 +185,8 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CompletionPreview' }
-        default: { $ref: '#/components/responses/Error' }
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {$ref: '#/components/schemas/CompletionPreview'}}}]}}
+        default: { $ref: '#/components/responses/NegotiatedError' }
   /api/actions/{id}/resolve:
     parameters: [{ $ref: '#/components/parameters/ActionId' }]
     post:
@@ -203,7 +210,7 @@ paths:
           headers: { Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' } }
           content:
             application/json:
-              schema:
+              schema: &resolveResult
                 oneOf:
                   - { $ref: '#/components/schemas/Resolved' }
                   - { $ref: '#/components/schemas/TargetChanged' }
@@ -216,15 +223,17 @@ paths:
                     failed: '#/components/schemas/TargetChanged'
                     needs_input: '#/components/schemas/NeedsInput'
                     follow_up: '#/components/schemas/FollowUpSettled'
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: *resolveResult}}]}}
         '409':
           description: 카드 상태는 유지됩니다. COMPLETION_PREVIEW_REQUIRED이면 /preview를 다시 호출해 새 차감안을 확인합니다.
           content:
             application/json:
-              schema:
+              schema: &resolveConflict
                 anyOf:
                   - { $ref: '#/components/schemas/PreviewRequired' }
                   - { $ref: '#/components/schemas/ActionConflict' }
-        default: { $ref: '#/components/responses/Error' }
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonFailure'}, {properties: {error: *resolveConflict}}]}}
+        default: { $ref: '#/components/responses/NegotiatedError' }
 components:
   securitySchemes:
     SessionCookie: { type: apiKey, in: cookie, name: bv_session }
@@ -233,6 +242,11 @@ components:
     ActionId: { in: path, name: id, required: true, schema: { $ref: '#/components/schemas/Id' } }
     IdempotencyKey: { in: header, name: Idempotency-Key, required: true, schema: { type: string } }
   responses:
+    NegotiatedError:
+      description: 요청 실패
+      content:
+        application/json: {schema: {$ref: '#/components/schemas/Error'}}
+        application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonFailure'}, {properties: {error: {$ref: '#/components/schemas/Error'}}}]}}
     Error:
       description: 공통 오류
       content:
@@ -243,9 +257,19 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/CardActionConflict' }
+        application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonFailure'}, {properties: {error: {$ref: '#/components/schemas/CardActionConflict'}}}]}}
   headers:
     IdempotentReplayed: { schema: { type: boolean }, description: 저장된 결과를 재생할 때 true }
   schemas:
+    JsonSuccess:
+      description: application/vnd.beautifulvoice.envelope+json을 Accept에 지정하면 이 표현을 받습니다.
+      type: object
+      required: [success, data, error]
+      properties: {success: {type: boolean, enum: [true]}, error: {type: object, nullable: true, enum: [null]}}
+    JsonFailure:
+      type: object
+      required: [success, data, error]
+      properties: {success: {type: boolean, enum: [false]}, data: {type: object, nullable: true, enum: [null]}}
     Id: { type: string, format: uuid }
     Version: { type: integer, minimum: 1 }
     Error:

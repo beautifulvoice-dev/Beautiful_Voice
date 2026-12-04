@@ -75,11 +75,11 @@ test('쓰기(POST·PUT·PATCH·DELETE)는 Idempotency-Key를 받는다 — 저�
 });
 
 test('모든 동작에 공통 오류 응답이 있다', () => {
-  const missing = ops(crm).filter(({ path, method, op }) => op.responses.default?.$ref !== (
-    path === '/api/shops/{shopId}/appointments' && method === 'get'
-      ? '#/components/responses/AppointmentListError' : '#/components/responses/Error'
-  ));
-  assert.deepEqual(missing.map(({ method, path }) => `${method} ${path}`), []);
+  for (const { method, path, op } of ops(crm)) {
+    const schema = resolve(crm, op.responses.default.$ref).content['application/json'].schema;
+    assert.equal(path.endsWith('/appointments') && method === 'get' ? schema.properties.error.$ref : schema.$ref,
+      '#/components/schemas/Error', `${method} ${path}`);
+  }
   assert.deepEqual(crm.components.schemas.Error.required, ['code', 'message', 'details']);
 });
 
@@ -213,7 +213,7 @@ test('S10 카드 동작: 보류 목록·치우기·실행 취소·다시 열기�
   for (const path of writes) {
     const op = actions.paths[path].post;
     assert.deepEqual(op.parameters, [{ $ref: '#/components/parameters/IdempotencyKey' }], path);
-    assert.equal(op.responses.default.$ref, '#/components/responses/Error', path);
+    assert.equal(resolve(actions, op.responses.default.$ref).content['application/json'].schema.$ref, '#/components/schemas/Error', path);
     assert.ok(op.responses['200'].headers['Idempotent-Replayed'], path);
   }
   assert.deepEqual(schemas.DismissRequest.required, ['mode', 'cardVersion']);
@@ -348,4 +348,34 @@ test('운영 trace 조회는 전용 Bearer와 매장·추적 ID를 요구한다'
   assert.deepEqual(get.parameters.map(({ name, required }) => [name, required]),
     [['tool', true], ['shop_id', true], ['trace_id', true]]);
   assert.deepEqual(get.parameters[0].schema.enum, ['trace']);
+});
+
+test('옵마 범위의 활성 JSON 경로는 두 응답 표현을 제공하고 204는 빈 응답을 유지한다', () => {
+  const mime = 'application/vnd.beautifulvoice.envelope+json';
+  for (const [doc, keys] of [
+    [crm, ['POST appointments', 'POST preview-warnings', 'GET {appointmentId}', 'PATCH {appointmentId}',
+      'GET calendar-blocks', 'POST calendar-blocks', 'PATCH {blockId}', 'DELETE {blockId}']],
+    [load('wallet.openapi.yaml'), ['POST wallet-entries', 'POST passes']],
+    [load('actions.openapi.yaml'), ['GET actions', 'POST dismiss', 'POST undismiss', 'POST reopen',
+      'POST resolve-batch', 'POST preview', 'POST resolve']],
+  ]) {
+    const negotiated = [];
+    for (const { method, path, op } of ops(doc)) {
+      const failure = resolve(doc, op.responses.default.$ref).content;
+      if (!failure[mime]) continue;
+      negotiated.push(`${method.toUpperCase()} ${path.split('/').at(-1)}`);
+      assert.ok(failure['application/json']);
+      for (const [status, response] of Object.entries(op.responses)) {
+        const content = (response.$ref ? resolve(doc, response.$ref) : response).content;
+        if (status === '204') assert.equal(content, undefined);
+        else assert.ok(content[mime] && content['application/json'], `${method} ${path} ${status}`);
+      }
+    }
+    assert.deepEqual(negotiated.sort(), keys.sort());
+  }
+  for (const [doc, path, name] of [[crm, '/api/shops/{shopId}/calendar-blocks', 'calendarBlocks'],
+    [load('actions.openapi.yaml'), '/api/actions', 'actions']]) {
+    const schema = doc.paths[path].get.responses['200'].content[mime].schema;
+    assert.deepEqual(schema.allOf[1].properties.data.required, [name, 'nextCursor']);
+  }
 });

@@ -17,7 +17,7 @@ test('지갑 주소는 세션 기준이다 — 경로·쿼리에 shopId가 없�
 
 test('쓰기는 Idempotency-Key를 받고, 모든 동작에 공통 오류 응답이 있다', () => {
   for (const { method, path, op } of ops) {
-    const error = path.startsWith('/api/customers/') ? 'WalletReadError' : 'Error';
+    const error = path.startsWith('/api/customers/') ? 'WalletReadError' : method === 'post' ? 'NegotiatedError' : 'Error';
     assert.equal(op.responses.default?.$ref, `#/components/responses/${error}`, `${method} ${path}`);
     if (method === 'post') assert.ok(op.parameters.some((p) => p.$ref === '#/components/parameters/IdempotencyKey'), path);
   }

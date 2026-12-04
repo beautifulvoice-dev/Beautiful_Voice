@@ -303,11 +303,15 @@ paths:
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentInput'}}}}
       responses:
-        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentSaved'}}}}
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/AppointmentSaved'}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [appointment, warnings], properties: {appointment: {$ref: '#/components/schemas/Appointment'}, warnings: {type: array, items: {$ref: '#/components/schemas/BookingWarning'}}}}}}]}}
         # VALIDATION_FAILED — 본문의 고객·메뉴·담당자 id가 이 매장에 없으면(다른 매장 것이든 없는 id든) 해당 필드 NOT_FOUND,
         # 담당자 필수 설정이 켜졌는데 미지정이면 staffId REQUIRED
-        '422': {$ref: '#/components/responses/Error'}
-        default: {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/NegotiatedError'}
+        default: {$ref: '#/components/responses/NegotiatedError'}
   /api/shops/{shopId}/appointments/preview-warnings:
     parameters: [{$ref: '#/components/parameters/ShopId'}]
     post:
@@ -318,17 +322,25 @@ paths:
         결과는 저장 시점까지 보장되지 않는다. 저장 응답의 warnings가 최종이다.
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentPreviewRequest'}}}}
       responses:
-        '200': {description: OK, content: {application/json: {schema: {type: object, required: [warnings], properties: {warnings: {type: array, items: {$ref: '#/components/schemas/BookingWarning'}}}}}}}
-        '409': {$ref: '#/components/responses/Error'} # VERSION_CONFLICT (details.currentVersion)
-        '422': {$ref: '#/components/responses/Error'} # VALIDATION_FAILED — appointmentId가 이 매장에 없으면 appointmentId NOT_FOUND
-        default: {$ref: '#/components/responses/Error'}
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {type: object, required: [warnings], properties: {warnings: {type: array, items: {$ref: '#/components/schemas/BookingWarning'}}}}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [warnings], properties: {warnings: {type: array, items: {$ref: '#/components/schemas/BookingWarning'}}}}}}]}}
+        '409': {$ref: '#/components/responses/NegotiatedError'} # VERSION_CONFLICT (details.currentVersion)
+        '422': {$ref: '#/components/responses/NegotiatedError'} # VALIDATION_FAILED — appointmentId가 이 매장에 없으면 appointmentId NOT_FOUND
+        default: {$ref: '#/components/responses/NegotiatedError'}
   /api/shops/{shopId}/appointments/{appointmentId}:
     parameters: [{$ref: '#/components/parameters/ShopId'}, {$ref: '#/components/parameters/AppointmentId'}]
     get:
       summary: 예약 한 건
       responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Appointment'}}}}
-        default: {$ref: '#/components/responses/Error'}
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Appointment'}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [appointment], properties: {appointment: {$ref: '#/components/schemas/Appointment'}}}}}]}}
+        default: {$ref: '#/components/responses/NegotiatedError'}
     patch:
       summary: 예약 일반 수정 또는 상태 변경
       description: 상태 변경은 version과 status만 보낸다. 일반 수정 필드와 섞으면 422다. 기존 예약 경고·상태 전이 규칙을 각각 적용한다.
@@ -342,11 +354,15 @@ paths:
                 - $ref: '#/components/schemas/AppointmentPatch'
                 - $ref: '#/components/schemas/AppointmentStatusPatch'
       responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentSaved'}}}}
-        '404': {$ref: '#/components/responses/Error'} # 경로의 예약 id가 이 매장에 없음(다른 매장 것이든 없는 id든)
-        '409': {$ref: '#/components/responses/Error'} # VERSION_CONFLICT · NO_CHANGE · INVALID_TRANSITION
-        '422': {$ref: '#/components/responses/Error'}
-        default: {$ref: '#/components/responses/Error'}
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/AppointmentSaved'}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [appointment, warnings], properties: {appointment: {$ref: '#/components/schemas/Appointment'}, warnings: {type: array, items: {$ref: '#/components/schemas/BookingWarning'}}}}}}]}}
+        '404': {$ref: '#/components/responses/NegotiatedError'} # 경로의 예약 id가 이 매장에 없음(다른 매장 것이든 없는 id든)
+        '409': {$ref: '#/components/responses/NegotiatedError'} # VERSION_CONFLICT · NO_CHANGE · INVALID_TRANSITION
+        '422': {$ref: '#/components/responses/NegotiatedError'}
+        default: {$ref: '#/components/responses/NegotiatedError'}
   /api/shops/{shopId}/appointments/{appointmentId}/status:
     parameters: [{$ref: '#/components/parameters/ShopId'}, {$ref: '#/components/parameters/AppointmentId'}]
     put:
@@ -380,16 +396,21 @@ paths:
                 properties:
                   items: {type: array, items: {$ref: '#/components/schemas/CalendarBlock'}}
                   nextCursor: {type: [string, 'null']}
-        '400': {$ref: '#/components/responses/Error'} # INVALID_RANGE / INVALID_CURSOR / INVALID_LIMIT
-        default: {$ref: '#/components/responses/Error'}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [calendarBlocks, nextCursor], properties: {calendarBlocks: {type: array, items: {$ref: '#/components/schemas/CalendarBlock'}}, nextCursor: {type: [string, 'null']}}}}}]}}
+        '400': {$ref: '#/components/responses/NegotiatedError'} # INVALID_RANGE / INVALID_CURSOR / INVALID_LIMIT
+        default: {$ref: '#/components/responses/NegotiatedError'}
     post:
       summary: 차단 등록. 기존 예약은 막지 않고 캘린더에서 충돌로 보인다(결정 R50)
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CalendarBlockInput'}}}}
       responses:
-        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/CalendarBlock'}}}}
-        '422': {$ref: '#/components/responses/Error'}
-        default: {$ref: '#/components/responses/Error'}
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/CalendarBlock'}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [calendarBlock], properties: {calendarBlock: {$ref: '#/components/schemas/CalendarBlock'}}}}}]}}
+        '422': {$ref: '#/components/responses/NegotiatedError'}
+        default: {$ref: '#/components/responses/NegotiatedError'}
   /api/shops/{shopId}/calendar-blocks/{blockId}:
     parameters: [{$ref: '#/components/parameters/ShopId'}, {in: path, name: blockId, required: true, schema: {type: string, format: uuid}}]
     patch:
@@ -399,18 +420,22 @@ paths:
         required: true
         content: {application/json: {schema: {allOf: [{$ref: '#/components/schemas/CalendarBlockPatchable'}, {type: object, required: [version], properties: {version: {type: integer}}}]}}}
       responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/CalendarBlock'}}}}
-        '409': {$ref: '#/components/responses/Error'}
-        '422': {$ref: '#/components/responses/Error'}
-        default: {$ref: '#/components/responses/Error'}
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/CalendarBlock'}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [calendarBlock], properties: {calendarBlock: {$ref: '#/components/schemas/CalendarBlock'}}}}}]}}
+        '409': {$ref: '#/components/responses/NegotiatedError'}
+        '422': {$ref: '#/components/responses/NegotiatedError'}
+        default: {$ref: '#/components/responses/NegotiatedError'}
     delete:
       summary: 차단 제거(status=removed로 남긴다)
       description: "version은 쿼리로 보낸다(DELETE는 본문을 쓰지 않음). 멱등 비교는 메서드·경로·쿼리·본문 전체라, 같은 Idempotency-Key로 version만 바꿔 보내면 이전 응답을 재생하지 않고 422 IDEMPOTENCY_KEY_REUSED."
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}, {in: query, name: version, required: true, schema: {type: integer}}]
       responses:
         '204': {description: Removed}
-        '409': {$ref: '#/components/responses/Error'}
-        default: {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/NegotiatedError'}
+        default: {$ref: '#/components/responses/NegotiatedError'}
 
 components:
   securitySchemes:
@@ -423,6 +448,11 @@ components:
     IdempotencyKey: {in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 1, maxLength: 255}}
     IncludeInactive: {in: query, name: includeInactive, schema: {type: boolean, default: false}}
   responses:
+    NegotiatedError:
+      description: 요청 실패
+      content:
+        application/json: {schema: {$ref: '#/components/schemas/Error'}}
+        application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonFailure'}, {properties: {error: {$ref: '#/components/schemas/Error'}}}]}}
     AppointmentListError:
       description: 예약 목록 조회 실패
       content:
@@ -438,6 +468,15 @@ components:
       description: '{code, message, details}. message·details에 개인정보를 넣지 않는다'
       content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
   schemas:
+    JsonSuccess:
+      description: application/vnd.beautifulvoice.envelope+json을 Accept에 지정하면 이 표현을 받습니다.
+      type: object
+      required: [success, data, error]
+      properties: {success: {const: true}, error: {type: 'null'}}
+    JsonFailure:
+      type: object
+      required: [success, data, error]
+      properties: {success: {const: false}, data: {type: 'null'}}
     Error:
       type: object
       required: [code, message, details]

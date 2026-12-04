@@ -23,6 +23,18 @@ export interface ErrorResponse<Code extends string = CommonErrorCode> {
   details: Record<string, unknown>;
 }
 
+export interface JsonSuccess<T> {
+  success: true;
+  data: T;
+  error: null;
+}
+
+export interface JsonFailure<Code extends string = CommonErrorCode> {
+  success: false;
+  data: null;
+  error: ErrorResponse<Code>;
+}
+
 // 목록 응답. nextCursor가 null이면 마지막 페이지다.
 export interface Page<T> {
   items: T[];
