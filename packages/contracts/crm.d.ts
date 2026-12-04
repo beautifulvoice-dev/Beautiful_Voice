@@ -167,7 +167,11 @@ interface LegacyAppointmentFields {
 }
 export type AppointmentInput = Pick<AppointmentFields, 'customerId' | 'startAt' | 'durationMin'> &
   Partial<Omit<AppointmentFields, 'customerId' | 'startAt' | 'durationMin'> & LegacyAppointmentFields>;
-export type AppointmentPatch = PatchOf<AppointmentFields & LegacyAppointmentFields>;
+export type AppointmentPatch = PatchOf<AppointmentFields & LegacyAppointmentFields> & { status?: never };
+export interface AppointmentStatusPatch {
+  version: number;
+  status: Exclude<AppointmentStatus, 'voided'>;
+}
 export interface Appointment extends AppointmentFields, LegacyAppointmentFields, RowMeta {
   status: AppointmentStatus;
   customerName: string;

@@ -301,18 +301,27 @@ paths:
         '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Appointment'}}}}
         default: {$ref: '#/components/responses/Error'}
     patch:
-      summary: 예약 고치기·시간 이동. 시간·담당자가 바뀌면 등록과 같은 판정으로 warnings를 돌려준다(거부하지 않음)
+      summary: 예약 일반 수정 또는 상태 변경
+      description: 상태 변경은 version과 status만 보낸다. 일반 수정 필드와 섞으면 422다. 기존 예약 경고·상태 전이 규칙을 각각 적용한다.
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentPatch'}}}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/AppointmentPatch'
+                - $ref: '#/components/schemas/AppointmentStatusPatch'
       responses:
         '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentSaved'}}}}
         '404': {$ref: '#/components/responses/Error'} # 경로의 예약 id가 이 매장에 없음(다른 매장 것이든 없는 id든)
-        '409': {$ref: '#/components/responses/Error'} # VERSION_CONFLICT
+        '409': {$ref: '#/components/responses/Error'} # VERSION_CONFLICT · NO_CHANGE · INVALID_TRANSITION
         '422': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
   /api/shops/{shopId}/appointments/{appointmentId}/status:
     parameters: [{$ref: '#/components/parameters/ShopId'}, {$ref: '#/components/parameters/AppointmentId'}]
     put:
+      deprecated: true
       summary: 상태 바꾸기·정정(예약·완료·취소·노쇼 사이 자유, 결정 S5). 무효(voided)는 되돌리기 전용이라 여기서 못 고른다
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [version, status], properties: {version: {type: integer}, status: {enum: [scheduled, completed, cancelled, no_show]}}}}}}
@@ -511,7 +520,15 @@ components:
         memo: {type: [string, 'null']}
     AppointmentPatch:
       allOf: [{$ref: '#/components/schemas/AppointmentFields'}, {type: object, required: [version], properties: {version: {type: integer}}}]
-      description: version만 필수, 나머지는 보낸 것만 바뀐다. 상태는 /status로
+      not: {required: [status]}
+      description: version만 필수, 나머지는 보낸 것만 바뀐다.
+    AppointmentStatusPatch:
+      type: object
+      additionalProperties: false
+      required: [version, status]
+      properties:
+        version: {type: integer, minimum: 1}
+        status: {enum: [scheduled, completed, cancelled, no_show]}
     Appointment:
       allOf:
         - {$ref: '#/components/schemas/AppointmentFields'}

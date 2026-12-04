@@ -1,4 +1,5 @@
 import type { Appointment, AppointmentSaved, AppointmentStatus, BookingWarning, CalendarResponse, Staff } from '@bv/contracts';
+import type { AppointmentStatusPatch } from '@bv/contracts';
 import { changeStatus, OCCUPYING } from '@bv/scheduling/appointment-status';
 import type { Closure, Interval, ShopHours } from '@bv/scheduling/booking';
 import { appointmentWarnings, CLEANUP_RANGE, DURATION_RANGE, minutesWithin, occupancyOf, type OccupyingAppointment } from '@bv/scheduling/warnings';
@@ -99,7 +100,7 @@ export class AppointmentM1Service {
     return saved(await this.find(client, shopId, row!.id), warnings);
   }
 
-  /** 보낸 필드만 바꾼다. 상태는 /status(BEA-178)에서. */
+  /** 일반 수정은 보낸 필드만 바꾼다. 상태 변경은 setStatus에서 처리한다. */
   async update(client: PoolClient, shopId: string, id: string, input: unknown, aiAppliedAt: Date | null = null): Promise<AppointmentSaved> {
     if (!UUID.test(id)) throw appointmentNotFound();
     const { values, version } = readInput(input, 'patch');
@@ -348,9 +349,9 @@ export function parseInstant(value: unknown): Date | null {
   return Number.isNaN(at.getTime()) ? null : at;
 }
 
-const SETTABLE: readonly AppointmentStatus[] = ['scheduled', 'completed', 'cancelled', 'no_show'];
+const SETTABLE: readonly AppointmentStatusPatch['status'][] = ['scheduled', 'completed', 'cancelled', 'no_show'];
 
-function readStatusInput(input: unknown): { version: number; status: AppointmentStatus } {
+function readStatusInput(input: unknown): AppointmentStatusPatch {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) throw invalid([{ field: '', code: 'INVALID_SHAPE' }]);
   const body = input as Record<string, unknown>;
   const errors: FieldError[] = [];
@@ -360,11 +361,12 @@ function readStatusInput(input: unknown): { version: number; status: Appointment
     errors.push({ field: 'version', code: version === undefined ? 'REQUIRED' : 'INVALID_VERSION' });
   }
   // 무효(voided)는 업무 되돌리기 전용이라 여기서 고를 수 없다(#42 enum).
-  if (!SETTABLE.includes(status as AppointmentStatus)) {
+  const next = SETTABLE.find((candidate) => candidate === status);
+  if (!next) {
     errors.push({ field: 'status', code: status === undefined ? 'REQUIRED' : 'INVALID_STATUS' });
   }
   if (errors.length > 0) throw invalid(errors);
-  return { version: version as number, status: status as AppointmentStatus };
+  return { version: version as number, status: next! };
 }
 
 // ── 출력·오류 ──
