@@ -72,6 +72,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
       response.vary('Accept');
       if (wantsEnvelope(request)) {
         response.setHeader('Content-Type', ENVELOPE_MEDIA_TYPE);
+        // 깨진 JSON 400은 파서 문구를 담은 HttpException으로 올 수 있어, 안내 문구로 바꾼다.
         const message = status === 413 ? '요청 내용이 너무 커요.' : '요청을 읽을 수 없어요. 입력값이나 형식을 확인해 주세요.';
         response.status(status).json(failure({ ...body, message, details: {} }, status));
         return;
@@ -87,6 +88,19 @@ export class ApiExceptionFilter implements ExceptionFilter {
   private toErrorResponse(exception: unknown): { status: number; body: ErrorResponse<string> } {
     if (exception instanceof ApiError) {
       return { status: exception.status, body: exception.toResponse() };
+    }
+    const parser = parserRejection(exception);
+    if (parser !== null) {
+      // 파서 내부 문구(입력 일부가 섞일 수 있음) 대신 고정 안내 문구를 쓴다.
+      const tooLarge = parser === 413;
+      return {
+        status: parser,
+        body: {
+          code: tooLarge ? 'PAYLOAD_TOO_LARGE' : CODE_BY_STATUS[parser] ?? 'BAD_REQUEST',
+          message: tooLarge ? '요청 내용이 너무 커요.' : '요청을 읽을 수 없어요. 입력값이나 형식을 확인해 주세요.',
+          details: {},
+        },
+      };
     }
     if (exception instanceof HttpException) {
       const status = exception.getStatus();
@@ -136,6 +150,14 @@ function failure(error: ErrorResponse<string>, status: number): JsonFailure<stri
     data: null,
     error: status < 500 ? error : { code: error.code, message: '요청을 처리하지 못했어요. 잠시 뒤 다시 시도해 주세요.', details: {} },
   };
+}
+
+// 본문 파서(body-parser)가 라우팅 전에 던진 4xx 오류(크기 초과 413 등)는 HttpException이 아니다.
+// http-errors 모양({ status, type })을 보고 그 상태 코드를 그대로 쓴다. 아니면 500으로 잘못 나간다(#169 리뷰).
+function parserRejection(exception: unknown): number | null {
+  if (exception instanceof HttpException || typeof exception !== 'object' || exception === null) return null;
+  const { status, type } = exception as { status?: unknown; type?: unknown };
+  return typeof type === 'string' && typeof status === 'number' && status >= 400 && status < 500 ? status : null;
 }
 
 function messageOf(exception: HttpException): string {

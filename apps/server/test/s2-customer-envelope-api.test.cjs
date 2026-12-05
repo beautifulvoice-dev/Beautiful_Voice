@@ -271,4 +271,12 @@ test('T13: 깨진 JSON 본문은 라우팅 전 400이어도 공통 표현을 고
     const plain = await call(method, path, { raw: '{"name":', envelope: false });
     assert.deepEqual([plain.status, plain.type, plain.body.code, plain.body.success], [400, 'application/json', 'BAD_REQUEST', undefined]);
   }
+  // 너무 큰 본문(기본 한도 100KB)은 500이 아니라 413이다(#169 리뷰).
+  const big = JSON.stringify({ name: '합'.repeat(60_000) });
+  const tooLarge = assertFailure(await call('POST', C, { raw: big }), 413, 'PAYLOAD_TOO_LARGE');
+  assert.equal(tooLarge.message, '요청 내용이 너무 커요.');
+  const plainLarge = await call('POST', C, { raw: big, envelope: false });
+  assert.deepEqual([plainLarge.status, plainLarge.type, plainLarge.body.code], [413, 'application/json', 'PAYLOAD_TOO_LARGE']);
+  const { rows } = await admin.query('SELECT count(*)::int AS n FROM crm.customer WHERE shop_id = $1 AND length(name) > 1000', [shopA]);
+  assert.equal(rows[0].n, 0);
 });
