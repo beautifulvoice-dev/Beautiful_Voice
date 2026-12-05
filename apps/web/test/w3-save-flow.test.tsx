@@ -1,7 +1,7 @@
 // 설계 06 W3 저장 흐름: 고객 먼저·키 분리·부분 실패 유지·응답 유실 재시도·동명이인·담당자 0/숨김·메뉴 미설정 시간·닫기 확인. 합성 데이터만.
 // 설계 12 §5-1(rev.3.1): 저장 뒤 새 경고 안내·비교 탭, 담당자 미지정·담당자 필수.
 import type { BookingWarning } from '@bv/contracts';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
@@ -11,6 +11,8 @@ import { CalendarApiProvider, createMemoryCalendarApi, type CalendarApi } from '
 import { newWarnings } from '@/features/calendar/bookingText';
 import { seedCalendar } from '@/features/calendar/mockData';
 import { createMemoryCustomerApi, CustomerApiProvider, type CustomerApi } from '@/features/customers/api';
+import { createHttpCustomerApi } from '@/features/customers/httpApi';
+import { createHttp } from '@/lib/http';
 import { routes } from '@/routes';
 
 function renderAt(calendar: CalendarApi, customers: CustomerApi = createMemoryCustomerApi()) {
@@ -161,6 +163,59 @@ describe('W3 저장 흐름(설계 06)', () => {
     expect(within(list).getAllByRole('button').map((b) => b.textContent)).toEqual(['김하늘···0001', '김하늘···0002']);
   });
 
+  it('검색은 활성 첫 5건만 읽고 오류·빈 결과를 구분하며 늦은 후보를 무시한다', async () => {
+    const urls: string[] = [];
+    let release!: (reply: Response) => void;
+    const late = new Promise<Response>((resolve) => { release = resolve; });
+    const json = (body: unknown, status = 200) => Response.json(body, { status });
+    const customers = createHttpCustomerApi(createHttp(async (url) => {
+      urls.push(url);
+      const q = new URL(url, 'http://local.test').searchParams.get('q');
+      if (q === '이전') return late;
+      if (q === '현재' && urls.filter((u) => u.includes(encodeURIComponent('현재'))).length === 1) {
+        return json({ code: 'UNAVAILABLE' }, 503);
+      }
+      return json({ items: [], nextCursor: 'ignored' });
+    }), 'shop-1');
+    renderAt(calendarApi(), customers);
+    const sheet = await openSheet();
+    const field = within(sheet).getByPlaceholderText('이름 두 글자');
+    await userEvent.type(field, '이전');
+    expect(await within(sheet).findByText('고객 검색 정보를 불러오는 중…')).toBeInTheDocument();
+    await userEvent.clear(field);
+    await userEvent.type(field, '현재');
+    expect(await within(sheet).findByText('고객 검색 정보를 불러오지 못했어요.')).toBeInTheDocument();
+    expect(within(sheet).queryByRole('button', { name: /새 고객으로/ })).not.toBeInTheDocument();
+    await userEvent.click(within(sheet).getByRole('button', { name: '고객 검색 다시 불러오기' }));
+    expect(await within(sheet).findByRole('button', { name: '"현재" 새 고객으로 넣기' })).toBeInTheDocument();
+    await act(async () => { release(json({ items: [{ id: 'old', name: '이전 고객' }], nextCursor: null })); await late; });
+    expect(within(sheet).queryByText('이전 고객')).not.toBeInTheDocument();
+    expect(urls).toEqual(['이전', '현재', '현재'].map((q) => `/api/shops/shop-1/customers?q=${encodeURIComponent(q)}&limit=5`));
+  });
+
+  it('메뉴와 담당자 규칙은 따로 다시 읽고 규칙 미확인 상태에서 저장을 막는다', async () => {
+    const cal = calendarApi();
+    const menus = vi.spyOn(cal, 'menus').mockRejectedValueOnce(new Error('down'));
+    const rules = vi.spyOn(cal, 'appointmentRules').mockRejectedValueOnce(new Error('down'));
+    const create = vi.spyOn(cal, 'createAppointment');
+    renderAt(cal);
+    const sheet = await openSheet();
+    await fill(sheet, { name: '이서윤' });
+    const memo = within(sheet).getByRole('textbox', { name: /메모/ });
+    await userEvent.type(memo, '합성 메모 유지');
+    expect(within(sheet).getByRole('button', { name: '저장' })).toBeDisabled();
+    expect(create).not.toHaveBeenCalled();
+    await userEvent.click(within(sheet).getByRole('button', { name: '메뉴 다시 불러오기' }));
+    expect(await within(sheet).findByText('리프팅 관리')).toBeInTheDocument();
+    expect(rules).toHaveBeenCalledTimes(1);
+    expect(within(sheet).getByRole('button', { name: '저장' })).toBeDisabled();
+    await userEvent.click(within(sheet).getByRole('button', { name: '담당자 규칙 다시 불러오기' }));
+    await waitFor(() => expect(within(sheet).getByRole('button', { name: '저장' })).toBeEnabled());
+    expect(menus).toHaveBeenCalledTimes(2);
+    expect(rules).toHaveBeenCalledTimes(2);
+    expect(memo).toHaveValue('합성 메모 유지');
+  });
+
   it('새 고객: 고객 먼저 등록(키 하나) → 예약이 거부되면 "고객은 등록됐어요" + 고쳐서 다시 저장해도 고객을 또 만들지 않는다', async () => {
     const base = createMemoryCustomerApi();
     const customerKeys: (string | undefined)[] = [];
@@ -173,11 +228,13 @@ describe('W3 저장 흐름(설계 06)', () => {
     };
     const cal = calendarApi();
     const apptKeys: (string | undefined)[] = [];
+    const customerIds: (string | null)[] = [];
     let rejectOnce = true;
     const calendar: CalendarApi = {
       ...cal,
       async createAppointment(input, options) {
         apptKeys.push(options?.idempotencyKey);
+        customerIds.push(input.customerId);
         // 서버가 한 번 거절한 경우(500 등)를 흉내 낸다.
         if (rejectOnce) {
           rejectOnce = false;
@@ -197,14 +254,19 @@ describe('W3 저장 흐름(설계 06)', () => {
     await save(sheet);
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '예약 넣기' })).not.toBeInTheDocument());
     expect(customerKeys).toHaveLength(1);
-    expect((await base.list('합성새손')).length).toBe(1);
+    const created = await base.list('합성새손');
+    expect(created).toHaveLength(1);
+    expect(customerIds).toEqual([created[0]!.id, created[0]!.id]);
     const tuesday = await screen.findByRole('region', { name: '11월 17일' });
     expect(within(tuesday).getByRole('button', { name: /합성새손/ })).toBeInTheDocument();
   });
 
-  it('예약이 저장된 뒤 응답만 유실 → 다시 저장은 새 검사 없이 같은 요청·같은 키로 확인해 처음 결과를 받는다', async () => {
+  it('새 고객의 예약이 저장된 뒤 응답만 유실 → 다시 저장은 새 검사 없이 같은 요청·같은 키로 확인해 처음 결과를 받는다', async () => {
     const cal = calendarApi();
     const keys: (string | undefined)[] = [];
+    const ids: (string | null)[] = [];
+    const customers = createMemoryCustomerApi();
+    const create = vi.spyOn(customers, 'create');
     const done = new Map<string, Awaited<ReturnType<CalendarApi['createAppointment']>>>();
     let lose = true;
     const calendar: CalendarApi = {
@@ -213,6 +275,7 @@ describe('W3 저장 흐름(설계 06)', () => {
       async createAppointment(input, options) {
         const key = options?.idempotencyKey ?? '';
         keys.push(key);
+        ids.push(input.customerId);
         const replay = done.get(key);
         if (replay) return replay;
         const r = await cal.createAppointment(input, options);
@@ -224,9 +287,9 @@ describe('W3 저장 흐름(설계 06)', () => {
         return r;
       },
     };
-    renderAt(calendar);
+    renderAt(calendar, customers);
     const sheet = await openSheet();
-    await fill(sheet, { name: '이서윤' });
+    await fill(sheet, { name: '합성재시도', newCustomer: true });
     await save(sheet);
     const alert = await within(sheet).findByRole('alert');
     expect(alert).toHaveTextContent('예약이 저장됐는지 확인하지 못했어요. 다시 저장하면 같은 요청으로 확인해요.');
@@ -235,8 +298,12 @@ describe('W3 저장 흐름(설계 06)', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '예약 넣기' })).not.toBeInTheDocument());
     expect(keys).toHaveLength(2);
     expect(keys[1]).toBe(keys[0]);
+    const created = await customers.list('합성재시도');
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(created).toHaveLength(1);
+    expect(ids).toEqual([created[0]!.id, created[0]!.id]);
     const tuesday = await screen.findByRole('region', { name: '11월 17일' });
-    expect(within(tuesday).getAllByRole('button', { name: /이서윤/ })).toHaveLength(1);
+    expect(within(tuesday).getAllByRole('button', { name: /합성재시도/ })).toHaveLength(1);
   });
 
   it('새 고객 + 예약 응답 유실: "고객은 등록됐어요"는 남기고 예약 미저장은 단정하지 않는다', async () => {

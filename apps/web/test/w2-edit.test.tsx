@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { SessionLoaderProvider } from '@/features/auth/session';
 import { CalendarApiProvider, createMemoryCalendarApi, type AppointmentChange, type CalendarApi } from '@/features/calendar/api';
 import { seedCalendar } from '@/features/calendar/mockData';
@@ -80,6 +80,27 @@ describe('W2 바꾸기', () => {
     expect(sent[0]!.change.version).toBe(1);
     const tuesday = await screen.findByRole('region', { name: '11월 17일' });
     await waitFor(() => expect(within(tuesday).getByRole('button', { name: /최유나/ })).toHaveTextContent('15:00'));
+  });
+
+  it('메뉴 조회에 실패해도 기존 예약의 메뉴를 표시하고 메모 수정에서 유지한다', async () => {
+    const seed = seedCalendar('2026-11-18');
+    const existing = seed.appointments.find((item) => item.customerName === '최유나')!;
+    existing.menuId = 'existing-menu';
+    existing.menuName = '기존 시술';
+    const api = createMemoryCalendarApi(seed);
+    vi.spyOn(api, 'menus').mockRejectedValue(new Error('down'));
+    const update = vi.spyOn(api, 'updateAppointment');
+    renderAt(api);
+    const sheet = await openEdit();
+    expect(await within(sheet).findByText('현재 예약 메뉴: 기존 시술')).toBeInTheDocument();
+    expect(within(sheet).getByRole('button', { name: '메뉴 다시 불러오기' })).toBeInTheDocument();
+    const memo = within(sheet).getByRole('textbox', { name: /메모/ });
+    await userEvent.clear(memo);
+    await userEvent.type(memo, '합성 메모');
+    await save(sheet);
+    await closed();
+    expect(update.mock.calls[0]?.[1]).toEqual({ version: 1, memo: '합성 메모' });
+    expect((await api.appointment(existing.id))?.menuId).toBe('existing-menu');
   });
 
   it('담당자 필수 매장에서 기존 미지정 예약에 유일한 담당자를 골라 시간을 바꿀 수 있다', async () => {

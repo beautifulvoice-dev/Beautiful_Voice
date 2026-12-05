@@ -21,7 +21,7 @@ import {
   TextField,
 } from '@seed-design/react';
 import { CalendarDays, Minus, Plus, Search, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type FocusEventHandler } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FocusEventHandler } from 'react';
 import { UnsavedChangesDialog } from '@/components/UnsavedChangesDialog';
 import { useCalendarApi, type AppointmentChange, type NewAppointment, type SavedAppointment, type WarningPreview } from '@/features/calendar/api';
 import { newWarnings, occupancyText, rejectText, shopIso, shortDate, warningText } from '@/features/calendar/bookingText';
@@ -36,15 +36,14 @@ import {
   appointmentStartTimes,
   type CalendarAppointment,
   type CalendarData,
-  type Menu,
   type Staff,
 } from '@/features/calendar/model';
 import { CustomerValidationError, useCustomerApi } from '@/features/customers/api';
-import type { Customer } from '@/features/customers/model';
 import { HttpError, NetworkError } from '@/lib/http';
 import { useEditorNavigation } from '@/lib/useEditorNavigation';
 import { useRetryKey } from '@/lib/retryKey';
 import { useIsPhone } from '@/lib/useLayout';
+import { useLoad } from '@/lib/useLoad';
 import { cn } from '@/lib/utils';
 import { DateField, TimeField } from '@/components/DateTimeFields';
 import { CalendarConfirmTitle, CalendarSheet, calendarIconButtonClass, sheetBodyClass, sheetFootClass, sheetHeadClass, titleClass } from './Sheet';
@@ -298,11 +297,16 @@ function AppointmentForm({
   // 바꾸기에서는 이 예약의 기존 담당자가 숨김이어도 그대로 둘 수 있다(06 ⑤).
   const [base, setBase] = useState<CalendarAppointment | null>(null);
   const staff = allStaff.filter((s) => s.active !== false || s.id === base?.staffId);
-  const [menus, setMenus] = useState<Menu[]>([]);
+  const { state: menuState, reload: reloadMenus } = useLoad(useCallback(() => api.menus(), [api]));
+  const menus = menuState.status === 'ok' ? menuState.data : [];
   const [query, setQuery] = useState('');
   const [picked, setPicked] = useState<Picked | null>(start.customer ?? null);
-  /** 검색 결과. null = 아직 결과를 받지 못함(새 고객 제안은 결과가 비었을 때만, 06 ③). */
-  const [candidates, setCandidates] = useState<Customer[] | null>(null);
+  const searchTerm = picked ? '' : query.trim();
+  const searching = searchTerm.length >= MIN_QUERY;
+  const { state: searchState, reload: retrySearch } = useLoad(useCallback(async () => searching
+    ? { query: searchTerm, candidates: await customers.list(searchTerm, { limit: 5 }) }
+    : null, [customers, searchTerm, searching]));
+  const candidates = searchState.status === 'ok' && searchState.data?.query === searchTerm ? searchState.data.candidates : null;
   /** 새 고객 등록 전 같은 이름 후보 — 고르거나 "새 고객이 맞아요"로 확인한다(06 ③). */
   const [sameName, setSameName] = useState<Candidate[] | null>(null);
   const [menuId, setMenuId] = useState<string>('');
@@ -310,11 +314,8 @@ function AppointmentForm({
   const [time, setTime] = useState(start.time ?? '');
   const [duration, setDuration] = useState(DEFAULT_DURATION);
   const [cleanup, setCleanup] = useState(DEFAULT_CLEANUP);
-  // 담당자 필수 설정(rev.3.1 §3.2). 못 읽으면 꺼진 것으로 본다 — 켜진 매장이면 서버가 422로 알려 준다.
-  const [requireStaff, setRequireStaff] = useState(false);
-  useEffect(() => {
-    api.appointmentRules().then((r) => setRequireStaff(r.requireStaffSelection), () => setRequireStaff(false));
-  }, [api]);
+  const { state: rules, reload: reloadRules } = useLoad(useCallback(() => api.appointmentRules(), [api]));
+  const rulesReady = rules.status === 'ok';
   const lane = start.staffId && staff.some((s) => s.id === start.staffId) ? start.staffId : '';
   // ASSUMPTION: 담당자를 안 고르면 미지정으로 둔다(담당자 필수가 꺼진 매장). 담당자 1명이면 그 사람(F1-4).
   const [staffId, setStaffId] = useState<string>(staff.length === 1 ? staff[0]!.id : lane);
@@ -342,7 +343,7 @@ function AppointmentForm({
   }, [staff, staffId]);
   /** 미지정을 고를 수 있나: 설정이 꺼졌거나, 이미 미지정인 예약을 고치는 중(설계 12 D3 — 메모 수정은 된다). */
   const editingUnassigned = base?.staffId === null;
-  const unassignedOk = !requireStaff || editingUnassigned;
+  const unassignedOk = rules.status === 'ok' && (!rules.data.requireStaffSelection || editingUnassigned);
   const showStaffPicker = staff.length > 1 || (staff.length === 1 && editingUnassigned);
   // 안 골랐으면('') 미지정을 고를 수 있을 때 미지정, 아니면 아직 안 고름(저장 못 함). 설정이 나중에 켜지면 미지정을 풀어 준다.
   const chosen = staffId === UNASSIGNED && !unassignedOk ? '' : staffId;
@@ -405,32 +406,15 @@ function AppointmentForm({
     setter(v);
   };
 
-  useEffect(() => {
-    api.menus().then(setMenus, () => setMenus([]));
-  }, [api]);
-  useEffect(() => {
-    const q = query.trim();
-    setCandidates(null);
-    if (picked || q.length < MIN_QUERY) return;
-    let alive = true; // 검색어가 바뀌면 늦게 온 이전 결과는 버린다.
-    customers.list(q).then(
-      (list) => alive && setCandidates(list.filter((c) => c.active !== false).slice(0, 5)),
-      () => alive && setCandidates([]),
-    );
-    return () => {
-      alive = false;
-    };
-  }, [customers, query, picked]);
-
   const startAt = date && time ? shopIso(date, time) : null;
   const staffName = staff.find((s) => s.id === staffValue)?.name ?? null;
   const editing = start.editId !== undefined;
-  const ready = picked !== null && staffValue !== undefined && startAt !== null && sameName === null && (!editing || base !== null);
+  const ready = rulesReady && picked !== null && staffValue !== undefined && startAt !== null && sameName === null && (!editing || base !== null);
 
   // ── 경고 미리 보기(설계 12 D4·§5-1): 저장과 같은 서버 판정, 읽기 전용 ──
   /** 미리 보기 요청. 새 예약은 고객과 상관없이 보낸다 — 등록 고객이면 customerId도 싣는다(새 고객·미선택은 생략). */
   const previewRequest = useMemo((): WarningPreview | null => {
-    if (!startAt || staffValue === undefined) return null;
+    if (!rulesReady || !startAt || staffValue === undefined) return null;
     const draft = { staffId: staffValue, startAt, durationMin: duration, cleanupMin: cleanup };
     if (!editing) return picked?.id ? { customerId: picked.id, ...draft } : draft;
     if (!base) return null;
@@ -438,7 +422,7 @@ function AppointmentForm({
     // 시간·담당자를 안 바꿨으면 서버도 다시 판정하지 않는다(경고 없음).
     if (changed.length === 0) return null;
     return { appointmentId: base.id, version: base.version ?? 1, ...Object.fromEntries(changed.map((k) => [k, draft[k]])) };
-  }, [startAt, staffValue, duration, cleanup, editing, picked?.id, base]);
+  }, [rulesReady, startAt, staffValue, duration, cleanup, editing, picked?.id, base]);
   const previewKey = previewRequest ? JSON.stringify(previewRequest) : null;
   const [preview, setPreview] = useState<{ key: string; warnings: BookingWarning[] } | null>(null);
   useEffect(() => {
@@ -576,7 +560,7 @@ function AppointmentForm({
   };
 
   const save = async (confirmedNew = false) => {
-    if (saving.current || !picked || staffValue === undefined || !startAt) return;
+    if (saving.current || !rulesReady || !picked || staffValue === undefined || !startAt) return;
     if (editing) {
       setSaving(true);
       setError(null);
@@ -624,7 +608,7 @@ function AppointmentForm({
         customerId: customer.id,
         customerName: customer.name,
         customerPhone: customer.phone,
-        menuId: menu?.id ?? null,
+        menuId: menuId || null,
         menuName: menu?.name ?? null,
         staffId: staffValue,
         startAt,
@@ -695,7 +679,10 @@ function AppointmentForm({
               />
             </TextField.Root>
           </Field.Root>
-          {!picked && candidates && (
+          {searching && !candidates && (
+            <BookingReadStatus label="고객 검색" status={searchState.status === 'error' ? 'error' : 'loading'} retry={retrySearch} />
+          )}
+          {searching && candidates && (
             <ul role="listbox" aria-label="고객 후보" className="mt-1 overflow-hidden rounded-xl border border-line bg-floating">
               {candidates.map((c) => (
                 <li key={c.id} role="option" aria-selected={false}>
@@ -755,6 +742,10 @@ function AppointmentForm({
           )}
         </div>
 
+        {menuState.status !== 'ok' && <BookingReadStatus label="메뉴" status={menuState.status} retry={reloadMenus} />}
+        {base?.menuId && base.menuId === menuId && base.menuName && !menus.some((m) => m.id === menuId) && (
+          <p className="text-sm text-ink-soft">현재 예약 메뉴: {base.menuName}</p>
+        )}
         {menus.length > 0 && (
           <div className="grid gap-2">
             <span className="pl-0.5 text-sm font-medium" id="menu-label">
@@ -858,6 +849,7 @@ function AppointmentForm({
             </Callout.Content>
           </Callout.Root>
         )}
+        {rules.status !== 'ok' && <BookingReadStatus label="담당자 규칙" status={rules.status} retry={reloadRules} />}
         {showStaffPicker && (
           <div className="grid gap-2">
             <span className="pl-0.5 text-sm font-medium" id="staff-label">
@@ -886,7 +878,7 @@ function AppointmentForm({
                 </Chip.RadioItem>
               )}
             </Chip.RadioRoot>
-            {!unassignedOk && staffValue === undefined && <p className="pl-0.5 text-sm text-ink-soft">이 매장은 담당자를 꼭 골라야 해요.</p>}
+            {rulesReady && !unassignedOk && staffValue === undefined && <p className="pl-0.5 text-sm text-ink-soft">이 매장은 담당자를 꼭 골라야 해요.</p>}
           </div>
         )}
 
@@ -964,6 +956,15 @@ function AppointmentForm({
       {/* 폰에서는 팝업을 모달 안에 두되 스크롤 영역 밖에 렌더링한다. */}
       {phone && <div ref={datePopoverContainer} />}
     </>
+  );
+}
+
+function BookingReadStatus({ label, status, retry }: { label: string; status: 'loading' | 'error'; retry: () => void }) {
+  return (
+    <p role="status" className="text-sm text-ink-soft">
+      {status === 'loading' ? `${label} 정보를 불러오는 중…` : `${label} 정보를 불러오지 못했어요. `}
+      {status === 'error' && <button type="button" className="underline" onClick={retry}>{label} 다시 불러오기</button>}
+    </p>
   );
 }
 
