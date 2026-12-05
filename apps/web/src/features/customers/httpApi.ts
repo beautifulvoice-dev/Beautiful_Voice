@@ -41,6 +41,24 @@ function toCustomerError(err: unknown): unknown {
   return err;
 }
 
+// 공통 응답({ success, data, error })을 고른다. data 안의 리소스 이름을 지금 타입으로 풀어 화면 코드는 바뀌지 않는다.
+// 서버가 옛 JSON으로 답해도(전환 중) 같은 값으로 읽는다(lib/http).
+// 이름이 없거나 모양이 다르면 던진다 — lib/http가 연결 실패(NetworkError)로 바꿔, 화면은 "다시 시도"를 보인다.
+// 서버·웹 중 한쪽만 이름을 바꿔도 알 수 없는 TypeError가 화면까지 가지 않게(#168 리뷰 🟡1).
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const resourceOf = (name: string) => (data: unknown) => {
+  const resource = isRecord(data) ? data[name] : undefined;
+  if (!isRecord(resource)) throw new Error(`공통 응답 data에 ${name}이 없다`);
+  return resource;
+};
+const pageOf = (name: string) => (data: unknown) => {
+  const items = isRecord(data) ? data[name] : undefined;
+  const nextCursor = isRecord(data) ? data.nextCursor : undefined;
+  if (!Array.isArray(items) || (nextCursor !== null && typeof nextCursor !== 'string')) throw new Error(`공통 응답 data에 ${name} 목록이 없다`);
+  return { items, nextCursor };
+};
+const customerData = resourceOf('customer');
+
 export function createHttpCustomerApi(http: Http): CustomerApi {
   const path = (...s: string[]) => sessionPath('customers', ...s);
   const mapped = <T,>(p: Promise<T>) => p.catch((e: unknown) => Promise.reject(toCustomerError(e)));
@@ -52,6 +70,7 @@ export function createHttpCustomerApi(http: Http): CustomerApi {
       let cursor: string | null = null;
       for (let i = 0; i < MAX_PAGES; i++) {
         const page: { items: ContractCustomer[]; nextCursor: string | null } = await http.get(path(), {
+          envelope: pageOf('customers'),
           query: { q: query.trim(), limit: limit ?? PAGE, cursor, includeInactive: options?.includeInactive ? 'true' : undefined },
         });
         out.push(...page.items.map(toCustomer));
@@ -63,7 +82,7 @@ export function createHttpCustomerApi(http: Http): CustomerApi {
     async get(id) {
       try {
         // ASSUMPTION: M1에는 고객별 방문 이력 API가 없다(#42) — "이력 없음"으로 보이지 않게 null(준비 중)로 둔다.
-        return { ...toCustomer(await http.get<ContractCustomer>(path(id))), visits: null };
+        return { ...toCustomer(await http.get<ContractCustomer>(path(id), { envelope: customerData })), visits: null };
       } catch (err) {
         if (err instanceof HttpError && err.status === 404) return null;
         throw err;
@@ -71,6 +90,7 @@ export function createHttpCustomerApi(http: Http): CustomerApi {
     },
     async checkSameName(subject) {
       const r = await http.send<SameNameCheckResponse>('POST', path('same-name-check'), {
+        envelope: true,
         body: { name: subject.name, phone: subject.phone, ...(subject.id ? { excludeId: subject.id } : {}) },
       });
       // active는 그대로 둔다 — W3가 숨긴 고객을 고를 수 없게 표시한다(04 D3).
@@ -105,7 +125,7 @@ export function createHttpCustomerApi(http: Http): CustomerApi {
       }
     },
     async listNotes(customerId, cursor) {
-      const page = await http.get<Page<ContractNote>>(path(customerId, 'notes'), { query: { limit: 20, cursor: cursor ?? null } });
+      const page = await http.get<Page<ContractNote>>(path(customerId, 'notes'), { envelope: pageOf('notes'), query: { limit: 20, cursor: cursor ?? null } });
       return { items: page.items.map(toNote), nextCursor: page.nextCursor };
     },
     async addNote(customerId, content, options) {

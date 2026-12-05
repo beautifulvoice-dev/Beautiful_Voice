@@ -247,6 +247,65 @@ describe('고객 실제 어댑터', () => {
   });
 });
 
+describe('고객 실제 어댑터 — 공통 응답(success·data·error), 조회 4개', () => {
+  const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
+  const ok = (status: number, data: unknown) =>
+    new Response(JSON.stringify({ success: true, data, error: null }), { status, headers: { 'Content-Type': ENVELOPE } });
+  const bad = (status: number, code: string, details: unknown = {}) =>
+    new Response(JSON.stringify({ success: false, data: null, error: { code, message: '서버 문구', details } }), { status, headers: { 'Content-Type': ENVELOPE } });
+  const note = { id: 'n-1', customerId: 'c-1', content: '합성 기록', createdSource: 'manual', createdAt: '2026-11-29T01:00:00Z' };
+
+  it('W1·W2: 조회 4개는 공통 표현을 요청하고 data 안 리소스 이름을 풀어 지금과 같은 값을 돌려준다. 쓰기는 아직 옛 표현만 요청한다', async () => {
+    const candidate = { customerId: 'c-9', name: '합성 고객', phone: null, hint: 'phone_missing', active: true };
+    const { fetcher, sent } = fakeFetch(
+      ok(200, { customers: [row()], nextCursor: null }),
+      ok(200, { customer: row() }),
+      ok(200, { needsReview: true, candidates: [candidate] }),
+      ok(200, { notes: [note], nextCursor: 'nx' }),
+      json(201, row({ id: 'c-2', version: 1 })),
+    );
+    const api = createHttpCustomerApi(createHttp(fetcher));
+    expect((await api.list('')).map((c) => c.id)).toEqual(['c-1']);
+    expect(await api.get('c-1')).toMatchObject({ id: 'c-1', visits: null });
+    expect(await api.checkSameName({ name: '합성 고객', phone: null })).toEqual({ needsReview: true, candidates: [candidate] });
+    expect(await api.listNotes('c-1')).toEqual({ items: [{ id: 'n-1', content: '합성 기록', createdSource: 'manual', createdAt: '2026-11-29T01:00:00Z' }], nextCursor: 'nx' });
+    expect(await api.create({ name: '합성 고객' })).toMatchObject({ id: 'c-2', version: 1 });
+
+    expect(sent.map((s) => `${s.method} ${s.url.split('?')[0]} ${s.headers.Accept}`)).toEqual([
+      `GET /api/customers ${ENVELOPE}, application/json;q=0.9`,
+      `GET /api/customers/c-1 ${ENVELOPE}, application/json;q=0.9`,
+      `POST /api/customers/same-name-check ${ENVELOPE}, application/json;q=0.9`,
+      `GET /api/customers/c-1/notes ${ENVELOPE}, application/json;q=0.9`,
+      'POST /api/customers application/json',
+    ]);
+  });
+
+  it('W3: 공통 오류도 지금처럼 읽는다(상세 404는 null, 그 밖은 code를 가진 HttpError)', async () => {
+    const { fetcher } = fakeFetch(bad(404, 'NOT_FOUND'), bad(401, 'UNAUTHENTICATED'));
+    const api = createHttpCustomerApi(createHttp(fetcher));
+    expect(await api.get('none')).toBeNull();
+    expect(await api.list('').catch((e: unknown) => e)).toMatchObject({ status: 401, code: 'UNAUTHENTICATED' });
+  });
+
+  it('W4: 성공 상태인데 공통 표현이 깨져 있으면(success가 true가 아님) 연결 실패로 본다', async () => {
+    const broken = new Response(JSON.stringify({ success: false, data: { customer: row() }, error: null }), { status: 200, headers: { 'Content-Type': ENVELOPE } });
+    const { fetcher } = fakeFetch(broken);
+    const api = createHttpCustomerApi(createHttp(fetcher));
+    expect(await api.get('c-1').catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+  });
+
+  it('W4: data 안 리소스 이름이 계약과 다르면 TypeError 대신 연결 실패로 본다(#168 리뷰)', async () => {
+    const { fetcher } = fakeFetch(
+      ok(200, { items: [row()], nextCursor: null }),
+      ok(200, { notes: 'x', nextCursor: null }),
+      ok(200, { item: row() }),
+    );
+    const api = createHttpCustomerApi(createHttp(fetcher));
+    expect(await api.list('').catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+    expect(await api.listNotes('c-1').catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+    expect(await api.get('c-1').catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+  });
+});
 
 describe('문자 양식 실제 API(계약 #116, 서버 #118)', () => {
   const row = { id: 'tpl-1', key: 'pre_visit', body: '{고객 이름}님 안내', byteLength: 18, messageType: 'SMS', version: 2, updatedAt: '2026-11-30T07:00:00.000Z' };

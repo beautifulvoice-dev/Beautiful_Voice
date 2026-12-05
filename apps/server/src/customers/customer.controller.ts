@@ -1,6 +1,7 @@
 import type { Customer, CustomerNote, Page, SameNameCheckResponse } from '@bv/contracts';
 import { Body, Controller, Get, Header, HttpCode, Param, Patch, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
+import { JsonRepresentation, pageData } from '../common/json-representation';
 import { OwnerShopAliasGuard, OwnerShopId } from '../common/owner-shop.guard';
 import { DatabaseService } from '../database.service';
 import { CustomerNoteService } from './customer-notes.service';
@@ -8,6 +9,7 @@ import { CustomerService } from './customer.service';
 
 // 계약 #42 "고객" 묶음: BEA-172(등록·검색·수정·동명이인) + BEA-173(비활성화·재활성화).
 // 검색어 q에 전화번호가 들어갈 수 있다 — 이 경로의 URL을 로그에 남기지 않는다(절대 규칙 8, 설계 D4).
+// Accept가 공통 미디어 타입이면 { success, data, error }로 감싼다(data 안은 리소스 이름). 아니면 지금 모양 그대로.
 @Controller(['api/shops/:shopId/customers', 'api/customers'])
 @UseGuards(OwnerShopAliasGuard)
 export class CustomerController {
@@ -17,6 +19,7 @@ export class CustomerController {
     private readonly notes: CustomerNoteService,
   ) {}
 
+  @JsonRepresentation(pageData<Customer>('customers'))
   @Get()
   @Header('Cache-Control', 'no-store')
   list(
@@ -35,6 +38,7 @@ export class CustomerController {
   }
 
   // 저장하지 않는 조회라 POST지만 Idempotency-Key가 없다(계약 #42).
+  @JsonRepresentation()
   @Post('same-name-check')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
@@ -42,6 +46,7 @@ export class CustomerController {
     return this.database.withShop(shopId, (client) => this.customers.sameNameCheck(client, shopId, body));
   }
 
+  @JsonRepresentation(customerData)
   @Get(':customerId')
   @Header('Cache-Control', 'no-store')
   get(@OwnerShopId() shopId: string, @Param('customerId') customerId: string): Promise<Customer> {
@@ -78,6 +83,7 @@ export class CustomerController {
   }
 
   // 누적 기록(rev.3.1 §4.1, BEA-227 ③). 쓰기만 — 고치기·지우기 경로는 없다. 기록 내용이 있는 경로라 본문을 로그에 남기지 않는다.
+  @JsonRepresentation(pageData<CustomerNote>('notes'))
   @Get(':customerId/notes')
   @Header('Cache-Control', 'no-store')
   listNotes(
@@ -94,4 +100,8 @@ export class CustomerController {
     return idempotentWrite(this.database, shopId, request, response, 201,
       (client) => this.notes.add(client, shopId, customerId, body));
   }
+}
+
+function customerData(customer: Customer) {
+  return { customer };
 }
