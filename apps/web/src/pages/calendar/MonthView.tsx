@@ -94,12 +94,14 @@ export function MonthView({ days, month, data, today, onOpen, onOpenBlock, phone
             );
           })}
         </div>
-        {selected && appointmentsReady && (
+        {selected && (
           <DayList
             date={selected}
             appointments={shown.filter((a) => dayOf(a) === selected)}
+            appointmentsReady={appointmentsReady}
             blocks={data.blocks}
             onOpen={onOpen}
+            onOpenBlock={onOpenBlock}
             staffName={staffName}
           />
         )}
@@ -209,14 +211,18 @@ const WEEKDAY_SHORT = ['일', '월', '화', '수', '목', '금', '토'];
 function DayList({
   date,
   appointments,
+  appointmentsReady,
   blocks,
   onOpen,
+  onOpenBlock,
   staffName,
 }: {
   date: string;
   appointments: CalendarAppointment[];
+  appointmentsReady: boolean;
   blocks: CalendarData['blocks'];
   onOpen: (a: CalendarAppointment) => void;
+  onOpenBlock?: (block: CalendarBlock) => void;
   staffName?: (id: string | null) => string;
 }) {
   const label = `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}(${WEEKDAY_SHORT[new Date(`${date}T00:00:00Z`).getUTCDay()]})`;
@@ -224,10 +230,21 @@ function DayList({
     <section aria-label={`${label} 예약`} className="flex flex-col gap-3.5 px-5 pt-3.5">
       <div className="flex items-baseline justify-between pt-1 text-[15px] font-bold">
         <h3>{label}</h3>
-        <span className="text-sm font-medium text-ink-soft">예약 {String(appointments.length).padStart(2, '0')}</span>
+        <span className="text-sm font-medium text-ink-soft">
+          {appointmentsReady ? `예약 ${String(appointments.length).padStart(2, '0')}` : '예약 정보 미확인'}
+        </span>
       </div>
-      {appointments.length === 0 && <p className="py-4 text-center text-sm text-ink-soft">예약이 없어요</p>}
+      {appointmentsReady && appointments.length === 0 && <p className="py-4 text-center text-sm text-ink-soft">예약이 없어요</p>}
       <ul className="flex flex-col">
+        {[...new Set(segmentsForDay(date, { appointments: [], blocks }).map((segment) => segment.sourceId))].map((id) => {
+          const block = blocks.find((candidate) => candidate.id === id)!;
+          const text = `관리 불가${block.memo ? ` · ${block.memo}` : ''}`;
+          return (
+            <li key={id} data-kind="block" className={cn('rounded-md px-2 py-1', KIND_CLASS.block)}>
+              {onOpenBlock ? <button type="button" className="w-full text-left" onClick={() => onOpenBlock(block)}>{text}</button> : text}
+            </li>
+          );
+        })}
         {appointments.map((a) => (
           <li key={a.id} className="border-b border-line last:border-b-0">
             <button type="button" onClick={() => onOpen(a)} className="flex w-full items-center gap-3 py-3 text-left">

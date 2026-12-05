@@ -298,8 +298,13 @@ describe('캘린더 화면의 독립 조회', () => {
   it.each([
     ['appointments', '예약'], ['staff', '담당자'], ['calendar-blocks', '관리 불가 시간'],
     ['settings/business-hours', '영업시간'], ['closures', '휴무'],
-  ])('%s 503에서 다른 데이터는 유지하고 실패한 요청만 재시도한다', async (resource, label) => {
+  ])('%s 503에서 다른 데이터는 유지하고 필요한 조회만 재시도한다', async (resource, label) => {
     const replies = defaults();
+    if (resource === 'staff') {
+      replies['GET /appointments'] = [appointments([appt('a1'), appt('a2', { staffId: 's2', customerName: '두 번째 고객' })])];
+      replies['GET /staff'] = [json(200, { items: [staff('s1'), staff('s2')] })];
+    }
+    if (resource === 'calendar-blocks') replies['GET /appointments'].push(appointments([appt('a1', { blockedBy: ['b1'] })]));
     const route = `GET /${resource}` as keyof typeof replies;
     replies[route].unshift(fail(503, 'UNAVAILABLE'));
     const { api, sent } = fake(replies);
@@ -308,12 +313,26 @@ describe('캘린더 화면의 독립 조회', () => {
     const error = (await screen.findByText(`${label} 조회를 완료하지 못했어요.`)).closest('[role="status"]')!;
     if (resource !== 'appointments') expect(await screen.findByRole('button', { name: /합성 고객/ })).toBeInTheDocument();
     if (resource !== 'calendar-blocks') expect(await screen.findByRole('button', { name: /합성 차단/ })).toBeInTheDocument();
+    if (resource === 'staff') {
+      const [first, second] = await Promise.all([screen.findByRole('button', { name: /합성 고객/ }), screen.findByRole('button', { name: /두 번째 고객/ })]);
+      expect(first.style.left).not.toBe(second.style.left);
+    }
     expect(document.querySelector('[data-kind="empty"]')).toBeNull();
     await userEvent.click(within(error as HTMLElement).getByRole('button', { name: '다시 불러오기' }));
     await waitFor(() => expect(screen.queryByText(`${label} 조회를 완료하지 못했어요.`)).not.toBeInTheDocument());
     await waitFor(() => expect(document.querySelector('[data-kind="empty"]')).not.toBeNull());
-    expect(sent).toHaveLength(6);
+    if (resource === 'calendar-blocks') expect(await screen.findByRole('button', { name: /합성 고객.*겹침/ })).toHaveAttribute('data-overlap', 'true');
+    expect(sent).toHaveLength(resource === 'calendar-blocks' ? 7 : 6);
     expect(sent.filter(({ url }) => url.split('?')[0]?.endsWith(`/${resource}`))).toHaveLength(2);
+  });
+
+  it('모바일 월간에서 예약 조회가 실패해도 선택한 날의 관리 불가 시간을 표시한다', async () => {
+    setTestWidth(375);
+    const { api } = fake({ ...defaults(), 'GET /appointments': [fail(503, 'UNAVAILABLE')] });
+    renderCalendar(api, 'month');
+    expect(await screen.findByText('예약 조회를 완료하지 못했어요.')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /관리 불가.*합성 차단/ })).toBeInTheDocument();
+    expect(screen.queryByText('예약이 없어요')).not.toBeInTheDocument();
   });
 
   it('모바일에서 지연된 예약은 빈 결과와 구분하고, 전 주의 늦은 응답은 버린다', async () => {

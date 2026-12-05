@@ -3,11 +3,11 @@ import type { CalendarApi } from '@/features/calendar/api';
 import { visibleStaff } from '@/features/calendar/model';
 import { useLoad } from '@/lib/useLoad';
 
-function useResource<T>(read: ((from: string, to: string) => Promise<T>) | undefined, from: string, to: string) {
+function useResource<T>(read: ((from: string, to: string) => Promise<T>) | undefined, from: string, to: string, keepOnError = false) {
   const load = useCallback(async () => read ? { from, to, value: await read(from, to) } : null, [read, from, to]);
-  const { state, reload } = useLoad(load);
+  const { state, reload } = useLoad(load, keepOnError);
   if (state.status === 'ok' && state.data?.from === from && state.data.to === to) {
-    return { status: 'ok' as const, value: state.data.value, retry: reload };
+    return { status: state.refreshFailed ? 'error' as const : 'ok' as const, value: state.data.value, retry: reload };
   }
   return { status: state.status === 'error' ? 'error' as const : 'loading' as const, value: undefined, retry: reload };
 }
@@ -16,13 +16,18 @@ export function useCalendarRead(api: CalendarApi, from: string, to: string) {
   const reads = api.reads;
   const load = useCallback(async () => reads ? null : api.range(from, to), [api, reads, from, to]);
   const legacy = useLoad(load);
-  const appointments = useResource(reads?.appointments, from, to);
+  const appointments = useResource(reads?.appointments, from, to, true);
   const staff = useResource(reads?.staff, from, to);
   const blocks = useResource(reads?.blocks, from, to);
   const hours = useResource(reads?.businessHours, from, to);
   const closures = useResource(reads?.closures, from, to);
   const resources = [
-    { label: '예약', ...appointments }, { label: '담당자', ...staff }, { label: '관리 불가 시간', ...blocks },
+    { label: '예약', ...appointments }, { label: '담당자', ...staff },
+    { label: '관리 불가 시간', ...blocks, retry: () => {
+      blocks.retry();
+      // 예약의 서버 판정은 조회 기간 밖의 차단도 포함한다.
+      if (appointments.value) appointments.retry();
+    } },
     { label: '영업시간', ...hours }, { label: '휴무', ...closures },
   ];
   if (!reads) {
@@ -37,8 +42,8 @@ export function useCalendarRead(api: CalendarApi, from: string, to: string) {
       appointments: appointments.value ?? [], staff: visibleStaff(staff.value ?? [], appointments.value ?? []),
       blocks: blocks.value ?? [], businessHours: hours.value ?? null, closures: closures.value ?? [],
     },
-    loading: false, failed: false, resources, appointmentsReady: appointments.status === 'ok',
+    loading: false, failed: false, resources, appointmentsReady: appointments.value !== undefined,
     availabilityReady: resources.every(({ status }) => status === 'ok'),
-    reload: () => resources.forEach(({ retry }) => retry()),
+    reload: () => [appointments, staff, blocks, hours, closures].forEach(({ retry }) => retry()),
   };
 }
