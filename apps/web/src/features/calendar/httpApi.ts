@@ -113,17 +113,20 @@ export function createHttpCalendarApi(http: Http): CalendarApi {
         }))).map(toBlock);
     },
     async staff() {
-      const { items } = await http.get<{ items: ContractStaff[] }>(path('staff'), { query: { includeInactive: true } });
-      return items.map(({ id, name, active }) => ({ id, name, active }));
+      const result = await http.get<{ staff: ContractStaff[] } | { items: ContractStaff[] }>(
+        path('staff'), { query: { includeInactive: true }, envelope: true },
+      );
+      return ('staff' in result ? result.staff : result.items).map(({ id, name, active }) => ({ id, name, active }));
     },
     async businessHours() {
-      const hours = await http.get<BusinessHoursResponse>(path('settings', 'business-hours'));
+      const hours = await http.get<BusinessHoursResponse>(path('settings', 'business-hours'), { envelope: true });
       const byDay = hours.businessHoursByDay;
       return byDay ? Object.fromEntries(byDay.map(({ weekday, windows }) => [weekday, windows]))
         : byDay === null ? null : hours.businessHours;
     },
     async closures() {
-      return (await http.get<{ items: Closure[] }>(path('closures'))).items;
+      const result = await http.get<{ closures: Closure[] } | { items: Closure[] }>(path('closures'), { envelope: true });
+      return 'closures' in result ? result.closures : result.items;
     },
   };
 
@@ -139,8 +142,8 @@ export function createHttpCalendarApi(http: Http): CalendarApi {
       return { staff: visibleStaff(staff, appointments), appointments, blocks, businessHours, closures };
     },
     async menus(): Promise<Menu[]> {
-      const { items } = await http.get<{ items: ContractMenu[] }>(path('menus'));
-      return items.map((m) => ({
+      const result = await http.get<{ menus: ContractMenu[] } | { items: ContractMenu[] }>(path('menus'), { envelope: true });
+      return ('menus' in result ? result.menus : result.items).map((m) => ({
         id: m.id,
         name: m.name,
         // 안 정한 시간은 null 그대로 — W3가 지금 입력을 둔다(설계 06 D3).
@@ -149,7 +152,7 @@ export function createHttpCalendarApi(http: Http): CalendarApi {
       }));
     },
     async appointmentRules() {
-      const r = await http.get<AppointmentRules>(path('settings', 'appointment-rules'));
+      const r = await http.get<AppointmentRules>(path('settings', 'appointment-rules'), { envelope: true });
       return { requireStaffSelection: r.requireStaffSelection };
     },
     async previewWarnings(input) {

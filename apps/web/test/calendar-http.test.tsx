@@ -17,6 +17,7 @@ type Reply = Response | Error | ((url: string) => Response | Promise<Response>);
 interface Sent {
   url: string;
   method: string;
+  accept?: string;
   key: string | undefined;
   body: unknown;
 }
@@ -25,7 +26,7 @@ function fake(replies: Record<string, Reply[]>) {
   const fetcher: Fetcher = async (url, init) => {
     const method = init.method ?? 'GET';
     const headers = init.headers as Record<string, string>;
-    sent.push({ url, method, key: headers['Idempotency-Key'], body: init.body ? JSON.parse(init.body as string) : undefined });
+    sent.push({ url, method, accept: headers.Accept, key: headers['Idempotency-Key'], body: init.body ? JSON.parse(init.body as string) : undefined });
     const route = `${method} ${url.split('?')[0]!.slice(4)}`;
     const next = replies[route]?.shift();
     if (!next) throw new Error(`준비한 응답이 없다: ${route}`);
@@ -58,6 +59,30 @@ const defaults = () => ({
 });
 
 describe('캘린더 조회', () => {
+  it.each(['legacy', 'envelope'])('공유 조회의 %s 응답을 캘린더와 예약 폼에서 읽는다', async (format) => {
+    const media = 'application/vnd.beautifulvoice.envelope+json';
+    const reply = (legacy: unknown, data = legacy) => format === 'legacy'
+      ? json(200, legacy)
+      : new Response(JSON.stringify({ success: true, data, error: null }), { headers: { 'Content-Type': media } });
+    const staffRows = [staff('s1')];
+    const menus = [{ id: 'm1', name: '합성 관리', defaultDurationMin: 60, defaultCleanupMin: 10 }];
+    const closures = [{ id: 'c1', kind: 'weekly', weekday: 1, note: null }];
+    const rules = { requireStaffSelection: true };
+    const { api, sent } = fake({
+      'GET /staff': [reply({ items: staffRows }, { staff: staffRows })],
+      'GET /menus': [reply({ items: menus }, { menus })],
+      'GET /settings/business-hours': [reply(hours)],
+      'GET /closures': [reply({ items: closures }, { closures })],
+      'GET /settings/appointment-rules': [reply(rules)],
+    });
+    expect(await api.reads!.staff()).toEqual([{ id: 's1', name: '합성 s1', active: true }]);
+    expect(await api.menus()).toEqual([{ id: 'm1', name: '합성 관리', durationMin: 60, cleanupMin: 10 }]);
+    expect(await api.reads!.businessHours()).toEqual(hours.businessHours);
+    expect(await api.reads!.closures()).toEqual(closures);
+    expect(await api.appointmentRules()).toEqual(rules);
+    expect(sent.map(({ accept }) => accept)).toEqual(Array(5).fill(`${media}, application/json;q=0.9`));
+  });
+
   it('집계 없이 예약·차단의 커서를 잇고 비활성 담당자 표시 기준을 유지한다', async () => {
     const { api, sent } = fake({
       ...defaults(),
