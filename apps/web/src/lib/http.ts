@@ -1,3 +1,5 @@
+import type { JsonSuccess } from '@bv/contracts';
+
 // 웹 공통 HTTP 요청부(설계 05 D1). 같은 출처 상대 경로, 경로·쿼리 인코딩, JSON·빈 204, 취소 신호, 오류 {code,message,details} 해석.
 // 세션 쿠키(HttpOnly)는 브라우저가 붙인다. 화면 문구는 고르지 않는다 — 기능 어댑터·화면이 code를 보고 고른다.
 // 요청·응답 본문(고객 이름·검색어 등)을 로그에 남기지 않는다(절대 규칙 8).
@@ -22,6 +24,8 @@ export class NetworkError extends Error {
   }
 }
 
+const ENVELOPE_MEDIA_TYPE = 'application/vnd.beautifulvoice.envelope+json';
+
 export type Query = Record<string, string | number | boolean | null | undefined>;
 
 export interface RequestOptions {
@@ -30,6 +34,8 @@ export interface RequestOptions {
   /** 쓰기 요청의 Idempotency-Key(절대 규칙 6). */
   idempotencyKey?: string;
   signal?: AbortSignal;
+  /** 예전 서버의 JSON 응답도 같은 도메인 값으로 읽는다. */
+  envelope?: true | ((data: unknown) => unknown);
 }
 
 export type Fetcher = (input: string, init: RequestInit) => Promise<Response>;
@@ -57,9 +63,15 @@ function withQuery(path: string, query: Query | undefined): string {
   return qs ? `${path}?${qs}` : path;
 }
 
+export function envelopeField(name: string) {
+  return (data: unknown) => (data as Record<string, unknown>)[name];
+}
+
 export function createHttp(fetcher: Fetcher = (input, init) => fetch(input, init)): Http {
   async function request<T>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
-    const headers: Record<string, string> = { Accept: 'application/json' };
+    const headers: Record<string, string> = {
+      Accept: options.envelope ? `${ENVELOPE_MEDIA_TYPE}, application/json;q=0.9` : 'application/json',
+    };
     if (options.body !== undefined) headers['Content-Type'] = 'application/json';
     if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey;
     let response: Response;
@@ -77,13 +89,21 @@ export function createHttp(fetcher: Fetcher = (input, init) => fetch(input, init
     }
     if (response.status === 204) return undefined as T;
     if (!response.ok) {
-      const body = (await response.json().catch(() => null)) as { code?: unknown; details?: unknown } | null;
+      type ErrorBody = { code?: unknown; details?: unknown };
+      const payload = (await response.json().catch(() => null)) as (ErrorBody & { error?: ErrorBody }) | null;
+      const body = payload?.error ?? payload;
       const code = typeof body?.code === 'string' ? body.code : 'UNKNOWN';
       const details = body?.details && typeof body.details === 'object' ? (body.details as Record<string, unknown>) : {};
       throw new HttpError(response.status, code, details);
     }
     try {
-      return (await response.json()) as T;
+      const payload: unknown = await response.json();
+      if (options.envelope && response.headers.get('content-type')?.split(';')[0] === ENVELOPE_MEDIA_TYPE) {
+        const wrapped = payload as Partial<JsonSuccess<unknown>> | null;
+        if (wrapped?.success !== true || wrapped.error !== null || !Object.hasOwn(wrapped, 'data')) throw new NetworkError();
+        return (options.envelope === true ? wrapped.data : options.envelope(wrapped.data)) as T;
+      }
+      return payload as T;
     } catch (err) {
       if ((err as { name?: unknown } | null)?.name === 'AbortError') throw err;
       // 성공 헤더는 왔지만 본문을 끝까지 못 받음 — 서버는 저장했을 수 있다. 결과 모름으로 보고
