@@ -29,7 +29,6 @@ export class CustomerController {
     return this.database.withShop(shopId, (client) => this.customers.list(client, shopId, query));
   }
 
-  @JsonRepresentation(customerData)
   @Post()
   create(
     @OwnerShopId() shopId: string, @Body() body: unknown,
@@ -54,7 +53,6 @@ export class CustomerController {
     return this.database.withShop(shopId, (client) => this.customers.get(client, shopId, customerId));
   }
 
-  @JsonRepresentation(customerData)
   @Patch(':customerId')
   update(
     @OwnerShopId() shopId: string, @Param('customerId') customerId: string, @Body() body: unknown,
@@ -65,7 +63,6 @@ export class CustomerController {
   }
 
   // 삭제 대신 비활성화, 다시 살리기. 예약은 자동 취소하지 않는다(결정 R30·S4).
-  @JsonRepresentation(customerData)
   @Put(':customerId/active')
   setActive(
     @OwnerShopId() shopId: string, @Param('customerId') customerId: string, @Body() body: unknown,
@@ -76,7 +73,6 @@ export class CustomerController {
   }
 
   // 문자 수신 거부(rev.3.1 §4.1, BEA-227 ④). 다른 기능(대기 문자·카드)에 영향이 있는 스위치라 PATCH와 따로 둔다(/active와 같은 이유).
-  @JsonRepresentation(customerData)
   @Put(':customerId/sms-opt-out')
   setSmsOptOut(
     @OwnerShopId() shopId: string, @Param('customerId') customerId: string, @Body() body: unknown,
@@ -96,7 +92,6 @@ export class CustomerController {
     return this.database.withShop(shopId, (client) => this.notes.list(client, shopId, customerId, query));
   }
 
-  @JsonRepresentation((note: CustomerNote) => ({ note }))
   @Post(':customerId/notes')
   addNote(
     @OwnerShopId() shopId: string, @Param('customerId') customerId: string, @Body() body: unknown,
