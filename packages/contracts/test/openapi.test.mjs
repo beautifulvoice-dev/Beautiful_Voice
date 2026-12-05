@@ -46,6 +46,19 @@ test('차단 목록은 날짜 범위로 조회하고 다음 페이지 커서를 
   assert.equal(page.properties.items.items.$ref, '#/components/schemas/CalendarBlock');
 });
 
+test('예약 목록은 날짜·커서로 조회하고 공통 JSON으로 성공·오류를 돌려준다', () => {
+  const list = crm.paths['/api/shops/{shopId}/appointments'].get;
+  assert.deepEqual(list.parameters.map(({ name, required }) => [name, required === true]),
+    [['from', true], ['to', true], ['cursor', false], ['limit', false]]);
+  const schema = list.responses['200'].content['application/json'].schema;
+  assert.deepEqual(schema.required, ['success', 'data', 'error']);
+  assert.deepEqual(schema.properties.data.required, ['appointments', 'nextCursor']);
+  assert.equal(schema.properties.success.const, true);
+  const failure = resolve(crm, list.responses.default.$ref).content['application/json'].schema.properties;
+  assert.equal(failure.success.const, false);
+  assert.equal(failure.error.$ref, '#/components/schemas/Error');
+});
+
 test('영업시간 요일 배열은 GET 응답에만 추가한다', () => {
   const hours = crm.paths['/api/shops/{shopId}/settings/business-hours'];
   const readRef = hours.get.responses['200'].content['application/json'].schema.$ref;
@@ -67,7 +80,10 @@ test('쓰기(POST·PUT·PATCH·DELETE)는 Idempotency-Key를 받는다 — 저�
 });
 
 test('모든 동작에 공통 오류 응답이 있다', () => {
-  const missing = ops(crm).filter(({ op }) => op.responses.default?.$ref !== '#/components/responses/Error');
+  const missing = ops(crm).filter(({ path, method, op }) => op.responses.default?.$ref !== (
+    path === '/api/shops/{shopId}/appointments' && method === 'get'
+      ? '#/components/responses/AppointmentListError' : '#/components/responses/Error'
+  ));
   assert.deepEqual(missing.map(({ method, path }) => `${method} ${path}`), []);
   assert.deepEqual(crm.components.schemas.Error.required, ['code', 'message', 'details']);
 });
@@ -278,7 +294,7 @@ test('장부 가져오기 계약: 명세 §9의 지원 칸 8개와 엣지 규칙
   assert.deepEqual(schemas.ImportRowStatus.enum, ['created', 'merged', 'skipped_existing', 'error']);
   const codes = schemas.ImportIssue.properties.code.enum;
   // PHONE_MISSING: 번호 없는 단독 행도 경고를 받는다(AC-MS-28, #123 리뷰) — SAME_PERSON_SUSPECTED는 연속 행에만 붙는다.
-  for (const code of ['TOO_MANY_CELLS', 'MERGE_CONFLICT', 'DUPLICATE_PASS', 'RELATED_ROW_ERROR', 'PHONE_EXISTS', 'PHONE_MISSING', 'SAME_PERSON_SUSPECTED', 'EXISTING_SIMILAR']) {
+  for (const code of ['TOO_MANY_CELLS', 'QUOTE_INVALID', 'MERGE_CONFLICT', 'DUPLICATE_PASS', 'RELATED_ROW_ERROR', 'PHONE_EXISTS', 'PHONE_MISSING', 'SAME_PERSON_SUSPECTED', 'EXISTING_SIMILAR']) {
     assert.ok(codes.includes(code), code);
   }
   assert.deepEqual(schemas.ImportIssue.properties.severity.enum, ['error', 'skip', 'warning']);

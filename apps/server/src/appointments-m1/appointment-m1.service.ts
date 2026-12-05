@@ -1,4 +1,4 @@
-import type { Appointment, AppointmentSaved, AppointmentStatus, BookingWarning, CalendarResponse, Staff } from '@bv/contracts';
+import type { Appointment, AppointmentListResponse, AppointmentSaved, AppointmentStatus, BookingWarning, CalendarResponse, Staff } from '@bv/contracts';
 import { changeStatus, OCCUPYING } from '@bv/scheduling/appointment-status';
 import type { Closure, Interval, ShopHours } from '@bv/scheduling/booking';
 import { appointmentWarnings, CLEANUP_RANGE, DURATION_RANGE, minutesWithin, occupancyOf, type OccupyingAppointment } from '@bv/scheduling/warnings';
@@ -7,6 +7,7 @@ import type { PoolClient } from 'pg';
 import { activeBlocksIn, blockedByOf, blocksInRange } from '../calendar-blocks/block-queries';
 import { ApiError } from '../common/api-error';
 import { readCalendarRange } from '../common/calendar-range';
+import { decodeTimestampCursor, parseLimit, toPage, type CursorPosition } from '../common/pagination';
 import { lockShopWrites } from '../common/shop-lock';
 import { cancelPreVisit } from '../sms/cancel-pre-visit';
 import { syncPreVisit } from '../sms/pre-visit-sync';
@@ -36,12 +37,7 @@ export class AppointmentM1Service {
    */
   async calendar(client: PoolClient, shopId: string, query: { from?: unknown; to?: unknown }): Promise<CalendarResponse> {
     const range = readCalendarRange(query.from, query.to);
-    const { rows } = await client.query<ViewRow>(
-      `${VIEW_SELECT}
-        WHERE a.shop_id = $1
-          AND a.occupied && tstzrange($2::date::timestamp AT TIME ZONE 'Asia/Seoul',
-                                      ($3::date + 1)::timestamp AT TIME ZONE 'Asia/Seoul', '[)')
-        ORDER BY a.start_at, a.id`, [shopId, range.from, range.to]);
+    const rows = await calendarRows(client, shopId, range);
     const appointments = await withConflicts(client, shopId, rows);
     const blocks = await blocksInRange(client, shopId, range.start, range.end);
     const staffIds = [...appointments.map((a) => a.staffId), ...blocks.flatMap((b) => b.staffIds)].filter((v): v is string => v !== null);
@@ -50,6 +46,17 @@ export class AppointmentM1Service {
          FROM crm.staff WHERE shop_id = $1 AND (active OR id = ANY($2::uuid[])) ORDER BY created_at, id`,
       [shopId, [...new Set(staffIds)]]);
     return { staff, appointments, blocks };
+  }
+
+  async list(client: PoolClient, shopId: string, query: {
+    from: unknown; to: unknown; cursor?: string | string[]; limit?: string | string[];
+  }): Promise<AppointmentListResponse> {
+    const range = readCalendarRange(query.from, query.to);
+    const limit = parseLimit(query.limit);
+    const cursor = decodeTimestampCursor(query.cursor);
+    const rows = await calendarRows(client, shopId, range, cursor, limit + 1);
+    const { items, nextCursor } = toPage(rows, limit, (row) => ({ v: row.start_cursor, id: row.id }));
+    return { success: true, data: { appointments: await withConflicts(client, shopId, items), nextCursor }, error: null };
   }
 
   /**
@@ -369,7 +376,8 @@ function readStatusInput(input: unknown): { version: number; status: Appointment
 
 // ── 출력·오류 ──
 // 메뉴 이름은 예약에 저장한 스냅샷(015)이다 — 메뉴 이름이 나중에 바뀌어도 예약 카드는 그대로.
-const VIEW_SELECT = `SELECT a.id, a.customer_id, a.menu_id, a.staff_id, a.start_at, a.duration_min, a.cleanup_min, a.memo, a.status,
+const VIEW_SELECT = `SELECT to_char(a.start_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS start_cursor,
+              a.id, a.customer_id, a.menu_id, a.staff_id, a.start_at, a.duration_min, a.cleanup_min, a.memo, a.status,
               a.version, a.created_at, a.updated_at, c.name AS customer_name, a.menu_name_snapshot AS menu_name
          FROM crm.appointment_m1 a
          JOIN crm.customer c ON c.shop_id = a.shop_id AND c.id = a.customer_id`;
@@ -382,6 +390,21 @@ interface StoredRow {
   memo: string | null; status: AppointmentStatus; version: number;
 }
 interface ViewRow extends StoredRow { id: string; created_at: Date; updated_at: Date; customer_name: string; menu_name: string | null }
+
+async function calendarRows(
+  client: PoolClient, shopId: string, range: { from: string; to: string },
+  cursor: CursorPosition | null = null, limit: number | null = null,
+) {
+  const { rows } = await client.query<ViewRow & { start_cursor: string }>(
+    `${VIEW_SELECT}
+      WHERE a.shop_id = $1
+        AND a.occupied && tstzrange($2::date::timestamp AT TIME ZONE 'Asia/Seoul',
+                                    ($3::date + 1)::timestamp AT TIME ZONE 'Asia/Seoul', '[)')
+        AND ($4::timestamptz IS NULL OR (a.start_at, a.id) > ($4::timestamptz, $5::uuid))
+      ORDER BY a.start_at, a.id LIMIT $6`,
+    [shopId, range.from, range.to, cursor?.v ?? null, cursor?.id ?? null, limit]);
+  return rows;
+}
 
 function toFields(r: StoredRow): Fields {
   return {

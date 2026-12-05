@@ -6,9 +6,8 @@ import { createHttpWalletApi } from '@/features/wallet/httpApi';
 import { HttpError, sessionPath, type Http } from '@/lib/http';
 import type { ActionsApi } from './api';
 
-/** 서버 최대 쪽 크기(MAX_LIMIT)와 한 번에 따라갈 쪽 수 상한. */
+/** 서버 최대 쪽 크기(MAX_LIMIT). */
 const PAGE = 100;
-const MAX_PAGES = 10;
 
 /**
  * 카드가 이미 처리됐거나(INVALID_TRANSITION) 사라졌으면(404) 화면에는 "그사이 바뀜"과 같다 — 목록을 다시 불러온다.
@@ -25,16 +24,8 @@ export function createHttpActionsApi(http: Http): ActionsApi {
   const wallets = createHttpWalletApi(http);
   const mapped = <T,>(p: Promise<T>) => p.catch((e: unknown) => Promise.reject(toScreenError(e)));
   return {
-    async list(startCursor) {
-      const items: CompletionActionPage['items'] = [];
-      let cursor: string | null = startCursor ?? null;
-      for (let i = 0; i < MAX_PAGES; i++) {
-        const page: CompletionActionPage = await http.get(sessionPath('actions'), { query: { status: 'pending', cursor, limit: PAGE } });
-        items.push(...page.items);
-        cursor = page.nextCursor;
-        if (!cursor) break;
-      }
-      return { items, nextCursor: cursor };
+    list(cursor) {
+      return http.get<CompletionActionPage>(sessionPath('actions'), { query: { status: 'pending', cursor, limit: PAGE } });
     },
     preview(id, request) {
       return mapped(http.send<CompletionPreview>('POST', sessionPath('actions', id, 'preview'), { body: request }));
@@ -45,13 +36,9 @@ export function createHttpActionsApi(http: Http): ActionsApi {
     fillIn(id, request, key) {
       return mapped(http.send<CompletionResolveResult>('POST', sessionPath('actions', id, 'resolve'), { body: request, idempotencyKey: key }));
     },
-    async contact(card) {
-      const [customer, wallet] = await Promise.all([customers.get(card.customerId), wallets.summary(card.customerId)]);
-      return {
-        phone: customer?.phone ?? null,
-        passes: wallet.passes.map(({ id, name, remainingSessions }) => ({ id, name, remaining: remainingSessions })),
-        prepaidBalance: wallet.prepaidBalance,
-      };
+    async phone(card) {
+      return (await customers.get(card.customerId))?.phone ?? null;
     },
+    wallet: wallets.summary,
   };
 }

@@ -50,8 +50,8 @@ function useWalletSave(onReload: () => void, retryKey: RetryKey) {
   return { saving, message, setMessage, run };
 }
 
-export function RecordEntryDialog({ summary, initial, retryKey, onClose, onReload, onSaved }: {
-  summary: WalletSummary; initial: WalletItem | null; retryKey: RetryKey; onClose: () => void; onReload: () => void; onSaved: (item: WalletItem) => void;
+export function RecordEntryDialog({ customerId, summary, initial, retryKey, onClose, onReload, onSaved }: {
+  customerId: string; summary: WalletSummary; initial: WalletItem | null; retryKey: RetryKey; onClose: () => void; onReload: () => void; onSaved: (item: WalletItem) => void;
 }) {
   const api = useWalletApi();
   const items: { item: WalletItem; text: string }[] = [
@@ -72,7 +72,7 @@ export function RecordEntryDialog({ summary, initial, retryKey, onClose, onReloa
     const value = parseValue(raw);
     if (value === null) return save.setMessage('1 이상의 숫자로 적어 주세요.');
     const body = {
-      customerId: summary.customerId, unitType: item.unitType, ...(item.unitType === 'sessions' ? { passId: item.passId } : {}),
+      customerId, unitType: item.unitType, ...(item.unitType === 'sessions' ? { passId: item.passId } : {}),
       label, value, memo: memo.trim() || null,
     };
     if (await save.run(body, (idempotencyKey) => api.record(body, { idempotencyKey }))) return () => onSaved(item);
@@ -101,8 +101,8 @@ export function RecordEntryDialog({ summary, initial, retryKey, onClose, onReloa
   );
 }
 
-export function IssuePassDialog({ summary, retryKey, onClose, onReload, onSaved }: {
-  summary: WalletSummary; retryKey: RetryKey; onClose: () => void; onReload: () => void; onSaved: () => void;
+export function IssuePassDialog({ customerId, summary, retryKey, onClose, onReload, onSaved }: {
+  customerId: string; summary: WalletSummary; retryKey: RetryKey; onClose: () => void; onReload: () => void; onSaved: () => void;
 }) {
   const api = useWalletApi();
   const settings = useSettingsApi();
@@ -126,7 +126,7 @@ export function IssuePassDialog({ summary, retryKey, onClose, onReload, onSaved 
     if (!menuId) return save.setMessage('메뉴를 골라 주세요.');
     if (!name.trim()) return save.setMessage('횟수권 이름을 적어 주세요.');
     if (sessions === null) return save.setMessage('횟수는 1 이상의 숫자로 적어 주세요.');
-    const body = { customerId: summary.customerId, name: name.trim(), menuId, sessions, isPrimary };
+    const body = { customerId, name: name.trim(), menuId, sessions, isPrimary };
     if (await save.run(body, (idempotencyKey) => api.issuePass(body, { idempotencyKey }))) return onSaved;
   }
 

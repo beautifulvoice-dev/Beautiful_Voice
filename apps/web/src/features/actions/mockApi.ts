@@ -87,7 +87,10 @@ export function createMockActions(): ActionsApi {
       replays.set(key, result);
       return result;
     },
-    contact: async (card) => ({ phone: phoneOf(card.id), passes: [{ id: pass.passId, name: '윤곽 관리 10회권', remaining: 6 }], prepaidBalance: 20_000 }),
+    phone: async (card) => phoneOf(card.id),
+    wallet: async () => ({ prepaidBalance: 20_000, passes: [
+      { id: pass.passId, name: '윤곽 관리 10회권', remainingSessions: 6, menuId: null, menuName: null, isPrimary: true, version: 1 },
+    ] }),
     async resolve(cardId, request, key) {
       const replay = replays.get(key);
       if (replay) return replay;

@@ -14,7 +14,7 @@ export const MAX_IMPORT_ROWS = 2000;
 
 export type ImportIssueCode =
   | "NAME_REQUIRED" | "PHONE_INVALID" | "BIRTHDATE_INVALID" | "BALANCE_INVALID" | "SESSIONS_INVALID" | "PASS_NAME_REQUIRED"
-  | "TOO_MANY_CELLS" | "MERGE_CONFLICT" | "DUPLICATE_PASS" | "RELATED_ROW_ERROR"
+  | "TOO_MANY_CELLS" | "QUOTE_INVALID" | "MERGE_CONFLICT" | "DUPLICATE_PASS" | "RELATED_ROW_ERROR"
   | "PHONE_EXISTS"
   | "PHONE_MISSING" | "SAME_PERSON_SUSPECTED" | "EXISTING_SIMILAR" | "LANDLINE";
 
@@ -83,7 +83,7 @@ export type CsvInvalid =
   | { reason: "EMPTY_FILE" }
   | { reason: "NAME_COLUMN_MISSING" }
   | { reason: "DUPLICATE_COLUMN"; column: ImportColumn }
-  | { reason: "UNCLOSED_QUOTE"; line: number }
+  | { reason: "UNCLOSED_QUOTE" | "HEADER_QUOTE_INVALID"; line: number }
   | { reason: "TOO_MANY_ROWS"; maxRows: number };
 
 export type PlanResult = { ok: true; plan: ImportPlan } | { ok: false; error: CsvInvalid };
@@ -99,6 +99,8 @@ export interface CsvRecord {
   /** 이 행이 시작한 파일 줄 번호(1부터). 따옴표 안 줄바꿈이 있으면 다음 행의 번호가 건너뛴다. */
   line: number;
   cells: string[];
+  /** 닫는 따옴표 뒤에 글자가 더 붙은 칸 번호("30000"0). 값은 붙은 그대로지만 믿을 수 없어 행 오류로 본다. 없으면 생략. */
+  badCells?: number[];
 }
 
 /**
@@ -113,14 +115,18 @@ export function parseCsv(content: string): { ok: true; records: CsvRecord[] } | 
   let quoted = false;
   let quoteLine = 0;
   let touched = false; // 이 행에 글자·쉼표·따옴표가 있었나(빈 줄 구분)
+  let afterQuote = false; // 이 칸의 닫는 따옴표 바로 뒤(쉼표·줄바꿈만 와야 함)
+  let bad: number[] = [];
   let line = 1;
   let recordLine = 1;
   const endRecord = () => {
     cells.push(cell);
-    if (touched) records.push({ line: recordLine, cells });
+    if (touched) records.push({ line: recordLine, cells, ...(bad.length > 0 && { badCells: bad }) });
     cells = [];
     cell = "";
     touched = false;
+    afterQuote = false;
+    bad = [];
   };
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i];
@@ -129,11 +135,21 @@ export function parseCsv(content: string): { ok: true; records: CsvRecord[] } | 
         if (text[i + 1] === '"') {
           cell += '"';
           i += 1;
-        } else quoted = false;
+        } else {
+          quoted = false;
+          afterQuote = true;
+        }
       } else {
         if (ch === "\n" || (ch === "\r" && text[i + 1] !== "\n")) line += 1;
         cell += ch;
       }
+      continue;
+    }
+    if (afterQuote && ch !== "," && ch !== "\r" && ch !== "\n") {
+      // #153 전 dev QA: "30000"0 이 300000원으로 들어갔다 — 닫는 따옴표 뒤 글자는 조용히 붙이지 않고 그 칸을 오류로 표시한다.
+      // 따옴표 뒤 공백만은 흔한 실수라 버린다.
+      if (ch !== " " && ch !== "\t" && !bad.includes(cells.length)) bad.push(cells.length);
+      if (ch !== " " && ch !== "\t") cell += ch;
       continue;
     }
     if (ch === '"' && cell === "") {
@@ -144,6 +160,7 @@ export function parseCsv(content: string): { ok: true; records: CsvRecord[] } | 
       cells.push(cell);
       cell = "";
       touched = true;
+      afterQuote = false;
     } else if (ch === "\r" || ch === "\n") {
       if (ch === "\r" && text[i + 1] === "\n") i += 1;
       endRecord();
@@ -197,8 +214,10 @@ function birthdateCell(raw: string): string {
   return m ? `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}` : raw;
 }
 
-function readRow(line: number, get: (column: ImportColumn) => string, overflow: boolean): ParsedRow {
+function readRow(line: number, get: (column: ImportColumn) => string, overflow: boolean, badQuotes: ImportColumn[]): ParsedRow {
   const issues: ImportIssue[] = [];
+  // 닫는 따옴표 뒤에 글자가 붙은 칸("30000"0) — 값을 믿을 수 없어 그 줄을 가져오지 않는다.
+  for (const column of badQuotes) issues.push(err("QUOTE_INVALID", column));
   // 머리글보다 칸이 많으면 따옴표 없는 쉼표 금액(고객,30,000) 등으로 칸이 밀린 것 — 조용히 버리지 않고 행 오류(#146 리뷰).
   if (overflow) issues.push(err("TOO_MANY_CELLS"));
   const name = normalizeName(get("이름"));
@@ -248,6 +267,7 @@ export function planImport(content: string, existing: ExistingCustomers): PlanRe
   if (records.length === 0) return { ok: false, error: { reason: "EMPTY_FILE" } };
 
   const [header, ...data] = records;
+  if (header.badCells?.length) return { ok: false, error: { reason: "HEADER_QUOTE_INVALID", line: header.line } };
   const index = new Map<ImportColumn, number>();
   const ignoredColumns: string[] = [];
   for (const [i, raw] of header.cells.entries()) {
@@ -266,7 +286,8 @@ export function planImport(content: string, existing: ExistingCustomers): PlanRe
   const rows = data.map((record) => readRow(record.line, (column) => {
     const i = index.get(column);
     return i === undefined ? "" : (record.cells[i] ?? "");
-  }, record.cells.slice(header.cells.length).some((c) => c.trim() !== "")));
+  }, record.cells.slice(header.cells.length).some((c) => c.trim() !== ""),
+  (record.badCells ?? []).flatMap((i) => [...index].filter(([, at]) => at === i).map(([column]) => column))));
   const status = new Map<ParsedRow, ImportRowStatus>();
   const customers: PlannedCustomer[] = [];
 

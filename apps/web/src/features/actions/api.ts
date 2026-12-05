@@ -1,16 +1,8 @@
 // 홈 완료 카드(S6) 화면이 쓰는 API 모양과 차감 표시. 실제 연결은 httpApi.ts, 고르기는 useActionsApi.ts.
 import type {
   CompletionAction, CompletionActionPage, CompletionExpectedDeduction, CompletionPlan, CompletionPreview,
-  CompletionPreviewRequest, CompletionResolveRequest, CompletionResolveResult, ConfirmedDeduction, FillInRequest, FollowUpAction,
+  CompletionPreviewRequest, CompletionResolveRequest, CompletionResolveResult, ConfirmedDeduction, CustomerWalletSummary, FillInRequest, FollowUpAction,
 } from '@bv/contracts';
-
-/** 상세의 번호 칸과 횟수권 고르기에 쓰는 값. */
-export interface CompletionContact {
-  phone: string | null;
-  /** 차감 [변경] 드롭다운에 잔액과 함께 보인다(시안: "윤곽관리 10회권 (현재 6회)", "선불금 (현재 320,000원)"). */
-  passes: { id: string; name: string; remaining: number }[];
-  prepaidBalance: number;
-}
 
 export interface ActionsApi {
   list(cursor?: string): Promise<CompletionActionPage>;
@@ -18,8 +10,8 @@ export interface ActionsApi {
   resolve(id: string, request: CompletionResolveRequest, key: string): Promise<CompletionResolveResult>;
   /** S6-12 [빈칸 채우기]·[다시 보내기] 카드 보완 발송 — 같은 /resolve에 action=submit_fill_in. */
   fillIn(id: string, request: FillInRequest, key: string): Promise<CompletionResolveResult>;
-  /** ASSUMPTION: 완료 카드 계약에는 번호·횟수권 목록이 없다 — 실제 연결은 고객 상세·지갑 API를 읽는다. */
-  contact(card: CompletionAction): Promise<CompletionContact>;
+  phone(card: CompletionAction): Promise<string | null>;
+  wallet(customerId: string): Promise<CustomerWalletSummary>;
 }
 
 export const deductionText = ({ instrument, quantity }: CompletionPlan) =>

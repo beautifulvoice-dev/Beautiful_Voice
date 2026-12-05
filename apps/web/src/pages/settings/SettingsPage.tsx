@@ -121,11 +121,12 @@ function SettingsList() {
             {e.to ? (
               <List.Item asChild>
                 <Link to={e.to}>
-                  <List.Content>
-                    <List.Title>{e.title}</List.Title>
+                  {/* 제목은 줄바꿈하지 않고, 긴 요약(영업시간·CSV 설명)은 남는 폭에서 말줄임 — 폰에서 "매장 정보"가 두 줄로 꺾이던 것. */}
+                  <List.Content className="shrink-0">
+                    <List.Title className="whitespace-nowrap">{e.title}</List.Title>
                   </List.Content>
-                  <List.Suffix>
-                    {e.detail && <span>{e.detail}</span>}
+                  <List.Suffix className="min-w-0 shrink overflow-hidden">
+                    {e.detail && <span className="min-w-0 truncate">{e.detail}</span>}
                     <span aria-hidden>›</span>
                   </List.Suffix>
                 </Link>

@@ -37,6 +37,15 @@ describe("parseCsv — 따옴표 규칙", () => {
       { line: 4, cells: ["박지민", "😀"] },
     ]);
   });
+  it("닫는 따옴표 뒤에 글자가 붙은 칸은 badCells로 표시(값을 조용히 이어 붙여 믿지 않음), 공백은 버림", () => {
+    const parsed = parseCsv('이름,선불잔액\n고객A,"30000"0\n"고객"B,1000\n고객C,"2000" \n');
+    assert.ok(parsed.ok);
+    assert.deepEqual(parsed.records.slice(1), [
+      { line: 2, cells: ["고객A", "300000"], badCells: [1] },
+      { line: 3, cells: ["고객B", "1000"], badCells: [0] },
+      { line: 4, cells: ["고객C", "2000"] },
+    ]);
+  });
   it("닫히지 않은 따옴표는 시작 줄과 함께 실패", () => {
     assert.deepEqual(parseCsv('이름\n김하늘\n"박지민\n'), { ok: false, error: { reason: "UNCLOSED_QUOTE", line: 3 } });
   });
@@ -53,6 +62,10 @@ describe("planImport — 파일 단위 오류(CSV_INVALID)", () => {
     assert.deepEqual(fail(" \n\n"), { reason: "EMPTY_FILE" });
   });
   it("이름 칸 없음", () => assert.deepEqual(fail("전화번호\n01000000001"), { reason: "NAME_COLUMN_MISSING" }));
+  it("닫는 따옴표 뒤 글자가 붙은 머리글은 열을 매핑하기 전에 파일 오류", () => {
+    assert.deepEqual(fail('\n이름,"선불잔"액\n가나다,30000\n'), { reason: "HEADER_QUOTE_INVALID", line: 2 });
+    assert.equal(planImport('이름,"선불잔액" \n가나다,30000\n', none).ok, true);
+  });
   it("지원 칸 머리글이 두 번", () => assert.deepEqual(fail("이름, 이름 \n김하늘,김하늘"), { reason: "DUPLICATE_COLUMN", column: "이름" }));
   it(`데이터 ${MAX_IMPORT_ROWS}행까지, 넘으면 TOO_MANY_ROWS(빈 줄은 세지 않음)`, () => {
     const rows = Array.from({ length: MAX_IMPORT_ROWS }, (_, i) => `고객${i}`);
@@ -128,7 +141,7 @@ describe("planImport — 한 행 검사", () => {
     for (const bad of ['"12,34"', '"1,2345"', '"30,00,0"', '"3 0"', '",300"']) {
       assert.deepEqual(codes(balance(bad), 2), ["BALANCE_INVALID"], bad);
     }
-    assert.deepEqual(codes(plan(['김하늘,,,윤곽,"1,0"회,,,']), 2), ["SESSIONS_INVALID"]);
+    assert.deepEqual(codes(plan(['김하늘,,,윤곽,"1,0회",,,']), 2), ["SESSIONS_INVALID"]);
   });
 
   it("지갑이 저장할 수 있는 범위(±2,147,483,647)만 — 미리 보기 통과 = 저장 통과(#146 리뷰)", () => {
@@ -152,6 +165,20 @@ describe("planImport — 한 행 검사", () => {
     assert.equal(row(p, 4).status, "created", "끝의 빈 칸은 엑셀이 붙이는 것이라 괜찮음");
     assert.deepEqual(codes(p, 5), ["TOO_MANY_CELLS"]);
     assert.deepEqual(p.customers.map((c) => [c.values.name, c.prepaidBalance]), [["고객B", 30000], ["고객C", 30]]);
+  });
+
+  it("\"30000\"0처럼 따옴표 뒤에 글자가 붙으면 그 줄은 QUOTE_INVALID 오류 — 300,000원으로 들어가지 않게(dev QA)", () => {
+    const p = plan(["고객A,,\"30000\"0,,,,,", "\"고객\"B,,1000,,,,,", "고객C,,\"30,000\",,,,,"]);
+    assert.deepEqual(row(p, 2).issues, [{ code: "QUOTE_INVALID", severity: "error", column: "선불잔액" }]);
+    assert.deepEqual(row(p, 3).issues, [{ code: "QUOTE_INVALID", severity: "error", column: "이름" }]);
+    assert.deepEqual(p.customers.map((c) => [c.values.name, c.prepaidBalance]), [["고객C", 30000]], "정상 따옴표 금액은 그대로");
+  });
+
+  it("같은 번호 줄 하나에 따옴표 오류가 있으면 그 번호 줄 전부 가져오지 않음", () => {
+    const p = plan(["고객A,01000000001,\"30000\"0,윤곽,3,,,", "고객A,01000000001,,등관리,5,,,"]);
+    assert.deepEqual(codes(p, 2), ["QUOTE_INVALID"]);
+    assert.deepEqual(codes(p, 3), ["RELATED_ROW_ERROR"]);
+    assert.equal(p.customers.length, 0);
   });
 
   it("번호 없음 → PHONE_MISSING 경고(등록은 됨), 유선 → LANDLINE 경고", () => {

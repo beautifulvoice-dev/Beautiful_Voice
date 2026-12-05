@@ -41,6 +41,18 @@ async function openSheet() {
   return screen.findByRole('dialog', { name: '휴무 추가' });
 }
 
+/** 휴무 날짜 칸(SEED 달력, 멘토링 12/01) — 칸을 눌러 달력을 열고, 그 달이 나올 때까지 "다음 달"로 넘긴 뒤 날짜를 누른다. */
+async function pickDate(sheet: HTMLElement, name: string, iso: string) {
+  await userEvent.click(within(sheet).getByRole('button', { name: new RegExp(`^${name} .*달력 열기`) }));
+  const [y, m, d] = iso.split('-').map(Number);
+  const day = new RegExp(`^${y}년 ${m}월 ${d}일`);
+  for (let i = 0; i < 24 && !screen.queryByRole('button', { name: day }); i += 1) {
+    await userEvent.click(await screen.findByRole('button', { name: '다음 달' }));
+  }
+  await userEvent.click(await screen.findByRole('button', { name: day }));
+  await waitFor(() => expect(within(sheet).getByRole('button', { name: new RegExp(`^${name} .*달력 열기`) })).toHaveTextContent(`${y}년 ${m}월 ${d}일`));
+}
+
 describe('휴무 묶기·문구', () => {
   it('매주는 요일 순, 날짜 휴무는 오늘 기준으로 다가오는 것(시작일 순)과 지난 것(최근부터)으로 나눈다', () => {
     const g = groupClosures(
@@ -113,7 +125,7 @@ describe('휴무·휴가 화면', () => {
     renderAt('/settings/closures', api);
     const sheet = await openSheet();
     await userEvent.click(within(sheet).getByRole('radio', { name: '공휴일' }));
-    await userEvent.type(within(sheet).getByLabelText('시작일'), '2026-12-25');
+    await pickDate(sheet, '시작일', '2026-12-25');
     await userEvent.click(within(sheet).getByRole('button', { name: '추가' }));
 
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -125,8 +137,9 @@ describe('휴무·휴가 화면', () => {
     const api = createMemorySettingsApi();
     renderAt('/settings/closures', api);
     const sheet = await openSheet();
-    await userEvent.type(within(sheet).getByLabelText('시작일'), '2026-12-27');
-    await userEvent.type(within(sheet).getByLabelText(/끝나는 날/), '2026-12-26');
+    // 끝나는 날 달력은 시작일 전을 막으므로, 끝나는 날을 먼저 고르고 시작일을 그 뒤로 옮긴다.
+    await pickDate(sheet, '끝나는 날', '2026-12-26');
+    await pickDate(sheet, '시작일', '2026-12-27');
     await userEvent.click(within(sheet).getByRole('button', { name: '추가' }));
     expect(await within(sheet).findByRole('alert')).toHaveTextContent('시작일이 끝나는 날보다 늦어요.');
     expect(await api.listClosures()).toHaveLength(2);
@@ -163,7 +176,7 @@ describe('휴무·휴가 화면', () => {
     renderAt('/settings/closures', flaky);
     let sheet = await openSheet();
     await userEvent.click(within(sheet).getByRole('radio', { name: '공휴일' }));
-    await userEvent.type(within(sheet).getByLabelText('시작일'), '2026-12-25');
+    await pickDate(sheet, '시작일', '2026-12-25');
     await userEvent.click(within(sheet).getByRole('button', { name: '추가' }));
     expect(await within(sheet).findByRole('alert')).toHaveTextContent('저장하지 못했어요');
 
@@ -174,7 +187,7 @@ describe('휴무·휴가 화면', () => {
 
     dropResponse = false;
     sheet = await openSheet();
-    expect(within(sheet).getByLabelText('시작일')).toHaveValue('2026-12-25'); // 입력이 그대로
+    expect(within(sheet).getByRole('button', { name: /^시작일 .*달력 열기/ })).toHaveTextContent('2026년 12월 25일'); // 입력이 그대로
     await userEvent.click(within(sheet).getByRole('button', { name: '추가' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
@@ -198,7 +211,7 @@ describe('휴무·휴가 화면', () => {
     renderAt('/settings/closures', slow);
     const sheet = await openSheet();
     await userEvent.click(within(sheet).getByRole('radio', { name: '공휴일' }));
-    await userEvent.type(within(sheet).getByLabelText('시작일'), '2026-12-25');
+    await pickDate(sheet, '시작일', '2026-12-25');
     await userEvent.click(within(sheet).getByRole('button', { name: '추가' }));
 
     await userEvent.keyboard('{Escape}'); // 응답 전에 닫으려 해도
