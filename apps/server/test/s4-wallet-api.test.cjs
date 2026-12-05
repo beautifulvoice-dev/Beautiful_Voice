@@ -146,6 +146,43 @@ test('거래 목록: 항목별·최신순·커서로 이어 읽고, 삭제 표�
   assert.equal((await entries({ customerId: customerA2, unitType: 'sessions', passId: pass.body.id })).status, 404, '다른 고객의 횟수권');
 });
 
+test('고객 하위 GET은 같은 지갑·거래를 읽고 부모 ID 없이 커서를 연결한다', async () => {
+  const path = `/api/customers/${customerA}/wallet`;
+  const legacy = await summary(customerA);
+  const nested = await call('GET', path);
+  assert.deepEqual([nested.status, nested.body.success, nested.body.error], [200, true, null]);
+  assert.ok(!Object.hasOwn(nested.body.data, 'customerId'));
+  assert.deepEqual({ ...nested.body.data, customerId: customerA }, legacy.body);
+
+  const pass = await issue({});
+  await record({ unitType: 'sessions', passId: pass.body.id, label: 'deduct', value: 1 });
+  const query = `unitType=sessions&passId=${pass.body.id}&limit=1`;
+  const first = await call('GET', `${path}/entries?${query}`);
+  const next = await call('GET', `${path}/entries?${query}&cursor=${first.body.data.nextCursor}`);
+  assert.equal(first.body.success, true);
+  assert.equal(first.body.error, null);
+  const walletEntries = [...first.body.data.walletEntries, ...next.body.data.walletEntries];
+  const previous = await entries({ customerId: customerA, unitType: 'sessions', passId: pass.body.id });
+  assert.ok(walletEntries.every((entry) => !Object.hasOwn(entry, 'customerId')));
+  assert.deepEqual(walletEntries.map((entry) => ({ ...entry, customerId: customerA })), previous.body.items);
+  assert.deepEqual(walletEntries.map(({ signedDelta }) => signedDelta), [-1, 10]);
+  assert.equal(next.body.data.nextCursor, null);
+
+  for (const url of [path, `${path}/entries?${query}`]) {
+    for (const [cookie, status, code] of [[null, 401, 'UNAUTHENTICATED'], [ownerB, 404, 'NOT_FOUND']]) {
+      const result = await call('GET', url, { cookie });
+      assert.deepEqual([result.status, result.body.success, result.body.data, result.body.error.code], [status, false, null, code]);
+    }
+  }
+  const duplicate = await call('GET', `${path}/entries?unitType=amount&customerId=${customerB}`);
+  assert.equal(duplicate.status, 422);
+  assert.deepEqual(duplicate.body.error.details.fields, [{ field: 'customerId', code: 'UNKNOWN_FIELD' }]);
+  const foreignPass = await call('GET', `/api/customers/${customerA2}/wallet/entries?${query}`);
+  assert.equal(foreignPass.status, 404);
+  const badCursor = await call('GET', `${path}/entries?${query}&cursor=*bad`);
+  assert.deepEqual([badCursor.status, badCursor.body.error.code], [400, 'INVALID_CURSOR']);
+});
+
 test('거래 커서의 시각은 실제 UTC 날짜와 마이크로초 형식이어야 한다', async () => {
   const query = { customerId: customerA, unitType: 'amount' };
   const id = randomUUID();

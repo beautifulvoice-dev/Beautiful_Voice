@@ -43,7 +43,7 @@ function hasNegotiatedJsonInput({ method, path }: HttpRequest): boolean {
   return NEGOTIATED_JSON_INPUTS.some((input) => input.methods.includes(method) && input.path.test(path));
 }
 
-interface ErrorContext {
+export interface ErrorContext {
   body: ErrorResponse<string>;
   status: number;
   host: ArgumentsHost;
@@ -119,6 +119,14 @@ export class NegotiatedExceptionFilter extends EnvelopeExceptionFilter {
     if (!wantsEnvelope(http.getRequest())) return context.body;
     response.setHeader('Content-Type', ENVELOPE_MEDIA_TYPE);
     return super.format(context);
+  }
+}
+
+// 예약 목록은 Accept와 상관없이 늘 공통 응답이다(#161). 동작은 main 그대로 두고 새 format 모양에만 맞춘다.
+@Catch()
+export class AppointmentListExceptionFilter extends ApiExceptionFilter {
+  protected override format({ body: error }: ErrorContext): unknown {
+    return { success: false, data: null, error };
   }
 }
 

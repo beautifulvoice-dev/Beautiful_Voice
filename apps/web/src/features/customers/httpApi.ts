@@ -65,16 +65,17 @@ export function createHttpCustomerApi(http: Http): CustomerApi {
 
   return {
     async list(query, options) {
+      const limit = options?.limit;
       const out: Customer[] = [];
       let cursor: string | null = null;
       for (let i = 0; i < MAX_PAGES; i++) {
         const page: { items: ContractCustomer[]; nextCursor: string | null } = await http.get(path(), {
           envelope: pageOf('customers'),
-          query: { q: query.trim(), limit: PAGE, cursor, includeInactive: options?.includeInactive ? 'true' : undefined },
+          query: { q: query.trim(), limit: limit ?? PAGE, cursor, includeInactive: options?.includeInactive ? 'true' : undefined },
         });
         out.push(...page.items.map(toCustomer));
         cursor = page.nextCursor;
-        if (!cursor) break;
+        if (!cursor || limit !== undefined) break;
       }
       return out;
     },

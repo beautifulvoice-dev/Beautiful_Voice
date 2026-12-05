@@ -1,5 +1,5 @@
 // 고객 지갑(S4, 설계 13 · rev.3.1 §4.3 D-4) 화면 모양. 계약 타입을 그대로 쓰고, 화면 글자만 여기서 정한다.
-import type { PassSummary, WalletEntry, WalletEntryLabel, WalletSummary } from '@bv/contracts';
+import type { CustomerWalletEntry as WalletEntry, CustomerWalletSummary as WalletSummary, PassSummary, WalletEntryLabel } from '@bv/contracts';
 
 export type { PassSummary, WalletEntry, WalletSummary };
 

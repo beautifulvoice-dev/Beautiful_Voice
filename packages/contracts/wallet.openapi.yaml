@@ -10,6 +10,44 @@ info:
     부호는 서버가 거래 종류(label)로 정한다. 웹은 양수 value만 보내고 signedDelta·예약·회차·opening_balance를 지정할 수 없다(422).
     경로의 고객이 세션 매장에 없으면 404 NOT_FOUND, 본문의 고객·횟수권·메뉴가 없으면 422 VALIDATION_FAILED + fields[].code = NOT_FOUND.
 paths:
+  /api/customers/{customerId}/wallet:
+    parameters: [{$ref: '#/components/parameters/CustomerId'}]
+    get:
+      summary: 고객 지갑 요약 — 선불 잔액과 활성 횟수권
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/CustomerWalletSummaryResponse'}}}}
+        '404': {$ref: '#/components/responses/WalletReadError'}
+        default: {$ref: '#/components/responses/WalletReadError'}
+  /api/customers/{customerId}/wallet/entries:
+    parameters: [{$ref: '#/components/parameters/CustomerId'}]
+    get:
+      summary: 고객의 항목별 거래 내역(최신순)
+      parameters:
+        - {in: query, name: unitType, required: true, schema: {$ref: '#/components/schemas/UnitType'}}
+        - {in: query, name: passId, schema: {type: string, format: uuid}, description: 'unitType=sessions일 때 필수, amount면 보내지 않는다'}
+        - {in: query, name: cursor, schema: {type: string}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data, error]
+                properties:
+                  success: {const: true}
+                  data:
+                    type: object
+                    required: [walletEntries, nextCursor]
+                    properties:
+                      walletEntries: {type: array, items: {$ref: '#/components/schemas/CustomerWalletEntry'}}
+                      nextCursor: {type: [string, 'null']}
+                  error: {type: 'null'}
+        '400': {$ref: '#/components/responses/WalletReadError'} # INVALID_CURSOR / INVALID_LIMIT
+        '404': {$ref: '#/components/responses/WalletReadError'} # 고객 또는 해당 고객의 횟수권 없음
+        '422': {$ref: '#/components/responses/WalletReadError'} # VALIDATION_FAILED — 항목 필터·허용하지 않는 쿼리
+        default: {$ref: '#/components/responses/WalletReadError'}
   /api/wallets/{customerId}:
     parameters: [{$ref: '#/components/parameters/CustomerId'}]
     get:
@@ -71,6 +109,17 @@ components:
     CustomerId: {in: path, name: customerId, required: true, schema: {type: string, format: uuid}}
     IdempotencyKey: {in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 1, maxLength: 255}}
   responses:
+    WalletReadError:
+      description: 고객 하위 지갑 조회 실패
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [success, data, error]
+            properties:
+              success: {const: false}
+              data: {type: 'null'}
+              error: {$ref: '#/components/schemas/Error'}
     Error:
       description: '{code, message, details}. message·details에 개인정보를 넣지 않는다'
       content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
@@ -95,6 +144,19 @@ components:
         remainingSessions: {type: integer, description: '음수 가능'}
         isPrimary: {type: boolean}
         version: {type: integer}
+    CustomerWalletSummaryResponse:
+      type: object
+      required: [success, data, error]
+      properties:
+        success: {const: true}
+        data: {$ref: '#/components/schemas/CustomerWalletSummary'}
+        error: {type: 'null'}
+    CustomerWalletSummary:
+      type: object
+      required: [prepaidBalance, passes]
+      properties:
+        prepaidBalance: {type: integer, description: '원. 음수 가능'}
+        passes: {type: array, items: {$ref: '#/components/schemas/PassSummary'}, description: '대표 먼저, 그다음 발급순'}
     WalletSummary:
       type: object
       required: [customerId, prepaidBalance, passes]
@@ -129,6 +191,21 @@ components:
         label: {enum: [payment, deduct]}
         value: {$ref: '#/components/schemas/Value'}
         memo: {type: [string, 'null']}
+    CustomerWalletEntry:
+      type: object
+      required: [id, unitType, passId, label, signedDelta, appointmentId, cycleSeq, memo, version, createdAt, updatedAt]
+      properties:
+        id: {type: string, format: uuid}
+        unitType: {$ref: '#/components/schemas/UnitType'}
+        passId: {type: [string, 'null'], format: uuid}
+        label: {$ref: '#/components/schemas/EntryLabel'}
+        signedDelta: {type: integer, description: '부호 있는 변화량'}
+        appointmentId: {type: [string, 'null'], format: uuid, description: '종료 5분 전 완료 카드 차감이면 그 예약'}
+        cycleSeq: {type: [integer, 'null']}
+        memo: {type: [string, 'null']}
+        version: {type: integer}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
     WalletEntry:
       type: object
       required: [id, customerId, unitType, passId, label, signedDelta, appointmentId, cycleSeq, memo, version, createdAt, updatedAt]

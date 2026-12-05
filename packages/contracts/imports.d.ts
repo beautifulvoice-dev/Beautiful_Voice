@@ -20,6 +20,8 @@ export type ImportIssueCode =
   | 'PASS_NAME_REQUIRED'
   /** 머리글보다 칸이 많음(칸이 밀림). */
   | 'TOO_MANY_CELLS'
+  /** 닫는 따옴표 뒤에 글자가 붙은 칸("30000"0). column = 그 칸. */
+  | 'QUOTE_INVALID'
   | 'MERGE_CONFLICT'
   | 'DUPLICATE_PASS'
   /** 같은 번호의 다른 행에 오류가 있어 이 행도 가져오지 않음(relatedLines = 오류 행). */
@@ -71,7 +73,7 @@ export interface ImportJob extends ImportReport {
   alreadyImported: boolean;
 }
 
-export type CsvInvalidReason = 'EMPTY_FILE' | 'NAME_COLUMN_MISSING' | 'DUPLICATE_COLUMN' | 'UNCLOSED_QUOTE' | 'TOO_MANY_ROWS';
+export type CsvInvalidReason = 'EMPTY_FILE' | 'NAME_COLUMN_MISSING' | 'DUPLICATE_COLUMN' | 'UNCLOSED_QUOTE' | 'HEADER_QUOTE_INVALID' | 'TOO_MANY_ROWS';
 
 export type CsvInvalidError = ErrorResponse<'CSV_INVALID'> & {
   details: { reason: CsvInvalidReason; line?: number; column?: string; maxRows?: 2000 };

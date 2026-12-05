@@ -41,6 +41,17 @@ export function decodeCursor(raw: string | string[] | undefined): CursorPosition
   return { v, id };
 }
 
+/** PostgreSQL 시작 시각과 UUID로 정렬하는 기간 목록 공용 커서. */
+export function decodeTimestampCursor(rawCursor: string | string[] | undefined): CursorPosition | null {
+  const cursor = decodeCursor(rawCursor);
+  if (cursor && (
+    typeof cursor.v !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(cursor.v)
+    || !Number.isFinite(Date.parse(cursor.v)) || new Date(cursor.v).toISOString() !== cursor.v.slice(0, 23) + 'Z'
+    || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(cursor.id)
+  )) throw new ApiError(400, 'INVALID_CURSOR', 'cursor is invalid');
+  return cursor;
+}
+
 // rows는 limit + 1개까지 조회한 결과. 하나 더 있으면 다음 페이지가 있다.
 export function toPage<T>(rows: readonly T[], limit: number, positionOf: (row: T) => CursorPosition): Page<T> {
   const items = rows.slice(0, limit);

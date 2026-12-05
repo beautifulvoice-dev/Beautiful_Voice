@@ -1,6 +1,6 @@
-// 예약 넣기(W3)의 날짜·시작 칸(설계서 W3 "SEED 날짜·시각 고르기, 15분 간격", 11/22 옵마 결정): 키보드로 치지 않고 누르기만.
-// 날짜 = 달력 팝업(SEED DatePicker). 시작 = 영업시간 안 15분 목록 — 폰은 SEED WheelPicker, 웹은 펼치는 목록(SEED Select).
-import { ActionButton, DatePicker, Popover, Select, WheelPicker } from '@seed-design/react';
+// SEED 날짜·시각 칸 — 처음엔 예약 넣기(W3, 11/22 옵마 결정)에서 만들었고, 생년월일·휴무 날짜·영업시간도 같이 쓴다(멘토링 12/01 "캘린더와 맞추기").
+// 키보드로 치지 않고 누르기만. 날짜 = 달력 팝업(SEED DatePicker). 시각 = 정해진 목록 — 폰은 SEED WheelPicker, 웹은 펼치는 목록(SEED Select).
+import { ActionButton, DatePicker, dateOnOrAfter, dateOnOrBefore, Popover, Select, WheelPicker, type DatePickerConstraint } from '@seed-design/react';
 import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock } from 'lucide-react';
 import { useRef, useState, type RefObject } from 'react';
 import { shortDate } from '@/features/calendar/bookingText';
@@ -14,38 +14,81 @@ const toPicker = (iso: string) => ({ year: Number(iso.slice(0, 4)), month: Numbe
 const fromPicker = (d: { year: number; month: number; day: number }) =>
   `${d.year}-${String(d.month).padStart(2, '0')}-${String(d.day).padStart(2, '0')}`;
 
+const plainDate = (iso: string) => `${Number(iso.slice(0, 4))}년 ${Number(iso.slice(5, 7))}월 ${Number(iso.slice(8, 10))}일`;
+
 export function DateField({
   id,
   value,
   onChange,
   popoverContainer,
+  name = '날짜',
+  min,
+  max,
+  clearable = false,
+  plain = false,
+  placeholder = '날짜 고르기',
+  describedBy,
 }: {
   id: string;
+  /** "YYYY-MM-DD". clearable이면 ''(비어 있음)도 된다. */
   value: string;
   onChange: (date: string) => void;
   popoverContainer?: RefObject<HTMLDivElement | null>;
+  /** 화면 읽기용 이름 앞부분(예: "생년월일"). */
+  name?: string;
+  /** 고를 수 있는 첫날·마지막 날(포함). 생년월일은 max=오늘, 휴무 끝나는 날은 min=시작일. */
+  min?: string;
+  max?: string;
+  /** 비울 수 있는 칸(생년월일·끝나는 날) — 달력 아래 "지우기". */
+  clearable?: boolean;
+  /** 요일 없는 "1990년 3월 5일" 한 줄(생년월일·휴무). 예약은 "2026년 / 11/24(화)". */
+  plain?: boolean;
+  placeholder?: string;
+  describedBy?: string;
 }) {
   const [open, setOpen] = useState(false);
   const headerRef = useRef<HTMLDivElement>(null);
-  const selectedDate = toPicker(value);
-  const dateLabel = `${selectedDate.year}년 ${shortDate(value)}`;
+  const empty = value === '';
+  // 빈 칸이면 달력은 마지막으로 고를 수 있는 날(없으면 오늘)의 달에서 연다.
+  const selectedDate = empty ? undefined : toPicker(value);
+  const viewDate = selectedDate ?? (max ? toPicker(max) : undefined);
+  const constraints: DatePickerConstraint[] = [];
+  if (min) constraints.push(dateOnOrAfter(toPicker(min)));
+  if (max) constraints.push(dateOnOrBefore(toPicker(max)));
+  // 생년월일처럼 멀리 가야 하는 칸은 제목(연·월) 휠로 넘긴다. 범위는 min·max에 맞춘다(기본은 SEED: 올해 ±100).
+  const yearRange = min || max
+    ? {
+      start: min ? Number(min.slice(0, 4)) : Number((max as string).slice(0, 4)) - 100,
+      end: max ? Number(max.slice(0, 4)) : Number((min as string).slice(0, 4)) + 100,
+    }
+    : undefined;
+  const dateLabel = empty ? placeholder : plain ? plainDate(value) : `${toPicker(value).year}년 ${shortDate(value)}`;
   return (
-    <Popover.Root open={open} onOpenChange={setOpen} placement="bottom-start" flip={false}>
+    // 예약 시트는 칸 아래로만 연다(11/22). 생년월일·휴무는 창 가운데 칸이라 아래가 모자라면 위로 뒤집는다.
+    <Popover.Root open={open} onOpenChange={setOpen} placement="bottom-start" flip={plain}>
       <Popover.Trigger asChild>
-        <button id={id} type="button" className={fieldButton} aria-label={`날짜 ${dateLabel} · 달력 열기`}>
-          <span className="grid min-w-0 leading-tight">
-            <span className="text-sm text-ink-soft">{selectedDate.year}년</span>
-            <span>{shortDate(value)}</span>
-          </span>
+        <button id={id} type="button" className={fieldButton} aria-label={empty ? `${name} · 달력 열기` : `${name} ${dateLabel} · 달력 열기`} aria-describedby={describedBy}>
+          {empty ? (
+            <span className="text-ink-soft">{placeholder}</span>
+          ) : plain ? (
+            <span>{plainDate(value)}</span>
+          ) : (
+            <span className="grid min-w-0 leading-tight">
+              <span className="text-sm text-ink-soft">{toPicker(value).year}년</span>
+              <span>{shortDate(value)}</span>
+            </span>
+          )}
           <CalendarDays aria-hidden size={20} className="shrink-0 text-ink-soft" />
         </button>
       </Popover.Trigger>
       {open && (
         <Popover.Positioner container={popoverContainer}>
-          <Popover.Content className="w-[320px] max-w-[calc(100vw-32px)] overflow-y-auto overscroll-contain p-3">
+          <Popover.Content className="max-h-[var(--seed-popover-available-height)] w-[320px] max-w-[calc(100vw-32px)] overflow-y-auto overscroll-contain p-3">
             <DatePicker.Root
               value={selectedDate}
-              defaultViewDate={selectedDate}
+              defaultViewDate={viewDate}
+              constraints={constraints}
+              yearRange={yearRange}
               onValueChange={(d) => {
                 onChange(fromPicker(d));
                 setOpen(false);
@@ -79,6 +122,11 @@ export function DateField({
                 )}
               </DatePicker.Wheel>
             </DatePicker.Root>
+            {clearable && !empty && (
+              <ActionButton type="button" variant="ghost" size="small" className="mt-1 w-full" onClick={() => { onChange(''); setOpen(false); }}>
+                지우기
+              </ActionButton>
+            )}
           </Popover.Content>
         </Popover.Positioner>
       )}
@@ -93,6 +141,9 @@ export function TimeField({
   onChange,
   phone,
   inside,
+  name = '시작',
+  placeholder = '시각 고르기',
+  className,
 }: {
   id: string;
   value: string;
@@ -101,12 +152,17 @@ export function TimeField({
   phone: boolean;
   /** 주면 이 밖의 시각에 '영업시간 밖'을 붙이고, 빈 값에서 휠을 열 때 첫 영업 시각을 고른다(QA#20). */
   inside?: ReadonlySet<string>;
+  /** 화면 읽기용 이름(예: "월요일 여는 시각"). */
+  name?: string;
+  placeholder?: string;
+  /** 칸 크기 바꾸기(영업시간처럼 한 줄에 두 칸일 때 작게). */
+  className?: string;
 }) {
   const [open, setOpen] = useState(false);
   // 빈 칸 누르기로 들어온 시각이 목록에 없으면(영업시간 밖 등) 그대로 보이도록 끼워 넣는다 — 저장 때 거부 문구가 나온다.
   const list = value === '' || options.includes(value) ? options : [...options, value].sort();
   // 빈 값 = `+ 예약`으로 열어 아직 시각을 안 고름(설계 06 D1). 자리 글자를 보이고, 목록에서 골라야 채워진다.
-  const shown = value || '시각 고르기';
+  const shown = value || placeholder;
   const label = (t: string) => (inside && !inside.has(t) ? `${t} · 영업시간 밖` : t);
   if (phone) {
     return (
@@ -121,14 +177,14 @@ export function TimeField({
         placement="bottom-end"
       >
         <Popover.Trigger asChild>
-          <button id={id} type="button" className={fieldButton} aria-label={value ? `시작 ${value} · 시각 고르기` : '시작 · 시각 고르기'}>
+          <button id={id} type="button" className={cn(fieldButton, className)} aria-label={value ? `${name} ${value} · 시각 고르기` : `${name} · 시각 고르기`}>
             <span className={cn(!value && 'text-ink-soft')}>{shown}</span>
             <Clock aria-hidden size={20} className="shrink-0 text-ink-soft" />
           </button>
         </Popover.Trigger>
         <Popover.Positioner>
           <Popover.Content className="w-[180px] p-2">
-            <WheelPicker.Root aria-label="시작 시각">
+            <WheelPicker.Root aria-label={name === '시작' ? '시작 시각' : name}>
               <WheelPicker.Column options={list.map((t) => ({ value: t, label: label(t) }))} value={value} onValueChange={(v) => onChange(v)} />
             </WheelPicker.Root>
           </Popover.Content>
@@ -138,7 +194,7 @@ export function TimeField({
   }
   return (
     <Select.Root value={value ? [value] : []} onValueChange={(v) => v[0] && onChange(v[0])}>
-      <Select.Trigger id={id} aria-label={value ? `시작 ${value}` : '시작 · 시각 고르기'} className={cn(fieldButton, 'justify-between')}>
+      <Select.Trigger id={id} aria-label={value ? `${name} ${value}` : `${name} · 시각 고르기`} className={cn(fieldButton, 'justify-between', className)}>
         {value ? <Select.Value>{value}</Select.Value> : <Select.Placeholder className="text-ink-soft">{shown}</Select.Placeholder>}
         <ChevronDown aria-hidden size={20} className="shrink-0 text-ink-soft" />
       </Select.Trigger>

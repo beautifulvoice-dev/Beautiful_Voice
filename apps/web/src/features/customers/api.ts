@@ -69,8 +69,9 @@ export interface CustomerApi {
   /**
    * 이름(띄어쓰기 무시) 또는 전화번호 숫자 일부로 찾는다. 빈 검색어는 전체.
    * 기본은 활성 고객만. includeInactive면 비활성도 **포함**한다(서버 #48 includeInactive와 같은 뜻) — 비활성만 보기는 화면이 거른다.
+   * limit을 주면 첫 페이지만 읽는다.
    */
-  list(query: string, options?: { includeInactive?: boolean }): Promise<Customer[]>;
+  list(query: string, options?: { includeInactive?: boolean; limit?: number }): Promise<Customer[]>;
   get(id: string): Promise<CustomerDetail | null>;
   checkSameName(subject: Subject): Promise<SameNameCheck>;
   create(input: NewCustomerInput, options?: CustomerWriteOptions): Promise<Customer>;
@@ -134,6 +135,7 @@ export function createMemoryCustomerApi(seed: MemorySeed = seedCustomers()): Cus
         .filter((c) => options?.includeInactive || c.active !== false)
         .filter((c) => !q || nameKey(c.name).includes(key) || (digits.length >= 3 && (c.phone ?? '').includes(digits)))
         .sort((a, b) => a.name.localeCompare(b.name, 'ko'))
+        .slice(0, options?.limit)
         .map(out);
     },
     async get(id) {

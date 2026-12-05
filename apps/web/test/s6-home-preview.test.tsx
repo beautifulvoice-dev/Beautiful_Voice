@@ -65,6 +65,40 @@ it('다음 쪽이 실패하면 기존 목록을 유지하고 같은 커서로 �
   expect(screen.getByRole('button', { name: /고객C/ })).toBeInTheDocument();
 });
 
+it('자동 갱신의 두 번째 쪽이 실패해도 열어 둔 카드와 이전 목록을 유지한다', async () => {
+  const api = createMockActions();
+  const { items } = await api.list();
+  const [first, second] = ['고객A', '고객B'].map((name) => items.find((item) => item.customerName === name)!);
+  let failNext = false;
+  vi.spyOn(api, 'list').mockImplementation(async (cursor) => {
+    if (!cursor) return { items: [first], nextCursor: 'second' };
+    if (failNext) throw new HttpError(503, 'UNAVAILABLE');
+    return { items: [second], nextCursor: null };
+  });
+  render(<CompletionHomePreview api={api} />);
+  await userEvent.click(await screen.findByRole('button', { name: '더 보기' }));
+  await open('고객B');
+  failNext = true;
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(await screen.findByText('최신 목록을 불러오지 못했어요.')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /고객B/ })).toBeInTheDocument();
+  expect(screen.getByLabelText('고객 이름')).toHaveValue('고객B');
+});
+
+it('승인 미리 보기 실패 중에는 허가를 막고 재시도가 성공하면 허용한다', async () => {
+  const api = createMockActions();
+  vi.spyOn(api, 'preview').mockRejectedValueOnce(new HttpError(503, 'UNAVAILABLE'));
+  const resolve = vi.spyOn(api, 'resolve');
+  render(<CompletionHomePreview api={api} />);
+  const user = await open('고객A');
+  expect(await screen.findByText('문자를 불러오지 못했어요')).toBeInTheDocument();
+  expect(button()).toBeDisabled();
+  await user.click(button());
+  expect(resolve).not.toHaveBeenCalled();
+  await user.click(screen.getByRole('button', { name: '다시 시도' }));
+  await waitFor(() => expect(button()).toBeEnabled());
+});
+
 it('앞 회차 차감이 남아 있으면 상세의 차감안에 경고를 보인다', async () => {
   const api = createMockActions();
   const preview = api.preview;
@@ -296,9 +330,29 @@ describe('S6-12 보완 카드·홈 표시(QA#9·10·15·17·18)', () => {
     await waitFor(() => expect(within(panel).getByLabelText('전화번호')).toHaveValue('010-0000-0000'));
   });
 
+  it('지갑 조회가 실패해도 저장된 번호와 승인 미리 보기는 표시한다', async () => {
+    const api = createMockActions();
+    vi.spyOn(api, 'wallet').mockRejectedValue(new HttpError(503, 'UNAVAILABLE'));
+    render(<CompletionHomePreview api={api} />);
+    await open('고객A');
+    expect(await screen.findByText('지갑을 불러오지 못했어요.')).toBeInTheDocument();
+    expect(screen.getByLabelText('전화번호')).toHaveValue('010-0000-0000');
+    expect(await screen.findByText(/고객A님, 오늘/)).toBeInTheDocument();
+  });
+
+  it('번호 조회가 실패해도 지갑 요약에서 선불금 안내를 표시한다', async () => {
+    const api = createMockActions();
+    vi.spyOn(api, 'phone').mockRejectedValue(new HttpError(503, 'UNAVAILABLE'));
+    vi.spyOn(api, 'wallet').mockResolvedValue({ passes: [], prepaidBalance: 20_000 });
+    render(<CompletionHomePreview api={api} />);
+    await open('고객F');
+    expect(await screen.findByText('저장된 전화번호를 불러오지 못했어요.')).toBeInTheDocument();
+    expect(await screen.findByText(/선불금에서 뺄 금액을 몰라/)).toBeInTheDocument();
+  });
+
   it('선불금이 있는데 차감이 생략되면 이유를 보여 준다', async () => {
     const api = createMockActions();
-    vi.spyOn(api, 'contact').mockResolvedValue({ phone: '01000000000', passes: [], prepaidBalance: 20_000 });
+    vi.spyOn(api, 'wallet').mockResolvedValue({ passes: [], prepaidBalance: 20_000 });
     render(<CompletionHomePreview api={api} />);
     await open('고객F');
     const panel = screen.getByRole('complementary', { name: '완료 카드 상세' });

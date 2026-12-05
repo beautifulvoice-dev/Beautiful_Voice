@@ -44,10 +44,14 @@ function isWalletCursorTimestamp(value: string | number): boolean {
 
 /** GET /api/wallet-entries — 한 항목(선불금 또는 횟수권 하나)의 거래, 최신순. 커서 = (발생 시각 µs, id). */
 export async function walletEntries(
-  client: PoolClient, shopId: string, query: Record<string, string | string[] | undefined>,
+  client: PoolClient, shopId: string, query: Record<string, string | string[] | undefined>, pathCustomerId?: string,
 ): Promise<Page<WalletEntry>> {
-  const errors: FieldError[] = Object.keys(query).filter((k) => !LIST_QUERY_FIELDS.has(k)).map((field) => ({ field, code: 'UNKNOWN_FIELD' }));
-  const { customerId, unitType, passId } = query;
+  if (pathCustomerId !== undefined && !UUID.test(pathCustomerId)) throw notFound('고객을 찾을 수 없습니다.');
+  const errors: FieldError[] = Object.keys(query)
+    .filter((k) => !LIST_QUERY_FIELDS.has(k) || (pathCustomerId !== undefined && k === 'customerId'))
+    .map((field) => ({ field, code: 'UNKNOWN_FIELD' }));
+  const { unitType, passId } = query;
+  const customerId = pathCustomerId ?? query.customerId;
   if (customerId === undefined) errors.push({ field: 'customerId', code: 'REQUIRED' });
   else if (typeof customerId !== 'string' || !UUID.test(customerId)) errors.push({ field: 'customerId', code: 'INVALID_ID' });
   if (unitType === undefined) errors.push({ field: 'unitType', code: 'REQUIRED' });

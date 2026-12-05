@@ -1,5 +1,6 @@
-import type { Appointment, AppointmentSaved, BookingWarning, CalendarResponse } from '@bv/contracts';
-import { Body, Controller, Get, Header, HttpCode, Param, Patch, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
+import type { Appointment, AppointmentListResponse, AppointmentSaved, BookingWarning, CalendarResponse } from '@bv/contracts';
+import { Body, Controller, Get, Header, HttpCode, Param, Patch, Post, Put, Query, Req, Res, UseFilters, UseGuards } from '@nestjs/common';
+import { AppointmentListExceptionFilter } from '../common/api-exception.filter';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
 import { OwnerShopGuard } from '../common/owner-shop.guard';
 import { DatabaseService } from '../database.service';
@@ -11,6 +12,16 @@ import { AppointmentM1Service } from './appointment-m1.service';
 @UseGuards(OwnerShopGuard)
 export class AppointmentM1Controller {
   constructor(private readonly database: DatabaseService, private readonly appointments: AppointmentM1Service) {}
+
+  @Get()
+  @Header('Cache-Control', 'no-store')
+  @UseFilters(AppointmentListExceptionFilter)
+  list(
+    @Param('shopId') shopId: string, @Query('from') from: unknown, @Query('to') to: unknown,
+    @Query('cursor') cursor?: string | string[], @Query('limit') limit?: string | string[],
+  ): Promise<AppointmentListResponse> {
+    return this.database.withShopSnapshot(shopId, (client) => this.appointments.list(client, shopId, { from, to, cursor, limit }));
+  }
 
   @Post()
   create(

@@ -26,6 +26,7 @@ import {
 import { useLoad } from '@/lib/useLoad';
 import { DetailSection } from './DetailSection';
 import { WalletPanel } from './WalletPanel';
+import { ConfirmTitle } from '@/components/ConfirmTitle';
 
 type ShownStatus = keyof typeof VISIT_STATUS_TEXT;
 
@@ -136,7 +137,7 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
   const info = <InfoSection customer={c} collapsible={isWeb} />;
   const notes = <NotesCard customerId={c.id} />;
   const visits = <VisitsCard customer={c} />;
-  const wallet = <WalletPanel customerId={c.id} />;
+  const wallet = <WalletPanel key={c.id} customerId={c.id} />;
   // 문자는 아직 자리만(설계서 W6 "준비 중", 2A-2-B3)
   const messages = <ComingCard title="문자" text="준비 중" />;
 
@@ -178,11 +179,13 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {/* 폰에서는 스위치가 한 줄을 따로 쓰고 오른쪽 끝에 둔다. 글씨와 스위치는 붙여서 짝이 보이게(해나 12/03). */}
+          <div className="max-lg:flex max-lg:basis-full max-lg:justify-end">
           <Switch.Root
             checked={c.smsOptOut === true}
             disabled={busy}
             onCheckedChange={(on) => (on ? setConfirmingOptOut(true) : void setSmsOptOut(false))}
-            className="mr-1 shrink-0 max-lg:basis-full"
+            className="mr-1 w-fit shrink-0 justify-start gap-3"
           >
             <Switch.HiddenInput aria-label="문자 수신 거부" />
             <Switch.Label>수신 거부</Switch.Label>
@@ -190,6 +193,7 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
               <Switch.Thumb />
             </Switch.Control>
           </Switch.Root>
+          </div>
           <ActionButton variant="brandSolid" size="medium" disabled={inactive} onClick={book} className="max-lg:flex-1">
             예약 넣기
           </ActionButton>
@@ -238,7 +242,7 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
         <AlertDialog.Positioner>
           <AlertDialog.Content>
             <AlertDialog.Header>
-              <AlertDialog.Title>{c.name} 님을 비활성으로 바꿀까요?</AlertDialog.Title>
+              <ConfirmTitle disabled={busy}>{c.name} 님을 비활성으로 바꿀까요?</ConfirmTitle>
               <AlertDialog.Description>비활성으로 바꿔도 예약과 지갑 기록은 그대로 남아요. 예약도 취소되지 않아요.</AlertDialog.Description>
               {error && (
                 // 확인 창은 모달이라 창 안에 알린다(뒤 화면은 가려짐)
@@ -247,7 +251,7 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
                 </p>
               )}
             </AlertDialog.Header>
-            <AlertDialog.Footer>
+            <AlertDialog.Footer className="gap-[5px]">
               <AlertDialog.Action asChild>
                 <ActionButton variant="neutralWeak" size="large" flexGrow={1}>
                   그만두기
@@ -266,12 +270,12 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
         <AlertDialog.Positioner>
           <AlertDialog.Content>
             <AlertDialog.Header>
-              <AlertDialog.Title>{c.name} 님의 문자 수신을 거부할까요?</AlertDialog.Title>
+              <ConfirmTitle disabled={busy}>{c.name} 님의 문자 수신을 거부할까요?</ConfirmTitle>
               <AlertDialog.Description>
                 켜면 이 고객에게 예약된 안내 문자가 취소돼요. 끌 때까지 문자를 보내지 않아요.
               </AlertDialog.Description>
             </AlertDialog.Header>
-            <AlertDialog.Footer>
+            <AlertDialog.Footer className="gap-[5px]">
               <AlertDialog.Action asChild>
                 <ActionButton variant="neutralWeak" size="large" flexGrow={1}>
                   그만두기

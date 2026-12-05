@@ -149,6 +149,42 @@ test('정렬·취소/무효 포함·메뉴 없음·담당자(활성 + 참조된 
   assert.equal(own.body.appointments.length, 1);
 });
 
+test('독립 예약 목록: 경계·마이크로초·동일 시각 ID 커서와 겹침, 오류 응답 및 매장 격리', async () => {
+  const range = 'from=2027-03-02&to=2027-03-02';
+  const path = `${A}/appointments?${range}`;
+  await insert({ start: '2027-03-01T14:00:00Z' });
+  const cleanup = await insert({ start: '2027-03-01T13:50:00Z', cleanup: 30 });
+  const cross = await insert({ start: '2027-03-01T14:30:00Z' });
+  const firstMicro = await insert({ start: '2027-03-02T01:00:00.123001Z' });
+  const tied = await Promise.all([1, 2].map(() => insert({ start: '2027-03-02T01:00:00.123002Z' })));
+  await insert({ start: '2027-03-02T15:00:00Z' });
+  await insert({ shop: shopB, customer: customerB, staff: staffB, start: '2027-03-02T01:00:00.123001Z' });
+
+  const rows = [];
+  let cursor = null;
+  do {
+    const page = await call('GET', `${path}&limit=1${cursor ? `&cursor=${cursor}` : ''}`);
+    assert.equal(page.status, 200);
+    assert.equal(page.body.success, true);
+    assert.equal(page.body.error, null);
+    rows.push(...page.body.data.appointments);
+    cursor = page.body.data.nextCursor;
+    assert.ok(rows.length <= 5, 'cursor must advance');
+  } while (cursor);
+  assert.deepEqual(rows.map(({ id }) => id), [cleanup, cross, firstMicro, ...tied.sort()]);
+  assert.deepEqual(rows, (await calendar('2027-03-02', '2027-03-02')).body.appointments);
+  assert.ok(rows.find(({ id }) => id === firstMicro).overlappingAppointmentIds.includes(tied[0]));
+  for (const [url, cookie, status, code] of [
+    [path, ownerB, 404, 'SHOP_NOT_FOUND'], [path, '', 401, 'UNAUTHENTICATED'],
+    [`${path}&cursor=!`, ownerA, 400, 'INVALID_CURSOR'], [`${path}&limit=101`, ownerA, 400, 'INVALID_LIMIT'],
+    [`${A}/appointments?from=2027-03-02`, ownerA, 400, 'INVALID_RANGE'],
+  ]) {
+    const failure = await call('GET', url, { cookie });
+    assert.equal(failure.status, status);
+    assert.deepEqual([failure.body.success, failure.body.data, failure.body.error.code], [false, null, code]);
+  }
+});
+
 test('취소 200 → 같은 시간 새 예약은 경고 없음 → 되살리면 200 + OVERLAP_APPOINTMENT, 새 예약을 치우면 경고 없이 되살림', async () => {
   const made = await call('POST', `${A}/appointments`, { body: { customerId: customerA, staffId: staff1, startAt: '2027-01-19T11:00:00+09:00', durationMin: 60 } });
   assert.equal(made.status, 201);
