@@ -50,6 +50,23 @@ describe('공통 요청부', () => {
     expect(sent[1]!.headers).toMatchObject({ 'Idempotency-Key': 'k1', 'Content-Type': 'application/json' });
   });
 
+  it('공통 표현을 요청하고 새 응답과 이전 JSON을 같은 값으로 읽는다', async () => {
+    const media = 'application/vnd.beautifulvoice.envelope+json';
+    const data = { appointment: { id: 'a' } };
+    const wrap = (status: number, body: unknown) => new Response(JSON.stringify(body), {
+      status, headers: { 'Content-Type': `${media}; charset=utf-8` },
+    });
+    const error = { code: 'VERSION_CONFLICT', message: '다시 확인해 주세요.', details: { currentVersion: 2 } };
+    const { fetcher, sent } = fakeFetch(wrap(200, { success: true, data, error: null }), json(200, data.appointment),
+      wrap(409, { success: false, data: null, error }));
+    const h = createHttp(fetcher);
+    const options = { envelope: (value: unknown) => (value as typeof data).appointment };
+    expect(await h.get('/a', options)).toEqual(data.appointment);
+    expect(await h.get('/a', options)).toEqual(data.appointment);
+    expect(sent[0]!.headers.Accept).toBe(`${media}, application/json;q=0.9`);
+    await expect(h.get('/a', options)).rejects.toMatchObject({ status: 409, code: error.code, details: error.details });
+  });
+
   it('오류 본문의 code·details를 읽고, 못 읽으면 UNKNOWN, 연결 실패는 NetworkError, 취소는 그대로', async () => {
     const { fetcher } = fakeFetch(
       fail(409, 'STAFF_OVERLAP', { conflictingIds: ['a1'] }),
@@ -135,19 +152,19 @@ describe('고객 실제 어댑터', () => {
       json(200, { items: [row()], nextCursor: 'n1' }),
       json(200, { items: [row({ id: 'c-2', name: '합성 둘' })], nextCursor: null }),
     );
-    const api = createHttpCustomerApi(createHttp(fetcher), 'shop-1');
+    const api = createHttpCustomerApi(createHttp(fetcher));
     expect((await api.list(' 합성 ')).map((c) => c.id)).toEqual(['c-1', 'c-2']);
     expect(sent.map((s) => s.url)).toEqual([
-      '/api/shops/shop-1/customers?q=%ED%95%A9%EC%84%B1&limit=100',
-      '/api/shops/shop-1/customers?q=%ED%95%A9%EC%84%B1&limit=100&cursor=n1',
+      '/api/customers?q=%ED%95%A9%EC%84%B1&limit=100',
+      '/api/customers?q=%ED%95%A9%EC%84%B1&limit=100&cursor=n1',
     ]);
   });
 
   it('비활성 포함 목록은 includeInactive=true를 보낸다(W5 비활성 칩)', async () => {
     const { fetcher, sent } = fakeFetch(json(200, { items: [row({ active: false })], nextCursor: null }));
-    const api = createHttpCustomerApi(createHttp(fetcher), 'shop-1');
+    const api = createHttpCustomerApi(createHttp(fetcher));
     expect((await api.list('', { includeInactive: true }))[0]!.active).toBe(false);
-    expect(sent[0]!.url).toBe('/api/shops/shop-1/customers?limit=100&includeInactive=true');
+    expect(sent[0]!.url).toBe('/api/customers?limit=100&includeInactive=true');
   });
 
   it('활성 바꾸기는 PUT …/active에 version·active와 키를 보내고, 409 NO_CHANGE면 최신 행을 다시 읽는다(BEA-173)', async () => {
@@ -156,12 +173,12 @@ describe('고객 실제 어댑터', () => {
       fail(409, 'NO_CHANGE'),
       json(200, row({ version: 5, active: true })),
     );
-    const api = createHttpCustomerApi(createHttp(fetcher), 'shop-1');
+    const api = createHttpCustomerApi(createHttp(fetcher));
     expect((await api.setActive('c-1', false, { version: 3, idempotencyKey: 'k-1' })).active).toBe(false);
-    expect(sent[0]).toMatchObject({ method: 'PUT', url: '/api/shops/shop-1/customers/c-1/active', body: { version: 3, active: false } });
+    expect(sent[0]).toMatchObject({ method: 'PUT', url: '/api/customers/c-1/active', body: { version: 3, active: false } });
     expect(sent[0]!.headers['Idempotency-Key']).toBe('k-1');
     expect((await api.setActive('c-1', true, { version: 4 })).version).toBe(5);
-    expect(sent[2]).toMatchObject({ method: 'GET', url: '/api/shops/shop-1/customers/c-1' });
+    expect(sent[2]).toMatchObject({ method: 'GET', url: '/api/customers/c-1' });
   });
 
   it('상세 404는 null, 고치기는 읽은 version과 키를 보내고 409·422를 옮긴다', async () => {
@@ -171,7 +188,7 @@ describe('고객 실제 어댑터', () => {
       fail(409, 'VERSION_CONFLICT', { currentVersion: 5 }),
       fail(422, 'VALIDATION_FAILED', { fields: [{ field: 'phone', code: 'PHONE_INVALID_FORMAT' }] }),
     );
-    const api = createHttpCustomerApi(createHttp(fetcher), 'shop-1');
+    const api = createHttpCustomerApi(createHttp(fetcher));
     expect(await api.get('none')).toBeNull();
     const saved = await api.update('c-1', { memo: '새 메모' }, { version: 2, idempotencyKey: 'k-1' });
     expect(saved).toMatchObject({ id: 'c-1', memo: '새 메모', version: 3, active: true });
@@ -186,7 +203,7 @@ describe('고객 실제 어댑터', () => {
   it('동명이인 확인은 키 없이 보내고, 수정 중이면 자기 자신을 뺀다', async () => {
     const candidate = { customerId: 'c-9', name: '합성 고객', phone: null, hint: 'phone_missing', active: false };
     const { fetcher, sent } = fakeFetch(json(200, { needsReview: true, candidates: [candidate] }));
-    const api = createHttpCustomerApi(createHttp(fetcher), 'shop-1');
+    const api = createHttpCustomerApi(createHttp(fetcher));
     const r = await api.checkSameName({ id: 'c-1', name: '합성 고객', phone: null });
     expect(r).toEqual({ needsReview: true, candidates: [candidate] });
     expect(sent[0]!.body).toEqual({ name: '합성 고객', phone: null, excludeId: 'c-1' });
@@ -199,7 +216,7 @@ describe('고객 실제 어댑터', () => {
       fail(409, 'PHONE_IN_USE', { customerId: 'c-7', active: false }),
       fail(409, 'PHONE_IN_USE', {}),
     );
-    const api = createHttpCustomerApi(createHttp(fetcher), 'shop-1');
+    const api = createHttpCustomerApi(createHttp(fetcher));
     expect(await api.get('c-1')).toMatchObject({ neighborhood: '합성동', smsOptOut: true, phoneKind: 'landline' });
     const taken = await api.create({ name: '합성', phone: '01000000001', firstNote: '첫 방문' }).catch((e: unknown) => e);
     expect(taken).toBeInstanceOf(CustomerPhoneInUseError);
@@ -218,14 +235,14 @@ describe('고객 실제 어댑터', () => {
       fail(409, 'NO_CHANGE'),
       json(200, row({ smsOptOut: true, version: 4 })),
     );
-    const api = createHttpCustomerApi(createHttp(fetcher), 'shop-1');
+    const api = createHttpCustomerApi(createHttp(fetcher));
     expect(await api.listNotes('c-1', 'cur')).toEqual({ items: [{ id: 'n-1', content: '합성 기록', createdSource: 'manual', createdAt: '2026-11-29T01:00:00Z' }], nextCursor: 'nx' });
-    expect(sent[0]!.url).toBe('/api/shops/shop-1/customers/c-1/notes?limit=20&cursor=cur');
+    expect(sent[0]!.url).toBe('/api/customers/c-1/notes?limit=20&cursor=cur');
     await api.addNote('c-1', '합성 기록', { idempotencyKey: 'k-n' });
-    expect(sent[1]).toMatchObject({ method: 'POST', url: '/api/shops/shop-1/customers/c-1/notes', body: { content: '합성 기록' } });
+    expect(sent[1]).toMatchObject({ method: 'POST', url: '/api/customers/c-1/notes', body: { content: '합성 기록' } });
     expect(sent[1]!.headers['Idempotency-Key']).toBe('k-n');
     expect(await api.setSmsOptOut('c-1', true, { version: 2 })).toMatchObject({ smsOptOut: true, version: 3 });
-    expect(sent[2]).toMatchObject({ method: 'PUT', url: '/api/shops/shop-1/customers/c-1/sms-opt-out', body: { version: 2, smsOptOut: true } });
+    expect(sent[2]).toMatchObject({ method: 'PUT', url: '/api/customers/c-1/sms-opt-out', body: { version: 2, smsOptOut: true } });
     expect(await api.setSmsOptOut('c-1', true, { version: 3 })).toMatchObject({ version: 4 });
   });
 });

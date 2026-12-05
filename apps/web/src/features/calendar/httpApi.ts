@@ -15,12 +15,11 @@ import type {
   Closure,
   Menu as ContractMenu,
   Page,
-  Staff as ContractStaff,
 } from '@bv/contracts';
 import { randomKey } from '@/features/settings/useSaveAction';
 import { HttpError, NetworkError, shopPath, type Http } from '@/lib/http';
 import type { CalendarApi, CalendarReads, SavedAppointment, SaveReject, SaveResult } from './api';
-import { visibleStaff, type CalendarAppointment, type CalendarBlock, type Menu } from './model';
+import { visibleStaff, type CalendarAppointment, type CalendarBlock, type Menu, type Staff } from './model';
 
 const REJECTS: readonly string[] = ['INVALID_TRANSITION', 'NO_CHANGE', 'VERSION_CONFLICT', 'NOT_FOUND'] satisfies SaveReject[];
 
@@ -68,15 +67,6 @@ const DISPLAY_ONLY = new Set(['customerName', 'customerPhone', 'menuName']);
 
 export function createHttpCalendarApi(http: Http, shopId: string): CalendarApi {
   const path = (...s: string[]) => shopPath(shopId, ...s);
-  /** 예약 id → 마지막으로 본 version. */
-  const versions = new Map<string, number>();
-  const remember = <T extends CalendarAppointment>(a: T): T => {
-    if (a.version !== undefined) versions.set(a.id, Math.max(versions.get(a.id) ?? 0, a.version));
-    return a;
-  };
-  /** 같은 상태 요청(id·목표·version)을 응답 없이 다시 보내면 같은 키(설계 05 D5). */
-  const statusKeys = new Map<string, string>();
-
   async function list<T>(fetchPage: (cursor: string | null) => Promise<Page<T>>): Promise<T[]> {
     const items: T[] = [];
     const seen = new Set<string>();
@@ -90,6 +80,12 @@ export function createHttpCalendarApi(http: Http, shopId: string): CalendarApi {
     } while (cursor);
     return items;
   }
+  /** 예약 id → 마지막으로 본 version. */
+  const versions = new Map<string, number>();
+  const remember = <T extends CalendarAppointment>(a: T): T => {
+    if (a.version !== undefined) versions.set(a.id, Math.max(versions.get(a.id) ?? 0, a.version));
+    return a;
+  };
   const reads: CalendarReads = {
     async appointments(from, to) {
       const items = await list(async (cursor) => {
@@ -103,7 +99,7 @@ export function createHttpCalendarApi(http: Http, shopId: string): CalendarApi {
         http.get(path('calendar-blocks'), { query: { from, to, cursor, limit: 100 } }))).map(toBlock);
     },
     async staff() {
-      const { items } = await http.get<{ items: ContractStaff[] }>(path('staff'), { query: { includeInactive: true } });
+      const { items } = await http.get<{ items: Staff[] }>(path('staff'), { query: { includeInactive: true } });
       return items.map(({ id, name, active }) => ({ id, name, active }));
     },
     async businessHours() {
@@ -116,6 +112,8 @@ export function createHttpCalendarApi(http: Http, shopId: string): CalendarApi {
       return (await http.get<{ items: Closure[] }>(path('closures'))).items;
     },
   };
+  /** 같은 상태 요청(id·목표·version)을 응답 없이 다시 보내면 같은 키(설계 05 D5). */
+  const statusKeys = new Map<string, string>();
 
   return {
     persistsAppointments: true,
@@ -199,7 +197,7 @@ export function createHttpCalendarApi(http: Http, shopId: string): CalendarApi {
       const idempotencyKey = statusKeys.get(request) ?? randomKey();
       statusKeys.set(request, idempotencyKey);
       try {
-        const saved = await http.send<AppointmentSaved>('PUT', path('appointments', id, 'status'), { body: { version, status: to }, idempotencyKey });
+        const saved = await http.send<AppointmentSaved>('PATCH', path('appointments', id), { body: { version, status: to }, idempotencyKey });
         statusKeys.delete(request);
         return { ok: true, value: remember(toSaved(saved)) };
       } catch (err) {

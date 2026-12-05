@@ -15,7 +15,7 @@ const { CustomerController } = require('../dist/customers/customer.controller.js
 const { CustomerService } = require('../dist/customers/customer.service.js');
 const { CustomerNoteService } = require('../dist/customers/customer-notes.service.js');
 const { CustomerSmsSync } = require('../dist/customers/customer-sms-sync.js');
-const { signCookie } = require('../dist/owner-session.js');
+const { APP_SESSION_PURPOSE, signCookie } = require('../dist/owner-session.js');
 
 const SECRET = 'cf'.repeat(32);
 const env = {
@@ -62,8 +62,9 @@ const cookieOf = (user, shop) => 'bv_session=' + signCookie(Buffer.from(SECRET, 
 const ownerA = cookieOf(userA, shopA);
 const ownerB = cookieOf(userB, shopB);
 
-async function call(method, path, { cookie = ownerA, body, key = randomUUID() } = {}) {
+async function call(method, path, { cookie = ownerA, bearer, body, key = randomUUID() } = {}) {
   const headers = { Cookie: cookie };
+  if (bearer) headers.Authorization = `Bearer ${bearer}`;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (key && method !== 'GET') headers['Idempotency-Key'] = key;
   const res = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -73,6 +74,21 @@ async function call(method, path, { cookie = ownerA, body, key = randomUUID() } 
 const A = `/api/shops/${shopA}`;
 const C = `${A}/customers`;
 const add = async (body) => (await call('POST', C, { body })).body;
+
+test('고객 세션 주소는 쿠키·Bearer로 매장을 확인하고 기존 주소의 쓰기를 재생한다', async () => {
+  const bearer = signCookie(Buffer.from(SECRET, 'hex'), APP_SESSION_PURPOSE, `${userA}:${shopA}`, 600);
+  const body = { name: '세션 주소 합성 고객' };
+  const key = randomUUID();
+  const original = await call('POST', C, { body, key });
+  assert.equal(original.status, 201);
+  const replay = await call('POST', '/api/customers', { body, key, bearer, cookie: '' });
+  assert.equal(replay.replayed, 'true');
+  assert.deepEqual(replay.body, original.body);
+  const path = `/api/customers/${original.body.id}`;
+  assert.deepEqual((await call('GET', path)).body, original.body);
+  assert.equal((await call('GET', path, { cookie: ownerB })).status, 404);
+  assert.equal((await call('GET', path, { cookie: '' })).status, 401);
+});
 
 test('이름만으로 등록된다, 잘못된 값은 칸별로 422', async () => {
   const only = await call('POST', C, { body: { name: '  합성  고객 ' } });

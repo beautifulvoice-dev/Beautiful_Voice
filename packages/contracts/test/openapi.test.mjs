@@ -28,8 +28,13 @@ test('모든 $ref가 풀린다', () => {
   }
 });
 
-test('CRM 경로는 모두 /api/shops/{shopId} 아래다(매장 격리)', () => {
-  for (const path of Object.keys(crm.paths)) assert.match(path, /^\/api\/shops\/\{shopId\}\//);
+test('고객 세션 주소는 웹과 앱 인증을 명시하고 기존 주소와 응답 계약을 공유한다', () => {
+  const customerOps = ops(crm).filter(({ path }) => path.startsWith('/api/customers'));
+  assert.equal(customerOps.length, 9);
+  for (const { path, method, op } of customerOps) {
+    assert.deepEqual(op.security, [{ ownerSession: [] }, { appBearer: [] }]);
+    assert.deepEqual(op.responses, crm.paths[path.replace('/api/', '/api/shops/{shopId}/')][method].responses);
+  }
 });
 
 test('차단 목록은 날짜 범위로 조회하고 다음 페이지 커서를 반환한다', () => {
@@ -96,6 +101,18 @@ test('예약 상태 값은 명세 5종, 상태 바꾸기는 voided를 고를 수
   assert.deepEqual(crm.components.schemas.AppointmentStatus.enum, ['scheduled', 'completed', 'cancelled', 'no_show', 'voided']);
   const body = crm.paths['/api/shops/{shopId}/appointments/{appointmentId}/status'].put.requestBody.content['application/json'].schema;
   assert.ok(!body.properties.status.enum.includes('voided'));
+});
+
+test('예약 상세 PATCH는 일반 수정과 상태 전용 요청을 분리하고 기존 응답을 유지한다', () => {
+  const operation = crm.paths['/api/shops/{shopId}/appointments/{appointmentId}'].patch;
+  const [edit, change] = operation.requestBody.content['application/json'].schema.oneOf.map(({ $ref }) => resolve(crm, $ref));
+  assert.deepEqual(edit.not.required, ['status']);
+  assert.equal(change.additionalProperties, false);
+  assert.deepEqual(change.required, ['version', 'status']);
+  assert.deepEqual(Object.keys(change.properties), ['version', 'status']);
+  assert.equal(change.properties.version.minimum, 1);
+  assert.deepEqual(change.properties.status.enum, ['scheduled', 'completed', 'cancelled', 'no_show']);
+  assert.equal(operation.responses['200'].content['application/json'].schema.$ref, '#/components/schemas/AppointmentSaved');
 });
 
 test('응답 스키마는 모든 칸을 보낸다(값이 없으면 null) — crm.d.ts 응답 타입과 같은 뜻', () => {
@@ -289,7 +306,7 @@ test('장부 가져오기 계약: 명세 §9의 지원 칸 8개와 엣지 규칙
   assert.deepEqual(schemas.ImportRowStatus.enum, ['created', 'merged', 'skipped_existing', 'error']);
   const codes = schemas.ImportIssue.properties.code.enum;
   // PHONE_MISSING: 번호 없는 단독 행도 경고를 받는다(AC-MS-28, #123 리뷰) — SAME_PERSON_SUSPECTED는 연속 행에만 붙는다.
-  for (const code of ['TOO_MANY_CELLS', 'MERGE_CONFLICT', 'DUPLICATE_PASS', 'RELATED_ROW_ERROR', 'PHONE_EXISTS', 'PHONE_MISSING', 'SAME_PERSON_SUSPECTED', 'EXISTING_SIMILAR']) {
+  for (const code of ['TOO_MANY_CELLS', 'QUOTE_INVALID', 'MERGE_CONFLICT', 'DUPLICATE_PASS', 'RELATED_ROW_ERROR', 'PHONE_EXISTS', 'PHONE_MISSING', 'SAME_PERSON_SUSPECTED', 'EXISTING_SIMILAR']) {
     assert.ok(codes.includes(code), code);
   }
   assert.deepEqual(schemas.ImportIssue.properties.severity.enum, ['error', 'skip', 'warning']);

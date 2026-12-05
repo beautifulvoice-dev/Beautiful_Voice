@@ -5,9 +5,10 @@
 // 등록 창 "특이사항"은 첫 기록(firstNote), 수정 창에는 없다(기록은 상세에서 쌓는다). "거주지"는 neighborhood로 저장(D1·D10).
 import { validateNewCustomer, type CustomerErrorCode, type CustomerField, type FieldError } from '@bv/customers';
 import type { Candidate } from '@bv/customers/duplicates';
-import { ActionButton, Callout } from '@seed-design/react';
-import { useCallback, useId, useRef, useState, type ReactNode, type SyntheticEvent } from 'react';
+import { ActionButton, Callout, ResponsiveDialog } from '@seed-design/react';
+import { useCallback, useEffect, useId, useState, type ReactNode, type SyntheticEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
+import { DateField } from '@/components/DateTimeFields';
 import { EmptyState, ErrorState } from '@/components/states/DataState';
 import { CustomerConflictError, CustomerPhoneInUseError, CustomerValidationError, useCustomerApi } from '@/features/customers/api';
 import { formatPhone, shopToday, type Customer } from '@/features/customers/model';
@@ -23,7 +24,6 @@ const ERROR_TEXT: Record<CustomerErrorCode, string> = {
 };
 
 /** 달력 칸에 날짜를 덜 입력하면 브라우저가 값을 빈 문자열로 준다 — 지운 것과 구분해 저장을 막는다(#52 리뷰). */
-const BIRTHDATE_INCOMPLETE_TEXT = '생년월일을 끝까지 입력하거나, 지우려면 칸을 비워 주세요.';
 
 /** 저장 실패 문구(설계 05 오류와 문구). 응답을 못 받았으면 같은 내용으로 다시 시도 — 같은 키라 두 번 저장되지 않는다. */
 const FAILED_TEXT = {
@@ -69,16 +69,23 @@ export function CustomerForm({
   initial: loaded,
   onCancel,
   cancelTo = '/customers',
+  inDialog = false,
+  onSavingChange,
 }: {
   initial: Customer | null;
   onCancel?: () => void;
   cancelTo?: string;
+  /** 등록 창 안: 머리의 닫기(X)가 취소를 대신하고 간격을 줄여 웹에서 스크롤 없이 보이게(멘토링 12/01). */
+  inDialog?: boolean;
+  /** 저장 중인지 창에 알린다 — 저장 중에는 창의 닫기(X·배경·Escape)를 막는다(#159 리뷰). */
+  onSavingChange?: (saving: boolean) => void;
 }) {
   // 충돌 뒤 다시 불러온 최신 행. 입력(초안)은 그대로 두고, 다음 저장은 이 행의 version으로 보낸다(설계 05 D4).
   const [latest, setLatest] = useState<Customer | null>(null);
   const initial = latest ?? loaded;
   const api = useCustomerApi();
   const navigate = useNavigate();
+  const formId = useId();
   const [name, setName] = useState(initial?.name ?? '');
   const [phone, setPhone] = useState(initial?.phone ? formatPhone(initial.phone) : '');
   // 등록 창에서만 쓴다 — 첫 기록(firstNote).
@@ -89,11 +96,14 @@ export function CustomerForm({
   // 같은 번호 고객(409 PHONE_IN_USE). 번호를 고치면 지운다.
   const [phoneTaken, setPhoneTaken] = useState<{ customerId: string | null; active: boolean | null } | null>(null);
   const [errors, setErrors] = useState<FieldError[]>([]);
-  const birthdateInput = useRef<HTMLInputElement>(null);
-  const [birthdateIncomplete, setBirthdateIncomplete] = useState(false);
   // 동명이인 후보는 어떤 입력으로 조회했는지와 묶어 둔다 — 그 입력 그대로일 때만 "다른 고객이에요, 저장"이 통한다(#32 리뷰).
   const [sameName, setSameName] = useState<{ candidates: Candidate[]; name: string; phone: string | null } | null>(null);
   const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    onSavingChange?.(saving);
+  }, [saving, onSavingChange]);
+  // 저장이 끝나 상세로 넘어가며 폼이 사라질 때도 "저장 중"을 풀어 둔다 — 안 그러면 다음에 연 창이 닫히지 않는다.
+  useEffect(() => () => onSavingChange?.(false), [onSavingChange]);
   const [failed, setFailed] = useState<keyof typeof FAILED_TEXT | null>(null);
   const retryKey = useRetryKey();
   async function reloadLatest() {
@@ -120,11 +130,8 @@ export function CustomerForm({
   async function submit(e: SyntheticEvent, confirmedSameName = false) {
     e.preventDefault();
     setFailed(null);
-    const incomplete = birthdateInput.current?.validity.badInput ?? false;
-    setBirthdateIncomplete(incomplete);
     const checked = validateNewCustomer({ name, phone, birthdate, neighborhood });
     if (!checked.ok) return setErrors(checked.errors);
-    if (incomplete) return setErrors([]);
     setErrors([]);
     setSaving(true);
     try {
@@ -169,10 +176,12 @@ export function CustomerForm({
     }
   }
 
-  return (
-    <form noValidate onSubmit={(e) => submit(e)} className="flex flex-col gap-4">
+  // 창 안(고객 등록): 칸은 스크롤되는 Body, 저장은 고정 Footer — 낮은 화면에서도 저장 버튼이 늘 보이게(멘토링 12/01, 지갑 창과 같은 틀).
+  // 창 밖(수정 페이지): 지금처럼 폼 아래에 저장·취소.
+  const fields = (<form id={formId} noValidate onSubmit={(e) => submit(e)} className={`flex flex-col ${inDialog ? 'gap-3' : 'gap-4'}`}>
+
       {/* 확인·저장 중에는 입력을 잠근다 — 조회한 값과 화면 값이 어긋나지 않게. */}
-      <fieldset disabled={saving} className="flex flex-col gap-4">
+      <fieldset disabled={saving} className={`flex flex-col ${inDialog ? 'gap-3' : 'gap-4'}`}>
         <Field label="이름 (필수)" error={errorText('name')}>
           {(p) => (
             <input
@@ -220,8 +229,12 @@ export function CustomerForm({
           )}
         </Field>
         {/* ASSUMPTION(설계 메모 6단계): 생년월일은 달력으로 고르고 오늘(매장 날짜)까지만. 미래 날짜 금지는 명세에 없어 화면에서만 막는다. */}
-        <Field label="생년월일" error={birthdateIncomplete ? BIRTHDATE_INCOMPLETE_TEXT : errorText('birthdate')}>
-          {(p) => <input {...p} ref={birthdateInput} value={birthdate} onChange={(e) => setBirthdate(e.target.value)} type="date" max={shopToday()} className={INPUT} />}
+        {/* 캘린더와 같은 SEED 달력(멘토링 12/01). 오늘(매장 날짜)까지만 고르고, 연·월은 달력 제목을 눌러 휠로 넘긴다. 비울 수 있다. */}
+        <Field label="생년월일" error={errorText('birthdate')}>
+          {(p) => (
+            <DateField id={p.id} describedBy={p['aria-describedby']} name="생년월일" value={birthdate} onChange={setBirthdate}
+              max={shopToday()} clearable plain placeholder="생년월일 고르기" />
+          )}
         </Field>
         <Field label="거주지">
           {(p) => <input {...p} value={neighborhood} onChange={(e) => setNeighborhood(e.target.value)} autoComplete="off" placeholder="예: 동네 이름" className={INPUT} />}
@@ -229,7 +242,7 @@ export function CustomerForm({
         {/* 등록 때만 — 첫 기록으로 남는다(설계 D8). 수정 뒤의 기록은 고객 상세 "기록 사항"에서 쌓는다(F4). */}
         {!loaded && (
           <Field label="특이사항">
-            {(p) => <textarea {...p} value={memo} onChange={(e) => setMemo(e.target.value)} rows={3} className={`${INPUT} py-2`} />}
+            {(p) => <textarea {...p} value={memo} onChange={(e) => setMemo(e.target.value)} rows={inDialog ? 2 : 3} className={`${INPUT} py-2`} />}
           </Field>
         )}
       </fieldset>
@@ -277,8 +290,25 @@ export function CustomerForm({
         </p>
       )}
 
+    </form>
+  );
+  if (inDialog) {
+    return (
+      <>
+        <ResponsiveDialog.Body>{fields}</ResponsiveDialog.Body>
+        <ResponsiveDialog.Footer>
+          <ActionButton type="submit" form={formId} variant="brandSolid" size="large" loading={saving} className="w-full">
+            저장
+          </ActionButton>
+        </ResponsiveDialog.Footer>
+      </>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-4">
+      {fields}
       <div className="flex flex-col gap-2">
-        <ActionButton type="submit" variant="brandSolid" size="large" loading={saving} className="w-full">
+        <ActionButton type="submit" form={formId} variant="brandSolid" size="large" loading={saving} className="w-full">
           저장
         </ActionButton>
         {onCancel ? (
@@ -291,7 +321,7 @@ export function CustomerForm({
           </ActionButton>
         )}
       </div>
-    </form>
+    </div>
   );
 }
 

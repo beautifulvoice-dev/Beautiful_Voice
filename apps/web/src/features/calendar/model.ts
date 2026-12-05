@@ -81,6 +81,10 @@ export interface CalendarData {
   businessHours: BusinessHours | null;
   /** 휴무(계약 #42 closures). 그날은 격자 전체를 회색으로 덮는다(결정 S2). */
   closures: Closure[];
+  /** 영업시간·휴무만 못 불러옴(설계 05 D3). 예약은 보이고, 회색 덮기는 보류하고 따로 다시 시도한다. */
+  hoursUnavailable?: boolean;
+  /** 독립 차단 조회에 실패했거나 캘린더와 응답 시점이 달라 캘린더 스냅샷을 사용 중이다. */
+  blocksUnavailable?: boolean;
 }
 
 // ── 날짜 계산(매장 날짜 'YYYY-MM-DD') ─────────────────────────────

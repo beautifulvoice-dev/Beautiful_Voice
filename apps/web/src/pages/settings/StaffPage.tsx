@@ -11,6 +11,7 @@ import { LAST_STAFF_TEXT } from '@/features/settings/messages';
 import { canHideStaff } from '@/features/settings/rules';
 import { useSaveAction } from '@/features/settings/useSaveAction';
 import { useLoad } from '@/lib/useLoad';
+import { DialogHeader } from '@/components/DialogHeader';
 
 /** W13 화면 설계서 문구. */
 export const STAFF_HELP_TEXT = '원장님도 담당자로 넣을 수 있어요';
@@ -272,9 +273,7 @@ function StaffSheet({
       <ResponsiveDialog.Positioner>
         <ResponsiveDialog.Backdrop />
         <ResponsiveDialog.Content>
-          <ResponsiveDialog.Header>
-            <ResponsiveDialog.Title>{target ? '담당자 고치기' : '담당자 추가'}</ResponsiveDialog.Title>
-          </ResponsiveDialog.Header>
+          <DialogHeader title={target ? '담당자 고치기' : '담당자 추가'} onClose={() => close(false)} disabled={save.saving} />
           <form id="staff-form" noValidate onSubmit={submit}>
             <ResponsiveDialog.Body>
               <fieldset disabled={save.saving} className="flex flex-col gap-4 pb-2">

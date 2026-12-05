@@ -94,8 +94,15 @@ describe('캘린더 조회', () => {
     [[], {}],
     [null, null],
   ])('요일 배열을 우선 읽고 빈 배열과 미설정을 구분한다 (%j)', async (businessHoursByDay, expected) => {
-    const { api } = fake({ 'GET /settings/business-hours': [json(200, { ...hours, businessHoursByDay })] });
-    expect(await api.reads!.businessHours()).toEqual(expected);
+    const { api } = fake({
+      ...defaults(),
+      'GET /calendar-blocks': [json(200, { items: [], nextCursor: null })],
+      'GET /settings/business-hours': [json(200, { ...hours, businessHoursByDay })],
+      'GET /closures': [json(200, { items: [] })],
+    });
+    const data = await api.range('2026-12-01', '2026-12-01');
+    expect(data.businessHours).toEqual(expected);
+    expect(data.blocksUnavailable).toBeUndefined();
   });
 });
 
@@ -106,21 +113,23 @@ describe('상태 바꾸기', () => {
       'GET /appointments': [appointments([appt('a1', { version: 4 })])],
       'GET /settings/business-hours': [json(200, hours)],
       'GET /closures': [json(200, { items: [] })],
-      'PUT /appointments/a1/status': [json(200, appt('a1', { status: 'cancelled', version: 5 })), json(200, appt('a1', { version: 6 }))],
+      'PATCH /appointments/a1': [json(200, appt('a1', { status: 'cancelled', version: 5 })), json(200, appt('a1', { version: 6 }))],
     });
     await api.range('2026-12-01', '2026-12-01');
     expect(await api.setStatus('a1', 'cancelled')).toMatchObject({ ok: true, value: { status: 'cancelled', version: 5 } });
     expect(await api.setStatus('a1', 'scheduled')).toMatchObject({ ok: true, value: { status: 'scheduled', version: 6 } });
-    const puts = sent.filter((s) => s.method === 'PUT');
-    expect(puts.map((s) => s.body)).toEqual([{ version: 4, status: 'cancelled' }, { version: 5, status: 'scheduled' }]);
-    expect(puts[0]!.key).toBeTruthy();
-    expect(puts[1]!.key).not.toBe(puts[0]!.key);
+    const patches = sent.filter((s) => s.method === 'PATCH');
+    expect(patches.map(({ url }) => url)).toEqual(Array(2).fill('/api/shops/shop-1/appointments/a1'));
+    expect(sent.some(({ url }) => url.endsWith('/status'))).toBe(false);
+    expect(patches.map((s) => s.body)).toEqual([{ version: 4, status: 'cancelled' }, { version: 5, status: 'scheduled' }]);
+    expect(patches[0]!.key).toBeTruthy();
+    expect(patches[1]!.key).not.toBe(patches[0]!.key);
   });
 
   it('처음 보는 예약은 상세를 읽고, 응답을 못 받으면 NETWORK → 같은 요청은 같은 키로 다시, 거절은 이유로', async () => {
     const { api, sent } = fake({
       'GET /appointments/a9': [json(200, appt('a9', { version: 2 }))],
-      'PUT /appointments/a9/status': [
+      'PATCH /appointments/a9': [
         new TypeError('Failed to fetch'),
         fail(409, 'INVALID_TRANSITION'),
         fail(409, 'VERSION_CONFLICT', { currentVersion: 3 }),
@@ -128,11 +137,11 @@ describe('상태 바꾸기', () => {
     });
     expect(await api.setStatus('a9', 'scheduled')).toEqual({ ok: false, reason: 'NETWORK' });
     expect(await api.setStatus('a9', 'scheduled')).toEqual({ ok: false, reason: 'INVALID_TRANSITION' });
-    const puts = sent.filter((s) => s.method === 'PUT');
-    expect(puts[1]!.key).toBe(puts[0]!.key);
-    expect(puts.map((s) => s.body)).toEqual([{ version: 2, status: 'scheduled' }, { version: 2, status: 'scheduled' }]);
+    const patches = sent.filter((s) => s.method === 'PATCH');
+    expect(patches[1]!.key).toBe(patches[0]!.key);
+    expect(patches.map((s) => s.body)).toEqual([{ version: 2, status: 'scheduled' }, { version: 2, status: 'scheduled' }]);
     expect(await api.setStatus('a9', 'scheduled')).toMatchObject({ ok: false, reason: 'VERSION_CONFLICT' });
-    expect(sent.filter((s) => s.method === 'PUT')[2]!.key).not.toBe(puts[0]!.key);
+    expect(sent.filter((s) => s.method === 'PATCH')[2]!.key).not.toBe(patches[0]!.key);
   });
 });
 
@@ -147,7 +156,7 @@ describe('처리하지 않은 서버 오류(#73 리뷰)', () => {
       'GET /calendar-blocks': Array.from({ length: 3 }, () => json(200, { items: [], nextCursor: null })),
       'GET /settings/business-hours': [json(200, hours), json(200, hours), json(200, hours)],
       'GET /closures': Array.from({ length: 3 }, () => json(200, { items: [] })),
-      'PUT /appointments/a1/status': [
+      'PATCH /appointments/a1': [
         fail(409, 'VERSION_CONFLICT', { currentVersion: 2 }),
         json(200, { ...booking, version: 3, status: 'completed' }),
       ],
@@ -169,7 +178,7 @@ describe('처리하지 않은 서버 오류(#73 리뷰)', () => {
     await waitFor(() => expect(sent.filter((request) => request.url.includes('/appointments?'))).toHaveLength(2));
     await userEvent.click(within(panel).getByRole('button', { name: '시술 완료' }));
     await userEvent.click(await screen.findByRole('button', { name: '완료만 하기' }));
-    expect(sent.filter((request) => request.method === 'PUT').map((request) => request.body)).toEqual([
+    expect(sent.filter((request) => request.method === 'PATCH').map((request) => request.body)).toEqual([
       { status: 'completed', version: 1 },
       { status: 'completed', version: 2 },
     ]);
@@ -178,7 +187,7 @@ describe('처리하지 않은 서버 오류(#73 리뷰)', () => {
   it('500은 FAILED, 401은 UNAUTHENTICATED로 돌려준다 — 던지지 않는다', async () => {
     const { api } = fake({
       'GET /appointments/a1': [json(200, appt('a1'))],
-      'PUT /appointments/a1/status': [fail(500, 'INTERNAL'), fail(401, 'UNAUTHENTICATED')],
+      'PATCH /appointments/a1': [fail(500, 'INTERNAL'), fail(401, 'UNAUTHENTICATED')],
     });
     expect(await api.setStatus('a1', 'completed')).toEqual({ ok: false, reason: 'FAILED' });
     expect(await api.setStatus('a1', 'completed')).toEqual({ ok: false, reason: 'UNAUTHENTICATED' });
