@@ -3,6 +3,11 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { before, after, test } = require('node:test');
 const { Client } = require('pg');
+const { Module } = require('@nestjs/common');
+const { NestFactory } = require('@nestjs/core');
+const { ApiExceptionFilter } = require('../dist/common/api-exception.filter.js');
+const { AppointmentM1Controller } = require('../dist/appointments-m1/appointment-m1.controller.js');
+const { signCookie } = require('../dist/owner-session.js');
 const { CompletionResolveService } = require('../dist/actions/completion-resolve.service.js');
 const { AppointmentM1Service } = require('../dist/appointments-m1/appointment-m1.service.js');
 const { CustomerService } = require('../dist/customers/customer.service.js');
@@ -18,30 +23,55 @@ const wallet = new WalletService();
 const shops = [randomUUID(), randomUUID()];
 const [shop] = shops;
 const menu = randomUUID();
+const owner = randomUUID();
+const secret = 'cd'.repeat(32);
+const authEnv = {
+  KAKAO_CLIENT_ID: 'test-app', KAKAO_CLIENT_SECRET: 'test-secret',
+  KAKAO_REDIRECT_URI: 'https://example.test/api/auth/kakao/callback', BV_SESSION_SECRET: secret,
+  BV_OWNER_CONSENT_VERSION: undefined, BV_OWNER_CONSENT_TEXT: undefined,
+};
+const savedEnv = Object.fromEntries(Object.keys(authEnv).map((key) => [key, process.env[key]]));
+const cookie = 'bv_session=' + signCookie(Buffer.from(secret, 'hex'), 'owner-session', `${owner}:${shop}`, 600);
+let app;
+let base;
 const service = (queuePostVisit = queueApprovedPostVisit) =>
   new CompletionResolveService(new AppointmentM1Service(), new CustomerService(), wallet, { cancelPreVisit, queuePostVisit });
 
 before(async () => {
+  for (const [key, value] of Object.entries(authEnv)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
   await admin.connect();
   await database.onModuleInit();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'S6 revert shop'), ($2, 'S6 revert other shop')", shops);
   await admin.query("INSERT INTO crm.menu (id, shop_id, name, default_price) VALUES ($1, $2, 'Synthetic menu', 30000)", [menu, shop]);
   await admin.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'post_amount', '{오늘 차감 금액} / {지갑 잔액}')", [shop]);
+  await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2)', [shop, owner]);
+  class TestModule {}
+  Module({ controllers: [AppointmentM1Controller], providers: [DatabaseService, AppointmentM1Service] })(TestModule);
+  app = await NestFactory.create(TestModule, { logger: false });
+  app.useGlobalFilters(new ApiExceptionFilter());
+  await app.listen(0, '127.0.0.1');
+  base = await app.getUrl();
 });
 
 after(async () => {
   try {
+    await app?.close();
     await database.onModuleDestroy();
     const tables = ['sms_messages', 'action_logs', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment_m1',
-      'customer', 'menu', 'sms_templates', 'shop_settings', 'idempotency_key'];
+      'customer', 'menu', 'sms_templates', 'shop_settings', 'idempotency_key', 'user_membership'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
   } finally {
     await admin.end();
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
 });
-
-const appointments = new AppointmentM1Service();
 
 async function customer(phone = null, customerShop = shop) {
   const id = randomUUID();
@@ -74,7 +104,14 @@ async function approve({ cardId }, extra = {}, key = randomUUID(), ownerShop = s
 
 async function setStatus(appointmentId, status) {
   const { rows: [{ version }] } = await admin.query('SELECT version FROM crm.appointment_m1 WHERE id = $1', [appointmentId]);
-  return database.withShop(shop, (tx) => appointments.setStatus(tx, shop, appointmentId, { version, status }));
+  const response = await fetch(`${base}/api/shops/${shop}/appointments/${appointmentId}`, {
+    method: 'PATCH',
+    headers: { Cookie: cookie, 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
+    body: JSON.stringify({ version, status }),
+  });
+  const body = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(body));
+  return body;
 }
 
 async function snapshot({ appointmentId, cardId }) {
@@ -139,6 +176,23 @@ test('예정 → 완료(수동)는 되돌리기가 아니라 회차·경고가 �
   assert.deepEqual(saved.warnings, []);
   const row = await snapshot(card);
   assert.deepEqual([row.status, row.cycle_seq, row.card, row.cardReason], ['completed', 1, 'dismissed', 'status_changed']);
+});
+
+test('상태 PATCH는 수동 완료 때 사전 문자를 취소하고 예정으로 돌아올 때 다시 예약한다', async () => {
+  const customerId = await customer('01000000422');
+  const appointmentId = randomUUID();
+  await admin.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'pre_visit', 'Synthetic reminder')", [shop]);
+  await admin.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, start_at, duration_min, status)
+    VALUES ($1, $2, $3, now() + interval '7 days', 60, 'cancelled')`, [appointmentId, shop, customerId]);
+  const reminder = async () => (await admin.query(`SELECT id, status, cancel_reason FROM crm.sms_messages
+    WHERE shop_id = $1 AND appointment_id = $2 AND kind = 'pre_visit_auto'`, [shop, appointmentId])).rows;
+  await setStatus(appointmentId, 'scheduled');
+  const [first] = await reminder();
+  assert.equal(first.status, 'scheduled');
+  await setStatus(appointmentId, 'completed');
+  assert.deepEqual(await reminder(), [{ id: first.id, status: 'cancelled', cancel_reason: 'appointment_completed' }]);
+  await setStatus(appointmentId, 'scheduled');
+  assert.deepEqual(await reminder(), [{ id: first.id, status: 'scheduled', cancel_reason: null }]);
 });
 
 test('되돌린 뒤 새 회차 카드를 미리 보면 앞 회차 차감이 남아 있어 DUPLICATE_DEDUCTION 경고가 붙는다', async () => {
