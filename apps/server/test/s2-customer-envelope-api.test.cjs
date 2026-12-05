@@ -162,13 +162,19 @@ test('T5·T6: 미로그인은 401, 다른 매장 고객은 404 — 둘 다 공�
     ['GET', `${C}/${mine.id}`],
     ['PATCH', `${C}/${mine.id}`, { version: 1, memo: '남의 매장' }],
     ['PUT', `${C}/${mine.id}/active`, { version: 1, active: false }],
+    ['PUT', `${C}/${mine.id}/sms-opt-out`, { version: 1, smsOptOut: true }],
     ['GET', `${C}/${mine.id}/notes`],
     ['POST', `${C}/${mine.id}/notes`, { content: '남의 매장 기록' }],
   ]) {
     assertFailure(await call(method, path, { cookie: ownerB, body }), 404, 'NOT_FOUND');
   }
   const after = await call('GET', `${C}/${mine.id}`, { envelope: false });
-  assert.deepEqual([after.body.version, after.body.memo, after.body.active], [1, null, true], '다른 매장 요청은 아무것도 바꾸지 않는다');
+  assert.deepEqual([after.body.version, after.body.memo, after.body.active, after.body.smsOptOut], [1, null, true, false], '다른 매장 요청은 아무것도 바꾸지 않는다');
+  // 동명이인 확인은 조회라 404가 아니라 "후보 없음" — 다른 매장 고객을 후보로 보여 주지 않는다.
+  const otherShop = assertEnvelope(await call('POST', `${C}/same-name-check`, { cookie: ownerB, body: { name: '격리 합성' }, key: null }), 200, ['needsReview', 'candidates']);
+  assert.deepEqual(otherShop, { needsReview: false, candidates: [] });
+  const notes = await admin.query('SELECT count(*)::int AS n FROM crm.customer_notes WHERE customer_id = $1', [mine.id]);
+  assert.equal(notes.rows[0].n, 0, '다른 매장의 기록 추가도 저장되지 않는다');
 });
 
 test('T7·T8: 입력 오류 422는 칸별 details를, 버전 충돌 409는 currentVersion을 그대로 싣는다', async () => {

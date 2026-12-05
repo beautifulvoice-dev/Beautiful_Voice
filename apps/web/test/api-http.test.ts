@@ -312,6 +312,22 @@ describe('고객 실제 어댑터 — 공통 응답(success·data·error)', () =
     const api = createHttpCustomerApi(createHttp(fetcher));
     expect(await api.get('c-1').catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
   });
+
+  it('W4: data 안 리소스 이름이 계약과 다르면 TypeError 대신 연결 실패로 본다(#168 리뷰)', async () => {
+    const { fetcher } = fakeFetch(
+      ok(200, { items: [row()], nextCursor: null }),
+      ok(200, { notes: 'x', nextCursor: null }),
+      ok(200, { item: row() }),
+      ok(201, { customer: null }),
+      ok(201, {}),
+    );
+    const api = createHttpCustomerApi(createHttp(fetcher));
+    expect(await api.list('').catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+    expect(await api.listNotes('c-1').catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+    expect(await api.get('c-1').catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+    expect(await api.create({ name: '합성' }).catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+    expect(await api.addNote('c-1', '합성 기록').catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+  });
 });
 
 
