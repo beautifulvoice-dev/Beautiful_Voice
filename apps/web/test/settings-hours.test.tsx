@@ -1,5 +1,5 @@
 // BEA-166 수용 기준(영업시간): 저장하고 다시 열면 그대로 · 잘못된 시각은 이유와 함께 거부 · 실패 ≠ 비어 있음. 데이터는 합성(절대 규칙 8).
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
@@ -29,7 +29,17 @@ const unsetApi = () => createMemorySettingsApi({ ...seedSettings(), businessHour
 const holiday = (day: string) => screen.getByRole('switch', { name: `${day}요일 정기 휴무` });
 const findHoliday = (day: string) => screen.findByRole('switch', { name: `${day}요일 정기 휴무` });
 const weeklyDays = async (api: SettingsApi) => (await api.listClosures()).flatMap((c) => (c.kind === 'weekly' ? [c.weekday] : []));
-const select = (label: string) => screen.getByRole('combobox', { name: label });
+/** 시각 칸(SEED 펼치는 목록, 멘토링 12/01 캘린더와 같은 부품) — 이름은 "월요일 여는 시각 10:00". */
+const select = (label: string) => screen.getByLabelText(new RegExp(`^${label}( |$)`));
+const findSelect = (label: string) => screen.findByLabelText(new RegExp(`^${label}( |$)`));
+async function pick(label: string, hhmm: string) {
+  const trigger = await findSelect(label);
+  await userEvent.click(trigger);
+  // 요일마다 목록이 있어 같은 시각이 여러 개 — 이 칸이 연 목록(aria-controls)에서 고른다.
+  const own = screen.getAllByRole('option', { name: hhmm }).find((o) => o.closest('[role="listbox"]')?.id === trigger.getAttribute('aria-controls'));
+  await userEvent.click(own!);
+  await waitFor(() => expect(select(label)).toHaveTextContent(hhmm));
+}
 
 describe('영업시간 값 바꾸기', () => {
   it('아직 안 넣었으면 모든 요일을 10:00~20:00 예시로 켜 둔다', () => {
@@ -110,8 +120,8 @@ describe('영업시간 화면', () => {
     renderAt('/settings/hours', api);
     expect(await findHoliday('월')).toBeChecked(); // 합성 데이터: 매주 월요일 휴무
     await userEvent.click(holiday('월'));
-    await userEvent.selectOptions(select('월요일 여는 시각'), '09:30');
-    await userEvent.selectOptions(select('월요일 닫는 시각'), '24:00');
+    await pick('월요일 여는 시각', '09:30');
+    await pick('월요일 닫는 시각', '24:00');
     await userEvent.click(screen.getByRole('button', { name: '저장' }));
 
     expect(await screen.findByRole('status')).toHaveTextContent(HOURS_SAVED_TEXT);
@@ -121,7 +131,7 @@ describe('영업시간 화면', () => {
     cleanup();
     renderAt('/settings/hours', api);
     expect(await findHoliday('월')).not.toBeChecked();
-    expect(select('월요일 여는 시각')).toHaveValue('09:30');
+    expect(await findSelect('월요일 여는 시각')).toHaveTextContent('09:30');
   });
 
   it('저장하면 화면을 저장된 모양(구간 정렬)으로 맞춘다 — 다시 열었을 때와 같다', async () => {
@@ -131,19 +141,19 @@ describe('영업시간 화면', () => {
     });
     renderAt('/settings/hours', api);
     // 첫 구간을 둘째 구간보다 늦게 옮긴다 → 저장 값은 [14:00~20:00, 20:30~21:00]
-    await userEvent.selectOptions(await screen.findByRole('combobox', { name: '화요일 닫는 시각' }), '21:00');
-    await userEvent.selectOptions(select('화요일 여는 시각'), '20:30');
+    await pick('화요일 닫는 시각', '21:00');
+    await pick('화요일 여는 시각', '20:30');
     await userEvent.click(screen.getByRole('button', { name: '저장' }));
     await screen.findByRole('status');
-    expect(select('화요일 여는 시각')).toHaveValue('14:00');
-    expect(select('화요일 닫는 시각')).toHaveValue('20:00');
+    expect(select('화요일 여는 시각')).toHaveTextContent('14:00');
+    expect(select('화요일 닫는 시각')).toHaveTextContent('20:00');
   });
 
   it('정기 휴무를 켜면 쉬는 날이 되고, 매주 휴무로 저장된다(W13 디자인)', async () => {
     const api = createMemorySettingsApi();
     renderAt('/settings/hours', api);
     await userEvent.click(await findHoliday('일'));
-    expect(screen.queryByRole('combobox', { name: '일요일 여는 시각' })).toBeNull();
+    expect(screen.queryByLabelText(/^일요일 여는 시각/)).toBeNull();
     expect(screen.getAllByText('쉬는 날')).toHaveLength(2); // 월·일
     await userEvent.click(screen.getByRole('button', { name: '저장' }));
     await screen.findByRole('status');
@@ -179,13 +189,13 @@ describe('영업시간 화면', () => {
   it('닫는 시각이 여는 시각보다 빠르면 그 요일 줄에 이유를 보이고 저장하지 않는다', async () => {
     const api = createMemorySettingsApi();
     renderAt('/settings/hours', api);
-    await userEvent.selectOptions(await screen.findByRole('combobox', { name: '화요일 여는 시각' }), '21:00');
+    await pick('화요일 여는 시각', '21:00');
     await userEvent.click(screen.getByRole('button', { name: '저장' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('화요일: 여는 시각이 닫는 시각보다 빨라야 해요.');
     expect((await api.getBusinessHours())?.['2']).toEqual([{ open: '10:00', close: '20:00' }]);
     // 고치기 시작하면 문구를 닫는다.
-    await userEvent.selectOptions(select('화요일 여는 시각'), '10:00');
+    await pick('화요일 여는 시각', '10:00');
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
@@ -256,7 +266,7 @@ describe('영업시간 화면', () => {
     renderAt('/settings/hours', api);
     expect(await findHoliday('화')).not.toBeChecked();
     await api.addClosure({ kind: 'weekly', weekday: 2, note: null }); // 다른 기기에서 화요일 정기 휴무
-    await userEvent.selectOptions(select('수요일 닫는 시각'), '19:00'); // 이 화면에서는 수요일 시각만 바꿈
+    await pick('수요일 닫는 시각', '19:00'); // 이 화면에서는 수요일 시각만 바꿈
     await userEvent.click(screen.getByRole('button', { name: '저장' }));
     await screen.findByRole('status');
     expect(await weeklyDays(api)).toEqual([1, 2]);
