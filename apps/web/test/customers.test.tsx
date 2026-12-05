@@ -88,7 +88,7 @@ describe('고객 목록·검색', () => {
 });
 
 describe('고객 등록 시트 (W5 디자인 "+ 고객: 시트")', () => {
-  it('"+ 고객"을 누르면 목록 위에 등록 시트가 열리고, 취소하면 목록으로 돌아가며 검색어는 남는다', async () => {
+  it('"+ 고객"을 누르면 목록 위에 등록 시트가 열리고, 닫기(X)를 누르면 목록으로 돌아가며 검색어는 남는다', async () => {
     const router = renderAt('/customers');
     await search('김');
     await userEvent.click(screen.getByRole('link', { name: '+ 고객' }));
@@ -98,7 +98,9 @@ describe('고객 등록 시트 (W5 디자인 "+ 고객: 시트")', () => {
     expect(document.querySelector('ul[aria-label="고객 목록"]')).toHaveTextContent('김하늘');
     expect(within(sheet).getByLabelText('이름 (필수)')).toHaveValue('');
 
-    await userEvent.click(within(sheet).getByRole('button', { name: '취소' }));
+    // 창 안에서는 머리의 닫기(X)가 취소를 대신한다(멘토링 12/01).
+    expect(within(sheet).queryByRole('button', { name: '취소' })).toBeNull();
+    await userEvent.click(within(sheet).getByRole('button', { name: '닫기' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(router.state.location.pathname).toBe('/customers');
     expect(screen.getByRole('searchbox', { name: '고객 검색' })).toHaveValue('김');
@@ -112,6 +114,43 @@ describe('고객 등록 시트 (W5 디자인 "+ 고객: 시트")', () => {
     expect(await screen.findByRole('heading', { level: 1, name: '최가람' })).toBeInTheDocument();
     expect(router.state.location.pathname).toMatch(/^\/customers\/c\d+$/u);
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('저장 중에는 닫기(X)·Escape로 창이 닫히지 않고, 응답이 오면 한 번만 저장돼 상세로 간다(#159 리뷰)', async () => {
+    const api = createMemoryCustomerApi();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let calls = 0;
+    const slow: CustomerApi = {
+      ...api,
+      create: async (input, o) => {
+        calls += 1;
+        await gate; // 응답이 늦다
+        return api.create(input, o);
+      },
+    };
+    const router = renderAt('/customers/new', slow);
+    const sheet = await screen.findByRole('dialog', { name: '고객 등록' });
+    await userEvent.type(within(sheet).getByLabelText('이름 (필수)'), '최가람');
+    await userEvent.click(within(sheet).getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(calls).toBe(1));
+
+    const close = within(sheet).getByRole('button', { name: '닫기' });
+    expect(close).toBeDisabled();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.getByRole('dialog', { name: '고객 등록' })).toBeInTheDocument(); // 그대로 열려 있다
+    expect(router.state.location.pathname).toBe('/customers/new');
+
+    release();
+    expect(await screen.findByRole('heading', { level: 1, name: '최가람' })).toBeInTheDocument();
+    expect(calls).toBe(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    // 저장이 끝난 뒤 다시 연 창은 평소처럼 닫힌다("저장 중"이 남지 않음).
+    await router.navigate('/customers/new');
+    const again = await screen.findByRole('dialog', { name: '고객 등록' });
+    await userEvent.click(within(again).getByRole('button', { name: '닫기' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 });
 

@@ -46,7 +46,7 @@ import { useEditorNavigation } from '@/lib/useEditorNavigation';
 import { useRetryKey } from '@/lib/retryKey';
 import { useIsPhone } from '@/lib/useLayout';
 import { cn } from '@/lib/utils';
-import { DateField, TimeField } from './DateTimeFields';
+import { DateField, TimeField } from '@/components/DateTimeFields';
 import { CalendarConfirmTitle, CalendarSheet, calendarIconButtonClass, sheetBodyClass, sheetFootClass, sheetHeadClass, titleClass } from './Sheet';
 
 export interface EntryStart {

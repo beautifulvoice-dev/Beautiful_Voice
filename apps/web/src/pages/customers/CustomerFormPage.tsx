@@ -5,8 +5,8 @@
 // 등록 창 "특이사항"은 첫 기록(firstNote), 수정 창에는 없다(기록은 상세에서 쌓는다). "거주지"는 neighborhood로 저장(D1·D10).
 import { validateNewCustomer, type CustomerErrorCode, type CustomerField, type FieldError } from '@bv/customers';
 import type { Candidate } from '@bv/customers/duplicates';
-import { ActionButton, Callout } from '@seed-design/react';
-import { useCallback, useId, useRef, useState, type ReactNode, type SyntheticEvent } from 'react';
+import { ActionButton, Callout, ResponsiveDialog } from '@seed-design/react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type SyntheticEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { EmptyState, ErrorState } from '@/components/states/DataState';
 import { CustomerConflictError, CustomerPhoneInUseError, CustomerValidationError, useCustomerApi } from '@/features/customers/api';
@@ -69,16 +69,23 @@ export function CustomerForm({
   initial: loaded,
   onCancel,
   cancelTo = '/customers',
+  inDialog = false,
+  onSavingChange,
 }: {
   initial: Customer | null;
   onCancel?: () => void;
   cancelTo?: string;
+  /** 등록 창 안: 머리의 닫기(X)가 취소를 대신하고 간격을 줄여 웹에서 스크롤 없이 보이게(멘토링 12/01). */
+  inDialog?: boolean;
+  /** 저장 중인지 창에 알린다 — 저장 중에는 창의 닫기(X·배경·Escape)를 막는다(#159 리뷰). */
+  onSavingChange?: (saving: boolean) => void;
 }) {
   // 충돌 뒤 다시 불러온 최신 행. 입력(초안)은 그대로 두고, 다음 저장은 이 행의 version으로 보낸다(설계 05 D4).
   const [latest, setLatest] = useState<Customer | null>(null);
   const initial = latest ?? loaded;
   const api = useCustomerApi();
   const navigate = useNavigate();
+  const formId = useId();
   const [name, setName] = useState(initial?.name ?? '');
   const [phone, setPhone] = useState(initial?.phone ? formatPhone(initial.phone) : '');
   // 등록 창에서만 쓴다 — 첫 기록(firstNote).
@@ -94,6 +101,11 @@ export function CustomerForm({
   // 동명이인 후보는 어떤 입력으로 조회했는지와 묶어 둔다 — 그 입력 그대로일 때만 "다른 고객이에요, 저장"이 통한다(#32 리뷰).
   const [sameName, setSameName] = useState<{ candidates: Candidate[]; name: string; phone: string | null } | null>(null);
   const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    onSavingChange?.(saving);
+  }, [saving, onSavingChange]);
+  // 저장이 끝나 상세로 넘어가며 폼이 사라질 때도 "저장 중"을 풀어 둔다 — 안 그러면 다음에 연 창이 닫히지 않는다.
+  useEffect(() => () => onSavingChange?.(false), [onSavingChange]);
   const [failed, setFailed] = useState<keyof typeof FAILED_TEXT | null>(null);
   const retryKey = useRetryKey();
   async function reloadLatest() {
@@ -169,10 +181,12 @@ export function CustomerForm({
     }
   }
 
-  return (
-    <form noValidate onSubmit={(e) => submit(e)} className="flex flex-col gap-4">
+  // 창 안(고객 등록): 칸은 스크롤되는 Body, 저장은 고정 Footer — 낮은 화면에서도 저장 버튼이 늘 보이게(멘토링 12/01, 지갑 창과 같은 틀).
+  // 창 밖(수정 페이지): 지금처럼 폼 아래에 저장·취소.
+  const fields = (<form id={formId} noValidate onSubmit={(e) => submit(e)} className={`flex flex-col ${inDialog ? 'gap-3' : 'gap-4'}`}>
+
       {/* 확인·저장 중에는 입력을 잠근다 — 조회한 값과 화면 값이 어긋나지 않게. */}
-      <fieldset disabled={saving} className="flex flex-col gap-4">
+      <fieldset disabled={saving} className={`flex flex-col ${inDialog ? 'gap-3' : 'gap-4'}`}>
         <Field label="이름 (필수)" error={errorText('name')}>
           {(p) => (
             <input
@@ -229,7 +243,7 @@ export function CustomerForm({
         {/* 등록 때만 — 첫 기록으로 남는다(설계 D8). 수정 뒤의 기록은 고객 상세 "기록 사항"에서 쌓는다(F4). */}
         {!loaded && (
           <Field label="특이사항">
-            {(p) => <textarea {...p} value={memo} onChange={(e) => setMemo(e.target.value)} rows={3} className={`${INPUT} py-2`} />}
+            {(p) => <textarea {...p} value={memo} onChange={(e) => setMemo(e.target.value)} rows={inDialog ? 2 : 3} className={`${INPUT} py-2`} />}
           </Field>
         )}
       </fieldset>
@@ -277,8 +291,25 @@ export function CustomerForm({
         </p>
       )}
 
+    </form>
+  );
+  if (inDialog) {
+    return (
+      <>
+        <ResponsiveDialog.Body>{fields}</ResponsiveDialog.Body>
+        <ResponsiveDialog.Footer>
+          <ActionButton type="submit" form={formId} variant="brandSolid" size="large" loading={saving} className="w-full">
+            저장
+          </ActionButton>
+        </ResponsiveDialog.Footer>
+      </>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-4">
+      {fields}
       <div className="flex flex-col gap-2">
-        <ActionButton type="submit" variant="brandSolid" size="large" loading={saving} className="w-full">
+        <ActionButton type="submit" form={formId} variant="brandSolid" size="large" loading={saving} className="w-full">
           저장
         </ActionButton>
         {onCancel ? (
@@ -291,7 +322,7 @@ export function CustomerForm({
           </ActionButton>
         )}
       </div>
-    </form>
+    </div>
   );
 }
 

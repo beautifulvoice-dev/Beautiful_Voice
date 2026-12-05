@@ -8,7 +8,7 @@
 // ASSUMPTION: 디자인의 "마지막 방문"·잔액·장부 옮기기 카드는 아직 데이터(계약 목록에 마지막 방문 없음, 지갑 M2, 장부 M4)가 없어 넣지 않는다.
 import type { Customer } from '@/features/customers/model';
 import { ActionButton, Chip, RadioGroupItemHiddenInput, ResponsiveDialog, SearchInput } from '@seed-design/react';
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import { Link, Outlet, useLocation, useMatch, useNavigate, useParams } from 'react-router';
 import { PhoneShopName } from '@/components/layout/PhoneShopName';
 import { EmptyState, ErrorState } from '@/components/states/DataState';
@@ -16,6 +16,7 @@ import { useCustomerApi } from '@/features/customers/api';
 import { formatPhone } from '@/features/customers/model';
 import { useLoad } from '@/lib/useLoad';
 import { CustomerForm } from './CustomerFormPage';
+import { DialogHeader } from '@/components/DialogHeader';
 
 type Show = 'active' | 'inactive';
 
@@ -41,7 +42,12 @@ export function CustomersPage() {
   const adding = useMatch('/customers/new') !== null;
   // 오른쪽 칸에 연 고객(/customers/:id). 폰에서는 상세만 보이도록 목록을 숨긴다(CSS만 — 칸이 다시 그려지지 않게).
   const { id: openId } = useParams();
-  const closeAdd = () => navigate('/customers', { replace: true, state: location.state });
+  // 등록 저장 중에는 창을 닫지 않는다 — 응답 전에 닫으면 저장됐는지 모른 채 입력이 사라진다(휴무·메뉴·담당자 창과 같은 규칙, #159 리뷰).
+  const [addSaving, setAddSaving] = useState(false);
+  const closeAdd = () => {
+    if (addSaving) return;
+    navigate('/customers', { replace: true, state: location.state });
+  };
 
   const addButton = (
     <ActionButton asChild variant="brandSolid" size="small">
@@ -103,13 +109,9 @@ export function CustomersPage() {
         <ResponsiveDialog.Positioner>
           <ResponsiveDialog.Backdrop />
           <ResponsiveDialog.Content>
-            <ResponsiveDialog.Header>
-              <ResponsiveDialog.Title>고객 등록</ResponsiveDialog.Title>
-            </ResponsiveDialog.Header>
-            <ResponsiveDialog.Body>
-              {/* 열 때마다 새로 만든다 — 지난번 입력이 남지 않게(#61 리뷰). 저장하면 그 고객 상세로 간다. */}
-              {adding && <CustomerForm initial={null} onCancel={closeAdd} />}
-            </ResponsiveDialog.Body>
+            <DialogHeader title="고객 등록" onClose={closeAdd} disabled={addSaving} />
+            {/* 열 때마다 새로 만든다 — 지난번 입력이 남지 않게(#61 리뷰). 저장하면 그 고객 상세로 간다. Body·Footer는 폼이 그린다. */}
+            {adding && <CustomerForm initial={null} onCancel={closeAdd} inDialog onSavingChange={setAddSaving} />}
           </ResponsiveDialog.Content>
         </ResponsiveDialog.Positioner>
       </ResponsiveDialog.Root>
