@@ -15,6 +15,6 @@ export function useActionsApi(injected?: ActionsApi): ActionsApi {
     if (injected) return injected;
     if (FAKE_API) return (fakeApi ??= createMockActions());
     if (!shopId) throw new Error('useActionsApi는 RequireSession 안에서만 쓴다');
-    return createHttpActionsApi(http, shopId);
+    return createHttpActionsApi(http);
   }, [injected, shopId]);
 }

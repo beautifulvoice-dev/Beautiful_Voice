@@ -17,7 +17,7 @@ function fakeFetch(...replies: (Response | Error)[]) {
     if (!(next instanceof Response)) throw next;
     return next;
   };
-  return { api: createHttpActionsApi(createHttp(fetcher), 'shop-1'), sent };
+  return { api: createHttpActionsApi(createHttp(fetcher)), sent };
 }
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 const fail = (status: number, code: string, details: unknown = {}) => json(status, { code, message: '서버 문구', details });
@@ -105,7 +105,7 @@ describe('완료 카드 HTTP 어댑터', () => {
     ] };
     const { api, sent } = fakeFetch(json(200, customer), json(200, wallet));
     expect(await api.contact(card)).toEqual({ phone: '010-0000-0000', passes: [{ id: 'pass-1', name: '윤곽 관리 10회권', remaining: 6 }], prepaidBalance: 20_000 });
-    expect(sent.map(({ url }) => url).sort()).toEqual(['/api/shops/shop-1/customers/cust-1', '/api/wallets/cust-1']);
+    expect(sent.map(({ url }) => url).sort()).toEqual(['/api/customers/cust-1', '/api/wallets/cust-1']);
   });
 
   it('번호가 없는 고객은 phone을 null로 둔다', async () => {
