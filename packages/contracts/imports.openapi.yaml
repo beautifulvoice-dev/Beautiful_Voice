@@ -129,6 +129,7 @@ components:
             - BALANCE_INVALID          # 선불잔액이 정수가 아니거나 지갑 저장 범위 밖(세 자리 쉼표·원은 허용)
             - SESSIONS_INVALID         # 잔여횟수가 정수가 아니거나 지갑 저장 범위 밖(회는 허용)
             - PASS_NAME_REQUIRED       # 잔여횟수만 있고 횟수권명 없음
+            - QUOTE_INVALID            # 닫는 따옴표 뒤에 글자가 붙은 칸("30000"0) — 값을 믿을 수 없어 그 줄을 가져오지 않음
             - TOO_MANY_CELLS           # 머리글보다 칸이 많음(따옴표 없는 쉼표 금액 등으로 칸이 밀림, 끝의 빈 칸은 괜찮음)
             - MERGE_CONFLICT           # 같은 번호 행끼리 이름·선불잔액·생년월일·거주동네가 다름(§9 ① → 그 번호 행 전부)
             - DUPLICATE_PASS           # 같은 번호 + 같은 횟수권명 반복(§9 ② → 그 번호 행 전부)
@@ -215,8 +216,8 @@ components:
               properties:
                 reason:
                   type: string
-                  enum: [EMPTY_FILE, NAME_COLUMN_MISSING, DUPLICATE_COLUMN, UNCLOSED_QUOTE, TOO_MANY_ROWS]
-                # UNCLOSED_QUOTE: 따옴표가 시작된 줄 / DUPLICATE_COLUMN: 겹친 머리글
+                  enum: [EMPTY_FILE, NAME_COLUMN_MISSING, DUPLICATE_COLUMN, UNCLOSED_QUOTE, HEADER_QUOTE_INVALID, TOO_MANY_ROWS]
+                # UNCLOSED_QUOTE: 따옴표 시작 줄 / HEADER_QUOTE_INVALID: 머리글 줄 / DUPLICATE_COLUMN: 겹친 머리글
                 line: { type: integer, minimum: 1 }
                 column: { type: string }
                 maxRows: { type: integer, enum: [2000] }
