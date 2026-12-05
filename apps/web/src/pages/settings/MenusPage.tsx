@@ -12,6 +12,7 @@ import { DURATION_RANGE, menuSummaryText, parsePriceText, PREP_RANGE, priceText,
 import { PREP_HELP_TEXT, PRICE_ERROR_TEXT, PRICE_HELP_TEXT } from '@/features/settings/messages';
 import { useSaveAction } from '@/features/settings/useSaveAction';
 import { useLoad } from '@/lib/useLoad';
+import { DialogHeader } from '@/components/DialogHeader';
 
 /** 시트가 열린 상태: 새 메뉴 추가, 또는 이 메뉴 고치기. */
 type Editing = { kind: 'new' } | { kind: 'edit'; id: string };
@@ -228,9 +229,7 @@ function MenuSheet({
       <ResponsiveDialog.Positioner>
         <ResponsiveDialog.Backdrop />
         <ResponsiveDialog.Content>
-          <ResponsiveDialog.Header>
-            <ResponsiveDialog.Title>{title}</ResponsiveDialog.Title>
-          </ResponsiveDialog.Header>
+          <DialogHeader title={title} onClose={() => close(false)} disabled={save.saving} />
           <form id="menu-form" noValidate onSubmit={submit}>
             <ResponsiveDialog.Body>
               <fieldset disabled={save.saving} className="flex flex-col gap-4 pb-2">

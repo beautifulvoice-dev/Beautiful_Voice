@@ -86,6 +86,22 @@ describe('고객 상세 — 지갑 내역', () => {
     expect(within(region).queryByRole('region', { name: '윤곽관리 10회권 내역' })).toBeNull();
   });
 
+  it('내역만 실패하면 잔액은 그대로 보이고 내역만 다시 읽는다', async () => {
+    const api = createMemoryWalletApi();
+    const summary = vi.spyOn(api, 'summary');
+    const entries = vi.spyOn(api, 'entries').mockRejectedValueOnce(new Error('down'));
+    const region = await renderWallet('c1', api);
+    const balance = await within(region).findByRole('button', { name: '선불금 잔액 320,000원' });
+    await userEvent.click(balance);
+    const history = within(region).getByRole('region', { name: '선불금 잔액 내역' });
+    const retry = await within(history).findByRole('button', { name: '다시 불러오기' });
+    expect(balance).toBeVisible();
+    await userEvent.click(retry);
+    expect(await within(history).findAllByRole('listitem')).toHaveLength(1);
+    expect(summary).toHaveBeenCalledTimes(1);
+    expect(entries).toHaveBeenCalledTimes(2);
+  });
+
   it('nextCursor가 있으면 [더 보기]로 이어 붙인다', async () => {
     const seed = seedWallet();
     for (let i = 0; i < 25; i++) {
@@ -130,18 +146,19 @@ describe('고객 상세 — 지갑 내역 중복 요청', () => {
 describe('지갑 실제 API', () => {
   it('세션 경로로 요약·내역을 읽는다(매장 ID 없음)', async () => {
     const calls: string[] = [];
-    const http = createHttp(async (url) => {
-      calls.push(url);
-      return new Response(JSON.stringify(url.startsWith('/api/wallets') ? { customerId: 'c1', prepaidBalance: 0, passes: [] } : { items: [], nextCursor: null }), { status: 200 });
+    const http = createHttp(async (url, init) => {
+      calls.push(`${init.method} ${url}`);
+      const data = url.endsWith('/wallet') ? { prepaidBalance: 0, passes: [] } : { walletEntries: [], nextCursor: null };
+      return new Response(JSON.stringify({ success: true, data, error: null }), { status: 200 });
     });
     const api = createHttpWalletApi(http);
     await api.summary('c1');
     await api.entries('c1', { unitType: 'sessions', passId: 'p1' }, 'cur');
     await api.entries('c1', { unitType: 'amount' });
     expect(calls).toEqual([
-      '/api/wallets/c1',
-      '/api/wallet-entries?customerId=c1&unitType=sessions&passId=p1&cursor=cur&limit=20',
-      '/api/wallet-entries?customerId=c1&unitType=amount&limit=20',
+      'GET /api/customers/c1/wallet',
+      'GET /api/customers/c1/wallet/entries?unitType=sessions&passId=p1&cursor=cur&limit=20',
+      'GET /api/customers/c1/wallet/entries?unitType=amount&limit=20',
     ]);
   });
 });

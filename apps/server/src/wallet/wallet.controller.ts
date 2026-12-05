@@ -1,10 +1,20 @@
-import type { CustomerPass, Page, WalletEntry, WalletEntryRecorded, WalletSummary } from '@bv/contracts';
-import { Body, Controller, Get, Header, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import type {
+  CustomerPass, CustomerWalletEntries, CustomerWalletSummary, ErrorResponse, Page, WalletEntry, WalletEntryRecorded, WalletReadResponse, WalletSummary,
+} from '@bv/contracts';
+import { Body, Catch, Controller, Get, Header, Param, Post, Query, Req, Res, UseFilters, UseGuards } from '@nestjs/common';
+import { ApiExceptionFilter } from '../common/api-exception.filter';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
 import { OwnerSessionGuard, type OwnerSessionRequest } from '../common/owner-shop.guard';
 import { DatabaseService } from '../database.service';
 import { walletEntries, walletSummary } from './wallet-queries';
 import { WalletService, type CustomerPassRecord, type WalletEntryRecord } from './wallet.service';
+
+@Catch()
+class WalletReadExceptionFilter extends ApiExceptionFilter {
+  protected override format(error: ErrorResponse<string>) {
+    return { success: false, data: null, error };
+  }
+}
 
 // 지갑 API(설계 13 §3·§4, wallet.openapi.yaml). ADR-0009 A단계 새 리소스 — 매장은 OwnerSessionGuard가 확인한
 // 세션에서만 정한다. 주소·본문에 매장 ID를 받지 않는다. 쓰기는 idempotentWrite → 공통 지갑 함수(매장 잠금 먼저).
@@ -26,6 +36,32 @@ export class WalletController {
   entries(@Req() session: OwnerSessionRequest, @Query() query: Record<string, string | string[] | undefined>): Promise<Page<WalletEntry>> {
     const { shopId } = session.ownerSession;
     return this.database.withShop(shopId, (client) => walletEntries(client, shopId, query));
+  }
+
+  @Get('customers/:customerId/wallet')
+  @Header('Cache-Control', 'no-store')
+  @UseFilters(WalletReadExceptionFilter)
+  async customerSummary(
+    @Req() session: OwnerSessionRequest, @Param('customerId') id: string,
+  ): Promise<WalletReadResponse<CustomerWalletSummary>> {
+    const { prepaidBalance, passes } = await this.summary(session, id);
+    return { success: true, data: { prepaidBalance, passes }, error: null };
+  }
+
+  @Get('customers/:customerId/wallet/entries')
+  @Header('Cache-Control', 'no-store')
+  @UseFilters(WalletReadExceptionFilter)
+  async customerEntries(
+    @Req() session: OwnerSessionRequest, @Param('customerId') id: string,
+    @Query() query: Record<string, string | string[] | undefined>,
+  ): Promise<WalletReadResponse<CustomerWalletEntries>> {
+    const { shopId } = session.ownerSession;
+    const { items, nextCursor } = await this.database.withShop(shopId, (client) => walletEntries(client, shopId, query, id));
+    const history = items.map(({ customerId, ...entry }) => {
+      void customerId;
+      return entry;
+    });
+    return { success: true, data: { walletEntries: history, nextCursor }, error: null };
   }
 
   @Post('wallet-entries')

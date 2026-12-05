@@ -225,6 +225,12 @@ export type CalendarBlockPatch = PatchOf<CalendarBlockFields>;
 export interface CalendarBlock extends CalendarBlockFields, RowMeta {}
 
 /** GET /calendar?from&to — from~to는 매장 날짜, 마지막 날 포함, 최대 42일 */
+export interface AppointmentListResponse {
+  success: true;
+  data: { appointments: Appointment[]; nextCursor: string | null };
+  error: null;
+}
+
 export interface CalendarResponse {
   staff: Staff[];
   appointments: Appointment[];

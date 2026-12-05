@@ -77,7 +77,9 @@ export function createHttp(fetcher: Fetcher = (input, init) => fetch(input, init
     }
     if (response.status === 204) return undefined as T;
     if (!response.ok) {
-      const body = (await response.json().catch(() => null)) as { code?: unknown; details?: unknown } | null;
+      type ErrorBody = { code?: unknown; details?: unknown };
+      const payload = (await response.json().catch(() => null)) as (ErrorBody & { error?: ErrorBody }) | null;
+      const body = payload?.error ?? payload;
       const code = typeof body?.code === 'string' ? body.code : 'UNKNOWN';
       const details = body?.details && typeof body.details === 'object' ? (body.details as Record<string, unknown>) : {};
       throw new HttpError(response.status, code, details);

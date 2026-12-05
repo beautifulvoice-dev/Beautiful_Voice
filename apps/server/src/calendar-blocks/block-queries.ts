@@ -1,8 +1,7 @@
 import type { CalendarBlock, Page } from '@bv/contracts';
 import type { ActiveBlock, Interval } from '@bv/scheduling/booking';
 import type { PoolClient } from 'pg';
-import { ApiError } from '../common/api-error';
-import { decodeCursor, parseLimit, toPage, type CursorPosition } from '../common/pagination';
+import { decodeTimestampCursor, parseLimit, toPage, type CursorPosition } from '../common/pagination';
 
 // 차단 읽기(설계 09). 모든 쿼리는 withShop 트랜잭션 안 + shop_id 조건(절대 규칙 5). 제거된 차단은 읽지 않는다.
 
@@ -43,12 +42,7 @@ export async function listActiveBlocks(
   client: PoolClient, shopId: string, range: Interval, rawCursor?: string | string[], rawLimit?: string | string[],
 ): Promise<Page<CalendarBlock>> {
   const limit = parseLimit(rawLimit);
-  const cursor = decodeCursor(rawCursor);
-  if (cursor && (
-    typeof cursor.v !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(cursor.v)
-    || !Number.isFinite(Date.parse(cursor.v)) || new Date(cursor.v).toISOString() !== cursor.v.slice(0, 23) + 'Z'
-    || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(cursor.id)
-  )) throw new ApiError(400, 'INVALID_CURSOR', 'cursor is invalid');
+  const cursor = decodeTimestampCursor(rawCursor);
   const rows = await blockRowsInRange(client, shopId, range, cursor, limit + 1);
   const { items, nextCursor } = toPage(rows, limit, (row) => ({ v: row.start_cursor, id: row.id }));
   return { items: items.map(toBlock), nextCursor };

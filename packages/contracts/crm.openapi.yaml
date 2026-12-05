@@ -269,6 +269,35 @@ paths:
         default: {$ref: '#/components/responses/Error'}
   /api/shops/{shopId}/appointments:
     parameters: [{$ref: '#/components/parameters/ShopId'}]
+    get:
+      summary: 캘린더 기간과 겹치는 예약 목록
+      description: 매장 날짜 양 끝 포함 최대 42일. 시술·정리 점유가 기간에 걸친 예약을 시작·ID 오름차순으로 반환한다. 취소·무효 및 예약·차단 겹침 정보는 캘린더 집계와 같은 기준이다.
+      parameters:
+        - {in: query, name: from, required: true, schema: {type: string, format: date}}
+        - {in: query, name: to, required: true, schema: {type: string, format: date}}
+        - {in: query, name: cursor, schema: {type: string}, description: 같은 기간의 이전 페이지가 돌려준 불투명 커서}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data, error]
+                properties:
+                  success: {const: true}
+                  data:
+                    type: object
+                    required: [appointments, nextCursor]
+                    properties:
+                      appointments: {type: array, items: {$ref: '#/components/schemas/Appointment'}}
+                      nextCursor: {type: [string, 'null']}
+                  error: {type: 'null'}
+        '400': {$ref: '#/components/responses/AppointmentListError'} # INVALID_RANGE / INVALID_CURSOR / INVALID_LIMIT
+        '401': {$ref: '#/components/responses/AppointmentListError'}
+        '404': {$ref: '#/components/responses/AppointmentListError'}
+        default: {$ref: '#/components/responses/AppointmentListError'}
     post:
       summary: 예약 등록(상태 scheduled). 겹침·차단·영업시간 밖·휴무는 거부하지 않고 warnings와 함께 저장한다(rev.3.1 §4.2)
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
@@ -394,6 +423,17 @@ components:
     IdempotencyKey: {in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 1, maxLength: 255}}
     IncludeInactive: {in: query, name: includeInactive, schema: {type: boolean, default: false}}
   responses:
+    AppointmentListError:
+      description: 예약 목록 조회 실패
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [success, data, error]
+            properties:
+              success: {const: false}
+              data: {type: 'null'}
+              error: {$ref: '#/components/schemas/Error'}
     Error:
       description: '{code, message, details}. message·details에 개인정보를 넣지 않는다'
       content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}

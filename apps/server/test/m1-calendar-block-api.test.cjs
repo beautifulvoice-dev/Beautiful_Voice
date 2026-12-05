@@ -169,11 +169,14 @@ test('기존 예약은 그대로, blocks·blockedBy만 달라진다 → 제거�
   assert.equal(after.version, 1);
   assert.deepEqual({ ...after, blockedBy: [] }, before, '예약 내용·상태·버전 그대로');
   assert.deepEqual(day.blocks.map((x) => x.id), [b.body.id]);
+  const list = () => call('GET', `${A}/appointments?from=2027-02-05&to=2027-02-05`);
+  assert.deepEqual((await list()).body.data.appointments.find((a) => a.id === appt.body.id).blockedBy, [b.body.id]);
   assert.deepEqual((await call('GET', `${A}/appointments/${appt.body.id}`)).body.blockedBy, [b.body.id], '상세도 같은 판정');
 
   assert.equal((await removeBlock(b.body.id, 1)).status, 204);
   const cleared = (await calendar('2027-02-05')).body;
   assert.deepEqual([cleared.blocks, cleared.appointments.find((a) => a.id === appt.body.id).blockedBy], [[], []]);
+  assert.deepEqual((await list()).body.data.appointments.find((a) => a.id === appt.body.id).blockedBy, []);
   assert.deepEqual(blockedOf(await book({ startAt: at('05', '11:00') })), [], '제거한 차단은 경고하지 않는다');
 });
 
