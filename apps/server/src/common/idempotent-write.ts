@@ -10,6 +10,7 @@ export interface WriteRequest {
   originalUrl?: string;
   headers: Record<string, string | string[] | undefined>;
   body?: unknown;
+  hasLegacyShopAlias?: boolean;
 }
 export interface WriteResponse {
   status(code: number): unknown;
@@ -35,7 +36,10 @@ export async function idempotentWrite<T>(
 ): Promise<T> {
   const key = parseIdempotencyKey(request.headers[IDEMPOTENCY_KEY_HEADER]);
   if (key === null) throw new ApiError(400, 'INVALID_IDEMPOTENCY_KEY', 'Idempotency-Key header is required');
-  const fingerprint = requestFingerprint(request.method, requestTarget(request.originalUrl ?? request.url), request.body ?? null);
+  const target = requestTarget(request.originalUrl ?? request.url);
+  // 전환 중 이미 저장된 옛 요청의 키도 새 주소에서 같은 쓰기로 재생한다.
+  const fingerprintTarget = request.hasLegacyShopAlias ? `/api/shops/${shopId}${target.slice(4)}` : target;
+  const fingerprint = requestFingerprint(request.method, fingerprintTarget, request.body ?? null);
   const result = await database.withShop(shopId, (client) =>
     runIdempotent(client, { key, fingerprint }, async () => {
       const body = await handler(client);

@@ -28,8 +28,13 @@ test('모든 $ref가 풀린다', () => {
   }
 });
 
-test('CRM 경로는 모두 /api/shops/{shopId} 아래다(매장 격리)', () => {
-  for (const path of Object.keys(crm.paths)) assert.match(path, /^\/api\/shops\/\{shopId\}\//);
+test('고객 세션 주소는 웹과 앱 인증을 명시하고 기존 주소와 응답 계약을 공유한다', () => {
+  const customerOps = ops(crm).filter(({ path }) => path.startsWith('/api/customers'));
+  assert.equal(customerOps.length, 9);
+  for (const { path, method, op } of customerOps) {
+    assert.deepEqual(op.security, [{ ownerSession: [] }, { appBearer: [] }]);
+    assert.deepEqual(op.responses, crm.paths[path.replace('/api/', '/api/shops/{shopId}/')][method].responses);
+  }
 });
 
 test('차단 목록은 날짜 범위로 조회하고 다음 페이지 커서를 반환한다', () => {

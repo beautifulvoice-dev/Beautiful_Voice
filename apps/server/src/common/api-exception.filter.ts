@@ -1,10 +1,29 @@
-import type { CommonErrorCode, ErrorResponse } from '@bv/contracts';
+import type { CommonErrorCode, ErrorResponse, JsonFailure } from '@bv/contracts';
 import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException, Logger } from '@nestjs/common';
 import { ApiError } from './api-error';
 
 // express 타입 의존성을 늘리지 않으려고 필요한 메서드만 적는다.
-interface HttpResponse {
+export interface HttpResponse {
+  statusCode: number;
+  vary(field: string): void;
+  setHeader(name: string, value: string): void;
   status(code: number): { json(body: unknown): void };
+}
+
+export const ENVELOPE_MEDIA_TYPE = 'application/vnd.beautifulvoice.envelope+json';
+
+export function wantsEnvelope(request: { headers: { accept?: string } }): boolean {
+  return request.headers.accept?.split(',').some((range) => {
+    const [type, ...parameters] = range.trim().toLowerCase().split(';');
+    const quality = parameters.map((value) => value.trim()).find((value) => value.startsWith('q='));
+    return type.trim() === ENVELOPE_MEDIA_TYPE && (quality === undefined || Number(quality.slice(2)) > 0);
+  }) ?? false;
+}
+
+export interface ErrorContext {
+  body: ErrorResponse<string>;
+  status: number;
+  host: ArgumentsHost;
 }
 
 const CODE_BY_STATUS: Record<number, CommonErrorCode> = {
@@ -23,10 +42,10 @@ export class ApiExceptionFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost): void {
     const response = host.switchToHttp().getResponse<HttpResponse>();
     const { status, body } = this.toErrorResponse(exception);
-    response.status(status).json(this.format(body));
+    response.status(status).json(this.format({ body, status, host }));
   }
 
-  protected format(body: ErrorResponse<string>): unknown {
+  protected format({ body }: ErrorContext): unknown {
     return body;
   }
 
@@ -50,10 +69,38 @@ export class ApiExceptionFilter implements ExceptionFilter {
 }
 
 @Catch()
+export class EnvelopeExceptionFilter extends ApiExceptionFilter {
+  protected override format({ body: error, status }: ErrorContext): unknown {
+    return failure(error, status);
+  }
+}
+
+@Catch()
+export class NegotiatedExceptionFilter extends EnvelopeExceptionFilter {
+  protected override format(context: ErrorContext): unknown {
+    const http = context.host.switchToHttp();
+    const response = http.getResponse<HttpResponse>();
+    response.vary('Accept');
+    if (!wantsEnvelope(http.getRequest())) return context.body;
+    response.setHeader('Content-Type', ENVELOPE_MEDIA_TYPE);
+    return super.format(context);
+  }
+}
+
+// 예약 목록은 Accept와 상관없이 늘 공통 응답이다(#161). 동작은 main 그대로 두고 새 format 모양에만 맞춘다.
+@Catch()
 export class AppointmentListExceptionFilter extends ApiExceptionFilter {
-  protected override format(error: ErrorResponse<string>) {
+  protected override format({ body: error }: ErrorContext): unknown {
     return { success: false, data: null, error };
   }
+}
+
+function failure(error: ErrorResponse<string>, status: number): JsonFailure<string> {
+  return {
+    success: false,
+    data: null,
+    error: status < 500 ? error : { code: error.code, message: '요청을 처리하지 못했어요. 잠시 뒤 다시 시도해 주세요.', details: {} },
+  };
 }
 
 function messageOf(exception: HttpException): string {

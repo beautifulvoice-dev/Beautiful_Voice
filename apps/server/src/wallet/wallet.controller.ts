@@ -1,8 +1,8 @@
 import type {
-  CustomerPass, CustomerWalletEntries, CustomerWalletSummary, ErrorResponse, Page, WalletEntry, WalletEntryRecorded, WalletReadResponse, WalletSummary,
+  CustomerPass, CustomerWalletEntries, CustomerWalletSummary, Page, WalletEntry, WalletEntryRecorded, WalletReadResponse, WalletSummary,
 } from '@bv/contracts';
 import { Body, Catch, Controller, Get, Header, Param, Post, Query, Req, Res, UseFilters, UseGuards } from '@nestjs/common';
-import { ApiExceptionFilter } from '../common/api-exception.filter';
+import { ApiExceptionFilter, type ErrorContext } from '../common/api-exception.filter';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
 import { OwnerSessionGuard, type OwnerSessionRequest } from '../common/owner-shop.guard';
 import { DatabaseService } from '../database.service';
@@ -11,7 +11,7 @@ import { WalletService, type CustomerPassRecord, type WalletEntryRecord } from '
 
 @Catch()
 class WalletReadExceptionFilter extends ApiExceptionFilter {
-  protected override format(error: ErrorResponse<string>) {
+  protected override format({ body: error }: ErrorContext): unknown {
     return { success: false, data: null, error };
   }
 }
