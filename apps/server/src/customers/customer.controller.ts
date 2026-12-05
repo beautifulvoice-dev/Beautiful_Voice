@@ -1,15 +1,15 @@
 import type { Customer, CustomerNote, Page, SameNameCheckResponse } from '@bv/contracts';
 import { Body, Controller, Get, Header, HttpCode, Param, Patch, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
-import { OwnerShopGuard } from '../common/owner-shop.guard';
+import { OwnerShopAliasGuard, OwnerShopId } from '../common/owner-shop.guard';
 import { DatabaseService } from '../database.service';
 import { CustomerNoteService } from './customer-notes.service';
 import { CustomerService } from './customer.service';
 
 // 계약 #42 "고객" 묶음: BEA-172(등록·검색·수정·동명이인) + BEA-173(비활성화·재활성화).
 // 검색어 q에 전화번호가 들어갈 수 있다 — 이 경로의 URL을 로그에 남기지 않는다(절대 규칙 8, 설계 D4).
-@Controller('api/shops/:shopId/customers')
-@UseGuards(OwnerShopGuard)
+@Controller(['api/shops/:shopId/customers', 'api/customers'])
+@UseGuards(OwnerShopAliasGuard)
 export class CustomerController {
   constructor(
     private readonly database: DatabaseService,
@@ -20,7 +20,7 @@ export class CustomerController {
   @Get()
   @Header('Cache-Control', 'no-store')
   list(
-    @Param('shopId') shopId: string,
+    @OwnerShopId() shopId: string,
     @Query() query: { q?: string; includeInactive?: string; cursor?: string; limit?: string },
   ): Promise<Page<Customer>> {
     return this.database.withShop(shopId, (client) => this.customers.list(client, shopId, query));
@@ -28,7 +28,7 @@ export class CustomerController {
 
   @Post()
   create(
-    @Param('shopId') shopId: string, @Body() body: unknown,
+    @OwnerShopId() shopId: string, @Body() body: unknown,
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
   ): Promise<Customer> {
     return idempotentWrite(this.database, shopId, request, response, 201, (client) => this.customers.create(client, shopId, body));
@@ -38,19 +38,19 @@ export class CustomerController {
   @Post('same-name-check')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
-  sameNameCheck(@Param('shopId') shopId: string, @Body() body: unknown): Promise<SameNameCheckResponse> {
+  sameNameCheck(@OwnerShopId() shopId: string, @Body() body: unknown): Promise<SameNameCheckResponse> {
     return this.database.withShop(shopId, (client) => this.customers.sameNameCheck(client, shopId, body));
   }
 
   @Get(':customerId')
   @Header('Cache-Control', 'no-store')
-  get(@Param('shopId') shopId: string, @Param('customerId') customerId: string): Promise<Customer> {
+  get(@OwnerShopId() shopId: string, @Param('customerId') customerId: string): Promise<Customer> {
     return this.database.withShop(shopId, (client) => this.customers.get(client, shopId, customerId));
   }
 
   @Patch(':customerId')
   update(
-    @Param('shopId') shopId: string, @Param('customerId') customerId: string, @Body() body: unknown,
+    @OwnerShopId() shopId: string, @Param('customerId') customerId: string, @Body() body: unknown,
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
   ): Promise<Customer> {
     return idempotentWrite(this.database, shopId, request, response, 200,
@@ -60,7 +60,7 @@ export class CustomerController {
   // 삭제 대신 비활성화, 다시 살리기. 예약은 자동 취소하지 않는다(결정 R30·S4).
   @Put(':customerId/active')
   setActive(
-    @Param('shopId') shopId: string, @Param('customerId') customerId: string, @Body() body: unknown,
+    @OwnerShopId() shopId: string, @Param('customerId') customerId: string, @Body() body: unknown,
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
   ): Promise<Customer> {
     return idempotentWrite(this.database, shopId, request, response, 200,
@@ -70,7 +70,7 @@ export class CustomerController {
   // 문자 수신 거부(rev.3.1 §4.1, BEA-227 ④). 다른 기능(대기 문자·카드)에 영향이 있는 스위치라 PATCH와 따로 둔다(/active와 같은 이유).
   @Put(':customerId/sms-opt-out')
   setSmsOptOut(
-    @Param('shopId') shopId: string, @Param('customerId') customerId: string, @Body() body: unknown,
+    @OwnerShopId() shopId: string, @Param('customerId') customerId: string, @Body() body: unknown,
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
   ): Promise<Customer> {
     return idempotentWrite(this.database, shopId, request, response, 200,
@@ -81,14 +81,14 @@ export class CustomerController {
   @Get(':customerId/notes')
   @Header('Cache-Control', 'no-store')
   listNotes(
-    @Param('shopId') shopId: string, @Param('customerId') customerId: string, @Query() query: { cursor?: string; limit?: string },
+    @OwnerShopId() shopId: string, @Param('customerId') customerId: string, @Query() query: { cursor?: string; limit?: string },
   ): Promise<Page<CustomerNote>> {
     return this.database.withShop(shopId, (client) => this.notes.list(client, shopId, customerId, query));
   }
 
   @Post(':customerId/notes')
   addNote(
-    @Param('shopId') shopId: string, @Param('customerId') customerId: string, @Body() body: unknown,
+    @OwnerShopId() shopId: string, @Param('customerId') customerId: string, @Body() body: unknown,
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
   ): Promise<CustomerNote> {
     return idempotentWrite(this.database, shopId, request, response, 201,

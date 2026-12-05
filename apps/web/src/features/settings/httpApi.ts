@@ -1,7 +1,7 @@
 // 설정 창구의 실제 API 구현(#45·#46 서버, 계약 #42). 화면은 SettingsApi만 안다 — 서버 오류 code를 기존 오류 클래스로 옮긴다.
 import type { AppointmentRules, BusinessHours, BusinessHoursBody, Closure, Menu, ShopInfo, Staff } from '@bv/contracts';
 import type { ResourceErrorCode, ResourceField, SettingsError } from '@bv/scheduling/shop-settings';
-import { HttpError, shopPath, type Http } from '@/lib/http';
+import { HttpError, sessionPath, type Http } from '@/lib/http';
 import { randomKey } from './useSaveAction';
 import { FieldsInvalidError, SettingsInvalidError, SettingsNotFoundError, VersionConflictError, type SettingsApi } from './api';
 
@@ -23,8 +23,8 @@ export function toSettingsError(err: unknown): unknown {
   }
 }
 
-export function createHttpSettingsApi(http: Http, shopId: string): SettingsApi {
-  const path = (...s: string[]) => shopPath(shopId, ...s);
+export function createHttpSettingsApi(http: Http): SettingsApi {
+  const path = sessionPath;
   const mapped = <T,>(p: Promise<T>) => p.catch((e: unknown) => Promise.reject(toSettingsError(e)));
   const key = (o?: { idempotencyKey?: string }) => ({ idempotencyKey: o?.idempotencyKey ?? randomKey() });
   const includeInactive = (o?: { includeInactive?: boolean }) => (o?.includeInactive ? { includeInactive: true } : undefined);

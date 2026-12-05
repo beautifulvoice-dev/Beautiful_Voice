@@ -203,6 +203,6 @@ export function useCustomerApi(): CustomerApi {
     if (injected) return injected;
     if (FAKE_API) return (fakeApi ??= createMemoryCustomerApi(seedCustomersWithScene()));
     if (!shopId) throw new Error('useCustomerApi는 RequireSession 안에서만 쓴다');
-    return createHttpCustomerApi(http, shopId);
+    return createHttpCustomerApi(http);
   }, [injected, shopId]);
 }

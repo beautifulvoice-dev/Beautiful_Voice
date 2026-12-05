@@ -18,7 +18,7 @@ import type {
   Staff as ContractStaff,
 } from '@bv/contracts';
 import { randomKey } from '@/features/settings/useSaveAction';
-import { envelopeField, HttpError, NetworkError, shopPath, type Http } from '@/lib/http';
+import { envelopeField, HttpError, NetworkError, sessionPath, type Http } from '@/lib/http';
 import type { CalendarApi, CalendarReads, SavedAppointment, SaveReject, SaveResult } from './api';
 import { visibleStaff, type CalendarAppointment, type CalendarBlock, type Menu } from './model';
 
@@ -70,8 +70,8 @@ function toReject(err: unknown): SaveResult<never> {
 /** 화면 표시용 칸 — 바꾸기 요청에 싣지 않는다. */
 const DISPLAY_ONLY = new Set(['customerName', 'customerPhone', 'menuName']);
 
-export function createHttpCalendarApi(http: Http, shopId: string): CalendarApi {
-  const path = (...s: string[]) => shopPath(shopId, ...s);
+export function createHttpCalendarApi(http: Http): CalendarApi {
+  const path = sessionPath;
   /** 예약 id → 마지막으로 본 version. */
   const versions = new Map<string, number>();
   const remember = <T extends CalendarAppointment>(a: T): T => {

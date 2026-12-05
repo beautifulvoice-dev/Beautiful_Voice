@@ -28,8 +28,27 @@ test('모든 $ref가 풀린다', () => {
   }
 });
 
-test('CRM 경로는 모두 /api/shops/{shopId} 아래다(매장 격리)', () => {
-  for (const path of Object.keys(crm.paths)) assert.match(path, /^\/api\/shops\/\{shopId\}\//);
+test('세션 기준 CRM 주소는 호환 주소와 계약을 공유하고 매장 ID를 받지 않는다', () => {
+  const legacyPrefix = '/api/shops/{shopId}';
+  const legacyOnly = ['/calendar', '/appointments/{appointmentId}/status'];
+  const session = [{ ownerSession: [] }, { appBearer: [] }];
+  for (const [path, old] of Object.entries(crm.paths)) {
+    if (!path.startsWith(legacyPrefix)) continue;
+    const suffix = path.slice(legacyPrefix.length);
+    const current = crm.paths['/api' + suffix];
+    if (legacyOnly.includes(suffix)) { assert.equal(current, undefined); continue; }
+    assert.deepEqual(new Set(Object.keys(current).filter((key) => key !== 'parameters')),
+      new Set(Object.keys(old).filter((key) => key !== 'parameters')), suffix);
+    assert.deepEqual(current.parameters ?? [], old.parameters.filter((p) => p.$ref !== '#/components/parameters/ShopId'));
+    for (const [method, op] of Object.entries(current)) {
+      if (method === 'parameters') continue;
+      assert.deepEqual(op.security, session);
+      for (const field of ['parameters', 'requestBody', 'responses']) assert.deepEqual(op[field], old[method][field]);
+    }
+  }
+  const auth = load('auth.openapi.yaml');
+  assert.deepEqual(auth.paths['/api/shop'].get.security, session);
+  assert.deepEqual(auth.paths['/api/shop'].get.responses, auth.paths[legacyPrefix].get.responses);
 });
 
 test('차단 목록은 날짜 범위로 조회하고 다음 페이지 커서를 반환한다', () => {
@@ -363,7 +382,7 @@ test('옵마 범위의 활성 JSON 경로는 두 응답 표현을 제공하고 2
     for (const { method, path, op } of ops(doc)) {
       const failure = resolve(doc, op.responses.default.$ref).content;
       if (!failure[mime]) continue;
-      negotiated.push(`${method.toUpperCase()} ${path.split('/').at(-1)}`);
+      if (doc !== crm || !path.startsWith('/api/shops/')) negotiated.push(`${method.toUpperCase()} ${path.split('/').at(-1)}`);
       assert.ok(failure['application/json']);
       for (const [status, response] of Object.entries(op.responses)) {
         const content = (response.$ref ? resolve(doc, response.$ref) : response).content;

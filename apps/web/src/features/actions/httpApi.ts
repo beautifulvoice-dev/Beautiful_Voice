@@ -19,9 +19,8 @@ function toScreenError(err: unknown): unknown {
   return err;
 }
 
-/** shopId는 고객 번호를 읽을 때만 쓴다 — 고객 API는 아직 매장 경로다(#42). */
-export function createHttpActionsApi(http: Http, shopId: string): ActionsApi {
-  const customers = createHttpCustomerApi(http, shopId);
+export function createHttpActionsApi(http: Http): ActionsApi {
+  const customers = createHttpCustomerApi(http);
   const wallets = createHttpWalletApi(http);
   const mapped = <T,>(p: Promise<T>) => p.catch((e: unknown) => Promise.reject(toScreenError(e)));
   return {

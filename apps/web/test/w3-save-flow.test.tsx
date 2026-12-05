@@ -176,7 +176,7 @@ describe('W3 저장 흐름(설계 06)', () => {
         return json({ code: 'UNAVAILABLE' }, 503);
       }
       return json({ items: [], nextCursor: 'ignored' });
-    }), 'shop-1');
+    }));
     renderAt(calendarApi(), customers);
     const sheet = await openSheet();
     const field = within(sheet).getByPlaceholderText('이름 두 글자');
@@ -190,7 +190,7 @@ describe('W3 저장 흐름(설계 06)', () => {
     expect(await within(sheet).findByRole('button', { name: '"현재" 새 고객으로 넣기' })).toBeInTheDocument();
     await act(async () => { release(json({ items: [{ id: 'old', name: '이전 고객' }], nextCursor: null })); await late; });
     expect(within(sheet).queryByText('이전 고객')).not.toBeInTheDocument();
-    expect(urls).toEqual(['이전', '현재', '현재'].map((q) => `/api/shops/shop-1/customers?q=${encodeURIComponent(q)}&limit=5`));
+    expect(urls).toEqual(['이전', '현재', '현재'].map((q) => `/api/customers?q=${encodeURIComponent(q)}&limit=5`));
   });
 
   it('메뉴와 담당자 규칙은 따로 다시 읽고 규칙 미확인 상태에서 저장을 막는다', async () => {

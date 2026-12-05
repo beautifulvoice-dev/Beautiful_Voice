@@ -177,7 +177,12 @@ test('browser login issues a session and only authorizes the current shop', asyn
   const allowed = await request('/api/shops/' + shopId, sessionCookie);
   assert.equal(allowed.status, 200);
   assert.deepEqual(await allowed.json(), shop);
+  const shopWithToken = (token) => browserFetch(base + '/api/shop', { headers: { Authorization: token } });
+  assert.equal((await request('/api/shop')).status, 401);
+  assert.deepEqual(await (await request('/api/shop', sessionCookie)).json(), shop);
+  assert.deepEqual(await (await shopWithToken(appBearer(60))).json(), shop);
   membership = otherShop;
+  assert.equal((await shopWithToken(appBearer(60))).status, 401);
   assert.equal((await request('/api/auth/session', sessionCookie)).status, 401);
   assert.equal((await sessionProbe({ Authorization: appBearer(60) })).status, 401);
 });

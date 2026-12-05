@@ -1,5 +1,5 @@
 // 머리줄에 보일 매장 이름 (화면 설계서 §3.1 "매장 전환" 자리). M1은 표시만 하고 바꾸기는 없다.
-// 이름은 이미 있는 GET /api/shops/{shopId}(로그인 확인 #34, auth.openapi.yaml)로 받는다.
+// 이름은 GET /api/shop에서 받는다.
 import type { OwnerShopResponse } from '@bv/contracts';
 import { createContext, useContext } from 'react';
 import { DEV_SKIP_LOGIN } from '@/features/auth/session';
@@ -9,8 +9,8 @@ export type ShopNameLoader = (shopId: string) => Promise<string>;
 /** 이름을 못 받았을 때(개발용 로그인 건너뛰기 등) 보이는 자리 글자. */
 export const FALLBACK_SHOP_NAME = '내 매장';
 
-export async function fetchShopName(shopId: string): Promise<string> {
-  const response = await fetch(`/api/shops/${encodeURIComponent(shopId)}`, { headers: { Accept: 'application/json' } });
+export async function fetchShopName(): Promise<string> {
+  const response = await fetch('/api/shop', { headers: { Accept: 'application/json' } });
   if (!response.ok) throw new Error(`SHOP_${response.status}`);
   return ((await response.json()) as OwnerShopResponse).name;
 }

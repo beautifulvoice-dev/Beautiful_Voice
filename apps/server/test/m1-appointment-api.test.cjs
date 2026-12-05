@@ -11,9 +11,9 @@ const { Client } = require('pg');
 const { DatabaseService } = require('../dist/database.service.js');
 const { ApiExceptionFilter } = require('../dist/common/api-exception.filter.js');
 const { lockShopWrites } = require('../dist/common/shop-lock.js');
-const { AppointmentM1Controller } = require('../dist/appointments-m1/appointment-m1.controller.js');
+const { AppointmentM1Controller, CalendarM1Controller } = require('../dist/appointments-m1/appointment-m1.controller.js');
 const { AppointmentM1Service } = require('../dist/appointments-m1/appointment-m1.service.js');
-const { signCookie } = require('../dist/owner-session.js');
+const { APP_SESSION_PURPOSE, signCookie } = require('../dist/owner-session.js');
 const { SettingsController } = require('../dist/settings/settings.controller.js');
 const { SettingsService } = require('../dist/settings/settings.service.js');
 
@@ -49,7 +49,7 @@ before(async () => {
   await admin.query("INSERT INTO crm.shop_closure (shop_id, kind, start_date, end_date) VALUES ($1, 'holiday', '2026-12-25', '2026-12-25')", [shopA]);
 
   class TestModule {}
-  Module({ controllers: [AppointmentM1Controller, SettingsController], providers: [DatabaseService, AppointmentM1Service, SettingsService] })(TestModule);
+  Module({ controllers: [AppointmentM1Controller, CalendarM1Controller, SettingsController], providers: [DatabaseService, AppointmentM1Service, SettingsService] })(TestModule);
   app = await NestFactory.create(TestModule, { logger: false });
   app.useGlobalFilters(new ApiExceptionFilter());
   await app.listen(0, '127.0.0.1');
@@ -79,8 +79,9 @@ const A = `/api/shops/${shopA}/appointments`;
 
 const envelope = 'application/vnd.beautifulvoice.envelope+json';
 
-async function call(method, path, { cookie = ownerA, body, accept, key = randomUUID() } = {}) {
-  const headers = { Cookie: cookie };
+async function call(method, path, { cookie = ownerA, bearer, body, accept, key = randomUUID() } = {}) {
+  const headers = cookie ? { Cookie: cookie } : {};
+  if (bearer) headers.Authorization = `Bearer ${bearer}`;
   if (accept) headers.Accept = accept;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (key && method !== 'GET') headers['Idempotency-Key'] = key;
@@ -306,8 +307,31 @@ test('같은 키·같은 요청은 같은 응답 재생, 같은 키·다른 요�
   assert.equal((await call('POST', A, { body, key: null })).body.code, 'INVALID_IDEMPOTENCY_KEY');
 });
 
+test('세션 주소에서는 쿠키·Bearer로 같은 결과를 보고 이전 주소의 쓰기를 재생한다', async () => {
+  const appToken = (user, shop) => signCookie(Buffer.from(SECRET, 'hex'), APP_SESSION_PURPOSE, `${user}:${shop}`, 600);
+  const path = '/api/appointments';
+  const key = randomUUID();
+  const body = { customerId: customerA, staffId: staff1, startAt: at('08', '11:00'), durationMin: 30 };
+  const original = await call('POST', A, { body, key });
+  const bearer = appToken(userA, shopA);
+  const replay = await call('POST', path, { cookie: null, bearer, body, key });
+  assert.deepEqual([replay.status, replay.replayed, replay.body], [201, 'true', original.body]);
+  const detail = `${path}/${original.body.id}`;
+  const cookieRead = await call('GET', detail);
+  assert.deepEqual((await call('GET', detail, { cookie: null, bearer })).body, cookieRead.body);
+  assert.equal((await call('GET', detail, { cookie: null })).status, 401);
+  assert.equal((await call('GET', detail, { cookie: null, bearer: appToken(userB, shopB) })).status, 404);
+  assert.equal((await call('GET', `${A}/${original.body.id}`, { cookie: null, bearer })).status, 401);
+  assert.equal((await call('POST', path, { body: { ...body, durationMin: 50 }, key })).body.code, 'IDEMPOTENCY_KEY_REUSED');
+  assert.equal((await call('PUT', detail + '/status', { body: { version: 1, status: 'completed' } })).status, 404);
+  const edit = { body: { version: 1, memo: '합성 세션 수정' }, key: randomUUID() };
+  const updated = await call('PATCH', detail, edit);
+  const legacyReplay = await call('PATCH', `${A}/${original.body.id}`, edit);
+  assert.deepEqual([legacyReplay.status, legacyReplay.replayed, legacyReplay.body], [200, 'true', updated.body]);
+});
+
 test('잘못된 JSON은 공통 표현에서 파서 메시지를 노출하지 않는다', async () => {
-  const malformed = (accept) => fetch(base + A, {
+  const malformed = (accept, path = A) => fetch(base + path, {
     method: 'POST', headers: { Cookie: ownerA, Accept: accept, 'Content-Type': 'application/json' },
     body: '합성 입력',
   });
@@ -317,6 +341,9 @@ test('잘못된 JSON은 공통 표현에서 파서 메시지를 노출하지 않
   const error = await wrapped.json();
   assert.deepEqual([error.success, error.data, error.error.code, error.error.details], [false, null, 'BAD_REQUEST', {}]);
   assert.ok(!error.error.message.includes('합성 입력'));
+  const session = await malformed(envelope, '/api/appointments');
+  assert.equal(session.status, 400);
+  assert.deepEqual(await session.json(), error);
   assert.equal((await (await malformed('application/json')).json()).code, 'BAD_REQUEST');
 });
 

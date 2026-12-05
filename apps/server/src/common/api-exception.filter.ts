@@ -115,9 +115,9 @@ function failure(error: ErrorResponse<string>, status: number): JsonFailure<stri
 // 본문 파서가 라우팅 전 거절한 활성 쓰기 경로에도 같은 응답 표현을 적용한다.
 function hasNegotiatedJsonInput({ method, path }: HttpRequest): boolean {
   if (method === 'POST') {
-    return /^\/api\/(?:shops\/[^/]+\/(?:appointments(?:\/preview-warnings)?|calendar-blocks)|wallet-entries|passes|actions\/(?:resolve-batch|[^/]+\/(?:preview|resolve|dismiss|undismiss|reopen)))\/?$/i.test(path);
+    return /^\/api\/(?:(?:shops\/[^/]+\/)?(?:appointments(?:\/preview-warnings)?|calendar-blocks)|wallet-entries|passes|actions\/(?:resolve-batch|[^/]+\/(?:preview|resolve|dismiss|undismiss|reopen)))\/?$/i.test(path);
   }
-  return method === 'PATCH' && /^\/api\/shops\/[^/]+\/(?:appointments|calendar-blocks)\/[^/]+\/?$/i.test(path);
+  return method === 'PATCH' && /^\/api\/(?:shops\/[^/]+\/)?(?:appointments|calendar-blocks)\/[^/]+\/?$/i.test(path);
 }
 
 function messageOf(exception: HttpException): string {

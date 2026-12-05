@@ -281,7 +281,7 @@ export function useCalendarApi(): CalendarApi {
     if (injected) return injected;
     if (FAKE_API) return (fakeApi ??= createMemoryCalendarApi());
     if (!shopId) throw new Error('useCalendarApi는 RequireSession 안에서만 쓴다');
-    return createHttpCalendarApi(http, shopId);
+    return createHttpCalendarApi(http);
   }, [injected, shopId]);
 }
 

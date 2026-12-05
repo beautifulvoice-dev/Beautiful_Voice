@@ -1,4 +1,4 @@
-import { type CanActivate, type ExecutionContext, Injectable } from '@nestjs/common';
+import { type CanActivate, createParamDecorator, type ExecutionContext, Injectable } from '@nestjs/common';
 import type { IncomingMessage } from 'node:http';
 import { DatabaseService } from '../database.service';
 import { APP_SESSION_PURPOSE, authConfig, ownerConsent, readCookie, SESSION_COOKIE, verifyCookie } from '../owner-session';
@@ -25,6 +25,16 @@ interface OwnerIdentity {
 
 export type OwnerSessionRequest = IncomingMessage & { ownerSession: OwnerIdentity };
 
+type ShopAliasRequest = OwnerSessionRequest & {
+  params?: { shopId?: string };
+  ownerShopId?: string;
+  hasLegacyShopAlias?: boolean;
+};
+
+export const OwnerShopId = createParamDecorator((_data: unknown, context: ExecutionContext): string => {
+  return context.switchToHttp().getRequest<{ ownerShopId: string }>().ownerShopId;
+});
+
 export function requireOwnerIdentity(database: DatabaseService, request: IncomingMessage): Promise<OwnerIdentity> {
   return verifyOwnerIdentity(database, readCookie(request.headers.cookie, SESSION_COOKIE), 'owner-session');
 }
@@ -40,10 +50,10 @@ async function verifyOwnerIdentity(database: DatabaseService, token: string, pur
   return { userId, shopId };
 }
 
-// ADR-0009 A단계의 새 경로에서만 사용한다. 컨트롤러는 검증된 req.ownerSession으로 매장을 정한다.
+// 세션 기준 경로의 컨트롤러는 검증된 req.ownerSession으로 매장을 정한다.
 @Injectable()
 export class OwnerSessionGuard implements CanActivate {
-  constructor(private readonly database: DatabaseService) {}
+  constructor(protected readonly database: DatabaseService) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest<IncomingMessage & { ownerSession?: OwnerIdentity }>();
@@ -78,6 +88,24 @@ export class OwnerShopGuard implements CanActivate {
     const request = context.switchToHttp().getRequest<IncomingMessage & { params?: Record<string, string> }>();
     const shopId = await requireOwnerShop(this.database, request);
     if (request.params?.shopId !== shopId) throw shopNotFound();
+    return true;
+  }
+}
+
+// 기존 경로는 여전히 쿠키 인증과 경로 매장 일치가 필요하다.
+@Injectable()
+export class OwnerShopAliasGuard extends OwnerSessionGuard {
+  override async canActivate(context: ExecutionContext): Promise<boolean> {
+    const request = context.switchToHttp().getRequest<ShopAliasRequest>();
+    if (request.params?.shopId === undefined) {
+      await super.canActivate(context);
+      request.ownerShopId = request.ownerSession.shopId;
+      request.hasLegacyShopAlias = true;
+    } else {
+      const shopId = await requireOwnerShop(this.database, request);
+      if (request.params.shopId !== shopId) throw shopNotFound();
+      request.ownerShopId = shopId;
+    }
     return true;
   }
 }

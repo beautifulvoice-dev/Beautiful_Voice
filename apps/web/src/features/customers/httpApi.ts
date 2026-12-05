@@ -1,7 +1,7 @@
 // 고객 창구의 실제 API 구현(#47·#48 서버, 계약 #42). 화면은 CustomerApi만 안다.
 import type { FieldError } from '@bv/customers';
 import type { Customer as ContractCustomer, CustomerNote as ContractNote, Page, SameNameCheckResponse } from '@bv/contracts';
-import { HttpError, shopPath, type Http } from '@/lib/http';
+import { HttpError, sessionPath, type Http } from '@/lib/http';
 import { randomKey } from '@/features/settings/useSaveAction';
 import { CustomerConflictError, CustomerPhoneInUseError, CustomerValidationError, NoteContentError, type CustomerApi } from './api';
 import type { Customer, CustomerNote } from './model';
@@ -41,8 +41,8 @@ function toCustomerError(err: unknown): unknown {
   return err;
 }
 
-export function createHttpCustomerApi(http: Http, shopId: string): CustomerApi {
-  const path = (...s: string[]) => shopPath(shopId, 'customers', ...s);
+export function createHttpCustomerApi(http: Http): CustomerApi {
+  const path = (...s: string[]) => sessionPath('customers', ...s);
   const mapped = <T,>(p: Promise<T>) => p.catch((e: unknown) => Promise.reject(toCustomerError(e)));
 
   return {
