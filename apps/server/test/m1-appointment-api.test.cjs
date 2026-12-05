@@ -344,7 +344,9 @@ test('변경: 자기 자신과는 겹치지 않고 조금 옮길 수 있다, 오
   assert.equal(stale.status, 409);
   assert.deepEqual(stale.body.details, { currentVersion: 2 });
   assert.equal((await patch(made.body.id, { memo: 'x' })).body.details.fields[0].code, 'REQUIRED');
-  assert.equal((await patch(made.body.id, { version: 2, status: 'cancelled' })).body.details.fields[0].code, 'UNKNOWN_FIELD');
+  const mixed = await patch(made.body.id, { version: 2, status: 'cancelled', memo: 'x' });
+  assert.equal(mixed.status, 422);
+  assert.deepEqual(mixed.body.details.fields, [{ field: 'memo', code: 'UNKNOWN_FIELD' }]);
   const cleared = await patch(made.body.id, { version: 2, menuId: null, memo: null });
   assert.deepEqual([cleared.body.menuId, cleared.body.menuName, cleared.body.memo, cleared.body.version], [null, null, null, 3]);
   assert.equal((await patch(randomUUID(), { version: 1, memo: 'x' })).status, 404);

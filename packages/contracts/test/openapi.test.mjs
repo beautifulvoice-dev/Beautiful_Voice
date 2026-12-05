@@ -103,6 +103,18 @@ test('예약 상태 값은 명세 5종, 상태 바꾸기는 voided를 고를 수
   assert.ok(!body.properties.status.enum.includes('voided'));
 });
 
+test('예약 상세 PATCH는 일반 수정과 상태 전용 요청을 분리하고 기존 응답을 유지한다', () => {
+  const operation = crm.paths['/api/shops/{shopId}/appointments/{appointmentId}'].patch;
+  const [edit, change] = operation.requestBody.content['application/json'].schema.oneOf.map(({ $ref }) => resolve(crm, $ref));
+  assert.deepEqual(edit.not.required, ['status']);
+  assert.equal(change.additionalProperties, false);
+  assert.deepEqual(change.required, ['version', 'status']);
+  assert.deepEqual(Object.keys(change.properties), ['version', 'status']);
+  assert.equal(change.properties.version.minimum, 1);
+  assert.deepEqual(change.properties.status.enum, ['scheduled', 'completed', 'cancelled', 'no_show']);
+  assert.equal(operation.responses['200'].content['application/json'].schema.$ref, '#/components/schemas/AppointmentSaved');
+});
+
 test('응답 스키마는 모든 칸을 보낸다(값이 없으면 null) — crm.d.ts 응답 타입과 같은 뜻', () => {
   const pairs = [['Menu', 'MenuFields'], ['Customer', 'CustomerFields'], ['Appointment', 'AppointmentFields'], ['CalendarBlock', 'CalendarBlockPatchable']];
   for (const [res, fields] of pairs) {
