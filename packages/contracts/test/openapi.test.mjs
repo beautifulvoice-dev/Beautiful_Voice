@@ -92,13 +92,17 @@ test('모든 동작에 공통 오류 응답이 있다 — 공통 응답으로 �
   assert.equal(negotiated[ENVELOPE].schema.$ref, '#/components/schemas/JsonFailure');
 });
 
-// 고객·메모 9개 중 조회 4개(#168). 쓰기 5개는 후속 PR에서 같은 모양으로 더한다.
-test('고객·메모 조회 4개는 공통 응답(success·data·error)을 함께 적고, data 안은 리소스 이름이다', () => {
+test('고객·메모 9개(조회 4 + 쓰기 5)는 공통 응답(success·data·error)을 함께 적고, data 안은 리소스 이름이다', () => {
   const expected = {
     'get /api/customers': ['200', ['customers', 'nextCursor']],
+    'post /api/customers': ['201', ['customer']],
     'post /api/customers/same-name-check': ['200', ['needsReview', 'candidates']],
     'get /api/customers/{customerId}': ['200', ['customer']],
+    'patch /api/customers/{customerId}': ['200', ['customer']],
+    'put /api/customers/{customerId}/active': ['200', ['customer']],
+    'put /api/customers/{customerId}/sms-opt-out': ['200', ['customer']],
     'get /api/customers/{customerId}/notes': ['200', ['notes', 'nextCursor']],
+    'post /api/customers/{customerId}/notes': ['201', ['note']],
   };
   for (const [name, [status, fields]] of Object.entries(expected)) {
     const [method, path] = name.split(' ');
