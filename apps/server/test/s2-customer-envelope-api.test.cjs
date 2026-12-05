@@ -1,5 +1,4 @@
-// 고객·메모 조회 4개(목록·상세·동명이인 확인·메모 목록)의 공통 응답(success·data·error) — 실제 PostgreSQL + Nest 앱.
-// 쓰기 5개(등록·고치기·숨기기·수신 거부·메모 추가)는 후속 PR에서 같은 파일에 더한다.
+// 고객·메모 9개(조회 4개 #168 + 쓰기 5개)의 공통 응답(success·data·error) — 실제 PostgreSQL + Nest 앱.
 // Accept에 공통 미디어 타입이 있을 때만 감싸고, 없으면 지금 모양 그대로다(기존 웹·앱 보호).
 // 설계: 해나 12/05 API 변경 설계 9절(T1~T14). 합성 데이터만 쓴다(절대 규칙 8).
 require('reflect-metadata');
@@ -62,25 +61,26 @@ const cookieOf = (user, shop) => 'bv_session=' + signCookie(Buffer.from(SECRET, 
 const ownerA = cookieOf(userA, shopA);
 const ownerB = cookieOf(userB, shopB);
 
-// envelope: true면 공통 표현을 고른다.
-async function call(method, path, { cookie = ownerA, bearer, body, key = randomUUID(), envelope = true } = {}) {
+// envelope: true면 공통 표현을 고른다. raw는 JSON이 아닌 본문(깨진 JSON)을 그대로 보낼 때.
+async function call(method, path, { cookie = ownerA, bearer, body, raw, key = randomUUID(), envelope = true } = {}) {
   const headers = { Accept: envelope ? ENVELOPE : 'application/json' };
   if (cookie) headers.Cookie = cookie;
   if (bearer) headers.Authorization = `Bearer ${bearer}`;
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (body !== undefined || raw !== undefined) headers['Content-Type'] = 'application/json';
   if (key && method !== 'GET') headers['Idempotency-Key'] = key;
-  const res = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const res = await fetch(base + path, { method, headers, body: raw ?? (body === undefined ? undefined : JSON.stringify(body)) });
   const text = await res.text();
   return {
     status: res.status,
     body: text ? JSON.parse(text) : null,
     type: res.headers.get('content-type')?.split(';')[0],
     vary: res.headers.get('vary'),
+    replayed: res.headers.get('idempotent-replayed'),
   };
 }
 const C = '/api/customers';
 const LEGACY = `/api/shops/${shopA}/customers`;
-// 쓰기는 아직 옛 표현이라 준비 데이터는 옛 표현으로 만든다.
+// 준비 데이터는 옛 표현으로 만든다.
 const add = async (body, opts) => (await call('POST', C, { body, envelope: false, ...opts })).body;
 const addNote = async (id, content) => assert.equal((await call('POST', `${C}/${id}/notes`, { body: { content }, envelope: false })).status, 201);
 
@@ -123,8 +123,8 @@ test('T1: 조회 4개는 공통 표현을 고르면 data 안 리소스 이름으
   assert.deepEqual(notes.notes.map((n) => n.content), ['합성 기록']);
 });
 
-test('T2: Accept가 application/json이면 지금 모양 그대로다(기존 소비자 보호). 쓰기는 공통 표현을 골라도 아직 옛 표현이다', async () => {
-  const created = await call('POST', C, { body: { name: '옛 표현 합성' } });
+test('T2: Accept가 application/json이면 지금 모양 그대로다(기존 소비자 보호)', async () => {
+  const created = await call('POST', C, { body: { name: '옛 표현 합성' }, envelope: false });
   assert.deepEqual([created.status, created.type, created.body.success, created.body.name], [201, 'application/json', undefined, '옛 표현 합성']);
   const id = created.body.id;
   const list = await call('GET', `${C}?q=${encodeURIComponent('옛 표현')}`, { envelope: false });
@@ -181,4 +181,94 @@ test('T14: 고객·메모 목록은 data.nextCursor로 다음 쪽을 이어 읽�
   const page1 = assertEnvelope(await call('GET', `${C}?q=${encodeURIComponent('쪽 합성')}&limit=2`), 200, ['customers', 'nextCursor']);
   const page2 = assertEnvelope(await call('GET', `${C}?q=${encodeURIComponent('쪽 합성')}&limit=2&cursor=${page1.nextCursor}`), 200, ['customers', 'nextCursor']);
   assert.deepEqual([page1.customers.length, page2.customers.length, page2.nextCursor], [2, 1, null]);
+});
+
+test('T8: 쓰기 5개도 공통 표현을 고르면 상태 코드를 지키며 data 안 리소스 이름으로 감싼다', async () => {
+  const created = assertEnvelope(await call('POST', C, { body: { name: '쓰기 합성 고객', phone: '01070000011' } }), 201, ['customer']);
+  const id = created.customer.id;
+  const patched = assertEnvelope(await call('PATCH', `${C}/${id}`, { body: { version: 1, memo: '합성 메모' } }), 200, ['customer']);
+  assert.equal(patched.customer.version, 2);
+  const inactive = assertEnvelope(await call('PUT', `${C}/${id}/active`, { body: { version: 2, active: false } }), 200, ['customer']);
+  assert.equal(inactive.customer.active, false);
+  const optOut = assertEnvelope(await call('PUT', `${C}/${id}/sms-opt-out`, { body: { version: 3, smsOptOut: true } }), 200, ['customer']);
+  assert.equal(optOut.customer.smsOptOut, true);
+  const note = assertEnvelope(await call('POST', `${C}/${id}/notes`, { body: { content: '합성 기록' } }), 201, ['note']);
+  assert.equal(note.note.content, '합성 기록');
+  const legacy = assertEnvelope(await call('POST', LEGACY, { body: { name: '옛 주소 쓰기 합성' } }), 201, ['customer']);
+  assert.equal(legacy.customer.name, '옛 주소 쓰기 합성');
+});
+
+test('T6-쓰기: 다른 매장 고객 쓰기는 404 공통 오류이고 아무것도 바꾸지 않는다', async () => {
+  const mine = await add({ name: '쓰기 격리 합성' });
+  for (const [method, path, body] of [
+    ['PATCH', `${C}/${mine.id}`, { version: 1, memo: '남의 매장' }],
+    ['PUT', `${C}/${mine.id}/active`, { version: 1, active: false }],
+    ['PUT', `${C}/${mine.id}/sms-opt-out`, { version: 1, smsOptOut: true }],
+    ['POST', `${C}/${mine.id}/notes`, { content: '남의 매장 기록' }],
+  ]) {
+    assertFailure(await call(method, path, { cookie: ownerB, body }), 404, 'NOT_FOUND');
+  }
+  const after = await call('GET', `${C}/${mine.id}`, { envelope: false });
+  assert.deepEqual([after.body.version, after.body.memo, after.body.active, after.body.smsOptOut], [1, null, true, false]);
+  const notes = await admin.query('SELECT count(*)::int AS n FROM crm.customer_notes WHERE customer_id = $1', [mine.id]);
+  assert.equal(notes.rows[0].n, 0, '다른 매장의 기록 추가도 저장되지 않는다');
+});
+
+test('T9: 입력 오류 422는 칸별 details를, 버전 충돌 409는 currentVersion을 그대로 싣는다', async () => {
+  const bad = assertFailure(await call('POST', C, { body: { name: ' ', phone: '1234' } }), 422, 'VALIDATION_FAILED');
+  assert.deepEqual(bad.details.fields.map((f) => f.field).sort(), ['name', 'phone']);
+  assert.equal(JSON.stringify(bad).includes('1234'), false, '오류에 입력값(개인정보)을 되돌려 보내지 않는다');
+
+  const c = await add({ name: '충돌 합성' });
+  assert.equal((await call('PATCH', `${C}/${c.id}`, { body: { version: 1, memo: '먼저' }, envelope: false })).status, 200);
+  for (const [method, path, body] of [
+    ['PATCH', `${C}/${c.id}`, { version: 1, memo: '나중' }],
+    ['PUT', `${C}/${c.id}/active`, { version: 1, active: false }],
+    ['PUT', `${C}/${c.id}/sms-opt-out`, { version: 1, smsOptOut: true }],
+  ]) {
+    assert.deepEqual(assertFailure(await call(method, path, { body }), 409, 'VERSION_CONFLICT').details, { currentVersion: 2 });
+  }
+});
+
+test('T10·T11: 같은 키·같은 본문은 재생, 같은 키·다른 본문은 422 IDEMPOTENCY_KEY_REUSED(409 버전 충돌과 다름)', async () => {
+  const key = randomUUID();
+  const body = { name: '멱등 합성', phone: '01070000009' };
+  const first = assertEnvelope(await call('POST', C, { body, key }), 201, ['customer']);
+  const again = await call('POST', C, { body, key });
+  assert.equal(again.replayed, 'true');
+  assert.deepEqual(assertEnvelope(again, 201, ['customer']), first);
+  const { rows } = await admin.query('SELECT count(*)::int AS n FROM crm.customer WHERE shop_id = $1 AND phone = $2', [shopA, '01070000009']);
+  assert.equal(rows[0].n, 1);
+  assertFailure(await call('POST', C, { body: { ...body, name: '다른 본문 합성' }, key }), 422, 'IDEMPOTENCY_KEY_REUSED');
+});
+
+test('T12: 옛 주소·옛 표현으로 저장한 쓰기를 새 주소·공통 표현으로 재시도해도 한 번만 저장된다', async () => {
+  const key = randomUUID();
+  const body = { name: '전환 재시도 합성', phone: '01070000010' };
+  const legacy = await call('POST', LEGACY, { body, key, envelope: false });
+  assert.equal(legacy.status, 201);
+  const retried = await call('POST', C, { body, key });
+  assert.equal(retried.replayed, 'true');
+  assert.deepEqual(assertEnvelope(retried, 201, ['customer']).customer, legacy.body, '저장된 본문을 공통 표현으로만 감싼다');
+  const { rows } = await admin.query('SELECT count(*)::int AS n FROM crm.customer WHERE shop_id = $1 AND phone = $2', [shopA, '01070000010']);
+  assert.equal(rows[0].n, 1);
+});
+
+test('T13: 깨진 JSON 본문은 라우팅 전 400이어도 공통 표현을 고르면 공통 오류로 준다', async () => {
+  const c = await add({ name: '깨진 본문 합성' });
+  for (const [method, path] of [
+    ['POST', C],
+    ['POST', `${C}/same-name-check`],
+    ['PATCH', `${C}/${c.id}`],
+    ['PUT', `${C}/${c.id}/active`],
+    ['PUT', `${C}/${c.id}/sms-opt-out`],
+    ['POST', `${C}/${c.id}/notes`],
+    ['POST', LEGACY],
+  ]) {
+    const wrapped = await call(method, path, { raw: '{"name":' });
+    assertFailure(wrapped, 400, 'BAD_REQUEST');
+    assert.doesNotMatch(wrapped.body.error.message, /JSON|Unexpected/, `${method} ${path}: 파서 내부 문구 대신 안내 문구`);
+    const plain = await call(method, path, { raw: '{"name":', envelope: false });
+    assert.deepEqual([plain.status, plain.type, plain.body.code, plain.body.success], [400, 'application/json', 'BAD_REQUEST', undefined]);
+  }
 });

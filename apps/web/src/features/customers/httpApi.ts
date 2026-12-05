@@ -97,13 +97,14 @@ export function createHttpCustomerApi(http: Http): CustomerApi {
       return { needsReview: r.needsReview, candidates: r.candidates.map(({ customerId, name, phone, hint, active }) => ({ customerId, name, phone, hint, active })) };
     },
     async create(input, options) {
-      const created = await mapped(http.send<ContractCustomer>('POST', path(), { body: input, idempotencyKey: options?.idempotencyKey ?? randomKey() }));
+      const created = await mapped(http.send<ContractCustomer>('POST', path(), { envelope: customerData, body: input, idempotencyKey: options?.idempotencyKey ?? randomKey() }));
       return toCustomer(created);
     },
     async update(id, patch, options) {
       if (options?.version === undefined) throw new Error('고객 고치기에는 읽은 version이 필요하다');
       const saved = await mapped(
         http.send<ContractCustomer>('PATCH', path(id), {
+          envelope: customerData,
           body: { ...patch, version: options.version },
           idempotencyKey: options.idempotencyKey ?? randomKey(),
         }),
@@ -114,13 +115,14 @@ export function createHttpCustomerApi(http: Http): CustomerApi {
       if (options?.version === undefined) throw new Error('활성 바꾸기에는 읽은 version이 필요하다');
       try {
         const saved = await http.send<ContractCustomer>('PUT', path(id, 'active'), {
+          envelope: customerData,
           body: { version: options.version, active },
           idempotencyKey: options.idempotencyKey ?? randomKey(),
         });
         return toCustomer(saved);
       } catch (err) {
         // 이미 그 상태(다른 기기에서 먼저 바꿈) — 실패로 보지 않고 최신 행을 돌려준다.
-        if (err instanceof HttpError && err.code === 'NO_CHANGE') return toCustomer(await http.get<ContractCustomer>(path(id)));
+        if (err instanceof HttpError && err.code === 'NO_CHANGE') return toCustomer(await http.get<ContractCustomer>(path(id), { envelope: customerData }));
         throw toCustomerError(err);
       }
     },
@@ -130,7 +132,7 @@ export function createHttpCustomerApi(http: Http): CustomerApi {
     },
     async addNote(customerId, content, options) {
       const saved = await mapped(
-        http.send<ContractNote>('POST', path(customerId, 'notes'), { body: { content }, idempotencyKey: options?.idempotencyKey ?? randomKey() }),
+        http.send<ContractNote>('POST', path(customerId, 'notes'), { envelope: resourceOf('note'), body: { content }, idempotencyKey: options?.idempotencyKey ?? randomKey() }),
       );
       return toNote(saved);
     },
@@ -138,12 +140,13 @@ export function createHttpCustomerApi(http: Http): CustomerApi {
       if (options?.version === undefined) throw new Error('수신 거부 바꾸기에는 읽은 version이 필요하다');
       try {
         const saved = await http.send<ContractCustomer>('PUT', path(id, 'sms-opt-out'), {
+          envelope: customerData,
           body: { version: options.version, smsOptOut },
           idempotencyKey: options.idempotencyKey ?? randomKey(),
         });
         return toCustomer(saved);
       } catch (err) {
-        if (err instanceof HttpError && err.code === 'NO_CHANGE') return toCustomer(await http.get<ContractCustomer>(path(id)));
+        if (err instanceof HttpError && err.code === 'NO_CHANGE') return toCustomer(await http.get<ContractCustomer>(path(id), { envelope: customerData }));
         throw toCustomerError(err);
       }
     },
