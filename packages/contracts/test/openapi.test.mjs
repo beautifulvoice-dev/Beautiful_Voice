@@ -7,6 +7,7 @@ import yaml from 'js-yaml';
 
 const load = (f) => yaml.load(readFileSync(new URL(`../${f}`, import.meta.url), 'utf8'));
 const crm = load('crm.openapi.yaml');
+const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
 const resolve = (doc, ref) => ref.slice(2).split('/').reduce((o, k) => o?.[k], doc);
 const ops = (doc) =>
   Object.entries(doc.paths).flatMap(([path, item]) =>
@@ -66,10 +67,43 @@ test('쓰기(POST·PUT·PATCH·DELETE)는 Idempotency-Key를 받는다 — 저�
   assert.deepEqual(missing, []);
 });
 
-test('모든 동작에 공통 오류 응답이 있다', () => {
-  const missing = ops(crm).filter(({ op }) => op.responses.default?.$ref !== '#/components/responses/Error');
+test('모든 동작에 공통 오류 응답이 있다 — 공통 응답으로 옮긴 동작은 두 표현을 함께 적는다', () => {
+  const errorRefs = ['#/components/responses/Error', '#/components/responses/NegotiatedError'];
+  const missing = ops(crm).filter(({ op }) => !errorRefs.includes(op.responses.default?.$ref));
   assert.deepEqual(missing.map(({ method, path }) => `${method} ${path}`), []);
   assert.deepEqual(crm.components.schemas.Error.required, ['code', 'message', 'details']);
+  const negotiated = crm.components.responses.NegotiatedError.content;
+  assert.equal(negotiated['application/json'].schema.$ref, '#/components/schemas/Error');
+  assert.equal(negotiated[ENVELOPE].schema.$ref, '#/components/schemas/JsonFailure');
+});
+
+test('고객·메모 9개는 공통 응답(success·data·error)을 함께 적고, data 안은 리소스 이름이다', () => {
+  const expected = {
+    'get /api/customers': ['200', ['customers', 'nextCursor']],
+    'post /api/customers': ['201', ['customer']],
+    'post /api/customers/same-name-check': ['200', ['needsReview', 'candidates']],
+    'get /api/customers/{customerId}': ['200', ['customer']],
+    'patch /api/customers/{customerId}': ['200', ['customer']],
+    'put /api/customers/{customerId}/active': ['200', ['customer']],
+    'put /api/customers/{customerId}/sms-opt-out': ['200', ['customer']],
+    'get /api/customers/{customerId}/notes': ['200', ['notes', 'nextCursor']],
+    'post /api/customers/{customerId}/notes': ['201', ['note']],
+  };
+  for (const [name, [status, fields]] of Object.entries(expected)) {
+    const [method, path] = name.split(' ');
+    const { responses } = crm.paths[path][method];
+    const content = responses[status].content;
+    assert.ok(content['application/json'], `${name}: 옛 표현 유지`);
+    const [success, data] = content[ENVELOPE].schema.allOf;
+    assert.equal(success.$ref, '#/components/schemas/JsonSuccess', name);
+    const schema = data.properties.data.$ref ? resolve(crm, data.properties.data.$ref) : data.properties.data;
+    assert.deepEqual(schema.required, fields, name);
+    for (const response of Object.values(responses).filter((r) => r.$ref)) {
+      assert.equal(response.$ref, '#/components/responses/NegotiatedError', `${name}: 오류도 두 표현`);
+    }
+  }
+  assert.deepEqual(crm.components.schemas.JsonSuccess.required, ['success', 'data', 'error']);
+  assert.deepEqual(crm.components.schemas.JsonFailure.required, ['success', 'data', 'error']);
 });
 
 test('수정 요청은 version이 필수다(동시 수정 거부)', () => {
@@ -109,7 +143,7 @@ test('매장 안내 정보(shop_settings)는 5칸을 모두 주고받고, 링크
 });
 
 test('동명이인 후보는 비활성 고객도 active로 구분해 보낸다', () => {
-  const res = crm.paths['/api/shops/{shopId}/customers/same-name-check'].post.responses['200'].content['application/json'].schema;
+  const res = resolve(crm, crm.paths['/api/shops/{shopId}/customers/same-name-check'].post.responses['200'].content['application/json'].schema.$ref);
   const candidate = res.properties.candidates.items;
   assert.ok(candidate.required.includes('active'));
   assert.equal(candidate.properties.active.type, 'boolean');

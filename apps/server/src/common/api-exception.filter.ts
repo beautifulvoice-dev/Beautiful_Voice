@@ -20,6 +20,29 @@ export function wantsEnvelope(request: { headers: { accept?: string } }): boolea
   }) ?? false;
 }
 
+interface HttpRequest {
+  headers: { accept?: string };
+  method: string;
+  path: string;
+  route?: unknown;
+}
+
+const PARSER_REJECTIONS = [400, 413, 415];
+
+// 공통 응답(@JsonRepresentation)으로 옮긴 JSON 본문 쓰기 경로. 옛 주소(/api/shops/{shopId}/…)와 세션 주소를 함께 적는다.
+// 새 리소스를 옮기면 여기에 한 줄 더한다.
+const NEGOTIATED_JSON_INPUTS: readonly { methods: readonly string[]; path: RegExp }[] = [
+  // 고객·메모(해나 PR 1): 등록·동명이인 확인·고치기·비활성·수신 거부·기록 추가
+  {
+    methods: ['POST', 'PATCH', 'PUT'],
+    path: /^\/api\/(?:shops\/[^/]+\/)?customers(?:\/same-name-check|\/[^/]+(?:\/(?:active|sms-opt-out|notes))?)?\/?$/i,
+  },
+];
+
+function hasNegotiatedJsonInput({ method, path }: HttpRequest): boolean {
+  return NEGOTIATED_JSON_INPUTS.some((input) => input.methods.includes(method) && input.path.test(path));
+}
+
 interface ErrorContext {
   body: ErrorResponse<string>;
   status: number;
@@ -42,6 +65,18 @@ export class ApiExceptionFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost): void {
     const response = host.switchToHttp().getResponse<HttpResponse>();
     const { status, body } = this.toErrorResponse(exception);
+    const request = host.switchToHttp().getRequest<HttpRequest>();
+    // 본문 파서가 라우팅 전에 거절한 요청(깨진 JSON·너무 큼)은 컨트롤러의 필터를 거치지 않는다.
+    // 공통 응답으로 옮긴 쓰기 경로라면 여기서 같은 표현을 고른다.
+    if (PARSER_REJECTIONS.includes(status) && !request.route && hasNegotiatedJsonInput(request)) {
+      response.vary('Accept');
+      if (wantsEnvelope(request)) {
+        response.setHeader('Content-Type', ENVELOPE_MEDIA_TYPE);
+        const message = status === 413 ? '요청 내용이 너무 커요.' : '요청을 읽을 수 없어요. 입력값이나 형식을 확인해 주세요.';
+        response.status(status).json(failure({ ...body, message, details: {} }, status));
+        return;
+      }
+    }
     response.status(status).json(this.format({ body, status, host }));
   }
 

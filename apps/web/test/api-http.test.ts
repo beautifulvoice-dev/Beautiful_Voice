@@ -247,6 +247,73 @@ describe('고객 실제 어댑터', () => {
   });
 });
 
+describe('고객 실제 어댑터 — 공통 응답(success·data·error)', () => {
+  const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
+  const ok = (status: number, data: unknown) =>
+    new Response(JSON.stringify({ success: true, data, error: null }), { status, headers: { 'Content-Type': ENVELOPE } });
+  const bad = (status: number, code: string, details: unknown = {}) =>
+    new Response(JSON.stringify({ success: false, data: null, error: { code, message: '서버 문구', details } }), { status, headers: { 'Content-Type': ENVELOPE } });
+  const note = { id: 'n-1', customerId: 'c-1', content: '합성 기록', createdSource: 'manual', createdAt: '2026-11-29T01:00:00Z' };
+
+  it('W1·W2: 9개 호출 모두 공통 표현을 요청하고, data 안 리소스 이름을 풀어 지금과 같은 값을 돌려준다', async () => {
+    const candidate = { customerId: 'c-9', name: '합성 고객', phone: null, hint: 'phone_missing', active: true };
+    const { fetcher, sent } = fakeFetch(
+      ok(200, { customers: [row()], nextCursor: null }),
+      ok(200, { customer: row() }),
+      ok(200, { needsReview: true, candidates: [candidate] }),
+      ok(201, { customer: row({ id: 'c-2', version: 1 }) }),
+      ok(200, { customer: row({ version: 3, memo: '새 메모' }) }),
+      ok(200, { customer: row({ version: 4, active: false }) }),
+      ok(200, { customer: row({ version: 5, smsOptOut: true }) }),
+      ok(200, { notes: [note], nextCursor: 'nx' }),
+      ok(201, { note }),
+    );
+    const api = createHttpCustomerApi(createHttp(fetcher));
+    expect((await api.list('')).map((c) => c.id)).toEqual(['c-1']);
+    expect(await api.get('c-1')).toMatchObject({ id: 'c-1', visits: null });
+    expect(await api.checkSameName({ name: '합성 고객', phone: null })).toEqual({ needsReview: true, candidates: [candidate] });
+    expect(await api.create({ name: '합성 고객' })).toMatchObject({ id: 'c-2', version: 1 });
+    expect(await api.update('c-1', { memo: '새 메모' }, { version: 2 })).toMatchObject({ memo: '새 메모', version: 3 });
+    expect(await api.setActive('c-1', false, { version: 3 })).toMatchObject({ active: false, version: 4 });
+    expect(await api.setSmsOptOut('c-1', true, { version: 4 })).toMatchObject({ smsOptOut: true, version: 5 });
+    expect(await api.listNotes('c-1')).toEqual({ items: [{ id: 'n-1', content: '합성 기록', createdSource: 'manual', createdAt: '2026-11-29T01:00:00Z' }], nextCursor: 'nx' });
+    expect(await api.addNote('c-1', '합성 기록')).toMatchObject({ id: 'n-1', content: '합성 기록' });
+
+    expect(sent.map((s) => `${s.method} ${s.url.split('?')[0]}`)).toEqual([
+      'GET /api/customers', 'GET /api/customers/c-1', 'POST /api/customers/same-name-check', 'POST /api/customers',
+      'PATCH /api/customers/c-1', 'PUT /api/customers/c-1/active', 'PUT /api/customers/c-1/sms-opt-out',
+      'GET /api/customers/c-1/notes', 'POST /api/customers/c-1/notes',
+    ]);
+    for (const s of sent) expect(s.headers.Accept).toBe(`${ENVELOPE}, application/json;q=0.9`);
+  });
+
+  it('W3: 공통 오류도 지금 오류 클래스로 옮긴다(409 같은 번호·버전 충돌, 422 칸 오류, 409 NO_CHANGE 재조회)', async () => {
+    const { fetcher } = fakeFetch(
+      bad(409, 'PHONE_IN_USE', { customerId: 'c-7', active: true }),
+      bad(409, 'VERSION_CONFLICT', { currentVersion: 5 }),
+      bad(422, 'VALIDATION_FAILED', { fields: [{ field: 'name', code: 'NAME_REQUIRED' }] }),
+      bad(409, 'NO_CHANGE'),
+      ok(200, { customer: row({ version: 6, active: false }) }),
+      bad(404, 'NOT_FOUND'),
+    );
+    const api = createHttpCustomerApi(createHttp(fetcher));
+    expect(await api.create({ name: '합성', phone: '01000000001' }).catch((e: unknown) => e)).toMatchObject({ customerId: 'c-7', active: true });
+    expect(await api.update('c-1', { memo: 'x' }, { version: 2 }).catch((e: unknown) => e)).toBeInstanceOf(CustomerConflictError);
+    const invalid = await api.create({ name: ' ' }).catch((e: unknown) => e);
+    expect(invalid).toBeInstanceOf(CustomerValidationError);
+    expect((invalid as CustomerValidationError).errors).toEqual([{ field: 'name', code: 'NAME_REQUIRED' }]);
+    expect(await api.setActive('c-1', false, { version: 5 })).toMatchObject({ version: 6, active: false });
+    expect(await api.get('none')).toBeNull();
+  });
+
+  it('W4: 성공 상태인데 공통 표현이 깨져 있으면(success가 true가 아님) 연결 실패로 본다', async () => {
+    const broken = new Response(JSON.stringify({ success: false, data: { customer: row() }, error: null }), { status: 200, headers: { 'Content-Type': ENVELOPE } });
+    const { fetcher } = fakeFetch(broken);
+    const api = createHttpCustomerApi(createHttp(fetcher));
+    expect(await api.get('c-1').catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+  });
+});
+
 
 describe('문자 양식 실제 API(계약 #116, 서버 #118)', () => {
   const row = { id: 'tpl-1', key: 'pre_visit', body: '{고객 이름}님 안내', byteLength: 18, messageType: 'SMS', version: 2, updatedAt: '2026-11-30T07:00:00.000Z' };
