@@ -43,9 +43,11 @@ export function toWalletProblem(err: unknown): WalletProblem {
   return { message: '저장하지 못했어요. 다시 시도해 주세요.' };
 }
 
+type StoredEntry = WalletEntry & { customerId: string };
+
 export interface MemoryWalletSeed {
   passes: (Omit<PassSummary, 'remainingSessions'> & { customerId: string })[];
-  entries: Omit<WalletEntry, 'id' | 'appointmentId' | 'cycleSeq' | 'version' | 'updatedAt'>[];
+  entries: Omit<StoredEntry, 'id' | 'appointmentId' | 'cycleSeq' | 'version' | 'updatedAt'>[];
 }
 
 const PAGE = 20;
@@ -56,7 +58,7 @@ const isValue = (v: number) => Number.isInteger(v) && v >= 1 && v <= 2_147_483_6
 export function createMemoryWalletApi(seed: MemoryWalletSeed = seedWallet()): WalletApi {
   const passes = seed.passes.map((p) => ({ ...p }));
   let n = 0;
-  const entries: WalletEntry[] = seed.entries.map((e) => ({ ...e, id: `w${++n}`, appointmentId: null, cycleSeq: null, version: 1, updatedAt: e.createdAt }));
+  const entries: StoredEntry[] = seed.entries.map((e) => ({ ...e, id: `w${++n}`, appointmentId: null, cycleSeq: null, version: 1, updatedAt: e.createdAt }));
   const done = new Map<string, unknown>();
   const once = async <T,>(key: string, write: () => T): Promise<T> => {
     if (!done.has(key)) done.set(key, write());
@@ -64,9 +66,9 @@ export function createMemoryWalletApi(seed: MemoryWalletSeed = seedWallet()): Wa
   };
   const sum = (customerId: string, passId: string | null) =>
     entries.filter((e) => e.customerId === customerId && e.passId === passId).reduce((t, e) => t + e.signedDelta, 0);
-  const add = (e: Omit<WalletEntry, 'id' | 'appointmentId' | 'cycleSeq' | 'version' | 'createdAt' | 'updatedAt'>) => {
+  const add = (e: Omit<StoredEntry, 'id' | 'appointmentId' | 'cycleSeq' | 'version' | 'createdAt' | 'updatedAt'>) => {
     const at = new Date().toISOString();
-    const row: WalletEntry = { ...e, id: `w${++n}`, appointmentId: null, cycleSeq: null, version: 1, createdAt: at, updatedAt: at };
+    const row: StoredEntry = { ...e, id: `w${++n}`, appointmentId: null, cycleSeq: null, version: 1, createdAt: at, updatedAt: at };
     entries.push(row);
     return row;
   };
@@ -77,7 +79,7 @@ export function createMemoryWalletApi(seed: MemoryWalletSeed = seedWallet()): Wa
       const shown = mine.map((p): PassSummary => ({
         id: p.id, name: p.name, menuId: p.menuId, menuName: p.menuName, isPrimary: p.isPrimary, version: p.version, remainingSessions: sum(customerId, p.id),
       }));
-      return { customerId, prepaidBalance: sum(customerId, null), passes: shown };
+      return { prepaidBalance: sum(customerId, null), passes: shown };
     },
     async entries(customerId, item, cursor) {
       const passId = item.unitType === 'sessions' ? item.passId : null;
@@ -85,7 +87,11 @@ export function createMemoryWalletApi(seed: MemoryWalletSeed = seedWallet()): Wa
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
       const from = cursor ? Number(cursor) : 0;
       const next = from + PAGE < all.length ? String(from + PAGE) : null;
-      return { items: all.slice(from, from + PAGE).map((e) => ({ ...e })), nextCursor: next };
+      const items = all.slice(from, from + PAGE).map(({ customerId, ...entry }) => {
+        void customerId;
+        return entry;
+      });
+      return { items, nextCursor: next };
     },
     record(input, { idempotencyKey }) {
       return once(idempotencyKey, () => {

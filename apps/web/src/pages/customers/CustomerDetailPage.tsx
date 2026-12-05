@@ -137,7 +137,7 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
   const info = <InfoSection customer={c} collapsible={isWeb} />;
   const notes = <NotesCard customerId={c.id} />;
   const visits = <VisitsCard customer={c} />;
-  const wallet = <WalletPanel customerId={c.id} />;
+  const wallet = <WalletPanel key={c.id} customerId={c.id} />;
   // 문자는 아직 자리만(설계서 W6 "준비 중", 2A-2-B3)
   const messages = <ComingCard title="문자" text="준비 중" />;
 

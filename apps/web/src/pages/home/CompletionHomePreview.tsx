@@ -215,16 +215,18 @@ function Inspector({ api, card: latestCard, report }: { api: ActionsApi; card: C
   const panel = useRef<HTMLElement>(null);
   const retryKey = useRetryKey();
   useEffect(() => { panel.current?.focus(); }, []);
-  const { state: contactState } = useLoad(useCallback(() => api.contact(card), [api, card]));
-  const contact = contactState.status === 'ok' ? contactState.data : undefined;
-  const passId = passPick ?? contact?.passes[0]?.id;
-  const sources = [...(contact?.passes ?? []).map(({ id }) => `pass:${id}`), 'prepaid', 'skipped'];
+  const { state: phoneState } = useLoad(useCallback(() => api.phone(card), [api, card]));
+  const { state: walletState } = useLoad(useCallback(() => api.wallet(card.customerId), [api, card.customerId]));
+  const savedPhone = phoneState.status === 'ok' ? phoneState.data : null;
+  const wallet = walletState.status === 'ok' ? walletState.data : undefined;
+  const passId = passPick ?? wallet?.passes[0]?.id;
+  const sources = [...(wallet?.passes ?? []).map(({ id }) => `pass:${id}`), 'prepaid', 'skipped'];
   const selectedSource = method === '' ? sourceOf(card.deduction) : method === 'pass' ? (passId && `pass:${passId}`) : method;
   function sourceLabel(source: string) {
     if (source === 'skipped') return '차감 안 함 (일반 방문)';
-    if (source === 'prepaid') return contact ? `선불금 (현재 ${contact.prepaidBalance.toLocaleString('ko-KR')}원)` : '선불금';
-    const found = contact?.passes.find(({ id }) => `pass:${id}` === source);
-    return found ? `${found.name} (현재 ${found.remaining}회)` : '횟수권';
+    if (source === 'prepaid') return wallet ? `선불금 (현재 ${wallet.prepaidBalance.toLocaleString('ko-KR')}원)` : '선불금';
+    const found = wallet?.passes.find(({ id }) => `pass:${id}` === source);
+    return found ? `${found.name} (현재 ${found.remainingSessions}회)` : '횟수권';
   }
   function pickSource(source: string, nextQuantity?: string) {
     if (source.startsWith('pass:')) { setMethod('pass'); setPassPick(source.slice(5)); } else setMethod(source);
@@ -268,7 +270,7 @@ function Inspector({ api, card: latestCard, report }: { api: ActionsApi; card: C
   const unit = plan?.instrument === 'pass' ? '회' : '원';
   // 선불금이 있는데 자동 차감안이 '생략'이면 이유를 알린다(QA#9·10) — 3단 매칭 2순위는 메뉴 기본가로 뺀다(rev.3.1 §5.2).
   const autoSkipped = !method && (plan ?? card.deduction).instrument === 'skipped' && !(plan ?? card.deduction).needsChoice;
-  const skipReason = autoSkipped && contact && contact.prepaidBalance > 0 && !contact.passes.some(({ remaining }) => remaining > 0)
+  const skipReason = autoSkipped && wallet && wallet.prepaidBalance > 0 && !wallet.passes.some(({ remainingSessions }) => remainingSessions > 0)
     ? `${card.menuName ? '메뉴 가격이 비어 있어' : '예약에 메뉴가 없어'} 선불금에서 뺄 금액을 몰라 차감을 생략했어요. [변경]에서 금액을 정할 수 있어요.`
     : undefined;
 
@@ -315,14 +317,16 @@ function Inspector({ api, card: latestCard, report }: { api: ActionsApi; card: C
         <fieldset disabled={sending} className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2">
             <TextBox label="고객 이름" value={name ?? card.customerName} onChange={setName} />
-            <TextBox label="전화번호" type="tel" value={phone ?? (contact?.phone ? formatPhone(contact.phone) : '')} onChange={setPhone} />
+            <TextBox label="전화번호" type="tel" value={phone ?? (savedPhone ? formatPhone(savedPhone) : '')} onChange={setPhone} />
           </div>
-          {phone !== undefined && !phone.trim() && contact?.phone && <p className="text-sm text-ink-soft">비워 두면 저장된 번호를 그대로 써요.</p>}
+          {phoneState.status === 'error' && <p role="status" className="text-sm text-ink-soft">저장된 전화번호를 불러오지 못했어요.</p>}
+          {phone !== undefined && !phone.trim() && savedPhone && <p className="text-sm text-ink-soft">비워 두면 저장된 번호를 그대로 써요.</p>}
           <section className="border-t border-line pt-4">
             <div className="flex items-center justify-between gap-2">
               <h3 className="font-bold">지갑 차감</h3>
               {!choosing && <ActionButton type="button" variant="ghost" size="small" aria-expanded={editing} onClick={() => setEditing((open) => !open)}>{editing ? '접기' : '변경'}</ActionButton>}
             </div>
+            {walletState.status === 'error' && <p role="status" className="text-sm text-ink-soft">지갑을 불러오지 못했어요.</p>}
             <p className="mt-1 text-sm">{!quantityValid ? '차감 수량을 적어 주세요.' : plan?.needsChoice ? '차감 방법을 골라 주세요.' : plan ? deductionText(plan) : deductionText(card.deduction)}</p>
             {skipReason && <p className="mt-1 text-sm text-ink-soft">{skipReason}</p>}
             {(editing || choosing) && (

@@ -296,9 +296,29 @@ describe('S6-12 보완 카드·홈 표시(QA#9·10·15·17·18)', () => {
     await waitFor(() => expect(within(panel).getByLabelText('전화번호')).toHaveValue('010-0000-0000'));
   });
 
+  it('지갑 조회가 실패해도 저장된 번호와 승인 미리 보기는 표시한다', async () => {
+    const api = createMockActions();
+    vi.spyOn(api, 'wallet').mockRejectedValue(new HttpError(503, 'UNAVAILABLE'));
+    render(<CompletionHomePreview api={api} />);
+    await open('고객A');
+    expect(await screen.findByText('지갑을 불러오지 못했어요.')).toBeInTheDocument();
+    expect(screen.getByLabelText('전화번호')).toHaveValue('010-0000-0000');
+    expect(await screen.findByText(/고객A님, 오늘/)).toBeInTheDocument();
+  });
+
+  it('번호 조회가 실패해도 지갑 요약에서 선불금 안내를 표시한다', async () => {
+    const api = createMockActions();
+    vi.spyOn(api, 'phone').mockRejectedValue(new HttpError(503, 'UNAVAILABLE'));
+    vi.spyOn(api, 'wallet').mockResolvedValue({ passes: [], prepaidBalance: 20_000 });
+    render(<CompletionHomePreview api={api} />);
+    await open('고객F');
+    expect(await screen.findByText('저장된 전화번호를 불러오지 못했어요.')).toBeInTheDocument();
+    expect(await screen.findByText(/선불금에서 뺄 금액을 몰라/)).toBeInTheDocument();
+  });
+
   it('선불금이 있는데 차감이 생략되면 이유를 보여 준다', async () => {
     const api = createMockActions();
-    vi.spyOn(api, 'contact').mockResolvedValue({ phone: '01000000000', passes: [], prepaidBalance: 20_000 });
+    vi.spyOn(api, 'wallet').mockResolvedValue({ passes: [], prepaidBalance: 20_000 });
     render(<CompletionHomePreview api={api} />);
     await open('고객F');
     const panel = screen.getByRole('complementary', { name: '완료 카드 상세' });
