@@ -1,6 +1,5 @@
-// 설정 6개(영업시간·매장 안내 정보·예약 규칙 GET·PUT)의 세션 주소와 공통 응답(success·data·error) — 실제 PostgreSQL + Nest 앱.
-// 휴무 3개는 컨트롤러 단위로 세션 주소가 함께 열리지만, 계약·테스트·공통 응답은 다음 휴무 PR에서 옮긴다.
-// 설계: 해나 12/06 설정·휴무 PR 설계(D1~D4). 합성 데이터만 쓴다(절대 규칙 8).
+// 설정 6개(영업시간·매장 안내 정보·예약 규칙 GET·PUT)와 휴무 3개의 세션 주소와 공통 응답(success·data·error) — 실제 PostgreSQL + Nest 앱.
+// 설계: 해나 12/06 설정 PR 설계(D1~D4)·휴무 PR 설계(D1~D5). 합성 데이터만 쓴다(절대 규칙 8).
 require('reflect-metadata');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
@@ -148,7 +147,58 @@ test('E6: 깨진 JSON은 설정 PUT에서 공통 400이고, 공통 응답 대상
   }
   const big = JSON.stringify({ refundPolicy: '합'.repeat(60_000) });
   assertFailure(await call('PUT', `${S}/shop-info`, { raw: big }), 413, 'PAYLOAD_TOO_LARGE');
-  // 휴무는 아직 공통 응답 대상이 아니다 — Accept로 공통 표현을 골라도 413 일반 JSON(#169 리뷰).
-  const notTarget = await call('POST', '/api/closures', { raw: JSON.stringify({ note: '합'.repeat(60_000) }) });
+  // 공통 응답 대상이 아닌 경로(메뉴 추가)는 Accept로 공통 표현을 골라도 413 일반 JSON(#169 리뷰).
+  const notTarget = await call('POST', `/api/shops/${shopA}/menus`, { raw: JSON.stringify({ name: '합'.repeat(60_000) }) });
   assert.deepEqual([notTarget.status, notTarget.type, notTarget.body.code, notTarget.body.success], [413, 'application/json', 'PAYLOAD_TOO_LARGE', undefined]);
+});
+
+const CLOSURES = '/api/closures';
+const LEGACY_CLOSURES = `/api/shops/${shopA}/closures`;
+const clearClosures = () => admin.query('DELETE FROM crm.shop_closure WHERE shop_id IN ($1, $2)', [shopA, shopB]);
+
+test('C1: 휴무 3개는 세션 주소에서 공통 표현을 고르면 목록 closures·추가 closure로 감싸고, 삭제는 204 본문 없음이다', async () => {
+  await clearClosures();
+  const added = assertEnvelope(await call('POST', CLOSURES, { body: { kind: 'weekly', weekday: 7, note: '합성 정기 휴무' } }), 201, ['closure']).closure;
+  assert.deepEqual([added.kind, added.weekday, added.note], ['weekly', 7, '합성 정기 휴무']);
+  assert.deepEqual(assertEnvelope(await call('GET', CLOSURES), 200, ['closures']).closures, [added]);
+  const removed = await call('DELETE', `${CLOSURES}/${added.id}`);
+  assert.deepEqual([removed.status, removed.body], [204, null]);
+  assert.deepEqual(assertEnvelope(await call('GET', CLOSURES), 200, ['closures']).closures, []);
+});
+
+test('C2: Accept가 application/json이면 지금 모양({ items }·Closure) 그대로이고, 옛 주소·앱 Bearer도 같은 값이다', async () => {
+  await clearClosures();
+  const plain = await call('POST', LEGACY_CLOSURES, { body: { kind: 'holiday', startDate: '2026-12-25', endDate: '2026-12-25' }, envelope: false });
+  assert.deepEqual([plain.status, plain.type, plain.body.kind, plain.body.success], [201, 'application/json', 'holiday', undefined]);
+  const list = await call('GET', CLOSURES, { envelope: false });
+  assert.deepEqual([list.type, list.body], ['application/json', { items: [plain.body] }]);
+  const bearer = signCookie(Buffer.from(SECRET, 'hex'), APP_SESSION_PURPOSE, `${userA}:${shopA}`, 600);
+  assert.deepEqual(assertEnvelope(await call('GET', CLOSURES, { cookie: '', bearer }), 200, ['closures']).closures, [plain.body]);
+  assert.deepEqual(assertEnvelope(await call('GET', LEGACY_CLOSURES), 200, ['closures']).closures, [plain.body]);
+});
+
+test('C3: 다른 매장·없는 휴무는 404, 잘못된 휴무는 422 — 공통 오류이고 아무것도 바꾸지 않는다', async () => {
+  await clearClosures();
+  const mine = (await call('POST', CLOSURES, { body: { kind: 'weekly', weekday: 1 }, envelope: false })).body;
+  assert.deepEqual(assertEnvelope(await call('GET', CLOSURES, { cookie: ownerB }), 200, ['closures']).closures, []);
+  assertFailure(await call('DELETE', `${CLOSURES}/${mine.id}`, { cookie: ownerB }), 404, 'NOT_FOUND');
+  assertFailure(await call('DELETE', `${CLOSURES}/not-a-uuid`), 404, 'NOT_FOUND');
+  assertFailure(await call('GET', LEGACY_CLOSURES, { cookie: ownerB }), 404, 'SHOP_NOT_FOUND');
+  assertFailure(await call('POST', LEGACY_CLOSURES, { cookie: ownerB, body: { kind: 'weekly', weekday: 2 } }), 404, 'SHOP_NOT_FOUND');
+  const bad = assertFailure(await call('POST', CLOSURES, { body: { kind: 'holiday', startDate: '2026-12-05', endDate: '2026-12-01' } }), 422, 'SETTINGS_INVALID');
+  assert.deepEqual(bad.details, { reason: 'START_AFTER_END' });
+  assert.deepEqual((await call('GET', CLOSURES, { envelope: false })).body.items, [mine]);
+});
+
+test('C4: 옛 표현으로 추가한 휴무를 세션 주소·공통 표현으로 재시도하면 재생하고, 깨진 JSON·413은 공통 오류다', async () => {
+  await clearClosures();
+  const key = randomUUID();
+  const body = { kind: 'vacation', startDate: '2026-12-30', endDate: '2027-01-02' };
+  const legacy = await call('POST', LEGACY_CLOSURES, { body, key, envelope: false });
+  const retried = await call('POST', CLOSURES, { body, key });
+  assert.equal(retried.replayed, 'true');
+  assert.deepEqual(assertEnvelope(retried, 201, ['closure']).closure, legacy.body, '저장된 본문을 공통 표현으로만 감싼다');
+  assert.equal((await call('GET', CLOSURES, { envelope: false })).body.items.length, 1, '한 번만 저장');
+  assertFailure(await call('POST', CLOSURES, { raw: '{"kind":' }), 400, 'BAD_REQUEST');
+  assertFailure(await call('POST', LEGACY_CLOSURES, { raw: JSON.stringify({ note: '합'.repeat(60_000) }) }), 413, 'PAYLOAD_TOO_LARGE');
 });
