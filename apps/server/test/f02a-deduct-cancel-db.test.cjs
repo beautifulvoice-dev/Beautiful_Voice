@@ -4,7 +4,7 @@ require('reflect-metadata');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { before, after, test } = require('node:test');
-const { Client } = require('pg');
+const { Client, Pool } = require('pg');
 const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const { ApiExceptionFilter } = require('../dist/common/api-exception.filter.js');
@@ -22,6 +22,25 @@ const { WalletController } = require('../dist/wallet/wallet.controller.js');
 const { WalletService } = require('../dist/wallet/wallet.service.js');
 
 const admin = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
+// 발송 워커 역할(bv_system). CI에는 DATABASE_SYSTEM_URL이 없어 sms-dispatch 테스트와 같이 역할을 바꿔 쓴다.
+const systemPool = new Pool({ connectionString: process.env.DATABASE_MIGRATION_URL });
+const systemDb = {
+  async withSystem(run) {
+    const client = await systemPool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SET LOCAL ROLE bv_system');
+      const result = await run(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  },
+};
 const database = new DatabaseService();
 const wallet = new WalletService();
 const shops = [randomUUID(), randomUUID()];
@@ -66,6 +85,9 @@ after(async () => {
   try {
     await app?.close();
     await database.onModuleDestroy();
+    await systemPool.end();
+    // [다시 보내기] 카드가 원래 문자를 가리킨다(source_sms_id) — 카드를 먼저 지운다. 이 파일은 그 카드로 문자를 쌓지 않는다.
+    await admin.query('DELETE FROM crm.action_cards WHERE shop_id = ANY($1) AND source_sms_id IS NOT NULL', [shops]);
     const tables = ['sms_messages', 'action_logs', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment_m1',
       'customer', 'menu', 'sms_templates', 'shop_settings', 'idempotency_key', 'user_membership'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
@@ -336,7 +358,7 @@ test('취소가 먼저면 발송 워커는 그 회차 사후 문자를 보내지
   const sent = [];
   const deliver = async ({ id }) => { sent.push(id); return { status: 'sent', providerId: `synthetic-${id}` }; };
   const later = () => new Date(Date.now() + 2 * 86_400_000);
-  for (const testRecipient of ['01000000860', '01000000861']) await dispatchSmsForShop(database, shop, deliver, { clock: later, testRecipient });
+  for (const testRecipient of ['01000000860', '01000000861']) await dispatchSmsForShop(systemDb, shop, deliver, { clock: later, testRecipient });
   assert.deepEqual(sent, (await smsOf(control.appointmentId)).map(({ id }) => id));
   assert.deepEqual((await smsOf(cancelled.appointmentId)).map(({ status, reason }) => `${status}:${reason}`), ['cancelled:deduction_cancelled']);
 });
@@ -364,7 +386,7 @@ test('워커 선점이 먼저이고 그사이 취소 → 통신사 거절(429)�
   const [message] = await smsOf(card.appointmentId);
   const later = new Date(Date.now() + 2 * 86_400_000);
   let response;
-  await dispatchSmsForShop(database, shop, async ({ id }) => {
+  await dispatchSmsForShop(systemDb, shop, async ({ id }) => {
     assert.equal(id, message.id);
     response = await cancel(card.debitId); // 발송 중(sending)에 차감취소가 커밋된다
     return { status: 'not_accepted' };
@@ -374,7 +396,7 @@ test('워커 선점이 먼저이고 그사이 취소 → 통신사 거절(429)�
   assert.equal((await smsOf(card.appointmentId))[0].status, 'queued', '거절이라 재시도 대기로 돌아왔다');
 
   const sent = [];
-  await dispatchSmsForShop(database, shop, async ({ id }) => { sent.push(id); return { status: 'sent', providerId: 'synthetic' }; },
+  await dispatchSmsForShop(systemDb, shop, async ({ id }) => { sent.push(id); return { status: 'sent', providerId: 'synthetic' }; },
     { clock: () => new Date(later.getTime() + 2 * 60_000), testRecipient: '01000000880' });
   assert.deepEqual(sent, []);
   assert.equal((await smsOf(card.appointmentId))[0].status, 'cancelled');
