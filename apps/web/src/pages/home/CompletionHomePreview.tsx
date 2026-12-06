@@ -19,6 +19,7 @@ import { useLoad } from '@/lib/useLoad';
 import { cn } from '@/lib/utils';
 import { BookingInspector, HomeCardRow, type PendingAccept, type PreviewWarnings } from './BookingInspector';
 import { FollowUpInspector } from './FollowUpInspector';
+import { InquiryInspector } from './InquiryInspector';
 import { ConfirmTitle } from '@/components/ConfirmTitle';
 
 const date = new Intl.DateTimeFormat('ko-KR', {
@@ -29,6 +30,7 @@ const date = new Intl.DateTimeFormat('ko-KR', {
  * ASSUMPTION: SSE가 아직 없어(주드 S10) 10초 주기 조회 + 화면으로 돌아올 때 조회로 대신한다.
  */
 const REFRESH_MS = 10_000;
+const UNDO_MS = 3_000;
 const versionMessage = '그사이 다른 곳에서 내용이 바뀌었어요. 최신 상태를 다시 확인해 주세요.';
 /** 열어 둔 예약·문의 카드의 버전이 올라 상세를 새로 그렸다 — 입력하던 값이 말없이 사라지지 않게 알린다. */
 const cardChangedMessage = '새 연락으로 카드가 바뀌었어요. 바뀐 내용을 확인해 주세요. 입력하던 내용은 다시 채워 주세요.';
@@ -89,6 +91,11 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
   };
   const [selected, select] = useState<string>();
   const [notice, notify] = useState<Notice>();
+  // [치우기] 3초 실행 취소(S3-R3): 화면에서만 먼저 빼고 3초가 지나야 서버에 보낸다 — 취소하면 아무것도 바뀌지 않는다.
+  const [hidden, setHidden] = useState<string[]>([]);
+  const [undoable, setUndoable] = useState<{ id: string; text: string }>();
+  const pendingDismiss = useRef<{ id: string; timer: ReturnType<typeof setTimeout>; send: () => void }>(undefined);
+  useEffect(() => () => pendingDismiss.current?.send(), []); // 3초 안에 화면을 떠나면 남은 치우기는 바로 보낸다
   const resultNotice = notice && (
     <p role={notice.alert ? 'alert' : 'status'} className="border-b border-line px-4 py-3 text-sm">
       {notice.text}
@@ -102,10 +109,9 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
     select(undefined);
     requestAnimationFrame(() => (document.getElementById(rowId) ?? queueHeading.current)?.focus());
   };
-  // 완료 카드 + S6-12 보완 카드([빈칸 채우기]·[다시 보내기]·병합 선택) + 예약 카드(F01). 모르는 종류는 건너뛴다.
-  // 문의 카드는 상세 화면이 붙는 다음 PR까지 뺀다.
+  // 완료 카드 + S6-12 보완 카드([빈칸 채우기]·[다시 보내기]·병합 선택) + 예약·문의 카드(F01). 모르는 종류는 건너뛴다.
   const cards = state.status === 'ok'
-    ? state.data.items.filter((item) => isHomeCard(item) ? !!cardsApi && item.kind === 'booking_registration'
+    ? state.data.items.filter((item) => isHomeCard(item) ? !!cardsApi && !hidden.includes(item.id)
       : item.kind === 'completion_cycle' || item.kind === 'sms_follow_up' || item.kind === 'choice') : [];
   const card = cards.find(({ id }) => id === selected);
   // 열어 둔 카드가 다른 기기에서 처리돼 새 목록에서 빠졌다 — 상세가 말없이 사라지지 않게 안내한다(입력값은 버린다).
@@ -162,6 +168,44 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
   }
   const acceptCard = (target: HomeCard, body: BookingAcceptRequest) =>
     void sendAccept({ cardId: target.id, body, key: randomKey(), label: `${customerText(target.customer)}님` });
+  // 문의 [문자 앱 열기] → 완료로 내림(D-117). 실패해도 문자 앱은 이미 열렸다 — 목록을 다시 읽어 맞춘다.
+  function completeInquiry(target: HomeCard) {
+    if (!cardsApi) return;
+    select((id) => id === target.id ? undefined : id);
+    notify({ text: `${customerText(target.customer)}님 문의를 완료로 내렸어요.` });
+    cardsApi.complete(target.id, target.cardVersion, randomKey())
+      .catch(() => notify({ alert: true, text: '문의 완료를 확인하지 못했어요. 목록을 다시 불러왔어요.' }))
+      .finally(refreshList);
+  }
+  const unhide = (id: string) => setHidden((ids) => ids.filter((other) => other !== id));
+  function dismissCard(target: HomeCard) {
+    if (!cardsApi) return;
+    pendingDismiss.current?.send(); // 앞에 남은 치우기는 바로 보낸다 — 실행 취소는 마지막 하나만
+    const send = () => {
+      clearTimeout(timer);
+      if (pendingDismiss.current?.id === target.id) pendingDismiss.current = undefined;
+      setUndoable((shown) => shown?.id === target.id ? undefined : shown);
+      cardsApi.dismiss(target.id, target.cardVersion, randomKey())
+        .catch((error: unknown) => {
+          unhide(target.id);
+          notify({ alert: true, text: error instanceof HttpError && error.status < 500 ? '그사이 바뀐 카드예요. 목록을 다시 불러왔어요.' : '치우지 못했어요. 다시 눌러 주세요.' });
+        })
+        .finally(refreshList);
+    };
+    const timer = setTimeout(send, UNDO_MS);
+    pendingDismiss.current = { id: target.id, timer, send };
+    setHidden((ids) => [...ids, target.id]);
+    setUndoable({ id: target.id, text: `${customerText(target.customer)}님 ${target.kind === 'inquiry' ? '문의' : '예약 카드'}를 치웠어요.` });
+    select((id) => id === target.id ? undefined : id);
+  }
+  function undoDismiss() {
+    const waiting = pendingDismiss.current;
+    if (!waiting) return;
+    clearTimeout(waiting.timer);
+    pendingDismiss.current = undefined;
+    unhide(waiting.id);
+    setUndoable(undefined);
+  }
   function report(result: Notice, close?: boolean) {
     notify(result);
     if (!close || !card) return;
@@ -196,6 +240,12 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
             내가 허가할 일 <span className="ml-2 tabular-nums text-brand-text">{cards.length}</span>
           </h1>
           {!showMobileDetail && resultNotice}
+          {undoable && (
+            <p role="status" className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3 text-sm">
+              {undoable.text}
+              <ActionButton variant="neutralWeak" size="small" onClick={undoDismiss}>실행 취소</ActionButton>
+            </p>
+          )}
           {orphans.map((entry) => (
             <p key={entry.cardId} role="status" className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3 text-sm">
               {entry.label} 수락 결과를 확인하지 못했어요.
@@ -249,8 +299,8 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
         )}
         {card && (card.kind === 'booking_registration'
             ? <BookingInspector key={`${card.id}:${card.cardVersion}`} card={card} pending={pendingAccepts[card.id]} preview={preview}
-              onAccept={(body) => acceptCard(card, body)} onRetry={() => { const entry = pendingAccepts[card.id]; if (entry) void sendAccept(entry); }} />
-            : card.kind === 'inquiry' ? null // 문의 카드 상세는 다음 PR
+              onAccept={(body) => acceptCard(card, body)} onRetry={() => { const entry = pendingAccepts[card.id]; if (entry) void sendAccept(entry); }} onDismiss={() => dismissCard(card)} />
+            : card.kind === 'inquiry' ? <InquiryInspector key={`${card.id}:${card.cardVersion}`} card={card} onOpened={() => completeInquiry(card)} onDismiss={() => dismissCard(card)} />
             : card.kind === 'completion_cycle' ? <Inspector key={card.id} api={api} card={card} report={report} />
             : <FollowUpInspector key={card.id} api={api} card={card} report={report} />)}
         {gone && (
