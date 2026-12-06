@@ -8,6 +8,7 @@ import type { BookingWarning } from '@bv/contracts';
 import type { BookingCard } from '@/features/cards/api';
 import { createMockCards, seedHomeCards } from '@/features/cards/mockApi';
 import { createMemoryCalendarApi } from '@/features/calendar/api';
+import { seedDesignScene } from '@/features/calendar/mockData';
 import { HttpError, NetworkError } from '@/lib/http';
 import type { PreviewWarnings } from '@/pages/home/BookingInspector';
 import { CompletionHomePreview } from '@/pages/home/CompletionHomePreview';
@@ -15,7 +16,8 @@ import { CompletionHomePreview } from '@/pages/home/CompletionHomePreview';
 const TODAY = '2026-12-07';
 
 function setup(seed = seedHomeCards(TODAY), preview?: PreviewWarnings) {
-  const calendar = createMemoryCalendarApi();
+  // 캘린더 예시 예약을 카드 주(12/07~) 앞 주에 고정한다. 기본값은 오늘 기준이라 날짜가 바뀌면 겹침 경고가 생긴다.
+  const calendar = createMemoryCalendarApi(seedDesignScene('2026-11-30'));
   const create = vi.spyOn(calendar, 'createAppointment');
   const cards = createMockCards(() => calendar, seed);
   const real = cards.accept.bind(cards);
