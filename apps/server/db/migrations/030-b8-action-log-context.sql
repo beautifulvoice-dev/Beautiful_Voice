@@ -5,6 +5,11 @@
 -- 028·029는 열린 PR이 쓰고 있어 030을 쓴다. 실행기는 이름 순으로 아직 안 돌린 파일만 돌린다.
 -- ASSUMPTION: contact_id는 공통 연락 표(주드 B2)가 머지되면 복합 FK로 잇는다. 지금은 참조 칸만 둔다.
 
+-- 출처 열 값(M12-R8) 열 가지. 예약·고객·기록·차단의 출처와 행동 기록의 채널이 이 하나를 같이 쓴다.
+-- 코드 쪽 정의는 src/common/source-channel.ts. 둘 중 하나를 바꾸면 다른 하나도 바꾼다.
+CREATE DOMAIN crm.source_channel AS text CHECK (VALUE IN (
+  'web_manual', 'app_manual', 'voice', 'sms', 'naver', 'naver_talktalk', 'call', 'kakao', 'csv', 'onboarding'));
+
 CREATE FUNCTION crm.is_action_log_ref(ref jsonb) RETURNS boolean
 LANGUAGE sql IMMUTABLE AS $$
   SELECT ref IS NULL OR (
@@ -19,9 +24,8 @@ $$;
 
 ALTER TABLE crm.action_logs
   ADD COLUMN actor text CHECK (actor IN ('owner', 'system', 'agent', 'operator')),
-  -- 출처 열 값(M12-R8)과 같은 목록. 카드의 채널은 그 카드를 만든 받은 연락의 채널이다(M12-R5).
-  ADD COLUMN channel text CHECK (channel IN ('web_manual', 'app_manual', 'voice', 'sms', 'naver', 'naver_talktalk',
-                                             'call', 'kakao', 'csv', 'onboarding')),
+  -- 카드의 채널은 그 카드를 만든 받은 연락의 채널이다(M12-R5).
+  ADD COLUMN channel crm.source_channel,
   ADD COLUMN target_kind text CHECK (target_kind IN ('contact', 'action_card', 'appointment', 'customer', 'customer_note',
                                                      'calendar_block', 'sms_message', 'wallet_entry', 'naver_job')),
   ADD COLUMN target_id uuid,

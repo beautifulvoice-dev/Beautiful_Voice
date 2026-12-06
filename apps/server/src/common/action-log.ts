@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import type { SourceChannel } from './source-channel';
 
 type ActionEvent =
   | { eventType: 'pre_visit_dispatch' | 'post_visit_dispatch'; resultCode: 'provider_halt' | 'quiet_hours' | 'rate_limited' | 'template_invalid' | 'accepted' | 'failed' | 'unknown' | 'retry_scheduled' }
@@ -54,8 +55,6 @@ export type FlowEvent =
   | { eventType: 'naver.job_result'; resultCode: 'done' | 'failed' | 'stopped' };
 
 export type Actor = 'owner' | 'system' | 'agent' | 'operator';
-/** 출처 열 값(M12-R8)과 같은 목록. */
-export type Channel = 'web_manual' | 'app_manual' | 'voice' | 'sms' | 'naver' | 'naver_talktalk' | 'call' | 'kakao' | 'csv' | 'onboarding';
 export type TargetKind = 'contact' | 'action_card' | 'appointment' | 'customer' | 'customer_note'
   | 'calendar_block' | 'sms_message' | 'wallet_entry' | 'naver_job';
 /** 변경 전후는 참조만 남긴다. 이름·번호·원문은 넣지 않는다(ST-M12-18, DB CHECK가 막는다). */
@@ -63,7 +62,8 @@ export interface Ref { kind: TargetKind; id: string; version?: number }
 
 export interface FlowContext {
   actor: Actor;
-  channel?: Channel;
+  /** 출처 열 값과 같은 목록(source-channel.ts). */
+  channel?: SourceChannel;
   target?: Ref;
   contactId?: string;
   before?: Ref;

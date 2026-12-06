@@ -114,3 +114,13 @@ test('다른 매장 trace에는 남길 수 없다', async () => {
   await assert.rejects(database.withShop(shop, (tx) => recordFlowEvent(tx, otherShop, randomUUID(),
     { eventType: 'contact.received', resultCode: 'stored' }, { actor: 'system', channel: 'sms' })));
 });
+
+test('출처 열 값은 코드(SOURCE_CHANNELS)와 DB 도메인(crm.source_channel)이 같다', async () => {
+  const { SOURCE_CHANNELS } = require('../dist/common/source-channel.js');
+  for (const channel of SOURCE_CHANNELS) await admin.query('SELECT $1::crm.source_channel', [channel]);
+  await assert.rejects(admin.query("SELECT 'email'::crm.source_channel"), { code: '23514' });
+  const { rows: [{ definition }] } = await admin.query(`
+    SELECT pg_get_constraintdef(c.oid) AS definition FROM pg_constraint c JOIN pg_type t ON t.oid = c.contypid
+    WHERE t.typname = 'source_channel'`);
+  assert.equal((definition.match(/'[a-z_]+'/g) ?? []).length, SOURCE_CHANNELS.length);
+});
