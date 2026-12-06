@@ -29,12 +29,13 @@ test('모든 $ref가 풀린다', () => {
   }
 });
 
-test('고객 세션 주소는 웹과 앱 인증을 명시하고 기존 주소와 응답 계약을 공유한다', () => {
-  const customerOps = ops(crm).filter(({ path }) => path.startsWith('/api/customers'));
-  assert.equal(customerOps.length, 9);
-  for (const { path, method, op } of customerOps) {
-    assert.deepEqual(op.security, [{ ownerSession: [] }, { appBearer: [] }]);
-    assert.deepEqual(op.responses, crm.paths[path.replace('/api/', '/api/shops/{shopId}/')][method].responses);
+test('고객·설정 세션 주소는 웹과 앱 인증을 명시하고 기존 주소와 요청·응답 계약을 공유한다', () => {
+  const sessionOps = ops(crm).filter(({ path }) => path.startsWith('/api/customers') || path.startsWith('/api/settings/'));
+  assert.equal(sessionOps.length, 15);
+  for (const { path, method, op } of sessionOps) {
+    const legacy = crm.paths[path.replace('/api/', '/api/shops/{shopId}/')][method];
+    assert.deepEqual(op.security, [{ ownerSession: [] }, { appBearer: [] }], `${method} ${path}`);
+    for (const part of ['responses', 'parameters', 'requestBody']) assert.deepEqual(op[part], legacy[part], `${method} ${path} ${part}`);
   }
 });
 
@@ -170,6 +171,31 @@ test('고객·메모 9개(조회 4 + 쓰기 5)는 공통 응답(success·data·e
   }
   assert.deepEqual(crm.components.schemas.JsonSuccess.required, ['success', 'data', 'error']);
   assert.deepEqual(crm.components.schemas.JsonFailure.required, ['success', 'data', 'error']);
+});
+
+test('설정 6개(영업시간·매장 정보·예약 규칙 GET·PUT)는 공통 응답을 함께 적고, data 안은 지금 본문 또는 리소스 이름이다', () => {
+  const expected = {
+    'get /api/settings/business-hours': ['businessHours', 'businessHoursByDay'],
+    'put /api/settings/business-hours': ['businessHours'],
+    'get /api/settings/shop-info': ['shopInfo'],
+    'put /api/settings/shop-info': ['shopInfo'],
+    'get /api/settings/appointment-rules': ['requireStaffSelection'],
+    'put /api/settings/appointment-rules': ['requireStaffSelection'],
+  };
+  const required = (schema) => schema.$ref ? required(resolve(crm, schema.$ref))
+    : schema.allOf ? schema.allOf.flatMap(required) : schema.required;
+  for (const [name, fields] of Object.entries(expected)) {
+    const [method, path] = name.split(' ');
+    const { responses } = crm.paths[path][method];
+    const content = responses['200'].content;
+    assert.ok(content['application/json'], `${name}: 옛 표현 유지`);
+    const [success, data] = content[ENVELOPE].schema.allOf;
+    assert.equal(success.$ref, '#/components/schemas/JsonSuccess', name);
+    assert.deepEqual(required(data.properties.data), fields, name);
+    for (const response of Object.values(responses).filter((r) => r.$ref)) {
+      assert.equal(response.$ref, '#/components/responses/NegotiatedError', `${name}: 오류도 두 표현`);
+    }
+  }
 });
 
 test('수정 요청은 version이 필수다(동시 수정 거부)', () => {

@@ -16,50 +16,50 @@ paths:
     parameters: [{$ref: '#/components/parameters/ShopId'}]
     get:
       summary: 영업시간 읽기 (null = 아직 넣지 않음 → 예약 저장 때 영업시간 검사 안 함)
-      responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/BusinessHoursResponse'}}}}
-        default: {$ref: '#/components/responses/Error'}
+      responses: &settings_business_hours_get_responses
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/BusinessHoursResponse'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {$ref: '#/components/schemas/BusinessHoursResponse'}}}]}}}}
+        default: {$ref: '#/components/responses/NegotiatedError'}
     put:
       summary: 영업시간 통째로 바꾸기. 이미 있는 예약은 그대로 둔다(파생 S2)
-      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/BusinessHoursBody'}}}}
-      responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/BusinessHoursBody'}}}}
-        '422': {$ref: '#/components/responses/Error'} # SETTINGS_INVALID, details {reason, at}
-        default: {$ref: '#/components/responses/Error'}
+      parameters: &settings_put_parameters [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: &settings_business_hours_put_requestBody {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/BusinessHoursBody'}}}}
+      responses: &settings_business_hours_put_responses
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/BusinessHoursBody'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {$ref: '#/components/schemas/BusinessHoursBody'}}}]}}}}
+        '422': {$ref: '#/components/responses/NegotiatedError'} # SETTINGS_INVALID, details {reason, at}
+        default: {$ref: '#/components/responses/NegotiatedError'}
   /api/shops/{shopId}/settings/shop-info:
     parameters: [{$ref: '#/components/parameters/ShopId'}]
     # shop_settings의 환불 정책·매장 링크·위치(BEA-166). 영업시간처럼 매장당 한 행이라 통째로 바꾸고 version은 없다(마지막 저장이 남음).
     get:
       summary: 매장 안내 정보 읽기 (넣지 않은 칸은 null)
-      responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/ShopInfo'}}}}
-        default: {$ref: '#/components/responses/Error'}
+      responses: &settings_shop_info_get_responses
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/ShopInfo'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [shopInfo], properties: {shopInfo: {$ref: '#/components/schemas/ShopInfo'}}}}}]}}}}
+        default: {$ref: '#/components/responses/NegotiatedError'}
     put:
       summary: 매장 안내 정보 통째로 바꾸기 (null = 비우기)
-      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ShopInfo'}}}}
-      responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/ShopInfo'}}}}
-        '422': {$ref: '#/components/responses/Error'} # VALIDATION_FAILED, details.fields [{field, code}]
-        default: {$ref: '#/components/responses/Error'}
+      parameters: *settings_put_parameters
+      requestBody: &settings_shop_info_put_requestBody {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ShopInfo'}}}}
+      responses: &settings_shop_info_put_responses
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/ShopInfo'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [shopInfo], properties: {shopInfo: {$ref: '#/components/schemas/ShopInfo'}}}}}]}}}}
+        '422': {$ref: '#/components/responses/NegotiatedError'} # VALIDATION_FAILED, details.fields [{field, code}]
+        default: {$ref: '#/components/responses/NegotiatedError'}
   /api/shops/{shopId}/settings/appointment-rules:
     parameters: [{$ref: '#/components/parameters/ShopId'}]
     # S3 rev.3.1 §3.2 담당자 필수 설정(shop_settings.require_staff_selection). 매장당 한 행.
     # ASSUMPTION: shop-info처럼 version 없이 통째로 바꾼다(마지막 저장이 남음). 설정 버전 저장 방식은 리더 확인 뒤 더한다(추가 필드라 호환).
     get:
       summary: 예약 규칙 읽기
-      responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentRules'}}}}
-        default: {$ref: '#/components/responses/Error'}
+      responses: &settings_appointment_rules_get_responses
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentRules'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {$ref: '#/components/schemas/AppointmentRules'}}}]}}}}
+        default: {$ref: '#/components/responses/NegotiatedError'}
     put:
       summary: 예약 규칙 바꾸기. 켜면 새 예약·시간·담당자 변경에서 담당자를 요구한다(기존 미지정 예약의 메모 수정은 허용)
-      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentRules'}}}}
-      responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentRules'}}}}
-        '422': {$ref: '#/components/responses/Error'} # VALIDATION_FAILED, details.fields [{field, code}]
-        default: {$ref: '#/components/responses/Error'}
+      parameters: *settings_put_parameters
+      requestBody: &settings_appointment_rules_put_requestBody {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentRules'}}}}
+      responses: &settings_appointment_rules_put_responses
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentRules'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {$ref: '#/components/schemas/AppointmentRules'}}}]}}}}
+        '422': {$ref: '#/components/responses/NegotiatedError'} # VALIDATION_FAILED, details.fields [{field, code}]
+        default: {$ref: '#/components/responses/NegotiatedError'}
   /api/shops/{shopId}/closures:
     parameters: [{$ref: '#/components/parameters/ShopId'}]
     get:
@@ -575,6 +575,17 @@ paths:
       description: *calendar_blocks_blockId_delete_description
       parameters: *calendar_blocks_blockId_delete_parameters
       responses: *calendar_blocks_blockId_delete_responses
+
+  # 세션 주소: 매장은 로그인 세션으로 정한다. 요청·응답은 위 옛 주소와 같다(앵커 공유).
+  /api/settings/business-hours:
+    get: {security: [{ownerSession: []}, {appBearer: []}], summary: '영업시간 읽기', responses: *settings_business_hours_get_responses}
+    put: {security: [{ownerSession: []}, {appBearer: []}], summary: '영업시간 통째로 바꾸기', parameters: *settings_put_parameters, requestBody: *settings_business_hours_put_requestBody, responses: *settings_business_hours_put_responses}
+  /api/settings/shop-info:
+    get: {security: [{ownerSession: []}, {appBearer: []}], summary: '매장 안내 정보 읽기', responses: *settings_shop_info_get_responses}
+    put: {security: [{ownerSession: []}, {appBearer: []}], summary: '매장 안내 정보 통째로 바꾸기', parameters: *settings_put_parameters, requestBody: *settings_shop_info_put_requestBody, responses: *settings_shop_info_put_responses}
+  /api/settings/appointment-rules:
+    get: {security: [{ownerSession: []}, {appBearer: []}], summary: '예약 규칙 읽기', responses: *settings_appointment_rules_get_responses}
+    put: {security: [{ownerSession: []}, {appBearer: []}], summary: '예약 규칙 바꾸기', parameters: *settings_put_parameters, requestBody: *settings_appointment_rules_put_requestBody, responses: *settings_appointment_rules_put_responses}
 
 components:
   securitySchemes:
