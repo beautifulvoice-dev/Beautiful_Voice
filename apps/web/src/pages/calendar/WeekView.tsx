@@ -25,7 +25,7 @@ import {
 } from '@/features/calendar/model';
 import { blockPeriodText } from './BlockPanel';
 import { cn } from '@/lib/utils';
-import { KIND_CLASS, OVERLAP_CLASS, STATUS_CLASS, STATUS_TONE } from './styles';
+import { cleanupClass, KIND_CLASS, OVERLAP_CLASS, STATUS_CLASS, STATUS_TONE } from './styles';
 
 const WEEKDAY = ['월', '화', '수', '목', '금', '토', '일'];
 /** 0=월 … 6=일 */
@@ -55,6 +55,8 @@ interface Props {
   /** 지금 시각(ms) — 오늘 칸에 빨간 줄. 테스트에서 고정한다. */
   now: number;
   onOpen: (a: CalendarAppointment) => void;
+  openId?: string | null;
+  editingId?: string | null;
   /** 담당자가 2명 이상이면 칸에 담당자 이름(화면 읽기용 — 눈으로는 칸 위치·담당자 칩 안내로 구분, 디자인). */
   staffName?: (id: string | null) => string;
   /** 빈 칸 누르기: 그 날, 그 날 0시부터 분(15분 단위), 담당자(칸이 나뉘었을 때). */
@@ -71,7 +73,7 @@ function closedLabel(date: string, closures: readonly Closure[]): string {
   return closures.some((c) => c.kind === 'weekly' && c.weekday === weekday) ? '정기 휴무' : '휴무';
 }
 
-export function WeekView({ days, data, today, now, onOpen, staffName, onEmpty, onOpenBlock, phone = false }: Props) {
+export function WeekView({ days, data, today, now, onOpen, openId, editingId, staffName, onEmpty, onOpenBlock, phone = false }: Props) {
   const hourPx = phone ? 64 : 48;
   const px = (min: number) => (min * hourPx) / 60;
   const byDay = days.map((d) => segmentsForDay(d, data));
@@ -115,6 +117,9 @@ export function WeekView({ days, data, today, now, onOpen, staffName, onEmpty, o
   const dayColumn = (d: string, i: number) => {
     const nowMin = (now - dayStart(d)) / MIN;
     const nowPos = d === today ? vertical(nowMin, nowMin + 1) : null;
+    const segments = byDay[i]!;
+    const careIds = new Set(segments.filter((s) => s.kind === 'care').map((s) => s.sourceId));
+    const cleanupById = new Map(segments.filter((s) => s.kind === 'cleanup').map((s) => [s.sourceId, s]));
     return (
       <section
         key={d}
@@ -147,12 +152,15 @@ export function WeekView({ days, data, today, now, onOpen, staffName, onEmpty, o
             <span className="absolute -top-[3px] -left-1 size-2 rounded-full bg-cal-now" />
           </div>
         )}
-        {byDay[i]!.map((s) => renderSegment(s))}
+        {segments.map((s) => {
+          if (s.kind === 'cleanup' && careIds.has(s.sourceId)) return null;
+          return renderSegment(s, s.kind === 'care' ? cleanupById.get(s.sourceId) : undefined);
+        })}
       </section>
     );
   };
 
-  const renderSegment = (s: Segment) => {
+  const renderSegment = (s: Segment, cleanup?: Segment) => {
     const box = vertical(s.fromMin, s.toMin);
     if (!box) return null;
     const pos = { ...box, ...horizontal(s.staffId) };
@@ -178,13 +186,27 @@ export function WeekView({ days, data, today, now, onOpen, staffName, onEmpty, o
       );
     }
     const a = appt.get(s.sourceId)!;
-    if (s.kind === 'cleanup') {
+    const cleanupBox = cleanup ? vertical(cleanup.fromMin, cleanup.toMin) : null;
+    const editing = editingId === a.id;
+    const active = editing || openId === a.id;
+    const cardClass = cn(
+      'absolute z-[1] overflow-hidden rounded-lg outline outline-1 -outline-offset-1 outline-brand/20',
+      'motion-safe:transition-shadow hover:shadow-sm hover:outline-brand/60 has-[:focus-visible]:outline-brand',
+      active && 'z-[3] outline-2 outline-brand',
+    );
+    const cleanupButton = (stripHeight: number) => {
       const end = shopTime(Date.parse(a.startAt) + (a.durationMin + a.cleanupMin) * MIN);
+      const label = `정리 ${a.cleanupMin}분 · ${end}까지`;
       return (
-        <button key={key} type="button" data-kind="cleanup" onClick={() => onOpen(a)} style={pos}
-          aria-label={`정리 ${a.cleanupMin}분 · ${end}까지`} aria-description={a.customerName}
-          className={cn('absolute rounded-b-md focus-visible:z-[2] focus-visible:outline-2 focus-visible:outline-brand', KIND_CLASS.cleanup)} />
+        <button type="button" data-kind="cleanup" data-status={a.status} onClick={() => onOpen(a)}
+          style={{ height: stripHeight }} title={label} aria-label={label} aria-description={a.customerName}
+          className={cn('block w-full overflow-hidden truncate px-[7px] text-left text-[13px] leading-none', cleanupClass(a.status))}>
+          {stripHeight >= 14 && `정리 ${a.cleanupMin}분`}
+        </button>
       );
+    };
+    if (s.kind === 'cleanup') {
+      return <div key={key} className={cardClass} style={pos}>{cleanupButton(box.height)}</div>;
     }
     const overlap = hasOverlap(a, data);
     const start = Date.parse(a.startAt);
@@ -203,6 +225,9 @@ export function WeekView({ days, data, today, now, onOpen, staffName, onEmpty, o
         )}
       </span>
     );
+    const editingLabel = editing && (
+      <span className="order-first truncate rounded-sm bg-brand/10 px-0.5 font-semibold text-brand-text">수정 중</span>
+    );
     const menu = a.menuName ?? '메뉴 없음';
     // 칸 모양(카본 디자인, 11/22 옵마):
     // - 폰 하루 시간표·웹 담당자 1명(넓은 칸): 1줄 = 이름 + 상태 배지, 2줄 = 메뉴 · 시각 한 줄(메뉴만 말줄임).
@@ -211,52 +236,57 @@ export function WeekView({ days, data, today, now, onOpen, staffName, onEmpty, o
     const wide = phone || lanes.length === 1;
     const timeText = phone ? shopTime(start) : `${shopTime(start)}–${shopTime(start + a.durationMin * MIN)}`;
     return (
-      <button
-        key={key}
-        type="button"
-        data-kind="care"
-        data-status={a.status}
-        data-overlap={overlap || undefined}
-        onClick={() => onOpen(a)}
-        className={cn(
-          // 세로로 줄을 쌓고(flex-col), 칸 높이에 다 못 들어가는 줄은 옆 열로 넘겨(flex-wrap + 줄 폭 100%) 칸 밖에서 통째로 숨긴다 —
-          // 반쯤 잘린 배지·글자가 보이지 않게. 첫 줄(이름)은 늘 첫 열에 남는다.
-          '@container absolute z-[1] flex flex-col flex-wrap content-start gap-x-4 gap-y-px overflow-hidden [&>*]:w-full [&>*]:shrink-0 rounded-lg px-[7px] py-1 text-left',
-          fs,
-          STATUS_CLASS[a.status] ?? KIND_CLASS.care,
-          overlap && OVERLAP_CLASS,
-        )}
-        style={pos}
-      >
-        {lanes.length > 1 && staffName && <span className="sr-only">{staffName(a.staffId)} · </span>}
-        {wide ? (
-          <>
-            {/* 칸 폭 8rem 이상: 이름 옆에 배지. 그보다 좁으면 배지는 따로 아랫줄 — 이름이 배지에 밀려 잘리지 않고,
-                칸 높이에 못 들어가면 그 줄이 통째로 숨는다(반쯤 잘린 배지 없음). 폰 칸은 늘 8rem보다 넓다. */}
-            <span data-part="name" className="flex min-w-0 items-center gap-1 whitespace-nowrap">
-              <b className="min-w-0 truncate font-bold text-ink">{a.customerName}</b>
-              {badges && <span className="hidden shrink-0 @[8rem]:flex">{badges}</span>}
-            </span>
-            {badges && <span className="flex @[8rem]:hidden">{badges}</span>}
-            {/* 메뉴만 말줄임. 시각은 칸 폭이 9rem 이상일 때(폰·넓은 웹) — 좁은 웹 칸은 시각이 격자 위치로 보이므로 메뉴를 남긴다. */}
-            <span data-part="menu-time" className="flex min-w-0 whitespace-nowrap">
-              <span className="min-w-0 truncate">{menu}</span>
-              <span className={cn('shrink-0 tabular-nums', !phone && 'hidden @[9rem]:inline')}>{`\u00a0· ${timeText}`}</span>
-            </span>
-          </>
-        ) : (
-          <>
-            <b data-part="name" className="truncate font-bold whitespace-nowrap text-ink">
-              {a.customerName}
-            </b>
-            <span className="flex min-w-0 items-center gap-0.5 whitespace-nowrap">
-              {/* 예정이면 시작 시각, 완료·노쇼·겹침이면 배지만(좁은 칸에 둘 다 넣으면 시각이 "1…"로 잘린다) */}
-              {badges || <span className="truncate tabular-nums">{shopTime(start)}</span>}
-              <span className="sr-only"> · {menu}</span>
-            </span>
-          </>
-        )}
-      </button>
+      <div key={key} data-editing={editing || undefined} className={cn(cardClass, overlap && !active && 'z-[2]')}
+        style={{ ...pos, height: box.height + (cleanupBox?.height ?? 0) }}>
+        <button
+          type="button"
+          data-kind="care"
+          data-status={a.status}
+          data-overlap={overlap || undefined}
+          onClick={() => onOpen(a)}
+          className={cn(
+            // 세로로 줄을 쌓고(flex-col), 칸 높이에 다 못 들어가는 줄은 옆 열로 넘겨(flex-wrap + 줄 폭 100%) 칸 밖에서 통째로 숨긴다 —
+            // 반쯤 잘린 배지·글자가 보이지 않게. 첫 줄(이름)은 늘 첫 열에 남는다.
+            '@container flex w-full flex-col flex-wrap content-start gap-x-4 gap-y-px overflow-hidden px-[7px] py-1 text-left [&>*]:w-full [&>*]:shrink-0',
+            fs,
+            STATUS_CLASS[a.status] ?? KIND_CLASS.care,
+            overlap && OVERLAP_CLASS,
+          )}
+          style={{ height: box.height }}
+        >
+          {lanes.length > 1 && staffName && <span className="sr-only">{staffName(a.staffId)} · </span>}
+          {wide ? (
+            <>
+              {/* 칸 폭 8rem 이상: 이름 옆에 배지. 그보다 좁으면 배지는 따로 아랫줄 — 이름이 배지에 밀려 잘리지 않고,
+                  칸 높이에 못 들어가면 그 줄이 통째로 숨는다(반쯤 잘린 배지 없음). 폰 칸은 늘 8rem보다 넓다. */}
+              <span data-part="name" className="flex min-w-0 items-center gap-1 whitespace-nowrap">
+                <b className="min-w-0 truncate font-bold text-ink">{a.customerName}</b>
+                {badges && <span className="hidden shrink-0 @[8rem]:flex">{badges}</span>}
+              </span>
+              {badges && <span className="flex @[8rem]:hidden">{badges}</span>}
+              {/* 메뉴만 말줄임. 시각은 칸 폭이 9rem 이상일 때(폰·넓은 웹) — 좁은 웹 칸은 시각이 격자 위치로 보이므로 메뉴를 남긴다. */}
+              {editingLabel || (
+                <span data-part="menu-time" className="flex min-w-0 whitespace-nowrap">
+                  <span className="min-w-0 truncate">{menu}</span>
+                  <span className={cn('shrink-0 tabular-nums', !phone && 'hidden @[9rem]:inline')}>{`\u00a0· ${timeText}`}</span>
+                </span>
+              )}
+            </>
+          ) : (
+            <>
+              <b data-part="name" className="truncate font-bold whitespace-nowrap text-ink">
+                {a.customerName}
+              </b>
+              <span className={cn('flex min-w-0 items-center gap-0.5 whitespace-nowrap', editing && 'order-first')}>
+                {/* 예정이면 시작 시각, 완료·노쇼·겹침이면 배지만(좁은 칸에 둘 다 넣으면 시각이 "1…"로 잘린다) */}
+                {editingLabel || (badges || <span className="truncate tabular-nums">{shopTime(start)}</span>)}
+                <span className="sr-only"> · {menu}</span>
+              </span>
+            </>
+          )}
+        </button>
+        {cleanupBox && cleanupButton(cleanupBox.height)}
+      </div>
     );
   };
 

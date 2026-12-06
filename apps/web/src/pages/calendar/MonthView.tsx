@@ -16,7 +16,7 @@ import {
 } from '@/features/calendar/model';
 import { useSwipe } from '@/lib/useSwipe';
 import { cn } from '@/lib/utils';
-import { KIND_CLASS, STATUS_TONE } from './styles';
+import { cleanupClass, KIND_CLASS, OVERLAP_CLASS, STATUS_TONE } from './styles';
 
 const WEEKDAY = ['월', '화', '수', '목', '금', '토', '일'];
 
@@ -171,16 +171,16 @@ export function MonthView({ days, month, data, today, onOpen, onOpenBlock, phone
                             : a.status === 'no_show'
                               ? 'bg-cal-noshow text-cal-noshow-text'
                               : KIND_CLASS.care,
-                          // 관리 불가·다른 예약과 겹친 예약은 주간처럼 빨간 테두리 + "겹침"(R50, #50 리뷰, rev.3.1)
-                          overlap && 'bg-paper shadow-[inset_0_0_0_2px_var(--cal-overlap)]',
+                          overlap && OVERLAP_CLASS,
                         )}
                       >
                         {/* 좁은 칸에서도 잘리지 않게 정리 표시는 글자 앞의 작은 빗금 칸으로. 글자는 화면 읽기·툴팁용. */}
                         {a.cleanupMin > 0 && (
                           <span
                             data-kind="cleanup"
+                            data-status={a.status}
                             title={`정리 ${a.cleanupMin}분 · ${shopTime(Date.parse(a.startAt) + (a.durationMin + a.cleanupMin) * 60_000)}까지`}
-                            className={cn('mr-1 inline-block h-2 w-2.5 rounded-r-sm align-middle', KIND_CLASS.cleanup)}
+                            className={cn('mr-1 inline-block h-2 w-2.5 rounded-r-sm align-middle', cleanupClass(a.status))}
                           >
                             <span className="sr-only">정리 {a.cleanupMin}분</span>
                           </span>

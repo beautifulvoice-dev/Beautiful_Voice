@@ -266,7 +266,7 @@ describe('캘린더 화면', () => {
     expect(within(wed).getByRole('button', { name: /손님가/ })).toHaveTextContent('원장');
     await userEvent.click(within(chips).getByRole('radio', { name: '보조' }));
     expect(within(wed).queryByRole('button', { name: /손님가/ })).not.toBeInTheDocument();
-    expect(within(wed).getByRole('button', { name: /손님나/ }).style.width).toBe('calc(100% - 6px)'); // 한 줄이면 좌우 3px만 띄운다
+    expect(within(wed).getByRole('button', { name: /손님나/ }).parentElement!.style.width).toBe('calc(100% - 6px)'); // 한 줄이면 좌우 3px만 띄운다
   });
 
   it('오늘 칸에 지금 시각 빨간 줄이 있다', async () => {
@@ -329,8 +329,8 @@ describe('캘린더 화면', () => {
     const a = within(wed).getByRole('button', { name: /손님가/ });
     const b = within(wed).getByRole('button', { name: /손님나/ });
     expect(b).toHaveTextContent('보조');
-    expect(a.style.top).toBe(b.style.top);
-    expect(a.style.left).not.toBe(b.style.left);
+    expect(a.parentElement!.style.top).toBe(b.parentElement!.style.top);
+    expect(a.parentElement!.style.left).not.toBe(b.parentElement!.style.left);
   });
 
   it('담당자 2명 + 미지정 예약이면 맨 오른쪽에 "미지정" 열, 없으면 열이 없다. 1명이면 구분 없이 전체 너비(옵마 11/27)', async () => {
@@ -343,24 +343,24 @@ describe('캘린더 화면', () => {
     renderAt('/calendar?date=2026-11-18', withNone);
     let wed = await screen.findByRole('region', { name: '11월 18일' });
     const third = 'calc(33.3333% - 4px)';
-    expect(within(wed).getByRole('button', { name: /손님가/ }).style.width).toBe(third);
+    expect(within(wed).getByRole('button', { name: /손님가/ }).parentElement!.style.width).toBe(third);
     const none = within(wed).getByRole('button', { name: /손님미/ });
     expect(none).toHaveTextContent('미지정');
-    expect(none.style.left).toBe('calc(66.6667% + 1px)');
+    expect(none.parentElement!.style.left).toBe('calc(66.6667% + 1px)');
     expect(screen.getByText('칸 왼쪽부터 원장, 보조, 미지정')).toBeInTheDocument();
     cleanup();
 
     const oneStaff = createMemoryCalendarApi({ staff: [staff[0]!], appointments: [appt({ id: 'u1', customerName: '손님미', staffId: null })], blocks: [] });
     renderAt('/calendar?date=2026-11-18', oneStaff);
     wed = await screen.findByRole('region', { name: '11월 18일' });
-    expect(within(wed).getByRole('button', { name: /손님미/ }).style.width).toBe('calc(100% - 6px)');
+    expect(within(wed).getByRole('button', { name: /손님미/ }).parentElement!.style.width).toBe('calc(100% - 6px)');
   });
 
   it('담당자가 1명이면 예약 카드가 칸 전체 너비다', async () => {
     renderAt('/calendar?date=2026-11-18');
     const monday = await screen.findByRole('region', { name: '11월 16일' });
     const card = within(monday).getByRole('button', { name: /이서윤/ });
-    expect(card.style.width).toBe('calc(100% - 6px)');
+    expect(card.parentElement!.style.width).toBe('calc(100% - 6px)');
   });
 
   it('취소된 예약은 캘린더에 없다', async () => {
@@ -401,6 +401,9 @@ describe('캘린더 화면', () => {
     const cleanup = withCleanup.querySelector('[data-kind="cleanup"]');
     expect(cleanup).toHaveTextContent('정리 20분');
     expect(cleanup).toHaveAttribute('title', '정리 20분 · 15:20까지');
+    expect(cleanup?.className).toContain('var(--cal-prep-stripe)');
+    const completed = within(monday).getByRole('button', { name: /10:00 김하늘/ }).querySelector('[data-kind="cleanup"]');
+    expect(completed?.className).toContain('var(--cal-done-text)');
     const tuesday = screen.getByRole('region', { name: '11월 17일' });
     const noCleanup = within(tuesday).getByRole('button', { name: /11:30 최유나/ });
     expect(noCleanup.querySelector('[data-kind="cleanup"]')).toBeNull();
@@ -467,7 +470,7 @@ describe('폰·웹 배치(캘린더 PR 2a) — 너비 기준 SEED md 768', () =>
     expect(screen.getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['원장', '보조']);
     const a = within(wed).getByRole('button', { name: /손님가/ });
     const b = within(wed).getByRole('button', { name: /손님나/ });
-    expect(a.style.left).not.toBe(b.style.left);
+    expect(a.parentElement!.style.left).not.toBe(b.parentElement!.style.left);
   });
 
   it('폰 월 보기: 칸엔 예약 수만, 날을 누르면 아래에 그날 목록, 누르면 예약 보기', async () => {
@@ -618,8 +621,13 @@ describe('예약 보기 W2 — 웹 오른쪽 패널 / 폰 아래 시트 (캘린�
   });
 
   it('"시술 완료"를 누르면 패널이 닫히고 스낵바 "완료로 표시했어요 · 되돌리기", 되돌리기는 이전 상태로(설계서 W2)', async () => {
-    renderAt('/calendar?date=2026-11-18');
+    const seed = seedCalendar('2026-11-18');
+    const appointment = seed.appointments.find((a) => a.customerName === '최유나')!;
+    appointment.cleanupMin = 10;
+    renderAt('/calendar?date=2026-11-18', createMemoryCalendarApi(seed));
     const tuesday = await screen.findByRole('region', { name: '11월 17일' });
+    const strip = () => within(tuesday).getByRole('button', { name: '정리 10분 · 13:10까지' });
+    expect(strip().className).toContain('var(--cal-prep-stripe)');
     await userEvent.click(within(tuesday).getByRole('button', { name: /최유나/ }));
     const panel = await screen.findByRole('dialog', { name: '최유나' });
     await userEvent.click(within(panel).getByRole('button', { name: '시술 완료' }));
@@ -630,8 +638,10 @@ describe('예약 보기 W2 — 웹 오른쪽 패널 / 폰 아래 시트 (캘린�
     await waitFor(() => expect(card()).toHaveAttribute('data-status', 'completed'));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '최유나' })).not.toBeInTheDocument());
     expect(await screen.findByText('완료로 표시했어요')).toBeInTheDocument();
+    expect(strip().className).toContain('var(--cal-done-text)');
     await userEvent.click(screen.getByRole('button', { name: '되돌리기' }));
     await waitFor(() => expect(card()).toHaveAttribute('data-status', 'scheduled'));
+    expect(strip().className).toContain('var(--cal-prep-stripe)');
   });
 
   it('완료된 예약: 배지는 positive, "상태 고치기 → 예정"도 저장되면 패널이 닫히고 스낵바', async () => {
@@ -770,7 +780,10 @@ describe('예약 보기 W2 — 웹 오른쪽 패널 / 폰 아래 시트 (캘린�
     setTestWidth(375);
     renderAt('/calendar?date=2026-11-16');
     const monday = await screen.findByRole('region', { name: '11월 16일' });
-    await userEvent.click(within(monday).getByRole('button', { name: '정리 20분 · 15:20까지' }));
+    const strip = within(monday).getByRole('button', { name: '정리 20분 · 15:20까지' });
+    const care = within(monday).getByRole('button', { name: /이서윤/ });
+    expect(strip.parentElement).toBe(care.parentElement);
+    await userEvent.click(strip);
     expect(await screen.findByRole('dialog', { name: '이서윤' })).toHaveTextContent('정리 20분 · 15:20까지 일정이 잡혀요');
   });
 });
@@ -851,7 +864,8 @@ describe('예약 넣기 W3', () => {
   /** 시작 칸(웹: 펼치는 목록)에서 15분 단위 시각을 고른다. */
   async function pickTime(sheet: HTMLElement, hhmm: string, outside = false) {
     await userEvent.click(sheet.querySelector<HTMLElement>('#entry-time')!);
-    await userEvent.click(await screen.findByRole('option', { name: outside ? `${hhmm} · 영업시간 밖` : hhmm }));
+    if (outside) await userEvent.click(await screen.findByRole('button', { name: /^영업시간 외$/ }));
+    await userEvent.click(await screen.findByRole('option', { name: new RegExp(`^${hhmm}$`) }));
     await waitFor(() => expect(sheet.querySelector('#entry-time')).toHaveTextContent(hhmm));
   }
 
@@ -886,7 +900,7 @@ describe('예약 넣기 W3', () => {
     expect(within(tuesday).getByRole('button', { name: /이서윤/ })).toHaveTextContent('14:00');
   });
 
-  it('시작 시각 목록은 하루 전체 15분 단위이고 영업시간 밖은 표시한다, + 예약으로 열면 시각은 비어 있다(QA#20)', async () => {
+  it('시작 시각은 영업시간 안과 밖을 나누고, + 예약으로 열면 시각은 비어 있다', async () => {
     renderAt('/calendar?date=2026-11-18');
     const monday = await screen.findByRole('region', { name: '11월 16일' });
     // 빈 칸 누르기(15분 단위로 맞춤) — 테스트에선 칸 크기가 없어 위치 계산 대신 + 예약으로 열고 기본 시각을 본다
@@ -895,14 +909,23 @@ describe('예약 넣기 W3', () => {
     // `+ 예약`은 시각을 비워 둔다(설계 06 D1) — 목록에서 골라야 채워진다.
     expect(sheet.querySelector('#entry-time')).toHaveTextContent('시각 고르기');
     await userEvent.click(sheet.querySelector<HTMLElement>('#entry-time')!);
-    const options = (await screen.findAllByRole('option')).map((o) => o.textContent);
-    expect(options[0]).toBe('00:00 · 영업시간 밖');
-    expect(options.at(-1)).toBe('23:45 · 영업시간 밖');
-    expect(options).toContain('10:00'); // 가짜 데이터 영업 10~22시
-    expect(options).toContain('21:45');
-    expect(options).toContain('22:00 · 영업시간 밖');
-    expect(options).toHaveLength(96);
+    const options = (await screen.findAllByRole('option')).map((o) => o.textContent).filter((text) => /^\d{2}:\d{2}$/.test(text));
+    expect(options[0]).toBe('10:00'); // 가짜 데이터 영업 10~22시
+    expect(options.at(-1)).toBe('21:45');
+    expect(options).toHaveLength(48);
     expect(options).not.toContain('10:10');
+    await userEvent.click(await screen.findByRole('button', { name: /^영업시간 외$/ }));
+    expect(await screen.findByRole('option', { name: /^22:00$/ })).toBeInTheDocument();
+    expect(sheet.querySelector('#entry-time')).toHaveTextContent('시각 고르기');
+    await userEvent.click(await screen.findByRole('button', { name: /^영업시간$/ }));
+    await userEvent.click(await screen.findByRole('option', { name: /^10:00$/ }));
+    expect(sheet.querySelector('#entry-time')).toHaveTextContent('10:00');
+    await pickTime(sheet, '22:00', true);
+    await userEvent.click(sheet.querySelector<HTMLElement>('#entry-time')!);
+    expect(await screen.findByRole('option', { name: /^10:00$/ })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /^22:00$/ })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('option', { name: /^10:00$/ }));
+    expect(sheet.querySelector('#entry-time')).toHaveTextContent('10:00');
     expect(monday).toBeInTheDocument();
   });
 
