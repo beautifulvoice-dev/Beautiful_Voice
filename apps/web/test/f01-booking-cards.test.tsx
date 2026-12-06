@@ -1,0 +1,139 @@
+// F01 홈 예약 카드(설계 20 §7): 빈 칸만 채워 수락, 시간 확인, 결과를 모를 때 최초 요청 재생, 수락 전 아무것도 안 만듦.
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router';
+import { expect, it, vi } from 'vitest';
+import { createMockActions } from '@/features/actions/mockApi';
+import type { BookingCard } from '@/features/cards/api';
+import { createMockCards, seedHomeCards } from '@/features/cards/mockApi';
+import { createMemoryCalendarApi } from '@/features/calendar/api';
+import { HttpError, NetworkError } from '@/lib/http';
+import { CompletionHomePreview } from '@/pages/home/CompletionHomePreview';
+
+const TODAY = '2026-12-07';
+
+function setup(seed = seedHomeCards(TODAY)) {
+  const calendar = createMemoryCalendarApi();
+  const create = vi.spyOn(calendar, 'createAppointment');
+  const cards = createMockCards(() => calendar, seed);
+  const real = cards.accept.bind(cards);
+  const accept = vi.spyOn(cards, 'accept');
+  render(<MemoryRouter><CompletionHomePreview api={createMockActions(() => cards.pending())} cards={cards} /></MemoryRouter>);
+  return { calendar, create, cards, accept, real, user: userEvent.setup() };
+}
+
+async function openCard(name: RegExp, user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole('button', { name }));
+  return screen.findByRole('complementary', { name: '예약 카드 상세' });
+}
+
+const acceptButton = () => screen.getByRole('button', { name: '수락' });
+
+it('예약 카드가 완료 카드와 한 목록에 보이고, 수락 창구가 없으면(실제 모드 전) 보이지 않는다', async () => {
+  const cards = createMockCards(() => null, seedHomeCards(TODAY));
+  const { unmount } = render(<MemoryRouter><CompletionHomePreview api={createMockActions(() => cards.pending())} cards={cards} /></MemoryRouter>);
+  const queue = screen.getByRole('region', { name: /내가 허가할 일/ });
+  expect(await within(queue).findByRole('button', { name: /예약.*고객K/ })).toBeInTheDocument();
+  expect(within(queue).queryByRole('button', { name: /문의.*고객N/ })).not.toBeInTheDocument(); // 문의 카드는 다음 PR
+  unmount();
+  render(<MemoryRouter><CompletionHomePreview api={createMockActions(() => cards.pending())} cards={null} /></MemoryRouter>);
+  await screen.findByRole('region', { name: /내가 허가할 일/ });
+  await waitFor(() => expect(screen.queryByRole('button', { name: /고객K/ })).not.toBeInTheDocument());
+});
+
+it('메뉴만 빈 카드는 바로 수락되고, 그 전에는 캘린더에 아무것도 만들지 않으며, 수락하면 캘린더에서 볼 수 있다', async () => {
+  const { create, accept, user } = setup();
+  const panel = await openCard(/고객K/, user);
+  expect(within(panel).getByText(/비워도 수락돼요/)).toBeInTheDocument();
+  expect(create).not.toHaveBeenCalled();
+  await user.click(acceptButton());
+  expect(accept).toHaveBeenCalledWith(expect.any(String), { cardVersion: 1, changes: {} }, expect.any(String));
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(await screen.findByText('고객K님 예약을 넣었어요.')).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: '캘린더에서 보기' })).toHaveAttribute('href', '/calendar?date=2026-12-08');
+  await waitFor(() => expect(screen.queryByRole('button', { name: /고객K/ })).not.toBeInTheDocument());
+});
+
+it('번호가 없는 카드는 안내를 보이고 이름만으로 수락된다. 값 있는 칸은 [고치기]를 눌러야 바뀐다', async () => {
+  const { accept, user } = setup();
+  const panel = await openCard(/고객L/, user);
+  expect(within(panel).getByText('번호가 없어 문자를 못 보내요.')).toBeInTheDocument();
+  expect(within(panel).queryByRole('textbox', { name: '이름' })).not.toBeInTheDocument();
+  await user.type(within(panel).getByRole('textbox', { name: '전화번호' }), '010-0000-0203');
+  await user.click(within(panel).getByRole('button', { name: '이름 고치기' }));
+  const name = within(panel).getByRole('textbox', { name: '이름' });
+  await user.clear(name);
+  await user.type(name, '고객L2');
+  await user.click(acceptButton());
+  expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: { customerName: '고객L2', customerPhone: '01000000203' } });
+});
+
+it('날짜·시각이 빈 카드, 이름·번호가 모두 빈 카드는 수락할 수 없다', async () => {
+  const empty: BookingCard = { ...(seedHomeCards(TODAY)[0] as BookingCard), id: 'x1', customer: { id: null, name: '고객P', phone: null }, startAt: null };
+  const nobody: BookingCard = { ...empty, id: 'x2', customer: { id: null, name: null, phone: null }, startAt: '2026-12-08T06:00:00.000Z', summary: '누군지 모름' };
+  const { user } = setup([empty, nobody]);
+  const panel = await openCard(/고객P/, user);
+  expect(within(panel).getByText('채워야 수락돼요.')).toBeInTheDocument();
+  expect(acceptButton()).toBeDisabled();
+  await openCard(/이름·번호 없음/, user);
+  expect(acceptButton()).toBeDisabled();
+});
+
+it('시간 확인 카드는 날짜를 고르기 전에는 수락할 수 없고, 고른 시각을 늘 보낸다', async () => {
+  const { accept, user } = setup();
+  const panel = await openCard(/010-0000-0202/, user);
+  expect(within(panel).getByText(/시간 확인/)).toBeInTheDocument();
+  expect(acceptButton()).toBeDisabled();
+  const [rule] = within(panel).getAllByRole('radio');
+  await user.click(rule!);
+  await user.click(acceptButton());
+  expect(accept.mock.calls[0]![1].changes.startAt).toBe('2026-12-09T02:00:00.000Z');
+});
+
+it('결과를 모르면 입력을 잠그고, 카드가 목록에서 빠져도 최초 본문·같은 키로 다시 확인해 첫 결과를 받는다', async () => {
+  const { accept, real, create, user } = setup();
+  // 서버는 저장했는데 응답을 잃은 경우.
+  accept.mockImplementationOnce(async (...args) => { await real(...args); throw new NetworkError(); });
+  await openCard(/고객K/, user);
+  await user.click(acceptButton());
+  expect(await screen.findByRole('button', { name: '다시 확인' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '수락' })).not.toBeInTheDocument();
+  // 자동 갱신: 서버에서 카드가 빠졌다 — "처리됨"이라 하지 않고 홈 위에서 다시 확인하게 한다.
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(await screen.findByText(/처리됐거나 바뀌었을 수 있어요/)).toBeInTheDocument();
+  expect(screen.getByText(/고객K님 수락 결과를 확인하지 못했어요/)).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '다시 확인' }));
+  expect(await screen.findByText('고객K님 예약을 넣었어요.')).toBeInTheDocument();
+  expect(accept).toHaveBeenCalledTimes(2);
+  expect(accept.mock.calls[1]).toEqual(accept.mock.calls[0]);
+  expect(create).toHaveBeenCalledTimes(1);
+});
+
+it('버전이 바뀌면(409) 같은 카드를 최신 버전으로 다시 열고, 다시 수락은 새 키로 보낸다', async () => {
+  const { accept, cards, user } = setup();
+  await openCard(/고객K/, user);
+  const card = cards.pending().find(({ id }) => id.endsWith('201')) as BookingCard;
+  cards.upsert({ ...card, cardVersion: 2, summary: '시간을 바꿔 4시로 할게요' });
+  await user.click(acceptButton());
+  expect(await screen.findByText(/새 연락으로 카드가 바뀌었어요/)).toBeInTheDocument();
+  expect(await screen.findByText('시간을 바꿔 4시로 할게요')).toBeInTheDocument();
+  await user.click(acceptButton());
+  expect(await screen.findByText('고객K님 예약을 넣었어요.')).toBeInTheDocument();
+  expect(accept.mock.calls[1]![1].cardVersion).toBe(2);
+  expect(accept.mock.calls[1]![2]).not.toBe(accept.mock.calls[0]![2]);
+});
+
+it('가짜 서버도 필수 칸·시간 확인을 다시 본다(웹 버튼만 믿지 않음)', async () => {
+  const cards = createMockCards(() => null, seedHomeCards(TODAY));
+  const timeCheck = cards.pending().find(({ id }) => id.endsWith('202'))!;
+  await expect(cards.accept(timeCheck.id, { cardVersion: 1, changes: {} }, 'k1')).rejects.toEqual(new HttpError(422, 'TIME_CHECK_REQUIRED'));
+  expect(cards.pending()).toContainEqual(timeCheck);
+});
+
+it('저장하면서 겹침이 나오면 넣은 뒤 경고 건수를 알린다(웹 수동 저장과 같게)', async () => {
+  const { create, user } = setup();
+  create.mockResolvedValueOnce({ ok: true, value: { id: 'a-x', warnings: [{ code: 'OVERLAP_APPOINTMENT', relatedIds: ['a1'] }] } as never });
+  await openCard(/고객K/, user);
+  await user.click(acceptButton());
+  expect(await screen.findByText('고객K님 예약을 넣었어요. 겹치는 일정·시간 경고 1건이 있어요.')).toBeInTheDocument();
+});
