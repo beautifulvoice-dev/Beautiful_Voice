@@ -438,8 +438,26 @@ test('옛 주소로 저장한 요청을 새 주소·같은 키로 재시도하�
   const replay = await call('POST', S, { cookie: null, bearer: appToken(userA, shopA), body, key });
   assert.deepEqual([replay.status, replay.replayed, replay.body], [201, 'true', original.body]);
   assert.equal(await countA(), before, '중복 생성 없음');
+  // 공통 표현으로 재생해도 저장된 옛 모양을 한 번만 감싼다.
+  const { warnings, ...appointment } = original.body;
+  const wrapped = await call('POST', S, { body, key, accept: ENVELOPE });
+  assert.deepEqual([wrapped.status, wrapped.replayed, wrapped.body], [201, 'true', { success: true, data: { appointment, warnings }, error: null }]);
   const reused = await call('POST', S, { body: { ...body, durationMin: 50 }, key });
   assert.deepEqual([reused.status, reused.body.code], [422, 'IDEMPOTENCY_KEY_REUSED']);
+});
+
+test('세션 주소로 저장한 요청을 옛 주소·같은 키로 재시도해도 재생한다(POST·PATCH)', async () => {
+  const key = randomUUID();
+  const body = { customerId: customerA, staffId: staff2, startAt: at('23', '19:00'), durationMin: 30 };
+  const created = await call('POST', S, { body, key });
+  const before = await countA();
+  const legacy = await call('POST', A, { body, key });
+  assert.deepEqual([legacy.status, legacy.replayed, legacy.body], [201, 'true', created.body]);
+  assert.equal(await countA(), before, '중복 생성 없음');
+  const edit = { body: { version: 1, memo: '합성 세션 수정' }, key: randomUUID() };
+  const updated = await call('PATCH', `${S}/${created.body.id}`, edit);
+  const legacyEdit = await call('PATCH', `${A}/${created.body.id}`, edit);
+  assert.deepEqual([legacyEdit.status, legacyEdit.replayed, legacyEdit.body], [200, 'true', updated.body]);
 });
 
 test('세션 주소의 깨진 JSON은 공통 Accept면 공통 오류 표현, 아니면 지금 모양 — 파서 문구는 내보내지 않는다', async () => {
