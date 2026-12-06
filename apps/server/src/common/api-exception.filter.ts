@@ -35,12 +35,12 @@ const PARSER_REJECTIONS = [400, 413, 415];
 const ID = '[^/]+';
 const routes = (...paths: string[]) => new RegExp(`^/api/(?:shops/${ID}/)?(?:${paths.join('|')})/?$`, 'i');
 const NEGOTIATED_JSON_INPUTS: readonly { method: string; path: RegExp }[] = [
-  // 고객 등록·동명이인 확인·기록 추가
-  { method: 'POST', path: routes('customers', 'customers/same-name-check', `customers/${ID}/notes`) },
+  // 고객 등록·동명이인 확인·기록 추가, 예약 등록·겹침 미리 보기(옛 PUT …/status는 공통 응답이 아니다)
+  { method: 'POST', path: routes('customers', 'customers/same-name-check', `customers/${ID}/notes`, 'appointments', 'appointments/preview-warnings') },
   // 지갑: 거래 기록·횟수권 발급(세션 주소만 있다)
   { method: 'POST', path: /^\/api\/(?:wallet-entries|passes)\/?$/i },
-  // 고객 고치기
-  { method: 'PATCH', path: routes(`customers/${ID}`) },
+  // 고객 고치기, 예약 고치기(상태 변경 포함)
+  { method: 'PATCH', path: routes(`customers/${ID}`, `appointments/${ID}`) },
   // 고객 비활성·수신 거부, 설정 3개(영업시간·매장 안내 정보·예약 규칙)
   { method: 'PUT', path: routes(`customers/${ID}/(?:active|sms-opt-out)`, 'settings/(?:business-hours|shop-info|appointment-rules)') },
 ];
