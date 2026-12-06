@@ -36,6 +36,15 @@ describe('수락', () => {
     expect(appointments.filter(({ customerName }) => customerName === '고객K')).toHaveLength(1);
   });
 
+  it('처음 보는 손님은 수락할 때마다 다른 고객 id를 받는다 — 카드가 빠진 뒤에도 겹치지 않는다', async () => {
+    const { cards } = setup();
+    const first = await cards.accept(cardId(202), { cardVersion: 1, changes: { startAt: '2026-12-09T02:00:00.000Z' } }, 'k1');
+    const booking = seedHomeCards(TODAY)[0] as BookingCard;
+    cards.upsert({ ...booking, id: 'x1', customer: { id: null, name: '고객S', phone: '01000000901' } });
+    const second = await cards.accept('x1', { cardVersion: 1, changes: {} }, 'k2');
+    expect(second.customerId).not.toBe(first.customerId);
+  });
+
   it('실패한 키는 보관하지 않아 고쳐서 같은 키로 다시 보낼 수 있다', async () => {
     const { cards } = setup();
     expect(await code(cards.accept(cardId(202), { cardVersion: 1, changes: {} }, 'k1'))).toBe('422 TIME_CHECK_REQUIRED');
@@ -60,6 +69,19 @@ describe('대체·완료·치우기', () => {
     const booking = cards.pending()[0] as BookingCard;
     cards.upsert({ ...booking, id: 'new', customer: { id: null, name: null, phone: '01000000205' } });
     expect(cards.pending().some(({ id }) => id === cardId(205))).toBe(false);
+  });
+
+  it('같은 손님은 고객 id가 같거나 번호가 둘 다 있고 같을 때뿐이다 — 빈 칸끼리는 다른 손님', () => {
+    const { cards } = setup();
+    const booking = cards.pending()[0] as BookingCard;
+    const inquiry = cards.pending()[4];
+    cards.upsert({ ...inquiry, id: 'q-none', customer: { id: null, name: '고객P', phone: null } });
+    cards.upsert({ ...booking, id: 'b-none', customer: { id: null, name: '고객Q', phone: null } });
+    expect(cards.pending().some(({ id }) => id === 'q-none')).toBe(true);
+    // 번호 없이 고객 id만 있는 손님(네이버)도 같은 id면 대체한다.
+    cards.upsert({ ...inquiry, id: 'q-id', customer: { id: cardId(701), name: '고객R', phone: null } });
+    cards.upsert({ ...booking, id: 'b-id', channel: 'naver', customer: { id: cardId(701), name: '고객R', phone: null } });
+    expect(cards.pending().some(({ id }) => id === 'q-id')).toBe(false);
   });
 
   it('문의 완료는 문의만, 치우기는 예약·문의 모두. 버전을 보고 같은 키는 한 번만 처리한다', async () => {

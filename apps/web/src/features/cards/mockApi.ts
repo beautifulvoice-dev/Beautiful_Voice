@@ -3,7 +3,7 @@ import type { CalendarApi } from '@/features/calendar/api';
 import { shopIso } from '@/features/calendar/bookingText';
 import { addDays, shopDate } from '@/features/calendar/model';
 import { HttpError } from '@/lib/http';
-import type { BookingAcceptResult, BookingCard, CardsApi, HomeCard, InquiryCard } from './api';
+import type { BookingAcceptResult, BookingCard, CardCustomer, CardsApi, HomeCard, InquiryCard } from './api';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
@@ -41,12 +41,18 @@ export function seedHomeCards(today = shopDate(Date.now())): HomeCard[] {
   ];
 }
 
+/** 같은 손님(M5-R16): 고객 id가 같거나, 번호가 둘 다 있고 같다. 비어 있는 칸끼리는 같은 손님이 아니다. */
+const sameCustomer = (a: CardCustomer, b: CardCustomer) =>
+  (a.id !== null && a.id === b.id) || (a.phone !== null && a.phone === b.phone);
+
 export function createMockCards(calendar: () => Pick<CalendarApi, 'createAppointment'> | null, seed = seedHomeCards()): MockCards {
   const cards = new Map(seed.map((card) => [card.id, card]));
   // 진행 중인 요청도 키별로 보관한다: 같은 키가 동시에 와도 예약은 한 번만 만든다. 실패하면 지워 같은 키로 다시 시도할 수 있다.
   const replays = new Map<string, Promise<BookingAcceptResult>>();
   // 문의 완료·치우기: 같은 키로 다시 오면 처음 결과(성공)를 돌려준다.
   const closed = new Set<string>();
+  // 새 손님 id는 줄지 않는 번호로 만든다 — 카드 수로 만들면 수락으로 카드가 빠진 뒤 다른 손님이 같은 id를 받는다.
+  let newCustomers = 0;
   const close = async (cardId: string, cardVersion: number, key: string, kinds: HomeCard['kind'][]) => {
     if (closed.has(key)) return;
     const card = cards.get(cardId);
@@ -60,9 +66,9 @@ export function createMockCards(calendar: () => Pick<CalendarApi, 'createAppoint
     dismiss: (cardId, cardVersion, key) => close(cardId, cardVersion, key, ['inquiry', 'booking_registration']),
     pending: () => [...cards.values()],
     upsert(card) {
-      if (card.kind === 'booking_registration' && card.customer.phone) {
+      if (card.kind === 'booking_registration') {
         for (const other of cards.values()) {
-          if (other.kind === 'inquiry' && other.customer.phone === card.customer.phone) cards.delete(other.id);
+          if (other.kind === 'inquiry' && sameCustomer(other.customer, card.customer)) cards.delete(other.id);
         }
       }
       cards.set(card.id, card);
@@ -87,7 +93,7 @@ export function createMockCards(calendar: () => Pick<CalendarApi, 'createAppoint
     const startAt = changes.startAt ?? card.startAt;
     if (!startAt || (!name && !phone)) throw new HttpError(422, 'VALIDATION_FAILED');
     if (card.timeCheck && !changes.startAt) throw new HttpError(422, 'TIME_CHECK_REQUIRED');
-    const customerId = card.customer.id ?? id(500 + cards.size);
+    const customerId = card.customer.id ?? id(500 + ++newCustomers);
     const saved = await calendar()?.createAppointment({
       customerId, customerName: name ?? phone!, customerPhone: phone, menuName: card.menu?.name ?? null, menuId: card.menu?.id ?? null,
       staffId: null, startAt, durationMin: card.durationMin ?? 60, cleanupMin: 0, memo: null,
