@@ -1,4 +1,4 @@
-// F5 문자 양식 API(BEA-169, sms.openapi.yaml) + 019 기본 4종 채우기 + 027 사후 기본 문구 고침(S6-13). 합성 데이터만.
+// F5 문자 양식 API(BEA-169, sms.openapi.yaml) + 019 기본 4종 채우기 + 027 사후 기본 문구 고침(S6-13) + 공통 응답(해나 12/07 설계). 합성 데이터만.
 require('reflect-metadata');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
@@ -123,14 +123,17 @@ async function applyMigration(client, file) {
   }
 }
 
-async function call(method, path, { cookie = ownerA, body, key = randomUUID() } = {}) {
-  const headers = {};
+const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
+// envelope: true면 공통 표현을 고른다. raw는 JSON이 아닌 본문(깨진 JSON·너무 큰 본문)을 그대로 보낼 때.
+async function call(method, path, { cookie = ownerA, body, raw, key = randomUUID(), envelope = false } = {}) {
+  const headers = { Accept: envelope ? ENVELOPE : 'application/json' };
   if (cookie) headers.Cookie = cookie;
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (body !== undefined || raw !== undefined) headers['Content-Type'] = 'application/json';
   if (key && method !== 'GET') headers['Idempotency-Key'] = key;
-  const res = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const res = await fetch(base + path, { method, headers, body: raw ?? (body === undefined ? undefined : JSON.stringify(body)) });
   const text = await res.text();
-  return { status: res.status, body: text ? JSON.parse(text) : null, replayed: res.headers.get('idempotent-replayed') };
+  return { status: res.status, body: text ? JSON.parse(text) : null, replayed: res.headers.get('idempotent-replayed'),
+    type: res.headers.get('content-type')?.split(';')[0], vary: res.headers.get('vary') };
 }
 const list = (opts) => call('GET', '/api/sms-templates', opts);
 const patch = (id, body, opts) => call('PATCH', `/api/sms-templates/${id}`, { body, ...opts });
@@ -276,4 +279,51 @@ test('다른 매장 양식·없는 id·uuid 아닌 id는 404 TEMPLATE_NOT_FOUND,
   }
   const mine = (await list()).body.items.map((t) => t.id);
   assert.ok(!(await list({ cookie: ownerB })).body.items.some((t) => mine.includes(t.id)), '목록도 자기 매장 것만');
+});
+
+function assertEnvelope(res, status, name) {
+  assert.deepEqual([res.status, res.type, res.body.success, res.body.error], [status, ENVELOPE, true, null]);
+  assert.match(res.vary ?? '', /Accept/i);
+  assert.deepEqual(Object.keys(res.body.data), [name]);
+  return res.body.data[name];
+}
+function assertFailure(res, status, code) {
+  assert.deepEqual([res.status, res.type, res.body.success, res.body.data, res.body.error.code], [status, ENVELOPE, false, null, code]);
+  return res.body.error;
+}
+
+test('공통 응답 T1: 공통 표현을 고르면 목록 smsTemplates·고치기 smsTemplate로 감싸고, 아니면 지금 모양 그대로다', async () => {
+  const plain = await list();
+  assert.deepEqual([plain.status, plain.type, plain.body.success], [200, 'application/json', undefined]);
+  assert.deepEqual(assertEnvelope(await list({ envelope: true }), 200, 'smsTemplates'), plain.body.items);
+  const before = plain.body.items.find((t) => t.key === 'post_general');
+  const saved = assertEnvelope(await patch(before.id, { body: '{고객 이름}님 공통 응답 합성', version: before.version }, { envelope: true }), 200, 'smsTemplate');
+  assert.deepEqual([saved.body, saved.version], ['{고객 이름}님 공통 응답 합성', before.version + 1]);
+  assert.deepEqual(await template('post_general'), saved);
+});
+
+test('공통 응답 T2: 401·404·409·422는 공통 오류이고 details(최신 양식·이유)를 그대로 싣는다', async () => {
+  assertFailure(await list({ cookie: '', envelope: true }), 401, 'UNAUTHENTICATED');
+  const mine = await template('pre_visit');
+  assertFailure(await patch(mine.id, { body: '남의 매장', version: mine.version }, { cookie: ownerB, envelope: true }), 404, 'TEMPLATE_NOT_FOUND');
+  const stale = assertFailure(await patch(mine.id, { body: '옛 버전', version: mine.version + 5 }, { envelope: true }), 409, 'VERSION_CONFLICT');
+  assert.deepEqual(stale.details.current, mine);
+  const invalid = assertFailure(await patch(mine.id, { body: '{없는 변수}', version: mine.version }, { envelope: true }), 422, 'TEMPLATE_INVALID');
+  assert.equal(invalid.details.reason, 'UNKNOWN_VARIABLE');
+  assert.deepEqual(await template('pre_visit'), mine, '아무것도 바뀌지 않는다');
+});
+
+test('공통 응답 T3: 옛 표현으로 고친 키를 공통 표현으로 재시도하면 재생하고, 깨진 JSON 400·413은 공통 오류다', async () => {
+  const before = await template('post_amount');
+  const key = randomUUID();
+  const body = { body: '{고객 이름}님 재시도 합성', version: before.version };
+  const legacy = await patch(before.id, body, { key });
+  const retried = await patch(before.id, body, { key, envelope: true });
+  assert.equal(retried.replayed, 'true');
+  assert.deepEqual(assertEnvelope(retried, 200, 'smsTemplate'), legacy.body, '저장된 본문을 공통 표현으로만 감싼다');
+  assert.equal((await template('post_amount')).version, before.version + 1, '한 번만 저장');
+  assertFailure(await call('PATCH', `/api/sms-templates/${before.id}`, { raw: '{"body":', envelope: true }), 400, 'BAD_REQUEST');
+  const plain = await call('PATCH', `/api/sms-templates/${before.id}`, { raw: '{"body":' });
+  assert.deepEqual([plain.status, plain.type, plain.body.code], [400, 'application/json', 'BAD_REQUEST']);
+  assertFailure(await call('PATCH', `/api/sms-templates/${before.id}`, { raw: JSON.stringify({ body: '합'.repeat(60_000) }), envelope: true }), 413, 'PAYLOAD_TOO_LARGE');
 });
