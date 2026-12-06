@@ -1,9 +1,9 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { ClientBase } from 'pg';
 
-/** ASSUMPTION: 명세에 초대 유효 기간이 없어 7일로 둔다. 지나면 운영자가 다시 발급한다. */
+/** 초대 유효 기간 7일(정본 D-128). 지나면 운영자가 다시 발급한다. */
 export const INVITE_DAYS = 7;
-/** ASSUMPTION: 명세에 매장 이름 길이가 없어 문자 머리말([매장 이름])을 생각해 60자로 둔다. */
+/** 매장 이름은 60자 이하(정본 D-128). */
 export const SHOP_NAME_MAX = 60;
 
 export type ProvisionErrorCode = 'INVALID_SHOP_NAME' | 'SHOP_NOT_FOUND' | 'OWNER_ALREADY_LINKED';
