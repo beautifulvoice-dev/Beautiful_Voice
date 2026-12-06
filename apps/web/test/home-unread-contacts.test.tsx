@@ -39,9 +39,9 @@ describe('홈 띠', () => {
     expect(await screen.findByRole('link', { name: '읽지 못한 연락 4건 · 보기' })).toHaveAttribute('href', '/home/contacts');
   });
 
-  it('한 쪽보다 많으면 "N건 넘음"', async () => {
+  it('한 쪽보다 많아도 불러온 건수가 아니라 서버가 준 전체 건수를 보인다(S09-6)', async () => {
     banner(contactsApi(3));
-    expect(await screen.findByRole('link', { name: '읽지 못한 연락 3건 넘음 · 보기' })).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: '읽지 못한 연락 4건 · 보기' })).toBeInTheDocument();
   });
 
   it('처음부터 실패하면 오류와 [다시 시도], 다시 시도하면 건수가 보인다', async () => {
@@ -122,6 +122,32 @@ describe('/home/contacts', () => {
     expect(screen.queryByRole('complementary', { name: '연락 상세' })).not.toBeInTheDocument();
   });
 
+  it('없어졌으면(404) "그사이 바뀌었어요"로 알리고 다시 읽는다', async () => {
+    const api = contactsApi();
+    vi.spyOn(api, 'acknowledge').mockRejectedValueOnce(new HttpError(404, 'NOT_FOUND'));
+    renderPage(api);
+    const detail = await openRow(/010-0000-0735/);
+    await userEvent.click(within(detail).getByRole('button', { name: '확인 완료' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('그사이 바뀌었어요. 목록을 다시 불러왔어요.');
+    expect(screen.queryByRole('complementary', { name: '연락 상세' })).not.toBeInTheDocument();
+  });
+
+  it('로그인이 끝났으면(401) 다시 로그인하게, 그 밖의 거절(403)은 공통 오류 문구 — 둘 다 상세를 열어 두고 다음엔 새 키로 보낸다', async () => {
+    const api = contactsApi();
+    const acknowledge = vi.spyOn(api, 'acknowledge')
+      .mockRejectedValueOnce(new HttpError(401, 'UNAUTHENTICATED'))
+      .mockRejectedValueOnce(new HttpError(403, 'FORBIDDEN'));
+    renderPage(api);
+    const detail = await openRow(/010-0000-0735/);
+    await userEvent.click(within(detail).getByRole('button', { name: '확인 완료' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('로그인이 끝났어요. 다시 로그인해 주세요.');
+    expect(screen.getByRole('link', { name: '다시 로그인' })).toHaveAttribute('href', '/login');
+    await userEvent.click(within(detail).getByRole('button', { name: '확인 완료' }));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.'));
+    expect(screen.getByRole('complementary', { name: '연락 상세' })).toBeInTheDocument();
+    expect(acknowledge.mock.calls[1]![2]).not.toBe(acknowledge.mock.calls[0]![2]);
+  });
+
   it('휴대폰 폭에서 상세를 연 채 실패해도 안내가 보인다(코덱스 #189)', async () => {
     const api = contactsApi();
     vi.spyOn(api, 'acknowledge').mockRejectedValueOnce(new Error('network'));
@@ -137,6 +163,7 @@ describe('/home/contacts', () => {
     renderPage(contactsApi(3));
     await screen.findByRole('button', { name: /고객D/ });
     expect(rows()).toHaveLength(3);
+    expect(screen.getByRole('heading', { name: /읽지 못한 연락/ })).toHaveTextContent('읽지 못한 연락 4'); // 제목은 전체 건수
     expect(screen.queryByRole('button', { name: /010-0000-0800/ })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: '더 보기' }));
     expect(await screen.findByRole('button', { name: /010-0000-0800/ })).toBeInTheDocument();

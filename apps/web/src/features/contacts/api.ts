@@ -21,8 +21,15 @@ export interface UnreadContactDetail extends UnreadContact {
   body: string | null;
 }
 
+export interface UnreadPage {
+  items: UnreadContact[];
+  nextCursor: string | null;
+  /** 읽지 못한 연락 전체 건수(S09-6 "건수와 목록") — 불러온 쪽 수와 상관없다. */
+  total: number;
+}
+
 export interface ContactsApi {
-  listUnread(cursor?: string): Promise<{ items: UnreadContact[]; nextCursor: string | null }>;
+  listUnread(cursor?: string): Promise<UnreadPage>;
   get(id: string): Promise<UnreadContactDetail>;
   /** <audio src>에 넣을 주소(쿠키 세션). 해나 S11-1 `GET /api/contacts/{id}/recording`. */
   recordingUrl(id: string): string;

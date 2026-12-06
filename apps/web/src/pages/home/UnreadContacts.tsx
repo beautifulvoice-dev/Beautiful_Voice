@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { EmptyState, ErrorState } from '@/components/states/DataState';
 import { reasonText, type ContactsApi, type UnreadContact } from '@/features/contacts/api';
+import { REJECTED_TEXT } from '@/features/settings/problems';
 import { useContactsApi } from '@/features/contacts/useContactsApi';
 import { formatPhone } from '@/features/customers/model';
 import { randomKey } from '@/features/settings/useSaveAction';
@@ -41,19 +42,20 @@ function Banner({ api }: { api: ContactsApi }) {
   if (state.status === 'error') {
     return <p role="status" className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-line px-4 py-2 text-sm">읽지 못한 연락을 불러오지 못했어요. {retry}</p>;
   }
-  const { items, nextCursor } = state.data;
-  if (items.length === 0 && !state.refreshFailed) return null;
+  const { total } = state.data;
+  if (total === 0 && !state.refreshFailed) return null;
   return (
     <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-neutral-weak px-4 py-2 text-sm">
       <Link to="/home/contacts" className="min-h-11 content-center font-semibold">
-        읽지 못한 연락 <span className="tabular-nums text-brand-text">{nextCursor ? `${items.length}건 넘음` : `${items.length}건`}</span> · 보기
+        읽지 못한 연락 <span className="tabular-nums text-brand-text">{total}건</span> · 보기
       </Link>
       {state.refreshFailed && <span role="status" className="flex items-center gap-1 text-ink-soft">최신 건수를 불러오지 못했어요. {retry}</span>}
     </div>
   );
 }
 
-type Notice = { text: string; alert?: boolean };
+/** login: 로그인이 끝났다(401) — 다시 로그인하러 가는 링크를 함께 보인다. */
+type Notice = { text: string; alert?: boolean; login?: true };
 
 export function UnreadContactsPage({ api: supplied }: { api?: ContactsApi | null }) {
   const api = useContactsApi(supplied);
@@ -68,7 +70,7 @@ function ContactsScreen({ api }: { api: ContactsApi }) {
     let page = await api.listUnread();
     for (let i = 1; i < pages.current && page.nextCursor; i += 1) {
       const next = await api.listUnread(page.nextCursor);
-      page = { items: [...page.items, ...next.items], nextCursor: next.nextCursor };
+      page = { items: [...page.items, ...next.items], nextCursor: next.nextCursor, total: next.total };
     }
     return page;
   }, [api]);
@@ -85,11 +87,16 @@ function ContactsScreen({ api }: { api: ContactsApi }) {
     <div className="px-4 py-6 md:px-6">
       <Link to="/home" className="mb-3 flex min-h-11 items-center gap-1 text-sm font-semibold text-brand-text"><ChevronLeft aria-hidden size={18} /> 홈으로</Link>
       {/* 목록 밖에 둔다: 휴대폰 폭에서 상세를 열면 목록이 숨으므로 실패 안내도 같이 숨었다. */}
-      {notice && <p role={notice.alert ? 'alert' : 'status'} className="mb-3 rounded-xl border border-line px-4 py-3 text-sm">{notice.text}</p>}
+      {notice && (
+        <p role={notice.alert ? 'alert' : 'status'} className="mb-3 rounded-xl border border-line px-4 py-3 text-sm">
+          {notice.text}
+          {notice.login && <Link to="/login" className="ml-2 font-semibold text-brand-text underline">다시 로그인</Link>}
+        </p>
+      )}
       <div className="grid items-start overflow-hidden rounded-xl border border-line md:grid-cols-[7fr_5fr]">
         <section aria-labelledby="unread-heading" hidden={!!showDetail}>
           <h1 id="unread-heading" className="border-b border-line bg-neutral-weak px-4 py-3 text-base font-bold">
-            읽지 못한 연락 <span className="ml-2 tabular-nums text-brand-text">{items.length}</span>
+            읽지 못한 연락 <span className="ml-2 tabular-nums text-brand-text">{state.status === 'ok' ? state.data.total : 0}</span>
           </h1>
           {state.status === 'loading' && <p role="status" className="p-4 text-sm">불러오는 중이에요.</p>}
           {state.status === 'error' && <ErrorState onRetry={reload} />}
@@ -136,7 +143,7 @@ function ContactDetail({ api, contact, done, notify }: {
 }) {
   const { state } = useLoad(useCallback(() => api.get(contact.id), [api, contact.id]));
   const [busy, setBusy] = useState(false);
-  // 같은 연락·버전이면 같은 키 — 결과를 못 받고 다시 눌러도 한 번만 처리된다.
+  // 같은 연락·버전이면 같은 키 — 결과를 못 받고 다시 눌러도 한 번만 처리된다. 서버가 거절(4xx)하면 다음은 새 키.
   const key = useRef(randomKey());
 
   async function acknowledge() {
@@ -145,8 +152,16 @@ function ContactDetail({ api, contact, done, notify }: {
       await api.acknowledge(contact.id, contact.version, key.current);
       done({ text: '확인 완료로 내렸어요.' });
     } catch (error) {
-      if (error instanceof HttpError && error.status < 500) done({ alert: true, text: '그사이 바뀌었어요. 목록을 다시 불러왔어요.' });
-      else notify({ alert: true, text: '결과를 확인하지 못했어요. 다시 눌러 주세요.' });
+      if (!(error instanceof HttpError) || error.status >= 500) {
+        notify({ alert: true, text: '결과를 확인하지 못했어요. 다시 눌러 주세요.' });
+        return;
+      }
+      key.current = randomKey();
+      // 늦게 온 녹음으로 자동 판정돼 빠졌거나(409 INVALID_TRANSITION) 버전이 바뀌었거나 없어졌다(404).
+      if (error.status === 409 || error.status === 404) done({ alert: true, text: '그사이 바뀌었어요. 목록을 다시 불러왔어요.' });
+      // 로그인 만료는 다른 화면처럼 다시 로그인하게 한다(캘린더·CSV와 같은 문구).
+      else if (error.status === 401) notify({ alert: true, text: '로그인이 끝났어요. 다시 로그인해 주세요.', login: true });
+      else notify({ alert: true, text: REJECTED_TEXT });
     } finally { setBusy(false); }
   }
 

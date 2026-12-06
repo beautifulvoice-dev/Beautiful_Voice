@@ -31,7 +31,7 @@ export function createMockContacts(seed = seedUnreadContacts(), pageSize = 50): 
       const all = [...contacts.values()].sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
       const from = Number(cursor ?? 0);
       const items = all.slice(from, from + pageSize).map((c): UnreadContact => ({ id: c.id, version: c.version, channel: c.channel, occurredAt: c.occurredAt, phone: c.phone, customer: c.customer, reason: c.reason, hasRecording: c.hasRecording }));
-      return { items, nextCursor: from + pageSize < all.length ? String(from + pageSize) : null };
+      return { items, nextCursor: from + pageSize < all.length ? String(from + pageSize) : null, total: all.length };
     },
     async get(contactId) {
       const found = contacts.get(contactId);
