@@ -9,7 +9,7 @@ import { deductionText, expectedDeduction, followUpTitle, type ActionsApi } from
 import { formatPhone } from '@/features/customers/model';
 import { useActionsApi } from '@/features/actions/useActionsApi';
 import { customerText, isHomeCard, type BookingAcceptRequest, type CardsApi, type HomeCard, type HomePage } from '@/features/cards/api';
-import { useCardsApi } from '@/features/cards/useCardsApi';
+import { useCardPreview, useCardsApi } from '@/features/cards/useCardsApi';
 import { shopDate } from '@/features/calendar/model';
 import { randomKey } from '@/features/settings/useSaveAction';
 import { HttpError } from '@/lib/http';
@@ -17,7 +17,7 @@ import { useRetryKey } from '@/lib/retryKey';
 import { useIsPhone } from '@/lib/useLayout';
 import { useLoad } from '@/lib/useLoad';
 import { cn } from '@/lib/utils';
-import { BookingInspector, HomeCardRow, type PendingAccept } from './BookingInspector';
+import { BookingInspector, HomeCardRow, type PendingAccept, type PreviewWarnings } from './BookingInspector';
 import { FollowUpInspector } from './FollowUpInspector';
 import { ConfirmTitle } from '@/components/ConfirmTitle';
 
@@ -30,6 +30,8 @@ const date = new Intl.DateTimeFormat('ko-KR', {
  */
 const REFRESH_MS = 10_000;
 const versionMessage = '그사이 다른 곳에서 내용이 바뀌었어요. 최신 상태를 다시 확인해 주세요.';
+/** 열어 둔 예약·문의 카드의 버전이 올라 상세를 새로 그렸다 — 입력하던 값이 말없이 사라지지 않게 알린다. */
+const cardChangedMessage = '새 연락으로 카드가 바뀌었어요. 바뀐 내용을 확인해 주세요. 입력하던 내용은 다시 채워 주세요.';
 const warningText: Record<string, string> = {
   MENU_MISMATCH: '메뉴 불일치', INSUFFICIENT_BALANCE: '잔액 부족', INVALID_OVERRIDE: '차감 방법을 다시 골라 주세요',
   missing_phone: '전화번호를 채워 주세요', missing_template: '사후 문자 문구가 없어요',
@@ -44,11 +46,14 @@ const fieldButton = 'flex h-11 w-full items-center justify-between gap-2 rounded
 const sourceOf = (plan: CompletionPlan) => plan.needsChoice ? undefined
   : plan.instrument === 'pass' ? (plan.passId ? `pass:${plan.passId}` : undefined) : plan.instrument;
 
-export function CompletionHomePreview({ api: supplied, cards: suppliedCards }: { api?: ActionsApi; cards?: CardsApi | null }) {
+export function CompletionHomePreview({ api: supplied, cards: suppliedCards, preview: suppliedPreview }: {
+  api?: ActionsApi; cards?: CardsApi | null; preview?: PreviewWarnings | null;
+}) {
   // 실제·가짜는 다른 창구처럼 apiMode로 고른다. 테스트는 api를 주입한다.
   const api = useActionsApi(supplied);
   // 예약·문의 카드 수락 창구. 실제 구현 전(null)에는 그 카드를 보이지 않는다(설계 20 D13).
   const cardsApi = useCardsApi(suppliedCards);
+  const preview = useCardPreview(suppliedPreview);
   const phone = useIsPhone();
   const chunks = useRef(1);
   const more = useRef<HomePage | null>(null);
@@ -107,10 +112,17 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards }: {
   const gone = selected !== undefined && state.status === 'ok' && !card;
   // 예약·문의 카드는 목록에서 빠졌다고 "처리됨"이라 하지 않는다 — 대체·만료·내 수락일 수 있다(설계 20 §4-1 5번).
   const selectedHome = useRef(false);
+  const homeId = card && isHomeCard(card) ? card.id : undefined;
+  const homeVersion = card && isHomeCard(card) ? card.cardVersion : undefined;
+  const seen = useRef<{ id?: string; version?: number }>({});
+  useEffect(() => {
+    if (homeId && seen.current.id === homeId && seen.current.version !== homeVersion) notify({ alert: true, text: cardChangedMessage });
+    seen.current = { id: homeId, version: homeVersion };
+  }, [homeId, homeVersion]);
   // 결과를 모르는 수락: 상세가 닫히거나 카드가 목록에서 빠져도 최초 본문·키 그대로 다시 보낸다(설계 20 D14).
   // shortcut: 메모리 보관이라 새로고침하면 사라진다 — 본문에 이름·번호가 있어 브라우저 저장소에는 두지 않는다.
   const [pendingAccepts, setPendingAccepts] = useState<Record<string, PendingAccept>>({});
-  const orphans = Object.values(pendingAccepts).filter((entry) => !cards.some(({ id }) => id === entry.cardId));
+  const orphans = Object.values(pendingAccepts).filter((entry) => entry.unknown && !cards.some(({ id }) => id === entry.cardId));
   const refreshList = () => { if (isLoading() || more.current) refreshAfter.current = true; else reload(); };
   async function sendAccept(entry: PendingAccept) {
     if (!cardsApi || entry.sending) return;
@@ -130,14 +142,14 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards }: {
       close();
     } catch (error) {
       if (!(error instanceof HttpError) || error.status >= 500) {
-        put({ ...entry, sending: false });
+        put({ ...entry, sending: false, unknown: true });
         notify({ alert: true, text: '수락 결과를 확인하지 못했어요. [다시 확인]을 눌러 주세요.' });
         return;
       }
       put();
       if (error.code === 'VERSION_CONFLICT') {
         // 같은 카드를 열어 둔 채 다시 불러온다 — 상세는 카드 버전이 바뀌면 새로 열린다.
-        notify({ alert: true, text: '새 연락으로 카드가 바뀌었어요. 바뀐 내용을 확인하고 다시 수락해 주세요.' });
+        notify({ alert: true, text: cardChangedMessage });
       } else if (error.status === 422) {
         notify({ alert: true, text: error.code === 'TIME_CHECK_REQUIRED' ? '날짜·시각을 골라 주세요.' : '날짜·시각과 이름이나 번호를 확인해 주세요.' });
         return;
@@ -236,7 +248,7 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards }: {
           </div>
         )}
         {card && (card.kind === 'booking_registration'
-            ? <BookingInspector key={`${card.id}:${card.cardVersion}`} card={card} pending={pendingAccepts[card.id]}
+            ? <BookingInspector key={`${card.id}:${card.cardVersion}`} card={card} pending={pendingAccepts[card.id]} preview={preview}
               onAccept={(body) => acceptCard(card, body)} onRetry={() => { const entry = pendingAccepts[card.id]; if (entry) void sendAccept(entry); }} />
             : card.kind === 'inquiry' ? null // 문의 카드 상세는 다음 PR
             : card.kind === 'completion_cycle' ? <Inspector key={card.id} api={api} card={card} report={report} />

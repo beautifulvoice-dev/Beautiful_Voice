@@ -2,23 +2,25 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createMockActions } from '@/features/actions/mockApi';
+import type { BookingWarning } from '@bv/contracts';
 import type { BookingCard } from '@/features/cards/api';
 import { createMockCards, seedHomeCards } from '@/features/cards/mockApi';
 import { createMemoryCalendarApi } from '@/features/calendar/api';
 import { HttpError, NetworkError } from '@/lib/http';
+import type { PreviewWarnings } from '@/pages/home/BookingInspector';
 import { CompletionHomePreview } from '@/pages/home/CompletionHomePreview';
 
 const TODAY = '2026-12-07';
 
-function setup(seed = seedHomeCards(TODAY)) {
+function setup(seed = seedHomeCards(TODAY), preview?: PreviewWarnings) {
   const calendar = createMemoryCalendarApi();
   const create = vi.spyOn(calendar, 'createAppointment');
   const cards = createMockCards(() => calendar, seed);
   const real = cards.accept.bind(cards);
   const accept = vi.spyOn(cards, 'accept');
-  render(<MemoryRouter><CompletionHomePreview api={createMockActions(() => cards.pending())} cards={cards} /></MemoryRouter>);
+  render(<MemoryRouter><CompletionHomePreview api={createMockActions(() => cards.pending())} cards={cards} preview={preview} /></MemoryRouter>);
   return { calendar, create, cards, accept, real, user: userEvent.setup() };
 }
 
@@ -94,12 +96,12 @@ it('시간 확인 카드에 휴무일·영업시간 경고가 있어도 열리�
   const seed = seedHomeCards(TODAY).map((card) => card.id.endsWith('202') && card.kind === 'booking_registration'
     ? { ...card, warnings: [{ code: 'CLOSED_DAY', relatedIds: [] }, { code: 'OUTSIDE_BUSINESS_HOURS', relatedIds: [] }] } as BookingCard
     : card);
-  const { user } = setup(seed);
+  const { user } = setup(seed, async () => [{ code: 'CLOSED_DAY', relatedIds: [] }, { code: 'OUTSIDE_BUSINESS_HOURS', relatedIds: [] }]);
   const panel = await openCard(/010-0000-0202/, user);
   expect(within(panel).queryByText(/휴무일이에요/)).not.toBeInTheDocument();
   const [rule] = within(panel).getAllByRole('radio');
   await user.click(rule!);
-  expect(within(panel).getByText(/휴무일이에요/)).toBeInTheDocument();
+  expect(await within(panel).findByText('12/9(수)은 휴무일이에요.')).toBeInTheDocument();
   expect(within(panel).getByText(/영업시간.*밖이에요/)).toBeInTheDocument();
 });
 
@@ -149,4 +151,63 @@ it('저장하면서 겹침이 나오면 넣은 뒤 경고 건수를 알린다(�
   await openCard(/고객K/, user);
   await user.click(acceptButton());
   expect(await screen.findByText('고객K님 예약을 넣었어요. 겹치는 일정·시간 경고 1건이 있어요.')).toBeInTheDocument();
+});
+
+describe('고친 시각의 경고(리뷰 #187)', () => {
+  // 202 카드: 원래 시각(모델 날짜 12/8 11:00)에 겹침 경고. 규칙 날짜 12/9 11:00은 비어 있다.
+  const overlapAtModel = () => seedHomeCards(TODAY).map((card) => card.id.endsWith('202') && card.kind === 'booking_registration'
+    ? { ...card, warnings: [{ code: 'OVERLAP_APPOINTMENT', relatedIds: ['a1'] }] } as BookingCard
+    : card);
+  const MODEL = '2026-12-08T02:00:00.000Z';
+
+  it('시각을 고치면 미리 보기로 그 시각의 경고를 다시 받는다 — 빈 시각이면 겹침이 사라지고, 겹치는 시각이면 뜬다', async () => {
+    const preview = vi.fn<PreviewWarnings>(async ({ startAt }): Promise<BookingWarning[]> =>
+      startAt === MODEL ? [{ code: 'OVERLAP_APPOINTMENT', relatedIds: ['a1'] }] : []);
+    const { user } = setup(overlapAtModel(), preview);
+    const panel = await openCard(/010-0000-0202/, user);
+    const [rule, model] = within(panel).getAllByRole('radio');
+    await user.click(rule!);
+    await waitFor(() => expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ startAt: '2026-12-09T02:00:00.000Z', staffId: null })));
+    await waitFor(() => expect(within(panel).queryByText(/겹쳐요/)).not.toBeInTheDocument());
+    await user.click(model!);
+    expect(await within(panel).findByText('다른 예약 1건과 겹쳐요.')).toBeInTheDocument();
+  });
+
+  it('미리 보기를 못 쓰면 경고가 카드에 처음 적힌 시각 기준이라고 밝힌다', async () => {
+    const { user } = setup(overlapAtModel());
+    const panel = await openCard(/010-0000-0202/, user);
+    const [rule] = within(panel).getAllByRole('radio');
+    await user.click(rule!);
+    expect(within(panel).getByText(/겹쳐요.*카드에 처음 적힌 .*기준이에요/)).toBeInTheDocument();
+  });
+});
+
+it('수락을 보내는 중에는 "결과를 확인하지 못했어요"를 보이지 않는다 — 결과를 모를 때만', async () => {
+  const { accept, user } = setup();
+  let finish!: () => void;
+  accept.mockImplementationOnce(() => new Promise((_, reject) => { finish = () => reject(new NetworkError()); }));
+  await openCard(/고객K/, user);
+  await user.click(acceptButton());
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(screen.queryByText(/결과를 확인하지 못했어요/)).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '다시 확인' })).not.toBeInTheDocument();
+  await act(async () => { finish(); });
+  expect(await screen.findByRole('button', { name: '다시 확인' })).toBeInTheDocument();
+});
+
+it('열어 둔 카드가 새 연락으로 바뀌어 상세를 새로 그리면 "카드가 바뀌었어요"를 알린다', async () => {
+  const { cards, user } = setup();
+  const panel = await openCard(/고객L/, user);
+  await user.type(within(panel).getByRole('textbox', { name: '전화번호' }), '010-0000-0203');
+  const card = cards.pending().find(({ id }) => id.endsWith('203')) as BookingCard;
+  cards.upsert({ ...card, cardVersion: 2, summary: '오후 3시로 바꿀게요' });
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(await screen.findByText('오후 3시로 바꿀게요')).toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent(/새 연락으로 카드가 바뀌었어요.*입력하던 내용은 다시 채워 주세요/);
+});
+
+it('번호가 있는 카드는 수락하면 확정 문자를 보낸다고 한 줄로 보인다(ST-M5-5)', async () => {
+  const { user } = setup();
+  const panel = await openCard(/고객K/, user);
+  expect(within(panel).getByText('수락하면 확정 문자를 보내요.')).toBeInTheDocument();
 });
