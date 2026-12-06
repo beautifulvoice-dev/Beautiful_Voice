@@ -15,7 +15,7 @@ const ops = (doc) =>
   );
 
 test('모든 $ref가 풀린다', () => {
-  for (const f of ['crm.openapi.yaml', 'auth.openapi.yaml', 'actions.openapi.yaml', 'wallet.openapi.yaml', 'sms.openapi.yaml', 'imports.openapi.yaml', 'ops-logs.openapi.yaml']) {
+  for (const f of ['crm.openapi.yaml', 'auth.openapi.yaml', 'actions.openapi.yaml', 'wallet.openapi.yaml', 'sms.openapi.yaml', 'imports.openapi.yaml', 'contact-imports.openapi.yaml', 'ops-logs.openapi.yaml']) {
     const doc = load(f);
     const refs = [];
     (function walk(o) {
@@ -409,6 +409,47 @@ test('장부 가져오기 계약: 명세 §9의 지원 칸 8개와 엣지 규칙
   assert.deepEqual(schemas.ImportFile.required, ['fileName', 'content']);
   assert.equal(schemas.ImportFile.additionalProperties, false);
   assert.deepEqual(schemas.CsvInvalid.allOf[1].properties.code.enum, ['CSV_INVALID']);
+});
+
+test('연락처 가져오기 계약(A2): 세션·앱 Bearer, 멱등키 필수, 성공·실패 모두 공통 응답', () => {
+  const doc = load('contact-imports.openapi.yaml');
+  assert.deepEqual(doc.security, [{ SessionCookie: [] }, { AppBearer: [] }]);
+  assert.deepEqual(ops(doc).map(({ method, path }) => `${method} ${path}`), ['post /api/contact-imports']);
+  const run = doc.paths['/api/contact-imports'].post;
+  assert.deepEqual(run.parameters, [{ $ref: '#/components/parameters/IdempotencyKey' }]);
+  assert.equal(doc.components.parameters.IdempotencyKey.required, true);
+  for (const status of ['400', '401', '403', '413', '422', 'default']) {
+    assert.equal(run.responses[status].$ref, '#/components/responses/Error', status);
+  }
+  const failure = doc.components.responses.Error.content['application/json'].schema;
+  assert.deepEqual(failure.required, ['success', 'data', 'error']);
+  assert.equal(failure.properties.success.const, false);
+  const ok = resolve(doc, run.responses['201'].content['application/json'].schema.$ref);
+  assert.deepEqual(ok.required, ['success', 'data', 'error']);
+  assert.equal(ok.properties.success.const, true);
+  assert.deepEqual(ok.properties.data.required, ['contactImport'], 'data 안은 리소스 이름(R4)');
+  assert.ok(run.responses['201'].headers['Idempotent-Replayed']);
+});
+
+test('연락처 가져오기 계약(A2): 고른 연락처만 받고, 응답에 이름·번호를 다시 넣지 않는다', () => {
+  const { schemas } = load('contact-imports.openapi.yaml').components;
+  assert.equal(schemas.ContactImportRequest.additionalProperties, false);
+  assert.deepEqual(schemas.ContactImportRequest.required, ['contacts']);
+  assert.equal(schemas.ContactImportRequest.properties.contacts.minItems, 1);
+  assert.equal(schemas.ContactImportRequest.properties.contacts.maxItems, 2000, 'CSV 가져오기와 같은 한도');
+  assert.equal(schemas.PhoneContact.additionalProperties, false);
+  assert.deepEqual(Object.keys(schemas.PhoneContact.properties), ['name', 'phone']);
+  for (const name of ['ContactImport', 'ContactImportTotals', 'ContactImportRow', 'ContactImportIssue']) {
+    const schema = schemas[name];
+    assert.equal(schema.additionalProperties, false, name);
+    assert.deepEqual([...schema.required].sort(), Object.keys(schema.properties).sort(), `${name}: 모든 칸을 보낸다`);
+  }
+  for (const field of ['name', 'phone', 'customerId', 'shopId']) {
+    assert.ok(!(field in schemas.ContactImportRow.properties), `rows에 ${field} 없음`);
+  }
+  assert.deepEqual(schemas.ContactImportRowStatus.enum, ['created', 'skipped', 'error']);
+  assert.deepEqual(schemas.ContactImportIssueCode.enum,
+    ['NAME_REQUIRED', 'PHONE_INVALID', 'PHONE_EXISTS', 'PHONE_REPEATED', 'PHONE_MISSING', 'LANDLINE']);
 });
 
 /** oneOf의 각 갈래가 받는 code 목록. code에 enum이 없으면(공통 Error) 모든 code를 받는다 → null. */
