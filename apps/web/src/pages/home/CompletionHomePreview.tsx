@@ -1,4 +1,4 @@
-import type { CompletionAction, CompletionActionPage, CompletionPreviewRequest, CompletionResolveRequest, CompletionWalletOverride } from '@bv/contracts';
+import type { CompletionAction, CompletionPreviewRequest, CompletionResolveRequest, CompletionWalletOverride } from '@bv/contracts';
 import type { CompletionPlan } from '@bv/contracts';
 import { ActionButton, AlertDialog, Badge, Field, Select, TextField } from '@seed-design/react';
 import { Check, ChevronDown, ChevronLeft } from 'lucide-react';
@@ -7,6 +7,7 @@ import { EmptyState, ErrorState } from '@/components/states/DataState';
 import { deductionText, expectedDeduction, followUpTitle, type ActionsApi } from '@/features/actions/api';
 import { formatPhone } from '@/features/customers/model';
 import { useActionsApi } from '@/features/actions/useActionsApi';
+import { isHomeCard, type HomePage } from '@/features/cards/api';
 import { HttpError } from '@/lib/http';
 import { useRetryKey } from '@/lib/retryKey';
 import { useIsPhone } from '@/lib/useLayout';
@@ -42,10 +43,10 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
   const api = useActionsApi(supplied);
   const phone = useIsPhone();
   const chunks = useRef(1);
-  const more = useRef<CompletionActionPage | null>(null);
+  const more = useRef<HomePage | null>(null);
   const refreshAfter = useRef(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const load = useCallback(async (): Promise<CompletionActionPage & { appendFailed?: true }> => {
+  const load = useCallback(async (): Promise<HomePage & { appendFailed?: true }> => {
     const previous = more.current;
     more.current = null;
     if (previous?.nextCursor) {
@@ -86,8 +87,10 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
     requestAnimationFrame(() => (document.getElementById(rowId) ?? queueHeading.current)?.focus());
   };
   // 완료 카드 + S6-12 보완 카드([빈칸 채우기]·[다시 보내기]·병합 선택). 모르는 종류는 건너뛴다.
+  // 예약·문의 카드(F01)는 상세 화면이 붙는 다음 PR까지 목록에서 뺀다.
   const cards = state.status === 'ok'
-    ? state.data.items.filter((item) => item.kind === 'completion_cycle' || item.kind === 'sms_follow_up' || item.kind === 'choice') : [];
+    ? state.data.items.filter((item) => !isHomeCard(item))
+      .filter((item) => item.kind === 'completion_cycle' || item.kind === 'sms_follow_up' || item.kind === 'choice') : [];
   const card = cards.find(({ id }) => id === selected);
   // 열어 둔 카드가 다른 기기에서 처리돼 새 목록에서 빠졌다 — 상세가 말없이 사라지지 않게 안내한다(입력값은 버린다).
   const gone = selected !== undefined && state.status === 'ok' && !card;
@@ -185,7 +188,7 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
   );
 }
 
-function appendPage(first: CompletionActionPage, next: CompletionActionPage): CompletionActionPage {
+function appendPage(first: HomePage, next: HomePage): HomePage {
   const seen = new Set(first.items.map(({ id }) => id));
   return { items: [...first.items, ...next.items.filter(({ id }) => !seen.has(id))], nextCursor: next.nextCursor };
 }

@@ -1,7 +1,7 @@
 // 설정 창구의 실제 API 구현(#45·#46 서버, 계약 #42). 화면은 SettingsApi만 안다 — 서버 오류 code를 기존 오류 클래스로 옮긴다.
 import type { AppointmentRules, BusinessHours, BusinessHoursBody, Closure, Menu, ShopInfo, Staff } from '@bv/contracts';
 import type { ResourceErrorCode, ResourceField, SettingsError } from '@bv/scheduling/shop-settings';
-import { HttpError, sessionPath, shopPath, type Http } from '@/lib/http';
+import { HttpError, isRecord, resourceOf, sessionPath, shopPath, type Http } from '@/lib/http';
 import { randomKey } from './useSaveAction';
 import { FieldsInvalidError, SettingsInvalidError, SettingsNotFoundError, VersionConflictError, type SettingsApi } from './api';
 
@@ -24,7 +24,6 @@ export function toSettingsError(err: unknown): unknown {
 }
 
 // 공통 응답 data 확인 — 모양이 다르면 던져서 연결 실패(NetworkError)로 보인다(고객과 같은 방식).
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const hoursData = (data: unknown) => {
   if (!isRecord(data) || !Object.hasOwn(data, 'businessHours') || (data.businessHours !== null && !isRecord(data.businessHours))) {
     throw new Error('공통 응답 data에 businessHours가 없다');
@@ -35,14 +34,18 @@ const rulesData = (data: unknown) => {
   if (!isRecord(data) || typeof data.requireStaffSelection !== 'boolean') throw new Error('공통 응답 data에 requireStaffSelection이 없다');
   return data;
 };
-const shopInfoData = (data: unknown) => {
-  if (!isRecord(data) || !isRecord(data.shopInfo)) throw new Error('공통 응답 data에 shopInfo가 없다');
-  return data.shopInfo;
+const shopInfoData = resourceOf('shopInfo');
+const closureData = resourceOf('closure');
+// 옛 JSON({ items })으로 답해도 같은 모양으로 읽게 { items }로 돌려준다(고객 목록과 같은 방식).
+const closuresData = (data: unknown) => {
+  const items = isRecord(data) ? data.closures : undefined;
+  if (!Array.isArray(items) || !items.every(isRecord)) throw new Error('공통 응답 data에 closures 목록이 없다');
+  return { items };
 };
 
 export function createHttpSettingsApi(http: Http, shopId: string): SettingsApi {
   const path = (...s: string[]) => shopPath(shopId, ...s);
-  // 설정 6개는 세션 주소 + 공통 응답. 메뉴·담당자·휴무는 다음 PR에서 옮긴다.
+  // 설정 6개·휴무 3개는 세션 주소 + 공통 응답. 메뉴·담당자는 다음 PR에서 옮긴다.
   const settings = (name: string) => sessionPath('settings', name);
   const mapped = <T,>(p: Promise<T>) => p.catch((e: unknown) => Promise.reject(toSettingsError(e)));
   const key = (o?: { idempotencyKey?: string }) => ({ idempotencyKey: o?.idempotencyKey ?? randomKey() });
@@ -62,10 +65,10 @@ export function createHttpSettingsApi(http: Http, shopId: string): SettingsApi {
     saveAppointmentRules: (rules, o) =>
       mapped(http.send<AppointmentRules>('PUT', settings('appointment-rules'), { envelope: rulesData, body: { requireStaffSelection: rules.requireStaffSelection }, ...key(o) })),
     async listClosures() {
-      return (await mapped(http.get<{ items: Closure[] }>(path('closures')))).items;
+      return (await mapped(http.get<{ items: Closure[] }>(sessionPath('closures'), { envelope: closuresData }))).items;
     },
-    addClosure: (input, o) => mapped(http.send<Closure>('POST', path('closures'), { body: input, ...key(o) })),
-    removeClosure: (id, o) => mapped(http.send<void>('DELETE', path('closures', id), key(o))),
+    addClosure: (input, o) => mapped(http.send<Closure>('POST', sessionPath('closures'), { envelope: closureData, body: input, ...key(o) })),
+    removeClosure: (id, o) => mapped(http.send<void>('DELETE', sessionPath('closures', id), { envelope: true, ...key(o) })),
     async listMenus(o) {
       return (await mapped(http.get<{ items: Menu[] }>(path('menus'), { query: includeInactive(o) }))).items;
     },
