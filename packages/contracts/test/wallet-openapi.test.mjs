@@ -33,7 +33,7 @@ test('웹 기록 본문은 payment·deduct와 양수 value만 — signedDelta·�
 });
 
 test('응답 스키마는 모든 칸을 보낸다(값이 없으면 null)', () => {
-  for (const name of ['PassSummary', 'WalletSummary', 'WalletEntry']) {
+  for (const name of ['PassSummary', 'WalletSummary', 'WalletEntry', 'CustomerWalletEntry']) {
     const schema = doc.components.schemas[name];
     assert.deepEqual(Object.keys(schema.properties).filter((k) => !schema.required.includes(k)), [], name);
   }
@@ -72,4 +72,24 @@ test('쓰기 2개는 주소를 그대로 두고 두 표현을 함께 적는다 �
     }
   }
   assert.equal(doc.components.responses.NegotiatedError.content[ENVELOPE].schema.$ref, '#/components/schemas/JsonFailure');
+});
+
+test('차감취소는 거래 하위 자원 — 본문은 version만, 두 표현, 경고 목록, 거래 목록에 연결 칸', () => {
+  const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
+  const op = doc.paths['/api/wallet-entries/{entryId}/cancellations'].post;
+  const input = doc.components.schemas.DeductCancelInput;
+  assert.equal(input.additionalProperties, false);
+  assert.deepEqual(Object.keys(input.properties), ['version']);
+  assert.equal(op.responses['201'].content['application/json'].schema.$ref, '#/components/schemas/DeductCancelled');
+  const [success, data] = op.responses['201'].content[ENVELOPE].schema.allOf;
+  assert.equal(success.$ref, '#/components/schemas/JsonSuccess');
+  assert.deepEqual(data.properties.data.required, ['walletEntry', 'warnings']);
+  for (const status of ['400', '404', '409', '422', 'default']) {
+    assert.equal(op.responses[status].$ref, '#/components/responses/NegotiatedError', status);
+  }
+  assert.deepEqual(doc.components.schemas.DeductCancelWarning.properties.code.enum,
+    ['POST_VISIT_CANCELLED', 'POST_VISIT_FOLLOW_UP_DISMISSED', 'POST_VISIT_ALREADY_SENT', 'POST_VISIT_SEND_UNCONFIRMED']);
+  for (const name of ['WalletEntry', 'CustomerWalletEntry']) {
+    for (const field of ['reversesEntryId', 'cancellableUntil']) assert.ok(doc.components.schemas[name].required.includes(field), `${name}.${field}`);
+  }
 });

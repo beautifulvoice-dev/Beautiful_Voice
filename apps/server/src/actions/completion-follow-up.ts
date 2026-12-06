@@ -59,7 +59,10 @@ export async function resolveFollowUp(
     SELECT c.id, c.kind, c.status, c.version, c.customer_id, c.appointment_id, c.source_action_card_id, c.confirmed_deduction,
       c.follow_up_reason, c.source_sms_id,
       coalesce(src.kind = 'completion_cycle' AND src.status = 'resolved' AND a.status = 'completed'
-        AND a.cycle_seq = c.cycle_seq AND a.customer_id = c.customer_id, false) AS source_ok
+        AND a.cycle_seq = c.cycle_seq AND a.customer_id = c.customer_id
+        -- 그 회차 차감을 취소했으면(F02-a) 저장된 차감 값으로 문자를 보내지 않는다.
+        AND NOT EXISTS (SELECT 1 FROM crm.wallet_entry w WHERE w.shop_id = c.shop_id AND w.appointment_id = c.appointment_id
+          AND w.cycle_seq = c.cycle_seq AND w.label = 'deduct_cancel'), false) AS source_ok
     FROM crm.action_cards c
     LEFT JOIN crm.action_cards src ON src.shop_id = c.shop_id AND src.id = c.source_action_card_id
     JOIN crm.appointment_m1 a ON a.shop_id = c.shop_id AND a.id = c.appointment_id

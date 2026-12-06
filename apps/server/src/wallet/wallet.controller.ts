@@ -1,5 +1,5 @@
 import type {
-  CustomerPass, CustomerWalletEntries, CustomerWalletSummary, Page, WalletEntry, WalletEntryRecorded, WalletReadResponse, WalletSummary,
+  CustomerPass, CustomerWalletEntries, CustomerWalletSummary, DeductCancelled, Page, WalletEntry, WalletEntryRecorded, WalletReadResponse, WalletSummary,
 } from '@bv/contracts';
 import { Body, Catch, Controller, Get, Header, Param, Post, Query, Req, Res, UseFilters, UseGuards } from '@nestjs/common';
 import { ApiExceptionFilter, type ErrorContext } from '../common/api-exception.filter';
@@ -7,6 +7,7 @@ import { idempotentWrite, type WriteRequest, type WriteResponse } from '../commo
 import { JsonRepresentation } from '../common/json-representation';
 import { OwnerSessionGuard, type OwnerSessionRequest } from '../common/owner-shop.guard';
 import { DatabaseService } from '../database.service';
+import { cancelPostVisitForCycle } from './deduct-cancel-sms';
 import { walletEntries, walletSummary } from './wallet-queries';
 import { WalletService, type CustomerPassRecord, type WalletEntryRecord } from './wallet.service';
 
@@ -87,6 +88,21 @@ export class WalletController {
     const { shopId } = session.ownerSession;
     return idempotentWrite(this.database, shopId, request, response, 201,
       async (client) => toPass(await this.wallet.issuePassFromWeb(client, shopId, body)));
+  }
+
+  // 차감취소(설계 18): 지갑 반대 거래와 사후 문자 정리는 함께 성공·실패해야 한다(돈과 손님 문자) — 한 트랜잭션, 안쪽은 함수 둘.
+  @JsonRepresentation(({ warnings, ...walletEntry }: DeductCancelled) => ({ walletEntry, warnings }))
+  @Post('wallet-entries/:entryId/cancellations')
+  async cancelDeduct(
+    @Req() session: OwnerSessionRequest, @Param('entryId') entryId: string, @Body() body: unknown,
+    @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
+  ): Promise<DeductCancelled> {
+    const { shopId } = session.ownerSession;
+    return idempotentWrite(this.database, shopId, request, response, 201, async (client) => {
+      const entry = await this.wallet.cancelDeduction(client, shopId, entryId, body);
+      const warnings = await cancelPostVisitForCycle(client, shopId, entry.appointmentId!, entry.cycleSeq!);
+      return { ...toRecorded(entry), warnings };
+    });
   }
 }
 
