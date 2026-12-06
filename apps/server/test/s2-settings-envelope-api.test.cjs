@@ -1,5 +1,5 @@
 // 설정 6개(영업시간·매장 안내 정보·예약 규칙 GET·PUT)의 세션 주소와 공통 응답(success·data·error) — 실제 PostgreSQL + Nest 앱.
-// 휴무 3개는 이 PR에서 세션 주소만 연결하고, 공통 응답은 다음 PR에서 옮긴다.
+// 휴무 3개는 컨트롤러 단위로 세션 주소가 함께 열리지만, 계약·테스트·공통 응답은 다음 휴무 PR에서 옮긴다.
 // 설계: 해나 12/06 설정·휴무 PR 설계(D1~D4). 합성 데이터만 쓴다(절대 규칙 8).
 require('reflect-metadata');
 const assert = require('node:assert/strict');
@@ -16,10 +16,7 @@ const { APP_SESSION_PURPOSE, signCookie } = require('../dist/owner-session.js');
 
 const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
 const SECRET = 'd2'.repeat(32);
-const env = {
-  KAKAO_CLIENT_ID: 'test-app', KAKAO_CLIENT_SECRET: 'test-secret',
-  KAKAO_REDIRECT_URI: 'https://example.test/api/auth/kakao/callback', BV_SESSION_SECRET: SECRET,
-};
+const env = { KAKAO_CLIENT_ID: 'test-app', KAKAO_CLIENT_SECRET: 'test-secret', KAKAO_REDIRECT_URI: 'https://example.test/api/auth/kakao/callback', BV_SESSION_SECRET: SECRET };
 const savedEnv = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
 const admin = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
 const [shopA, shopB, userA, userB] = Array.from({ length: 4 }, () => randomUUID());
@@ -48,10 +45,7 @@ after(async () => {
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
   } finally {
     await admin.end();
-    for (const [k, v] of Object.entries(savedEnv)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
+    for (const [k, v] of Object.entries(savedEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
 });
 
@@ -68,13 +62,8 @@ async function call(method, path, { cookie = ownerA, bearer, body, raw, key = ra
   if (key && method !== 'GET') headers['Idempotency-Key'] = key;
   const res = await fetch(base + path, { method, headers, body: raw ?? (body === undefined ? undefined : JSON.stringify(body)) });
   const text = await res.text();
-  return {
-    status: res.status,
-    body: text ? JSON.parse(text) : null,
-    type: res.headers.get('content-type')?.split(';')[0],
-    vary: res.headers.get('vary'),
-    replayed: res.headers.get('idempotent-replayed'),
-  };
+  const header = (name) => res.headers.get(name);
+  return { status: res.status, body: text ? JSON.parse(text) : null, type: header('content-type')?.split(';')[0], vary: header('vary'), replayed: header('idempotent-replayed') };
 }
 const S = '/api/settings';
 const LEGACY = `/api/shops/${shopA}/settings`;
@@ -82,23 +71,15 @@ const HOURS = { 1: [{ open: '10:00', close: '19:00' }] };
 const INFO = { refundPolicy: '합성 환불 안내', naverPlaceUrl: 'https://example.com/place/9', instagramUrl: null, landingUrl: null, locationText: '합성시 1층' };
 
 function assertEnvelope(res, status, dataKeys) {
-  assert.equal(res.status, status);
-  assert.equal(res.type, ENVELOPE);
+  assert.deepEqual([res.status, res.type, res.body.success, res.body.error], [status, ENVELOPE, true, null]);
   assert.match(res.vary ?? '', /Accept/i);
-  assert.equal(res.body.success, true);
-  assert.equal(res.body.error, null);
   assert.deepEqual(Object.keys(res.body.data).sort(), [...dataKeys].sort());
   return res.body.data;
 }
 
 function assertFailure(res, status, code) {
-  assert.equal(res.status, status);
-  assert.equal(res.type, ENVELOPE);
-  assert.equal(res.body.success, false);
-  assert.equal(res.body.data, null);
-  assert.equal(res.body.error.code, code);
-  assert.equal(typeof res.body.error.message, 'string');
-  assert.equal(typeof res.body.error.details, 'object');
+  assert.deepEqual([res.status, res.type, res.body.success, res.body.data, res.body.error.code], [status, ENVELOPE, false, null, code]);
+  assert.deepEqual([typeof res.body.error.message, typeof res.body.error.details], ['string', 'object']);
   return res.body.error;
 }
 
@@ -170,15 +151,4 @@ test('E6: 깨진 JSON은 설정 PUT에서 공통 400이고, 공통 응답 대상
   // 휴무는 아직 공통 응답 대상이 아니다 — Accept로 공통 표현을 골라도 413 일반 JSON(#169 리뷰).
   const notTarget = await call('POST', '/api/closures', { raw: JSON.stringify({ note: '합'.repeat(60_000) }) });
   assert.deepEqual([notTarget.status, notTarget.type, notTarget.body.code, notTarget.body.success], [413, 'application/json', 'PAYLOAD_TOO_LARGE', undefined]);
-});
-
-test('E7: 휴무 3개는 세션 주소로도 추가·목록·삭제가 되고, 응답은 아직 지금 모양이다', async () => {
-  const added = await call('POST', '/api/closures', { body: { kind: 'weekly', weekday: 7 } });
-  assert.deepEqual([added.status, added.type, added.body.kind, added.body.success], [201, 'application/json', 'weekly', undefined]);
-  const listed = await call('GET', '/api/closures');
-  assert.deepEqual(listed.body.items.map((c) => c.id), [added.body.id]);
-  assert.deepEqual((await call('GET', '/api/closures', { cookie: ownerB })).body.items, []);
-  assert.equal((await call('DELETE', `/api/closures/${added.body.id}`, { cookie: ownerB })).status, 404);
-  assert.equal((await call('DELETE', `/api/closures/${added.body.id}`)).status, 204);
-  assert.deepEqual((await call('GET', '/api/closures')).body.items, []);
 });

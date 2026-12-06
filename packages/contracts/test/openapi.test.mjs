@@ -29,24 +29,13 @@ test('모든 $ref가 풀린다', () => {
   }
 });
 
-test('고객 세션 주소는 웹과 앱 인증을 명시하고 기존 주소와 응답 계약을 공유한다', () => {
-  const customerOps = ops(crm).filter(({ path }) => path.startsWith('/api/customers'));
-  assert.equal(customerOps.length, 9);
-  for (const { path, method, op } of customerOps) {
-    assert.deepEqual(op.security, [{ ownerSession: [] }, { appBearer: [] }]);
-    assert.deepEqual(op.responses, crm.paths[path.replace('/api/', '/api/shops/{shopId}/')][method].responses);
-  }
-});
-
-test('설정·휴무 세션 주소는 웹과 앱 인증을 명시하고 기존 주소와 요청·응답 계약을 공유한다', () => {
-  const sessionOps = ops(crm).filter(({ path }) => path.startsWith('/api/settings/') || path.startsWith('/api/closures'));
-  assert.equal(sessionOps.length, 9);
+test('고객·설정 세션 주소는 웹과 앱 인증을 명시하고 기존 주소와 요청·응답 계약을 공유한다', () => {
+  const sessionOps = ops(crm).filter(({ path }) => path.startsWith('/api/customers') || path.startsWith('/api/settings/'));
+  assert.equal(sessionOps.length, 15);
   for (const { path, method, op } of sessionOps) {
     const legacy = crm.paths[path.replace('/api/', '/api/shops/{shopId}/')][method];
     assert.deepEqual(op.security, [{ ownerSession: [] }, { appBearer: [] }], `${method} ${path}`);
-    assert.deepEqual(op.responses, legacy.responses, `${method} ${path}`);
-    assert.deepEqual(op.parameters, legacy.parameters, `${method} ${path}`);
-    assert.deepEqual(op.requestBody, legacy.requestBody, `${method} ${path}`);
+    for (const part of ['responses', 'parameters', 'requestBody']) assert.deepEqual(op[part], legacy[part], `${method} ${path} ${part}`);
   }
 });
 

@@ -1,7 +1,7 @@
 // 설정 창구의 실제 API 구현(#45·#46 서버, 계약 #42). 화면은 SettingsApi만 안다 — 서버 오류 code를 기존 오류 클래스로 옮긴다.
 import type { AppointmentRules, BusinessHours, BusinessHoursBody, Closure, Menu, ShopInfo, Staff } from '@bv/contracts';
 import type { ResourceErrorCode, ResourceField, SettingsError } from '@bv/scheduling/shop-settings';
-import { HttpError, isRecord, resourceOf, sessionPath, shopPath, type Http } from '@/lib/http';
+import { HttpError, sessionPath, shopPath, type Http } from '@/lib/http';
 import { randomKey } from './useSaveAction';
 import { FieldsInvalidError, SettingsInvalidError, SettingsNotFoundError, VersionConflictError, type SettingsApi } from './api';
 
@@ -24,6 +24,7 @@ export function toSettingsError(err: unknown): unknown {
 }
 
 // 공통 응답 data 확인 — 모양이 다르면 던져서 연결 실패(NetworkError)로 보인다(고객과 같은 방식).
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const hoursData = (data: unknown) => {
   if (!isRecord(data) || !Object.hasOwn(data, 'businessHours') || (data.businessHours !== null && !isRecord(data.businessHours))) {
     throw new Error('공통 응답 data에 businessHours가 없다');
@@ -34,7 +35,10 @@ const rulesData = (data: unknown) => {
   if (!isRecord(data) || typeof data.requireStaffSelection !== 'boolean') throw new Error('공통 응답 data에 requireStaffSelection이 없다');
   return data;
 };
-const shopInfoData = resourceOf('shopInfo');
+const shopInfoData = (data: unknown) => {
+  if (!isRecord(data) || !isRecord(data.shopInfo)) throw new Error('공통 응답 data에 shopInfo가 없다');
+  return data.shopInfo;
+};
 
 export function createHttpSettingsApi(http: Http, shopId: string): SettingsApi {
   const path = (...s: string[]) => shopPath(shopId, ...s);
