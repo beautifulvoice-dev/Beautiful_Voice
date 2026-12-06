@@ -36,6 +36,60 @@ export async function latestTraceEvent(
 /** 승인 사후 문자·보완 카드는 원래 완료 카드(completion_cycle)의 trace에 붙는다. 보낸 카드가 보완 카드면 그 원래 카드. */
 export const ROOT_CARD_OF_SENDER = "CASE WHEN sender.kind = 'completion_cycle' THEN sender.id ELSE sender.source_action_card_id END";
 
+/**
+ * B8 최소 사건(M12-R13). 받은 연락에서 시작한 흐름은 연락 ID를 trace로 쓴다.
+ * ASSUMPTION: 결과 코드 값은 S01 카드·판정 계약(주드)과 맞춰 바꿀 수 있다.
+ */
+export type FlowEvent =
+  | { eventType: 'contact.received'; resultCode: 'stored' | 'duplicate' }
+  | { eventType: 'judgment.completed'; resultCode: 'card' | 'no_card' | 'failed' }
+  | { eventType: 'card.created'; resultCode: 'created' }
+  | { eventType: 'card.superseded'; resultCode: 'superseded' }
+  | { eventType: 'card.accepted'; resultCode: 'as_is' | 'edited' }
+  | { eventType: 'card.dismissed'; resultCode: 'dismissed' }
+  | { eventType: 'card.expired'; resultCode: 'expired' }
+  | { eventType: 'sms.queued'; resultCode: 'queued' | 'skipped' }
+  | { eventType: 'sms.result'; resultCode: 'sent' | 'failed' | 'skipped' }
+  | { eventType: 'undo.applied'; resultCode: 'reverted' }
+  | { eventType: 'naver.job_result'; resultCode: 'done' | 'failed' | 'stopped' };
+
+export type Actor = 'owner' | 'system' | 'agent' | 'operator';
+/** 출처 열 값(M12-R8)과 같은 목록. */
+export type Channel = 'web_manual' | 'app_manual' | 'voice' | 'sms' | 'naver' | 'naver_talktalk' | 'call' | 'kakao' | 'csv' | 'onboarding';
+export type TargetKind = 'contact' | 'action_card' | 'appointment' | 'customer' | 'customer_note'
+  | 'calendar_block' | 'sms_message' | 'wallet_entry' | 'naver_job';
+/** 변경 전후는 참조만 남긴다. 이름·번호·원문은 넣지 않는다(ST-M12-18, DB CHECK가 막는다). */
+export interface Ref { kind: TargetKind; id: string; version?: number }
+
+export interface FlowContext {
+  actor: Actor;
+  channel?: Channel;
+  target?: Ref;
+  contactId?: string;
+  before?: Ref;
+  after?: Ref;
+  /** 짧은 영문 코드(예: booking_request). 자유 문장은 DB가 거절한다. */
+  reasonCode?: string;
+  ruleVersion?: string;
+  elapsedMs?: number;
+}
+
+/** 같은 trace의 마지막 사건 뒤에 잇는다. 호출한 쪽의 매장 트랜잭션 안에서 부른다(업무 쓰기와 함께 롤백). */
+export async function recordFlowEvent(
+  client: PoolClient, shopId: string, traceId: string, { eventType, resultCode }: FlowEvent, context: FlowContext,
+): Promise<string> {
+  const { rows: [inserted] } = await client.query<{ id: string }>(`
+    INSERT INTO crm.action_logs (shop_id, trace_id, causation_id, event_type, result_code, actor, channel,
+      target_kind, target_id, contact_id, before_ref, after_ref, reason_code, rule_version, elapsed_ms)
+    VALUES ($1, $2, (SELECT id FROM crm.action_logs WHERE shop_id = $1 AND trace_id = $2 ORDER BY recorded_at DESC, id DESC LIMIT 1),
+      $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+    RETURNING id`, [shopId, traceId, eventType, resultCode, context.actor, context.channel ?? null,
+    context.target?.kind ?? null, context.target?.id ?? null, context.contactId ?? null,
+    context.before ?? null, context.after ?? null, context.reasonCode ?? null, context.ruleVersion ?? null,
+    context.elapsedMs ?? null]);
+  return inserted!.id;
+}
+
 /** 같은 trace의 바로 앞 사건(causation)을 찾아 이어서 남긴다. */
 export async function recordAfter(
   client: PoolClient, shopId: string, traceId: string, event: ActionEvent, after: ActionEvent['eventType'][],
