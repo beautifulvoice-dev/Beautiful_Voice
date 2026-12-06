@@ -214,22 +214,29 @@ it('번호가 있는 카드는 수락하면 확정 문자를 보낸다고 한 �
   expect(within(panel).getByText('수락하면 확정 문자를 보내요.')).toBeInTheDocument();
 });
 
-it('예약 카드 [치우기]: 바로 목록에서 빠지고, 3초 안에 [실행 취소]하면 대기로 돌아와 아무것도 보내지 않는다. 3초가 지나면 보낸다(AC-S3-3)', { timeout: 10_000 }, async () => {
-  const { cards, create, user } = setup();
-  const dismiss = vi.spyOn(cards, 'dismiss');
-  let panel = await openCard(/고객K/, user);
-  await user.click(within(panel).getByRole('button', { name: '치우기' }));
-  expect(screen.queryByRole('button', { name: /고객K/ })).not.toBeInTheDocument();
-  expect(screen.getByText('고객K님 예약 카드를 치웠어요.')).toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: '실행 취소' }));
-  expect(screen.getByRole('button', { name: /고객K/ })).toBeInTheDocument();
-  await act(() => new Promise((resolve) => setTimeout(resolve, 3_200)));
-  expect(dismiss).not.toHaveBeenCalled();
-  panel = await openCard(/고객K/, user);
-  await user.click(within(panel).getByRole('button', { name: '치우기' }));
-  await waitFor(() => expect(dismiss).toHaveBeenCalledWith(expect.stringMatching(/201$/), 1, expect.any(String)), { timeout: 4_000 });
-  expect(create).not.toHaveBeenCalled();
-  expect(cards.pending().some(({ id }) => id.endsWith('201'))).toBe(false);
+it('예약 카드 [치우기]: 바로 목록에서 빠지고, 3초 안에 [실행 취소]하면 대기로 돌아와 아무것도 보내지 않는다. 3초가 지나면 보낸다(AC-S3-3)', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const { cards, create } = setup();
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const dismiss = vi.spyOn(cards, 'dismiss');
+    let panel = await openCard(/고객K/, user);
+    await user.click(within(panel).getByRole('button', { name: '치우기' }));
+    expect(screen.queryByRole('button', { name: /예약.*고객K/ })).not.toBeInTheDocument();
+    expect(screen.getByText('고객K님 예약 카드를 치웠어요.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /실행 취소/ }));
+    expect(screen.getByRole('button', { name: /예약.*고객K/ })).toBeInTheDocument();
+    await act(async () => { vi.advanceTimersByTime(3_200); });
+    expect(dismiss).not.toHaveBeenCalled();
+    panel = await openCard(/고객K/, user);
+    await user.click(within(panel).getByRole('button', { name: '치우기' }));
+    await act(async () => { vi.advanceTimersByTime(3_000); });
+    expect(dismiss).toHaveBeenCalledWith(expect.stringMatching(/201$/), 1, expect.any(String));
+    expect(create).not.toHaveBeenCalled();
+    expect(cards.pending().some(({ id }) => id.endsWith('201'))).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('결과를 모르는 수락이 남아 있으면 [치우기]를 숨긴다', async () => {

@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ConfirmTitle } from '@/components/ConfirmTitle';
 import { channelText, customerText, type InquiryCard } from '@/features/cards/api';
 import { shopDate, shopTime } from '@/features/calendar/model';
+import { useIsPhone } from '@/lib/useLayout';
 import { when } from './BookingInspector';
 
 type Reply = InquiryCard['suggestedReply'];
@@ -41,6 +42,9 @@ export function InquiryInspector({ card, onOpened, onDismiss }: {
   const slot = slots[reply].trim();
   const body = REPLY_TEMPLATES[reply].text.replace(SLOT, slot || SLOT);
   const phone = card.customer.phone;
+  // ASSUMPTION: PC에는 sms: 주소를 열 앱이 없을 수 있다 — 열지 못했는데 완료로 내려가지 않게 [문자 앱 열기]는 휴대폰 폭에서만 둔다.
+  // PC는 [복사]만(카드는 남고 [치우기]·후속 예약 대체로 내려간다, D-117).
+  const canOpenSms = useIsPhone();
 
   async function copy() {
     setAsking(undefined);
@@ -82,11 +86,11 @@ export function InquiryInspector({ card, onOpened, onDismiss }: {
         </Field.Root>
         <p aria-label="답장 미리 보기" className="whitespace-pre-wrap rounded-lg border border-line bg-neutral-weak px-3 py-2 text-sm leading-relaxed">{body}</p>
         {notice && <p role="status" className="text-sm">{notice}</p>}
-        <div className="grid grid-cols-2 gap-2">
-          <ActionButton variant="neutralWeak" size="large" onClick={() => guard('copy')}>복사</ActionButton>
-          <ActionButton variant="brandSolid" size="large" disabled={!phone} onClick={() => guard('open')}>문자 앱 열기</ActionButton>
+        <div className={canOpenSms ? 'grid grid-cols-2 gap-2' : 'grid'}>
+          <ActionButton variant={canOpenSms ? 'neutralWeak' : 'brandSolid'} size="large" onClick={() => guard('copy')}>복사</ActionButton>
+          {canOpenSms && <ActionButton variant="brandSolid" size="large" disabled={!phone} onClick={() => guard('open')}>문자 앱 열기</ActionButton>}
         </div>
-        {!phone && <p className="text-sm text-ink-soft">번호가 없어 문자 앱을 열 수 없어요.</p>}
+        {canOpenSms && !phone && <p className="text-sm text-ink-soft">번호가 없어 문자 앱을 열 수 없어요.</p>}
         <ActionButton variant="ghost" size="medium" className="w-full" onClick={onDismiss}>치우기</ActionButton>
         <AlertDialog.Root open={asking !== undefined} onOpenChange={(next) => !next && setAsking(undefined)}>
           <AlertDialog.Backdrop />

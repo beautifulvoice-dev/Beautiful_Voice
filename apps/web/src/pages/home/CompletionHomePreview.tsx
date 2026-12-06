@@ -92,10 +92,16 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
   const [selected, select] = useState<string>();
   const [notice, notify] = useState<Notice>();
   // [치우기] 3초 실행 취소(S3-R3): 화면에서만 먼저 빼고 3초가 지나야 서버에 보낸다 — 취소하면 아무것도 바뀌지 않는다.
+  // 카드마다 따로 센다: 다른 카드를 치워도 앞 카드의 3초와 [실행 취소]는 그대로다.
   const [hidden, setHidden] = useState<string[]>([]);
-  const [undoable, setUndoable] = useState<{ id: string; text: string }>();
-  const pendingDismiss = useRef<{ id: string; timer: ReturnType<typeof setTimeout>; send: () => void }>(undefined);
-  useEffect(() => () => pendingDismiss.current?.send(), []); // 3초 안에 화면을 떠나면 남은 치우기는 바로 보낸다
+  const [undoables, setUndoables] = useState<{ id: string; label: string }[]>([]);
+  const pendingDismiss = useRef(new Map<string, { timer: ReturnType<typeof setTimeout>; send: () => void }>());
+  useEffect(() => {
+    const waiting = pendingDismiss.current;
+    return () => { for (const { send } of [...waiting.values()]) send(); }; // 3초 안에 화면을 떠나면 남은 치우기는 바로 보낸다
+  }, []);
+  // 결과를 모르는(5xx·네트워크) 완료·치우기는 같은 키로 다시 보낸다 — 서버가 처리했다면 처음 결과를 돌려준다(수락과 같은 방식).
+  const unsettled = useRef(new Map<string, string>());
   const resultNotice = notice && (
     <p role={notice.alert ? 'alert' : 'status'} className="border-b border-line px-4 py-3 text-sm">
       {notice.text}
@@ -168,24 +174,39 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
   }
   const acceptCard = (target: HomeCard, body: BookingAcceptRequest) =>
     void sendAccept({ cardId: target.id, body, key: randomKey(), label: `${customerText(target.customer)}님` });
+  function sendCard(cardsApi: CardsApi, action: 'complete' | 'dismiss', target: HomeCard): Promise<void> {
+    const slot = `${action}:${target.id}:${target.cardVersion}`;
+    const key = unsettled.current.get(slot) ?? randomKey();
+    unsettled.current.set(slot, key);
+    const sent = action === 'complete' ? cardsApi.complete(target.id, target.cardVersion, key) : cardsApi.dismiss(target.id, target.cardVersion, key);
+    return sent.then(() => { unsettled.current.delete(slot); }, (error: unknown) => {
+      if (error instanceof HttpError && error.status < 500) unsettled.current.delete(slot);
+      throw error;
+    });
+  }
   // 문의 [문자 앱 열기] → 완료로 내림(D-117). 실패해도 문자 앱은 이미 열렸다 — 목록을 다시 읽어 맞춘다.
   function completeInquiry(target: HomeCard) {
     if (!cardsApi) return;
     select((id) => id === target.id ? undefined : id);
     notify({ text: `${customerText(target.customer)}님 문의를 완료로 내렸어요.` });
-    cardsApi.complete(target.id, target.cardVersion, randomKey())
+    sendCard(cardsApi, 'complete', target)
       .catch(() => notify({ alert: true, text: '문의 완료를 확인하지 못했어요. 목록을 다시 불러왔어요.' }))
       .finally(refreshList);
   }
   const unhide = (id: string) => setHidden((ids) => ids.filter((other) => other !== id));
+  const dropUndo = (id: string) => {
+    // [실행 취소]에 있던 포커스가 버튼과 함께 사라지지 않게 목록 제목으로 옮긴다.
+    if (document.activeElement?.id === undoId(id)) queueHeading.current?.focus();
+    setUndoables((list) => list.filter((undo) => undo.id !== id));
+  };
   function dismissCard(target: HomeCard) {
-    if (!cardsApi) return;
-    pendingDismiss.current?.send(); // 앞에 남은 치우기는 바로 보낸다 — 실행 취소는 마지막 하나만
+    if (!cardsApi || pendingDismiss.current.has(target.id)) return;
+    const api = cardsApi;
     const send = () => {
       clearTimeout(timer);
-      if (pendingDismiss.current?.id === target.id) pendingDismiss.current = undefined;
-      setUndoable((shown) => shown?.id === target.id ? undefined : shown);
-      cardsApi.dismiss(target.id, target.cardVersion, randomKey())
+      pendingDismiss.current.delete(target.id);
+      dropUndo(target.id);
+      sendCard(api, 'dismiss', target)
         .catch((error: unknown) => {
           unhide(target.id);
           notify({ alert: true, text: error instanceof HttpError && error.status < 500 ? '그사이 바뀐 카드예요. 목록을 다시 불러왔어요.' : '치우지 못했어요. 다시 눌러 주세요.' });
@@ -193,18 +214,21 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
         .finally(refreshList);
     };
     const timer = setTimeout(send, UNDO_MS);
-    pendingDismiss.current = { id: target.id, timer, send };
+    pendingDismiss.current.set(target.id, { timer, send });
     setHidden((ids) => [...ids, target.id]);
-    setUndoable({ id: target.id, text: `${customerText(target.customer)}님 ${target.kind === 'inquiry' ? '문의' : '예약 카드'}를 치웠어요.` });
+    setUndoables((list) => [...list, { id: target.id, label: `${customerText(target.customer)}님 ${target.kind === 'inquiry' ? '문의' : '예약 카드'}` }]);
     select((id) => id === target.id ? undefined : id);
+    // 누른 [치우기]가 사라진다 — 키보드·화면 읽기 사용자가 3초 안에 닿게 [실행 취소](없으면 목록 제목)로 옮긴다.
+    requestAnimationFrame(() => (document.getElementById(undoId(target.id)) ?? queueHeading.current)?.focus());
   }
-  function undoDismiss() {
-    const waiting = pendingDismiss.current;
+  function undoDismiss(id: string) {
+    const waiting = pendingDismiss.current.get(id);
     if (!waiting) return;
     clearTimeout(waiting.timer);
-    pendingDismiss.current = undefined;
-    unhide(waiting.id);
-    setUndoable(undefined);
+    pendingDismiss.current.delete(id);
+    unhide(id);
+    setUndoables((list) => list.filter((undo) => undo.id !== id));
+    requestAnimationFrame(() => (document.getElementById(`completion-card-${id}`) ?? queueHeading.current)?.focus());
   }
   function report(result: Notice, close?: boolean) {
     notify(result);
@@ -240,12 +264,13 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
             내가 허가할 일 <span className="ml-2 tabular-nums text-brand-text">{cards.length}</span>
           </h1>
           {!showMobileDetail && resultNotice}
-          {undoable && (
-            <p role="status" className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3 text-sm">
-              {undoable.text}
-              <ActionButton variant="neutralWeak" size="small" onClick={undoDismiss}>실행 취소</ActionButton>
+          {undoables.map((undo) => (
+            <p key={undo.id} role="status" className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3 text-sm">
+              {undo.label}를 치웠어요.
+              <ActionButton id={undoId(undo.id)} aria-label={`${undo.label} 치우기 실행 취소`} variant="neutralWeak" size="small"
+                onClick={() => undoDismiss(undo.id)}>실행 취소</ActionButton>
             </p>
-          )}
+          ))}
           {orphans.map((entry) => (
             <p key={entry.cardId} role="status" className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3 text-sm">
               {entry.label} 수락 결과를 확인하지 못했어요.
@@ -316,6 +341,8 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
     </div>
   );
 }
+
+const undoId = (cardId: string) => `undo-dismiss-${cardId}`;
 
 function appendPage(first: HomePage, next: HomePage): HomePage {
   const seen = new Set(first.items.map(({ id }) => id));

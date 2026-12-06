@@ -1,4 +1,5 @@
 // F01 홈 문의 카드(설계 20 §7·끝 장): 템플릿 둘, 미리 채우기, 빈 칸 확인, 복사는 유지·문자 앱 열기는 완료(D-117), 치우기 3초 실행 취소, 대체되면 빠짐.
+// 3초 실행 취소는 가짜 시계로 넘긴다(실제로 기다리지 않는다).
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
@@ -6,17 +7,24 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createMockActions } from '@/features/actions/mockApi';
 import type { BookingCard } from '@/features/cards/api';
 import { createMockCards, seedHomeCards } from '@/features/cards/mockApi';
-import { NetworkError } from '@/lib/http';
+import { HttpError, NetworkError } from '@/lib/http';
 import { CompletionHomePreview } from '@/pages/home/CompletionHomePreview';
 import { replyDateText, smsHref } from '@/pages/home/InquiryInspector';
+import { setTestWidth } from './setup';
 
 const TODAY = '2026-12-07';
 
-function setup() {
+function setup({ fakeTimers = false } = {}) {
+  // shouldAdvanceTime: findBy·waitFor는 그대로 돌고, 3초는 advanceTimersByTime으로 바로 넘긴다.
+  if (fakeTimers) vi.useFakeTimers({ shouldAdvanceTime: true });
   const cards = createMockCards(() => null, seedHomeCards(TODAY));
-  render(<MemoryRouter><CompletionHomePreview api={createMockActions(() => cards.pending())} cards={cards} /></MemoryRouter>);
-  return { cards, user: userEvent.setup() };
+  const { unmount } = render(<MemoryRouter><CompletionHomePreview api={createMockActions(() => cards.pending())} cards={cards} /></MemoryRouter>);
+  return { cards, unmount, user: userEvent.setup(fakeTimers ? { advanceTimers: vi.advanceTimersByTime } : {}) };
 }
+afterEach(() => { vi.useRealTimers(); });
+const pass = (ms: number) => act(async () => { vi.advanceTimersByTime(ms); });
+const dismissIn = async (panel: HTMLElement, user: ReturnType<typeof userEvent.setup>) =>
+  user.click(within(panel).getByRole('button', { name: '치우기' }));
 
 async function openInquiry(name: RegExp, user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByRole('button', { name }));
@@ -60,6 +68,7 @@ it('서버가 "다른 시간"을 추천하면 그쪽이 먼저 골라져 있고,
 });
 
 it('번호가 없으면 문자 앱 열기를 끈다', async () => {
+  setTestWidth(375);
   const { cards, user } = setup();
   await screen.findByRole('button', { name: /고객N/ });
   const inquiry = cards.pending().find(({ id }) => id.endsWith('205'))!;
@@ -88,7 +97,17 @@ it('같은 손님의 예약 카드가 오면 문의는 대체돼 목록에서 �
   expect(screen.getByRole('button', { name: /예약.*고객N/ })).toBeInTheDocument();
 });
 
-it('[문자 앱 열기]는 완료 요청을 보내고 문자 앱을 열며, 카드는 대기 목록에서 내려간다(D-117)', async () => {
+it('PC 폭에서는 [문자 앱 열기] 없이 [복사]만 둔다 — 열 앱이 없는데 완료로 내려가지 않게', async () => {
+  const { cards, user } = setup();
+  const complete = vi.spyOn(cards, 'complete');
+  const panel = await openInquiry(/고객N/, user);
+  expect(within(panel).queryByRole('button', { name: '문자 앱 열기' })).not.toBeInTheDocument();
+  await user.click(within(panel).getByRole('button', { name: '복사' }));
+  expect(complete).not.toHaveBeenCalled();
+});
+
+it('[문자 앱 열기](휴대폰 폭)는 완료 요청을 보내고 문자 앱을 열며, 카드는 대기 목록에서 내려간다(D-117)', async () => {
+  setTestWidth(375);
   const { cards, user } = setup();
   const complete = vi.spyOn(cards, 'complete');
   const panel = await openInquiry(/고객N/, user);
@@ -102,32 +121,87 @@ it('[문자 앱 열기]는 완료 요청을 보내고 문자 앱을 열며, 카�
   await waitFor(() => expect(screen.queryByRole('button', { name: /문의.*고객N/ })).not.toBeInTheDocument());
 });
 
-it('완료 요청이 실패해도 문자 앱은 열고, 목록을 다시 읽어 카드는 남는다', async () => {
+it('완료 요청이 실패해도 문자 앱은 열고, 목록을 다시 읽어 카드는 남는다. 결과를 모르면 다시 열 때 같은 키로 보낸다', async () => {
+  setTestWidth(375);
   const { cards, user } = setup();
-  vi.spyOn(cards, 'complete').mockRejectedValueOnce(new NetworkError());
-  const panel = await openInquiry(/고객N/, user);
+  const complete = vi.spyOn(cards, 'complete').mockRejectedValueOnce(new NetworkError());
+  let panel = await openInquiry(/고객N/, user);
   const location = captureLocation();
   await user.click(within(panel).getByRole('button', { name: '문자 앱 열기' }));
   expect(location.href).toMatch(/^sms:01000000205\?body=/);
   expect(await screen.findByRole('alert')).toHaveTextContent('문의 완료를 확인하지 못했어요.');
   expect(screen.getByRole('button', { name: /문의.*고객N/ })).toBeInTheDocument();
+  panel = await openInquiry(/고객N/, user);
+  await user.click(within(panel).getByRole('button', { name: '문자 앱 열기' }));
+  expect(complete).toHaveBeenCalledTimes(2);
+  expect(complete.mock.calls[1]![2]).toBe(complete.mock.calls[0]![2]);
 });
 
-it('[치우기]는 바로 목록에서 빼고 3초 안에 [실행 취소]하면 아무것도 보내지 않는다. 3초가 지나면 보낸다', { timeout: 10_000 }, async () => {
-  const { cards, user } = setup();
+it('[치우기]는 바로 목록에서 빼고 3초 안에 [실행 취소]하면 아무것도 보내지 않는다. 3초가 지나면 보낸다', async () => {
+  const { cards, user } = setup({ fakeTimers: true });
   const dismiss = vi.spyOn(cards, 'dismiss');
-  let panel = await openInquiry(/고객N/, user);
-  await user.click(within(panel).getByRole('button', { name: '치우기' }));
+  await dismissIn(await openInquiry(/고객N/, user), user);
   expect(screen.queryByRole('button', { name: /문의.*고객N/ })).not.toBeInTheDocument();
   expect(screen.getByText('고객N님 문의를 치웠어요.')).toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: '실행 취소' }));
+  await user.click(screen.getByRole('button', { name: /실행 취소/ }));
   expect(screen.getByRole('button', { name: /문의.*고객N/ })).toBeInTheDocument();
-  await new Promise((resolve) => setTimeout(resolve, 3_200));
+  await pass(3_200);
   expect(dismiss).not.toHaveBeenCalled();
-  panel = await openInquiry(/고객N/, user);
-  await user.click(within(panel).getByRole('button', { name: '치우기' }));
-  await waitFor(() => expect(dismiss).toHaveBeenCalledWith(expect.stringMatching(/205$/), 1, expect.any(String)), { timeout: 4_000 });
-  await waitFor(() => expect(screen.queryByRole('button', { name: '실행 취소' })).not.toBeInTheDocument());
+  await dismissIn(await openInquiry(/고객N/, user), user);
+  await pass(3_000);
+  expect(dismiss).toHaveBeenCalledWith(expect.stringMatching(/205$/), 1, expect.any(String));
+  await waitFor(() => expect(screen.queryByRole('button', { name: /실행 취소/ })).not.toBeInTheDocument());
   expect(cards.pending().some(({ id }) => id.endsWith('205'))).toBe(false);
   expect(screen.queryByRole('button', { name: /문의.*고객N/ })).not.toBeInTheDocument();
+});
+
+it('두 번째 카드를 치워도 첫 카드의 3초와 [실행 취소]는 그대로다(S3-R3)', async () => {
+  const { cards, user } = setup({ fakeTimers: true });
+  const dismiss = vi.spyOn(cards, 'dismiss');
+  await dismissIn(await openInquiry(/고객N/, user), user);
+  await pass(1_000);
+  await dismissIn(await openInquiry(/010-0000-0206/, user), user);
+  expect(dismiss).not.toHaveBeenCalled();
+  await user.click(screen.getByRole('button', { name: '고객N님 문의 치우기 실행 취소' }));
+  expect(screen.getByRole('button', { name: /문의.*고객N/ })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '010-0000-0206님 문의 치우기 실행 취소' })).toBeInTheDocument();
+  await pass(3_000);
+  expect(dismiss).toHaveBeenCalledTimes(1);
+  expect(dismiss).toHaveBeenCalledWith(expect.stringMatching(/206$/), 1, expect.any(String));
+});
+
+it('치운 뒤 포커스는 그 카드의 [실행 취소]로 간다 — 누른 [치우기]가 사라져도 키보드로 3초 안에 닿게', async () => {
+  const { user } = setup({ fakeTimers: true });
+  await dismissIn(await openInquiry(/고객N/, user), user);
+  await waitFor(() => expect(screen.getByRole('button', { name: /실행 취소/ })).toHaveFocus());
+});
+
+it('3초 안에 화면을 떠나면 남은 치우기를 모두 바로 보낸다', async () => {
+  const { cards, user, unmount } = setup({ fakeTimers: true });
+  const dismiss = vi.spyOn(cards, 'dismiss');
+  await dismissIn(await openInquiry(/고객N/, user), user);
+  await dismissIn(await openInquiry(/010-0000-0206/, user), user);
+  expect(dismiss).not.toHaveBeenCalled();
+  unmount();
+  expect(dismiss).toHaveBeenCalledTimes(2);
+});
+
+it('치우기가 실패하면 카드를 되돌리고 알린다. 결과를 모르면 다시 치울 때 같은 키, 그사이 바뀐 카드(409)면 새 키로 보낸다', async () => {
+  const { cards, user } = setup({ fakeTimers: true });
+  const dismiss = vi.spyOn(cards, 'dismiss')
+    .mockRejectedValueOnce(new NetworkError())
+    .mockRejectedValueOnce(new HttpError(409, 'VERSION_CONFLICT'));
+  await dismissIn(await openInquiry(/고객N/, user), user);
+  await pass(3_000);
+  expect(await screen.findByRole('alert')).toHaveTextContent('치우지 못했어요. 다시 눌러 주세요.');
+  expect(screen.getByRole('button', { name: /문의.*고객N/ })).toBeInTheDocument();
+  await dismissIn(await openInquiry(/고객N/, user), user);
+  await pass(3_000);
+  expect(await screen.findByRole('alert')).toHaveTextContent('그사이 바뀐 카드예요.');
+  await dismissIn(await openInquiry(/고객N/, user), user);
+  await pass(3_000);
+  await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(3));
+  const keys = dismiss.mock.calls.map((call) => call[2]);
+  expect(keys[1]).toBe(keys[0]);
+  expect(keys[2]).not.toBe(keys[1]);
 });
