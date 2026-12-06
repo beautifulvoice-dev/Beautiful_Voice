@@ -19,6 +19,9 @@ interface TraceEvent {
   target_kind: string | null;
   target_id: string | null;
   contact_id: string | null;
+  /** 전후 참조는 종류·ID·버전만 있어(DB CHECK) 운영 조회에 그대로 준다. */
+  before_ref: { kind: string; id: string; version?: number } | null;
+  after_ref: { kind: string; id: string; version?: number } | null;
   reason_code: string | null;
   rule_version: string | null;
   elapsed_ms: number | null;
@@ -51,7 +54,7 @@ export class ActionTraceController {
       await client.query("SELECT set_config('app.shop_id', $1::uuid::text, true)", [shopId]);
       const { rows } = await client.query<TraceEvent>(`
         SELECT id AS event_id, causation_id, event_type, result_code, recorded_at, actor, channel,
-               target_kind, target_id, contact_id, reason_code, rule_version, elapsed_ms
+               target_kind, target_id, contact_id, before_ref, after_ref, reason_code, rule_version, elapsed_ms
         FROM crm.action_logs WHERE shop_id = $1 AND trace_id = $2 AND event_type <> 'ops.log_query'
           AND recorded_at >= transaction_timestamp() - interval '90 days'
         ORDER BY recorded_at, id`, [shopId, traceId]);

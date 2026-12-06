@@ -12,14 +12,16 @@ CREATE DOMAIN crm.source_channel AS text CHECK (VALUE IN (
 
 CREATE FUNCTION crm.is_action_log_ref(ref jsonb) RETURNS boolean
 LANGUAGE sql IMMUTABLE AS $$
-  SELECT ref IS NULL OR (
+  -- 칸이 SQL NULL이면 통과. 값이 있으면 검사가 꼭 TRUE여야 한다 — kind가 없거나 JSON null이면 IN이 NULL이 돼
+  -- CHECK를 그냥 통과하므로 coalesce로 FALSE로 바꾼다.
+  SELECT ref IS NULL OR coalesce(
     jsonb_typeof(ref) = 'object'
     AND ref - 'kind' - 'id' - 'version' = '{}'::jsonb
     AND ref->>'kind' IN ('contact', 'action_card', 'appointment', 'customer', 'customer_note',
                          'calendar_block', 'sms_message', 'wallet_entry', 'naver_job')
     AND coalesce(ref->>'id', '') ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
-    AND (NOT ref ? 'version' OR (jsonb_typeof(ref->'version') = 'number' AND (ref->>'version')::numeric >= 1))
-  )
+    AND (NOT ref ? 'version' OR (jsonb_typeof(ref->'version') = 'number' AND (ref->>'version')::numeric >= 1)),
+    false)
 $$;
 
 ALTER TABLE crm.action_logs
