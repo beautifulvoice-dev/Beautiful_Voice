@@ -122,6 +122,17 @@ describe('/home/contacts', () => {
     expect(screen.queryByRole('complementary', { name: '연락 상세' })).not.toBeInTheDocument();
   });
 
+  it('휴대폰 폭에서 상세를 연 채 실패해도 안내가 보인다(코덱스 #189)', async () => {
+    const api = contactsApi();
+    vi.spyOn(api, 'acknowledge').mockRejectedValueOnce(new Error('network'));
+    setTestWidth(375);
+    render(<MemoryRouter><UnreadContactsPage api={api} /></MemoryRouter>);
+    const detail = await openRow(/010-0000-0735/);
+    expect(screen.queryByRole('heading', { name: /읽지 못한 연락/ })).not.toBeInTheDocument(); // 상세를 열면 목록이 숨는다
+    await userEvent.click(within(detail).getByRole('button', { name: '확인 완료' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('결과를 확인하지 못했어요. 다시 눌러 주세요.');
+  });
+
   it('[더 보기]로 다음 쪽을 이어 붙인다', async () => {
     renderPage(contactsApi(3));
     await screen.findByRole('button', { name: /고객D/ });

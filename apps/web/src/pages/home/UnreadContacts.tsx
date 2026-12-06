@@ -84,12 +84,13 @@ function ContactsScreen({ api }: { api: ContactsApi }) {
   return (
     <div className="px-4 py-6 md:px-6">
       <Link to="/home" className="mb-3 flex min-h-11 items-center gap-1 text-sm font-semibold text-brand-text"><ChevronLeft aria-hidden size={18} /> 홈으로</Link>
+      {/* 목록 밖에 둔다: 휴대폰 폭에서 상세를 열면 목록이 숨으므로 실패 안내도 같이 숨었다. */}
+      {notice && <p role={notice.alert ? 'alert' : 'status'} className="mb-3 rounded-xl border border-line px-4 py-3 text-sm">{notice.text}</p>}
       <div className="grid items-start overflow-hidden rounded-xl border border-line md:grid-cols-[7fr_5fr]">
         <section aria-labelledby="unread-heading" hidden={!!showDetail}>
           <h1 id="unread-heading" className="border-b border-line bg-neutral-weak px-4 py-3 text-base font-bold">
             읽지 못한 연락 <span className="ml-2 tabular-nums text-brand-text">{items.length}</span>
           </h1>
-          {notice && <p role={notice.alert ? 'alert' : 'status'} className="border-b border-line px-4 py-3 text-sm">{notice.text}</p>}
           {state.status === 'loading' && <p role="status" className="p-4 text-sm">불러오는 중이에요.</p>}
           {state.status === 'error' && <ErrorState onRetry={reload} />}
           {state.status === 'ok' && state.refreshFailed && (
