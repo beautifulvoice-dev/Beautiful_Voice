@@ -25,6 +25,23 @@ describe('수락', () => {
     expect(appointments.filter(({ customerName }) => customerName === '고객K')).toHaveLength(1);
   });
 
+  it('같은 키의 수락이 동시에 와도 예약은 하나만 만든다(코덱스 #186)', async () => {
+    const { calendar, cards } = setup();
+    const [a, b] = await Promise.all([
+      cards.accept(cardId(201), { cardVersion: 1, changes: {} }, 'k1'),
+      cards.accept(cardId(201), { cardVersion: 1, changes: {} }, 'k1'),
+    ]);
+    expect(b).toEqual(a);
+    const { appointments } = await calendar.range('2026-12-08', '2026-12-08');
+    expect(appointments.filter(({ customerName }) => customerName === '고객K')).toHaveLength(1);
+  });
+
+  it('실패한 키는 보관하지 않아 고쳐서 같은 키로 다시 보낼 수 있다', async () => {
+    const { cards } = setup();
+    expect(await code(cards.accept(cardId(202), { cardVersion: 1, changes: {} }, 'k1'))).toBe('422 TIME_CHECK_REQUIRED');
+    expect(await code(cards.accept(cardId(202), { cardVersion: 1, changes: { startAt: '2026-12-09T02:00:00.000Z' } }, 'k1'))).toBe('ok');
+  });
+
   it('버전이 다르면 409, 필수 칸이 비면 422, 시간 확인 카드는 고른 시각이 없으면 422', async () => {
     const { cards } = setup();
     expect(await code(cards.accept(cardId(201), { cardVersion: 2, changes: {} }, 'k1'))).toBe('409 VERSION_CONFLICT');

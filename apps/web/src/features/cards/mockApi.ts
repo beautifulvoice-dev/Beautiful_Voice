@@ -43,7 +43,8 @@ export function seedHomeCards(today = shopDate(Date.now())): HomeCard[] {
 
 export function createMockCards(calendar: () => Pick<CalendarApi, 'createAppointment'> | null, seed = seedHomeCards()): MockCards {
   const cards = new Map(seed.map((card) => [card.id, card]));
-  const replays = new Map<string, BookingAcceptResult>();
+  // 진행 중인 요청도 키별로 보관한다: 같은 키가 동시에 와도 예약은 한 번만 만든다. 실패하면 지워 같은 키로 다시 시도할 수 있다.
+  const replays = new Map<string, Promise<BookingAcceptResult>>();
   // 문의 완료·치우기: 같은 키로 다시 오면 처음 결과(성공)를 돌려준다.
   const closed = new Set<string>();
   const close = async (cardId: string, cardVersion: number, key: string, kinds: HomeCard['kind'][]) => {
@@ -66,28 +67,34 @@ export function createMockCards(calendar: () => Pick<CalendarApi, 'createAppoint
       }
       cards.set(card.id, card);
     },
-    async accept(cardId, { cardVersion, changes }, key) {
+    accept(cardId, request, key) {
       const replay = replays.get(key);
       if (replay) return replay;
-      const card = cards.get(cardId);
-      if (!card || card.kind !== 'booking_registration') throw new HttpError(409, 'INVALID_TRANSITION');
-      if (card.cardVersion !== cardVersion) throw new HttpError(409, 'VERSION_CONFLICT', { currentVersion: card.cardVersion });
-      // 서버처럼 필수 칸과 시간 확인을 다시 본다(설계 20 Q2·Q3).
-      const name = changes.customerName ?? card.customer.name;
-      const phone = changes.customerPhone ?? card.customer.phone;
-      const startAt = changes.startAt ?? card.startAt;
-      if (!startAt || (!name && !phone)) throw new HttpError(422, 'VALIDATION_FAILED');
-      if (card.timeCheck && !changes.startAt) throw new HttpError(422, 'TIME_CHECK_REQUIRED');
-      const customerId = card.customer.id ?? id(500 + cards.size);
-      const saved = await calendar()?.createAppointment({
-        customerId, customerName: name ?? phone!, customerPhone: phone, menuName: card.menu?.name ?? null, menuId: card.menu?.id ?? null,
-        staffId: null, startAt, durationMin: card.durationMin ?? 60, cleanupMin: 0, memo: null,
-      });
-      if (saved && !saved.ok) throw new HttpError(422, 'VALIDATION_FAILED', { reason: saved.reason });
-      const result: BookingAcceptResult = { outcome: 'accepted', appointmentId: saved?.value.id ?? id(600), customerId, startAt, warnings: saved?.value.warnings ?? card.warnings };
-      cards.delete(cardId);
-      replays.set(key, result);
-      return result;
+      const run = acceptOnce(cardId, request);
+      replays.set(key, run);
+      run.catch(() => replays.delete(key));
+      return run;
     },
   };
+
+  async function acceptOnce(cardId: string, { cardVersion, changes }: Parameters<MockCards['accept']>[1]): Promise<BookingAcceptResult> {
+    const card = cards.get(cardId);
+    if (!card || card.kind !== 'booking_registration') throw new HttpError(409, 'INVALID_TRANSITION');
+    if (card.cardVersion !== cardVersion) throw new HttpError(409, 'VERSION_CONFLICT', { currentVersion: card.cardVersion });
+    // 서버처럼 필수 칸과 시간 확인을 다시 본다(설계 20 Q2·Q3).
+    const name = changes.customerName ?? card.customer.name;
+    const phone = changes.customerPhone ?? card.customer.phone;
+    const startAt = changes.startAt ?? card.startAt;
+    if (!startAt || (!name && !phone)) throw new HttpError(422, 'VALIDATION_FAILED');
+    if (card.timeCheck && !changes.startAt) throw new HttpError(422, 'TIME_CHECK_REQUIRED');
+    const customerId = card.customer.id ?? id(500 + cards.size);
+    const saved = await calendar()?.createAppointment({
+      customerId, customerName: name ?? phone!, customerPhone: phone, menuName: card.menu?.name ?? null, menuId: card.menu?.id ?? null,
+      staffId: null, startAt, durationMin: card.durationMin ?? 60, cleanupMin: 0, memo: null,
+    });
+    if (saved && !saved.ok) throw new HttpError(422, 'VALIDATION_FAILED', { reason: saved.reason });
+    const result: BookingAcceptResult = { outcome: 'accepted', appointmentId: saved?.value.id ?? id(600), customerId, startAt, warnings: saved?.value.warnings ?? card.warnings };
+    cards.delete(cardId);
+    return result;
+  }
 }
