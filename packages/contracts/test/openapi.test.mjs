@@ -39,6 +39,37 @@ test('고객·설정 세션 주소는 웹과 앱 인증을 명시하고 기존 �
   }
 });
 
+test('예약 세션 주소는 웹과 앱 인증을 명시하고 옛 주소와 계약을 공유한다 — 상태 PUT·캘린더 집계는 옛 주소만', () => {
+  const sessionOps = ops(crm).filter(({ path }) => path.startsWith('/api/appointments'));
+  assert.deepEqual(sessionOps.map(({ method, path }) => `${method} ${path}`), [
+    'get /api/appointments', 'post /api/appointments', 'post /api/appointments/preview-warnings',
+    'get /api/appointments/{appointmentId}', 'patch /api/appointments/{appointmentId}',
+  ]);
+  for (const { path, method, op } of sessionOps) {
+    assert.deepEqual(op.security, [{ ownerSession: [] }, { appBearer: [] }]);
+    const legacy = crm.paths[path.replace('/api/', '/api/shops/{shopId}/')][method];
+    assert.deepEqual([op.parameters, op.requestBody, op.responses], [legacy.parameters, legacy.requestBody, legacy.responses]);
+  }
+  assert.equal(crm.paths['/api/calendar'], undefined);
+  const expected = {
+    'post /api/appointments': ['201', ['appointment', 'warnings']],
+    'post /api/appointments/preview-warnings': ['200', ['warnings']],
+    'get /api/appointments/{appointmentId}': ['200', ['appointment']],
+    'patch /api/appointments/{appointmentId}': ['200', ['appointment', 'warnings']],
+  };
+  for (const [name, [status, fields]] of Object.entries(expected)) {
+    const [method, path] = name.split(' ');
+    const { responses } = crm.paths[path][method];
+    assert.ok(responses[status].content['application/json'], `${name}: 옛 표현 유지`);
+    const [success, data] = responses[status].content[ENVELOPE].schema.allOf;
+    assert.equal(success.$ref, '#/components/schemas/JsonSuccess', name);
+    assert.deepEqual(data.properties.data.required, fields, name);
+    for (const response of Object.values(responses).filter((r) => r.$ref)) {
+      assert.equal(response.$ref, '#/components/responses/NegotiatedError', `${name}: 오류도 두 표현`);
+    }
+  }
+});
+
 test('차단 목록은 날짜 범위로 조회하고 다음 페이지 커서를 반환한다', () => {
   const list = crm.paths['/api/shops/{shopId}/calendar-blocks'].get;
   assert.deepEqual(list.parameters.map(({ name, required }) => [name, required === true]),
@@ -84,7 +115,7 @@ test('쓰기(POST·PUT·PATCH·DELETE)는 Idempotency-Key를 받는다 — 저�
 test('모든 동작에 공통 오류 응답이 있다 — 공통 응답으로 옮긴 동작은 두 표현을 함께 적는다', () => {
   const errorRefs = ['#/components/responses/Error', '#/components/responses/NegotiatedError'];
   const missing = ops(crm).filter(({ path, method, op }) => !(
-    path === '/api/shops/{shopId}/appointments' && method === 'get' ? ['#/components/responses/AppointmentListError'] : errorRefs
+    ['/api/shops/{shopId}/appointments', '/api/appointments'].includes(path) && method === 'get' ? ['#/components/responses/AppointmentListError'] : errorRefs
   ).includes(op.responses.default?.$ref));
   assert.deepEqual(missing.map(({ method, path }) => `${method} ${path}`), []);
   assert.deepEqual(crm.components.schemas.Error.required, ['code', 'message', 'details']);
