@@ -77,6 +77,7 @@ export class CalendarM1Controller {
     return this.database.withShopSnapshot(shopId, (client) => this.appointments.calendar(client, shopId, { from, to }));
   }
 
+  // TODO: 웹 전환 후 삭제(상세 PATCH로 대체됨, #166).
   @Put('appointments/:appointmentId/status')
   setStatus(
     @Param('shopId') shopId: string, @Param('appointmentId') id: string, @Body() body: unknown,
