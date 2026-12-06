@@ -64,26 +64,26 @@ paths:
     parameters: [{$ref: '#/components/parameters/ShopId'}]
     get:
       summary: 휴무 목록(매주 요일 휴무·공휴일·휴가)
-      responses:
-        '200': {description: OK, content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Closure'}}}}}}}
-        default: {$ref: '#/components/responses/Error'}
+      responses: &closures_get_responses
+        '200': {description: OK, content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Closure'}}}}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [closures], properties: {closures: {type: array, items: {$ref: '#/components/schemas/Closure'}}}}}}]}}}}
+        default: {$ref: '#/components/responses/NegotiatedError'}
     post:
       summary: 휴무 추가
-      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ClosureInput'}}}}
-      responses:
-        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/Closure'}}}}
-        '422': {$ref: '#/components/responses/Error'} # SETTINGS_INVALID
-        default: {$ref: '#/components/responses/Error'}
+      parameters: &closures_post_parameters [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: &closures_post_requestBody {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ClosureInput'}}}}
+      responses: &closures_post_responses
+        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/Closure'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [closure], properties: {closure: {$ref: '#/components/schemas/Closure'}}}}}]}}}}
+        '422': {$ref: '#/components/responses/NegotiatedError'} # SETTINGS_INVALID
+        default: {$ref: '#/components/responses/NegotiatedError'}
   /api/shops/{shopId}/closures/{closureId}:
     parameters: [{$ref: '#/components/parameters/ShopId'}, {in: path, name: closureId, required: true, schema: {type: string, format: uuid}}]
     delete:
       summary: 휴무 지우기
-      description: shop_closure에는 version이 없다 — 행을 고치지 않고 추가·삭제만 하므로 동시 수정 충돌이 없다(삭제가 겹치면 두 번째는 404)
-      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
-      responses:
+      description: &closures_delete_description shop_closure에는 version이 없다 — 행을 고치지 않고 추가·삭제만 하므로 동시 수정 충돌이 없다(삭제가 겹치면 두 번째는 404). 204는 Accept와 상관없이 본문이 없다
+      parameters: &closures_delete_parameters [{$ref: '#/components/parameters/IdempotencyKey'}]
+      responses: &closures_delete_responses
         '204': {description: Deleted}
-        default: {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/NegotiatedError'}
   /api/shops/{shopId}/menus:
     parameters: [{$ref: '#/components/parameters/ShopId'}]
     get:
@@ -586,6 +586,12 @@ paths:
   /api/settings/appointment-rules:
     get: {security: [{ownerSession: []}, {appBearer: []}], summary: '예약 규칙 읽기', responses: *settings_appointment_rules_get_responses}
     put: {security: [{ownerSession: []}, {appBearer: []}], summary: '예약 규칙 바꾸기', parameters: *settings_put_parameters, requestBody: *settings_appointment_rules_put_requestBody, responses: *settings_appointment_rules_put_responses}
+  /api/closures:
+    get: {security: [{ownerSession: []}, {appBearer: []}], summary: '휴무 목록', responses: *closures_get_responses}
+    post: {security: [{ownerSession: []}, {appBearer: []}], summary: '휴무 추가', parameters: *closures_post_parameters, requestBody: *closures_post_requestBody, responses: *closures_post_responses}
+  /api/closures/{closureId}:
+    parameters: [{in: path, name: closureId, required: true, schema: {type: string, format: uuid}}]
+    delete: {security: [{ownerSession: []}, {appBearer: []}], summary: '휴무 지우기', description: *closures_delete_description, parameters: *closures_delete_parameters, responses: *closures_delete_responses}
 
 components:
   securitySchemes:

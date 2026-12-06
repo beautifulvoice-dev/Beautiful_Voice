@@ -8,6 +8,7 @@ Phase 1: 음성 기록 → 전사·구조화 → 웹앱 정리함 / Phase 2: 같
 - 제품 요구사항(원천, **수정 금지**): `docs/product/source/product-backlog-v1.0.md` — 초기 백로그. Phase 2는 위 명세가 대체한다
   - 공개 저장소라 git에 포함되지 않는 로컬 전용 폴더다. 파일이 없으면 사용자에게 Slack 기획 자료 채널에서 받아 넣어 달라고 요청한다. 절대 커밋하지 않는다.
 - 아키텍처: `docs/kickoff/02-architecture.md` · 개발 규칙: `docs/kickoff/04-dev-rules.md`
+- API 설계 규칙(주소·응답·오류·쓰기 안전): `docs/dev/api-rules.md` — API를 만들거나 고칠 때 먼저 본다
 - 기술 결정: `docs/adr/` (새 결정은 `write-adr` 스킬로 작성)
 - 회의 입장·첫 주 계획: `docs/kickoff/07-dev-position.md`
 
