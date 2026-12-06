@@ -74,7 +74,12 @@ export const resourceOf = (name: string) => (data: unknown) => {
 };
 
 export function envelopeField(name: string) {
-  return (data: unknown) => (data as Record<string, unknown>)[name];
+  return (data: unknown) => {
+    const value = (data as Record<string, unknown> | null)?.[name];
+    // 감싼 성공인데 리소스가 없으면 결과 모름으로 본다(request의 catch가 NetworkError로 바꾼다).
+    if (typeof value !== 'object' || value === null) throw new Error(`공통 응답 data에 ${name}이 없다`);
+    return value;
+  };
 }
 
 export function createHttp(fetcher: Fetcher = (input, init) => fetch(input, init)): Http {
