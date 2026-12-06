@@ -34,6 +34,10 @@ export function toWalletProblem(err: unknown): WalletProblem {
   if (err instanceof HttpError && err.code === 'DEDUCT_CANCEL_EXPIRED') {
     return { message: '차감 후 24시간이 지나 취소할 수 없어요. 필요하면 결제로 맞춰 주세요.', reload: true };
   }
+  // 완료 카드 차감이 아니면 다시 눌러도 계속 실패한다 — 내역을 다시 읽어 버튼이 사라지게 한다.
+  if (err instanceof HttpError && err.code === 'DEDUCT_NOT_CANCELLABLE') {
+    return { message: '완료 카드로 한 차감만 취소할 수 있어요. 최신 내역을 다시 불러왔으니 확인해 주세요.', reload: true };
+  }
   if (err instanceof HttpError && err.status === 404) return { message: '거래를 찾지 못했어요. 다시 불러왔으니 확인해 주세요.', reload: true };
   if (err instanceof HttpError && err.status === 409) {
     return { message: '그사이 다른 곳에서 지갑이 바뀌었어요. 최신 내용을 다시 불러왔으니 확인해 주세요.', reload: true };
@@ -138,9 +142,9 @@ export function createMemoryWalletApi(seed: MemoryWalletSeed = seedWallet()): Wa
         if (original.version !== entry.version) throw new HttpError(409, 'VERSION_CONFLICT', { currentVersion: original.version });
         const done = entries.find((e) => e.reversesEntryId === original.id);
         if (done) throw new HttpError(409, 'DEDUCT_ALREADY_CANCELLED', { cancelEntryId: done.id });
-        if (!cancellableUntil(original) || Date.now() >= Date.parse(cancellableUntil(original)!)) {
-          throw new HttpError(409, 'DEDUCT_CANCEL_EXPIRED', {});
-        }
+        // 서버처럼 마감 시각을 details.cancellableUntil에 담는다(위에서 취소·종류를 걸렀으니 마감은 늘 있다).
+        const until = cancellableUntil(original)!;
+        if (Date.now() >= Date.parse(until)) throw new HttpError(409, 'DEDUCT_CANCEL_EXPIRED', { cancellableUntil: until });
         const { customerId, unitType, passId, appointmentId, cycleSeq } = original;
         const row = add({ customerId, unitType, passId, label: 'deduct_cancel', signedDelta: -original.signedDelta, memo: null,
           appointmentId, cycleSeq, reversesEntryId: original.id });

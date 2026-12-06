@@ -6,8 +6,9 @@ import { RouterProvider } from 'react-router/dom';
 import { describe, expect, it, vi } from 'vitest';
 import { SessionLoaderProvider } from '@/features/auth/session';
 import { createMemoryCustomerApi, CustomerApiProvider } from '@/features/customers/api';
-import { createMemoryWalletApi, WalletApiProvider, type MemoryWalletSeed, type WalletApi } from '@/features/wallet/api';
+import { createMemoryWalletApi, toWalletProblem, WalletApiProvider, type MemoryWalletSeed, type WalletApi } from '@/features/wallet/api';
 import { createHttpWalletApi } from '@/features/wallet/httpApi';
+import { cancelNotice } from '@/features/wallet/model';
 import { createHttp, HttpError, NetworkError } from '@/lib/http';
 import { routes } from '@/routes';
 
@@ -93,7 +94,7 @@ describe('지갑 — 완료 카드 차감취소', () => {
     expect(status).toHaveTextContent('차감 안내 문자의 발송 여부를 확인할 수 없어요.');
   });
 
-  it('이미 취소됐으면(409) 문구를 보이고 다시 읽는다. 결과를 모르면 같은 키로 다시 보낸다', async () => {
+  it('이미 취소됐으면(409) 문구를 보이고 다시 읽고 [차감취소]를 막는다. 결과를 모르면 같은 키로 다시 보낸다', async () => {
     const api = createMemoryWalletApi(seed());
     const summary = vi.spyOn(api, 'summary');
     const cancel = vi.spyOn(api, 'cancelDeduct')
@@ -106,9 +107,46 @@ describe('지갑 — 완료 카드 차감취소', () => {
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('저장 결과를 확인하지 못했어요');
     await userEvent.click(within(dialog).getByRole('button', { name: '차감취소' }));
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('이미 취소된 차감이에요.');
+    expect(within(dialog).getByRole('button', { name: '차감취소' })).toBeDisabled();
     const [first, second] = cancel.mock.calls;
     expect(second![1].idempotencyKey).toBe(first![1].idempotencyKey);
     expect(summary.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it('완료 카드 차감이 아니면(422) 전용 문구로 다시 읽고 [차감취소]를 막는다', async () => {
+    const api = createMemoryWalletApi(seed());
+    const cancel = vi.spyOn(api, 'cancelDeduct').mockRejectedValueOnce(new HttpError(422, 'DEDUCT_NOT_CANCELLABLE', {}));
+    const { history } = await openHistory(api);
+    await userEvent.click((await within(history).findAllByRole('button', { name: /취소$/ }))[0]!);
+    const dialog = await screen.findByRole('dialog', { name: '차감취소' });
+    await userEvent.click(within(dialog).getByRole('button', { name: '차감취소' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('완료 카드로 한 차감만 취소할 수 있어요.');
+    expect(within(dialog).getByRole('button', { name: '차감취소' })).toBeDisabled();
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('보완 카드만 치웠으면 사후 문자를 취소했다고 하지 않고 보완 카드를 치웠다고 알린다', () => {
+    const dismissed = cancelNotice([{ code: 'POST_VISIT_FOLLOW_UP_DISMISSED', relatedIds: ['card1'] }]);
+    expect(dismissed).toContain('보완 카드(연락처 채우기 등)도 치웠어요.');
+    expect(dismissed).not.toContain('사후 문자도 취소했어요');
+    expect(cancelNotice([{ code: 'POST_VISIT_CANCELLED', relatedIds: ['m1'] }])).toContain('보내기 전이던 사후 문자도 취소했어요.');
+  });
+
+  it('422 DEDUCT_NOT_CANCELLABLE은 다시 읽기(reload)다', () => {
+    expect(toWalletProblem(new HttpError(422, 'DEDUCT_NOT_CANCELLABLE', {}))).toEqual({
+      message: '완료 카드로 한 차감만 취소할 수 있어요. 최신 내역을 다시 불러왔으니 확인해 주세요.', reload: true,
+    });
+  });
+
+  it('가짜 저장소도 24시간이 지나면 서버처럼 details.cancellableUntil을 준다', async () => {
+    const createdAt = ago(25 * HOUR);
+    const api = createMemoryWalletApi(seed(createdAt));
+    const { items } = await api.entries('c1', { unitType: 'amount' });
+    const completion = items.find((e) => e.appointmentId)!;
+    const err = await api.cancelDeduct({ id: completion.id, version: 1 }, { idempotencyKey: 'k-expired' }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(HttpError);
+    expect((err as HttpError).code).toBe('DEDUCT_CANCEL_EXPIRED');
+    expect((err as HttpError).details).toEqual({ cancellableUntil: new Date(Date.parse(createdAt) + 24 * HOUR).toISOString() });
   });
 });
 

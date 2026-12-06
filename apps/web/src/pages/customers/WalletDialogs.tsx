@@ -30,6 +30,8 @@ const parseValue = (raw: string) => {
 function useWalletSave(onReload: () => void, retryKey: RetryKey) {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  // 서버가 "다시 읽어야 한다"고 거절했다(이미 취소·24시간 지남·없음·버전 충돌). 창의 값이 낡아 같은 요청은 계속 실패한다.
+  const [stale, setStale] = useState(false);
   const run = async (request: unknown, send: (key: string) => Promise<unknown>) => {
     setSaving(true);
     setMessage(null);
@@ -41,13 +43,14 @@ function useWalletSave(onReload: () => void, retryKey: RetryKey) {
       const problem = toWalletProblem(err);
       if (!problem.resultUnknown) retryKey.settle();
       if (problem.reload || problem.resultUnknown) onReload();
+      if (problem.reload) setStale(true);
       setMessage(problem.message);
       return false;
     } finally {
       setSaving(false);
     }
   };
-  return { saving, message, setMessage, run };
+  return { saving, message, setMessage, run, stale };
 }
 
 export function RecordEntryDialog({ customerId, summary, initial, retryKey, onClose, onReload, onSaved }: {
@@ -169,6 +172,7 @@ export function CancelDeductDialog({ entry, title, retryKey, onClose, onReload, 
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (save.stale) return;
     let warnings: DeductCancelWarning[] = [];
     const request = { id: entry.id, version: entry.version };
     const ok = await save.run(request, async (idempotencyKey) => {
@@ -178,7 +182,8 @@ export function CancelDeductDialog({ entry, title, retryKey, onClose, onReload, 
   }
 
   return (
-    <Dialog id="wallet-cancel" title="차감취소" submit="차감취소" saving={save.saving} dirty={false} onClose={onClose} onSubmit={submit}>
+    <Dialog id="wallet-cancel" title="차감취소" submit="차감취소" saving={save.saving} dirty={false} onClose={onClose} onSubmit={submit}
+      submitDisabled={save.stale}>
       <p className="text-base text-ink">
         이 차감을 취소할까요? {title}에 {back}{entry.unitType === 'amount' ? '이' : '가'} 돌아와요.
       </p>
@@ -193,8 +198,8 @@ export function CancelDeductDialog({ entry, title, retryKey, onClose, onReload, 
 /** 드롭다운 목록을 창 안에 그린다 — 창 밖(body)에 그리면 모달이 가려서 화면 읽기 프로그램이 항목을 못 읽는다. */
 const DialogBox = createContext<RefObject<HTMLDivElement | null> | undefined>(undefined);
 
-function Dialog({ id, title, submit, saving, dirty, onClose, onSubmit, children }: {
-  id: string; title: string; submit: string; saving: boolean; dirty: boolean;
+function Dialog({ id, title, submit, saving, dirty, submitDisabled = false, onClose, onSubmit, children }: {
+  id: string; title: string; submit: string; saving: boolean; dirty: boolean; submitDisabled?: boolean;
   onClose: () => void; onSubmit: (e: FormEvent) => Promise<void | (() => void)>; children: ReactNode;
 }) {
   // 창 칸이 붙은 뒤에 목록을 만든다 — 붙기 전에 만들면 목록이 다시 body로 간다.
@@ -243,7 +248,7 @@ function Dialog({ id, title, submit, saving, dirty, onClose, onSubmit, children 
             </ResponsiveDialog.Body>
           </form>
           <ResponsiveDialog.Footer>
-            <ActionButton type="submit" form={id} variant="brandSolid" size="large" loading={saving} className="w-full">{submit}</ActionButton>
+            <ActionButton type="submit" form={id} variant="brandSolid" size="large" loading={saving} disabled={submitDisabled} className="w-full">{submit}</ActionButton>
           </ResponsiveDialog.Footer>
           <UnsavedChangesDialog open={asking || blocked} leaving={blocked && !closingWithBack} returnFocus={lastInput} onKeep={keep} onDiscard={discard} />
         </ResponsiveDialog.Content>

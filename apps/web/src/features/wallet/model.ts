@@ -44,7 +44,9 @@ export function canCancel(entry: WalletEntry, now = Date.now()): boolean {
 export function cancelNotice(warnings: DeductCancelWarning[]): string {
   const has = (code: DeductCancelWarning['code']) => warnings.some((w) => w.code === code);
   const lines = ['차감을 취소했어요. 관리 완료는 그대로예요.'];
-  if (has('POST_VISIT_CANCELLED') || has('POST_VISIT_FOLLOW_UP_DISMISSED')) lines.push('보내기 전이던 사후 문자도 취소했어요.');
+  if (has('POST_VISIT_CANCELLED')) lines.push('보내기 전이던 사후 문자도 취소했어요.');
+  // 보완 카드는 아직 문자가 없던 회차다(번호·양식이 없거나 번호가 바뀜). 문자를 취소했다고 하면 사실과 다르다.
+  if (has('POST_VISIT_FOLLOW_UP_DISMISSED')) lines.push('아직 못 보낸 사후 문자의 보완 카드(연락처 채우기 등)도 치웠어요.');
   // sent는 통신사가 받았다는 뜻이지 손님이 받았다는 확인은 아니다.
   if (has('POST_VISIT_ALREADY_SENT')) lines.push('차감 안내 문자는 이미 발송 요청이 접수됐어요. 필요하면 손님에게 직접 알려 주세요.');
   if (has('POST_VISIT_SEND_UNCONFIRMED')) lines.push('차감 안내 문자의 발송 여부를 확인할 수 없어요. 필요하면 손님에게 직접 알려 주세요.');
