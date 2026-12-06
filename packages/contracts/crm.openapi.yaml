@@ -287,14 +287,14 @@ paths:
   /api/shops/{shopId}/appointments:
     parameters: [{$ref: '#/components/parameters/ShopId'}]
     get:
-      summary: 캘린더 기간과 겹치는 예약 목록
-      description: 매장 날짜 양 끝 포함 최대 42일. 시술·정리 점유가 기간에 걸친 예약을 시작·ID 오름차순으로 반환한다. 취소·무효 및 예약·차단 겹침 정보는 캘린더 집계와 같은 기준이다.
-      parameters:
+      summary: &appointments_get_summary 캘린더 기간과 겹치는 예약 목록
+      description: &appointments_get_description 매장 날짜 양 끝 포함 최대 42일. 시술·정리 점유가 기간에 걸친 예약을 시작·ID 오름차순으로 반환한다. 취소·무효 및 예약·차단 겹침 정보는 캘린더 집계와 같은 기준이다.
+      parameters: &appointments_get_parameters
         - {in: query, name: from, required: true, schema: {type: string, format: date}}
         - {in: query, name: to, required: true, schema: {type: string, format: date}}
         - {in: query, name: cursor, schema: {type: string}, description: 같은 기간의 이전 페이지가 돌려준 불투명 커서}
         - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
-      responses:
+      responses: &appointments_get_responses
         '200':
           description: OK
           content:
@@ -316,41 +316,53 @@ paths:
         '404': {$ref: '#/components/responses/AppointmentListError'}
         default: {$ref: '#/components/responses/AppointmentListError'}
     post:
-      summary: 예약 등록(상태 scheduled). 겹침·차단·영업시간 밖·휴무는 거부하지 않고 warnings와 함께 저장한다(rev.3.1 §4.2)
-      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentInput'}}}}
-      responses:
-        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentSaved'}}}}
+      summary: &appointments_post_summary 예약 등록(상태 scheduled). 겹침·차단·영업시간 밖·휴무는 거부하지 않고 warnings와 함께 저장한다(rev.3.1 §4.2)
+      parameters: &appointments_post_parameters [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: &appointments_post_requestBody {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentInput'}}}}
+      responses: &appointments_post_responses
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/AppointmentSaved'}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [appointment, warnings], properties: {appointment: {$ref: '#/components/schemas/Appointment'}, warnings: {type: array, items: {$ref: '#/components/schemas/BookingWarning'}}}}}}]}}
         # VALIDATION_FAILED — 본문의 고객·메뉴·담당자 id가 이 매장에 없으면(다른 매장 것이든 없는 id든) 해당 필드 NOT_FOUND,
         # 담당자 필수 설정이 켜졌는데 미지정이면 staffId REQUIRED
-        '422': {$ref: '#/components/responses/Error'}
-        default: {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/NegotiatedError'}
+        default: {$ref: '#/components/responses/NegotiatedError'}
   /api/shops/{shopId}/appointments/preview-warnings:
     parameters: [{$ref: '#/components/parameters/ShopId'}]
     post:
-      summary: 저장 전 경고 미리 보기. 저장과 같은 서버 판정이고 아무것도 쓰지 않는다(Idempotency-Key 없음)
-      description: |
+      summary: &appointments_preview_warnings_post_summary 저장 전 경고 미리 보기. 저장과 같은 서버 판정이고 아무것도 쓰지 않는다(Idempotency-Key 없음)
+      description: &appointments_preview_warnings_post_description |
         새 예약은 등록 본문과 같은 값을 보낸다. 단 customerId는 선택이다(고객을 고르기 전·새 고객 입력 중에도 부를 수 있게 — 판정에 고객은 쓰지 않는다. 보내면 등록처럼 검사).
         기존 예약 수정은 appointmentId·version과 바꿀 필드만 보낸다 — 서버가 현재 값에 합치고 그 예약 자신은 겹침에서 뺀다.
         결과는 저장 시점까지 보장되지 않는다. 저장 응답의 warnings가 최종이다.
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentPreviewRequest'}}}}
-      responses:
-        '200': {description: OK, content: {application/json: {schema: {type: object, required: [warnings], properties: {warnings: {type: array, items: {$ref: '#/components/schemas/BookingWarning'}}}}}}}
-        '409': {$ref: '#/components/responses/Error'} # VERSION_CONFLICT (details.currentVersion)
-        '422': {$ref: '#/components/responses/Error'} # VALIDATION_FAILED — appointmentId가 이 매장에 없으면 appointmentId NOT_FOUND
-        default: {$ref: '#/components/responses/Error'}
+      requestBody: &appointments_preview_warnings_post_requestBody {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentPreviewRequest'}}}}
+      responses: &appointments_preview_warnings_post_responses
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {type: object, required: [warnings], properties: {warnings: {type: array, items: {$ref: '#/components/schemas/BookingWarning'}}}}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [warnings], properties: {warnings: {type: array, items: {$ref: '#/components/schemas/BookingWarning'}}}}}}]}}
+        '409': {$ref: '#/components/responses/NegotiatedError'} # VERSION_CONFLICT (details.currentVersion)
+        '422': {$ref: '#/components/responses/NegotiatedError'} # VALIDATION_FAILED — appointmentId가 이 매장에 없으면 appointmentId NOT_FOUND
+        default: {$ref: '#/components/responses/NegotiatedError'}
   /api/shops/{shopId}/appointments/{appointmentId}:
     parameters: [{$ref: '#/components/parameters/ShopId'}, {$ref: '#/components/parameters/AppointmentId'}]
     get:
-      summary: 예약 한 건
-      responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Appointment'}}}}
-        default: {$ref: '#/components/responses/Error'}
+      summary: &appointments_appointmentId_get_summary 예약 한 건
+      responses: &appointments_appointmentId_get_responses
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Appointment'}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [appointment], properties: {appointment: {$ref: '#/components/schemas/Appointment'}}}}}]}}
+        default: {$ref: '#/components/responses/NegotiatedError'}
     patch:
-      summary: 예약 일반 수정 또는 상태 변경
-      description: 상태 변경은 version과 status만 보낸다. 일반 수정 필드와 섞으면 422다. 기존 예약 경고·상태 전이 규칙을 각각 적용한다.
-      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody:
+      summary: &appointments_appointmentId_patch_summary 예약 일반 수정 또는 상태 변경
+      description: &appointments_appointmentId_patch_description 상태 변경은 version과 status만 보낸다. 일반 수정 필드와 섞으면 422다. 기존 예약 경고·상태 전이 규칙을 각각 적용한다.
+      parameters: &appointments_appointmentId_patch_parameters [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: &appointments_appointmentId_patch_requestBody
         required: true
         content:
           application/json:
@@ -358,12 +370,16 @@ paths:
               oneOf:
                 - $ref: '#/components/schemas/AppointmentPatch'
                 - $ref: '#/components/schemas/AppointmentStatusPatch'
-      responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentSaved'}}}}
-        '404': {$ref: '#/components/responses/Error'} # 경로의 예약 id가 이 매장에 없음(다른 매장 것이든 없는 id든)
-        '409': {$ref: '#/components/responses/Error'} # VERSION_CONFLICT · NO_CHANGE · INVALID_TRANSITION
-        '422': {$ref: '#/components/responses/Error'}
-        default: {$ref: '#/components/responses/Error'}
+      responses: &appointments_appointmentId_patch_responses
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/AppointmentSaved'}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [appointment, warnings], properties: {appointment: {$ref: '#/components/schemas/Appointment'}, warnings: {type: array, items: {$ref: '#/components/schemas/BookingWarning'}}}}}}]}}
+        '404': {$ref: '#/components/responses/NegotiatedError'} # 경로의 예약 id가 이 매장에 없음(다른 매장 것이든 없는 id든)
+        '409': {$ref: '#/components/responses/NegotiatedError'} # VERSION_CONFLICT · NO_CHANGE · INVALID_TRANSITION
+        '422': {$ref: '#/components/responses/NegotiatedError'}
+        default: {$ref: '#/components/responses/NegotiatedError'}
   /api/shops/{shopId}/appointments/{appointmentId}/status:
     parameters: [{$ref: '#/components/parameters/ShopId'}, {$ref: '#/components/parameters/AppointmentId'}]
     put:
@@ -488,6 +504,40 @@ paths:
       parameters: *customers_customerId_notes_post_parameters
       requestBody: *customers_customerId_notes_post_requestBody
       responses: *customers_customerId_notes_post_responses
+  # 예약 세션 주소(ADR-0009 B단계). 상태 PUT·캘린더 집계는 옛 주소에만 있다.
+  /api/appointments:
+    get:
+      security: [{ownerSession: []}, {appBearer: []}]
+      summary: *appointments_get_summary
+      description: *appointments_get_description
+      parameters: *appointments_get_parameters
+      responses: *appointments_get_responses
+    post:
+      security: [{ownerSession: []}, {appBearer: []}]
+      summary: *appointments_post_summary
+      parameters: *appointments_post_parameters
+      requestBody: *appointments_post_requestBody
+      responses: *appointments_post_responses
+  /api/appointments/preview-warnings:
+    post:
+      security: [{ownerSession: []}, {appBearer: []}]
+      summary: *appointments_preview_warnings_post_summary
+      description: *appointments_preview_warnings_post_description
+      requestBody: *appointments_preview_warnings_post_requestBody
+      responses: *appointments_preview_warnings_post_responses
+  /api/appointments/{appointmentId}:
+    parameters: [{$ref: '#/components/parameters/AppointmentId'}]
+    get:
+      security: [{ownerSession: []}, {appBearer: []}]
+      summary: *appointments_appointmentId_get_summary
+      responses: *appointments_appointmentId_get_responses
+    patch:
+      security: [{ownerSession: []}, {appBearer: []}]
+      summary: *appointments_appointmentId_patch_summary
+      description: *appointments_appointmentId_patch_description
+      parameters: *appointments_appointmentId_patch_parameters
+      requestBody: *appointments_appointmentId_patch_requestBody
+      responses: *appointments_appointmentId_patch_responses
 
   # 세션 주소: 매장은 로그인 세션으로 정한다. 요청·응답은 위 옛 주소와 같다(앵커 공유).
   /api/settings/business-hours:

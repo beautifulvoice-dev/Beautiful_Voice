@@ -15,8 +15,11 @@ import {
   SegmentedControlItemHiddenInput,
 } from '@seed-design/react';
 import { ChevronRight, Ellipsis, MessageSquare, X } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { shortDate } from '@/features/calendar/bookingText';
+import { useCustomerApi } from '@/features/customers/api';
+import { formatPhone } from '@/features/customers/model';
+import { useLoad } from '@/lib/useLoad';
 import { Link } from 'react-router';
 import {
   appointmentPanelTime,
@@ -78,6 +81,22 @@ export function AppointmentPanel({ appointment: a, staffName, appointments, bloc
 
 const PHONE_DIGITS = /^(\d{3})(\d{3,4})(\d{4})$/;
 const phoneText = (p: string) => p.replace(PHONE_DIGITS, '$1-$2-$3');
+const phoneClass = 'text-[15px] text-ink-soft tabular-nums';
+
+/**
+ * 이름 아래 번호. 예약 응답에는 번호가 없어 고객 상세 API(GET /api/customers/{id})를 따로 읽는다 — 예약 API에 고객 정보를 붙이지 않고
+ * 자원별 API를 화면이 조립한다(설계 16 W1, 12/06 도리 멘토링). 번호가 비면 "연락처 미등록"(카본 12/06 결정 1).
+ * 읽는 중·실패·고객 없음이면 아무것도 보이지 않는다 — 확인 못 한 번호를 "미등록"이라고 말하지 않게.
+ */
+function CustomerPhone({ customerId, fallback }: { customerId: string | null; fallback: string | null }) {
+  const customers = useCustomerApi();
+  const { state } = useLoad(useCallback(
+    () => (customerId ? customers.get(customerId) : Promise.resolve(null)), [customers, customerId]));
+  // 고객 id가 없는 예약(가짜 저장소의 옛 데이터)은 예약에 실린 번호만 쓴다.
+  if (!customerId) return fallback ? <p className={phoneClass}>{phoneText(fallback)}</p> : null;
+  if (state.status !== 'ok' || !state.data) return null;
+  return <p className={phoneClass}>{state.data.phone ? formatPhone(state.data.phone) : '연락처 미등록'}</p>;
+}
 
 function Body({
   a,
@@ -198,7 +217,7 @@ function Body({
             )}
           </ResponsiveSidePanel.Title>
         </div>
-        {a.customerPhone && <p className="text-[15px] text-ink-soft tabular-nums">{phoneText(a.customerPhone)}</p>}
+        <CustomerPhone customerId={a.customerId ?? null} fallback={a.customerPhone ?? null} />
       </ResponsiveSidePanel.Header>
       <ResponsiveSidePanel.Body className={sheetBodyClass(phone)}>
         {overlapIds.length > 0 && (

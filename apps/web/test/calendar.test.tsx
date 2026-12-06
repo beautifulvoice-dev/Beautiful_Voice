@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SessionLoaderProvider } from '@/features/auth/session';
 import { CalendarApiProvider, createMemoryCalendarApi, type CalendarApi } from '@/features/calendar/api';
 import { seedCalendar } from '@/features/calendar/mockData';
-import { createMemoryCustomerApi, CustomerApiProvider } from '@/features/customers/api';
+import { createMemoryCustomerApi, CustomerApiProvider, type CustomerApi } from '@/features/customers/api';
 import {
   appointmentTimeText,
   forStaff,
@@ -33,12 +33,12 @@ import { setTestWidth } from './setup';
 // 2026-11-16(월) ~ 22(일) 주. 시드는 이 주 월요일 기준.
 const API = () => createMemoryCalendarApi(seedCalendar('2026-11-18'));
 
-function renderAt(path: string, api: CalendarApi = API()) {
+function renderAt(path: string, api: CalendarApi = API(), customers: CustomerApi = createMemoryCustomerApi()) {
   const router = createMemoryRouter(routes, { initialEntries: [path] });
   render(
     <SessionLoaderProvider value={async () => ({ shopId: 'shop-1' })}>
       <CalendarApiProvider value={api}>
-        <CustomerApiProvider value={createMemoryCustomerApi()}>
+        <CustomerApiProvider value={customers}>
           <RouterProvider router={router} />
         </CustomerApiProvider>
       </CalendarApiProvider>
@@ -984,8 +984,9 @@ describe('예약 넣기 W3', () => {
     expect(ask).not.toBeInTheDocument();
   });
 
-  it('없는 이름은 "새 고객으로 넣기"로 이름만 등록해 예약한다', async () => {
-    renderAt('/calendar?date=2026-11-18');
+  /** 이름만 적은 새 손님을 11/17 10:00에 넣고 저장 버튼까지 누른다. */
+  async function saveNameOnly(api: CalendarApi, customers: CustomerApi) {
+    renderAt('/calendar?date=2026-11-18', api, customers);
     await screen.findByRole('region', { name: '11월 16일' });
     await userEvent.click(screen.getByRole('button', { name: '예약' }));
     const sheet = await screen.findByRole('dialog', { name: '예약 넣기' });
@@ -996,8 +997,66 @@ describe('예약 넣기 W3', () => {
     expect(within(sheet).getByRole('button', { name: '저장' })).toBeDisabled();
     await pickTime(sheet, '10:00');
     await userEvent.click(within(sheet).getByRole('button', { name: '저장' }));
+    return sheet;
+  }
+
+  // 카본 12/06 결정 1·2(설계 16 W2): 명단에 없는 손님은 이름만, 메뉴·번호 없이 저장하고 메뉴가 없으면 60분.
+  it('없는 이름은 "새 고객으로 넣기"로 이름만 등록해 메뉴 없이 60분으로 예약하고, 예약 보기에 "연락처 미등록"', async () => {
+    const api = API();
+    const customers = createMemoryCustomerApi();
+    const create = vi.spyOn(customers, 'create');
+    const book = vi.spyOn(api, 'createAppointment');
+    await saveNameOnly(api, customers);
+    const tuesday = await screen.findByRole('region', { name: '11월 17일' });
+    const card = await waitFor(() => within(tuesday).getByRole('button', { name: /나새봄/ }));
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0]![0]).toMatchObject({ name: '나새봄', phone: null });
+    expect(book).toHaveBeenCalledTimes(1);
+    expect(book.mock.calls[0]![0]).toMatchObject({ menuId: null, durationMin: 60 });
+
+    await userEvent.click(card);
+    const panel = await screen.findByRole('dialog', { name: '나새봄' });
+    expect(await within(panel).findByText('연락처 미등록')).toBeInTheDocument();
+  });
+
+  it('고객만 저장되고 예약 결과를 모르면, 같은 폼에서 다시 저장할 때 고객을 또 만들지 않고 같은 예약 요청·같은 키로 확인한다', async () => {
+    const api = API();
+    const customers = createMemoryCustomerApi();
+    const create = vi.spyOn(customers, 'create');
+    const book = vi.spyOn(api, 'createAppointment').mockResolvedValueOnce({ ok: false, reason: 'NETWORK' });
+    const sheet = await saveNameOnly(api, customers);
+    expect(await within(sheet).findByText(/고객은 등록됐어요/)).toBeInTheDocument();
+
+    await userEvent.click(within(sheet).getByRole('button', { name: '저장' }));
     const tuesday = await screen.findByRole('region', { name: '11월 17일' });
     await waitFor(() => expect(within(tuesday).getByRole('button', { name: /나새봄/ })).toBeInTheDocument());
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(book).toHaveBeenCalledTimes(2);
+    const [first, second] = book.mock.calls;
+    expect(second![0]).toEqual(first![0]);
+    expect(second![1]!.idempotencyKey).toBe(first![1]!.idempotencyKey);
+  });
+
+  it('예약 보기의 번호는 고객 상세 API에서 읽는다 — 번호가 있으면 번호, 못 읽으면 "미등록"이라고 하지 않는다', async () => {
+    const seed = seedCalendar('2026-11-18');
+    const withIds = { ...seed, appointments: seed.appointments.map((a) => ({ ...a, customerId: `c-${a.customerName}` })) };
+    const customers = createMemoryCustomerApi();
+    vi.spyOn(customers, 'get').mockImplementation(async (id) => {
+      if (id === 'c-이서윤') return { ...(await customers.list(''))[0]!, id, name: '이서윤', phone: '01000002001', visits: null };
+      throw new Error('조회 실패');
+    });
+    renderAt('/calendar?date=2026-11-18', createMemoryCalendarApi(withIds), customers);
+    const monday = await screen.findByRole('region', { name: '11월 16일' });
+    await userEvent.click(within(monday).getByRole('button', { name: /이서윤/ }));
+    const panel = await screen.findByRole('dialog', { name: '이서윤' });
+    expect(await within(panel).findByText('010-0000-2001')).toBeInTheDocument();
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '이서윤' })).not.toBeInTheDocument());
+
+    await userEvent.click(within(monday).getByRole('button', { name: /김하늘/ }));
+    const failed = await screen.findByRole('dialog', { name: '김하늘' });
+    await waitFor(() => expect(customers.get).toHaveBeenCalledWith('c-김하늘'));
+    expect(within(failed).queryByText('연락처 미등록')).not.toBeInTheDocument();
   });
 });
 
