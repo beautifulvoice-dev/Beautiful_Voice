@@ -41,7 +41,7 @@ describe("planContactImport", () => {
     assert.deepEqual(plan.result.rows[2], { index: 2, status: "skipped", issue: { code: "PHONE_REPEATED", relatedIndex: 0 } });
   });
 
-  it("번호가 없으면 건너뛴다 — null·빈 문자열·공백 (ASSUMPTION Q-013)", () => {
+  it("번호가 없으면 건너뛴다 — null·빈 문자열·공백 (ASSUMPTION Q-017)", () => {
     const plan = planContactImport([
       { name: "정달", phone: null },
       { name: "정해", phone: "" },
