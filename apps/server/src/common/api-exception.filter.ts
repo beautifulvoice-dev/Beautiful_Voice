@@ -37,6 +37,8 @@ const NEGOTIATED_JSON_INPUTS: readonly { methods: readonly string[]; path: RegEx
     methods: ['POST', 'PATCH', 'PUT'],
     path: /^\/api\/(?:shops\/[^/]+\/)?customers(?:\/same-name-check|\/[^/]+(?:\/(?:active|sms-opt-out|notes))?)?\/?$/i,
   },
+  // 완료 카드(옵마): 미리 보기·승인·일괄 승인·치우기·실행 취소·다시 열기
+  { methods: ['POST'], path: /^\/api\/actions\/(?:resolve-batch|[^/]+\/(?:preview|resolve|dismiss|undismiss|reopen))\/?$/i },
 ];
 
 function hasNegotiatedJsonInput({ method, path }: HttpRequest): boolean {
