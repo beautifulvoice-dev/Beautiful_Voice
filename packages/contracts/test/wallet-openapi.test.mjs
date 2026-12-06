@@ -17,7 +17,7 @@ test('지갑 주소는 세션 기준이다 — 경로·쿼리에 shopId가 없�
 
 test('쓰기는 Idempotency-Key를 받고, 모든 동작에 공통 오류 응답이 있다', () => {
   for (const { method, path, op } of ops) {
-    const error = path.startsWith('/api/customers/') ? 'WalletReadError' : 'Error';
+    const error = path.startsWith('/api/customers/') ? 'WalletReadError' : method === 'post' ? 'NegotiatedError' : 'Error';
     assert.equal(op.responses.default?.$ref, `#/components/responses/${error}`, `${method} ${path}`);
     if (method === 'post') assert.ok(op.parameters.some((p) => p.$ref === '#/components/parameters/IdempotencyKey'), path);
   }
@@ -54,4 +54,22 @@ test('고객 하위 지갑 조회는 공통 응답과 경로의 고객 ID를 사
     assert.ok(!('customerId' in doc.components.schemas[name].properties), name);
   }
   assert.deepEqual(history.responses['200'].content['application/json'].schema.properties.data.required, ['walletEntries', 'nextCursor']);
+});
+
+test('쓰기 2개는 주소를 그대로 두고 두 표현을 함께 적는다 — data 안은 walletEntry·pass', () => {
+  const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
+  const expected = { '/api/wallet-entries': ['walletEntry', 'WalletEntryRecorded'], '/api/passes': ['pass', 'CustomerPass'] };
+  for (const [path, [field, schema]] of Object.entries(expected)) {
+    const { responses } = doc.paths[path].post;
+    const content = responses['201'].content;
+    assert.equal(content['application/json'].schema.$ref, `#/components/schemas/${schema}`, `${path}: 옛 표현 유지`);
+    const [success, data] = content[ENVELOPE].schema.allOf;
+    assert.equal(success.$ref, '#/components/schemas/JsonSuccess', path);
+    assert.deepEqual(data.properties.data.required, [field], path);
+    assert.equal(data.properties.data.properties[field].$ref, `#/components/schemas/${schema}`, path);
+    for (const response of Object.values(responses).filter((r) => r.$ref)) {
+      assert.equal(response.$ref, '#/components/responses/NegotiatedError', `${path}: 오류도 두 표현`);
+    }
+  }
+  assert.equal(doc.components.responses.NegotiatedError.content[ENVELOPE].schema.$ref, '#/components/schemas/JsonFailure');
 });
