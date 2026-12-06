@@ -395,14 +395,14 @@ paths:
   /api/shops/{shopId}/calendar-blocks:
     parameters: [{$ref: '#/components/parameters/ShopId'}]
     get:
-      summary: 캘린더 기간과 겹치는 활성 차단 목록
-      description: from과 to는 매장 날짜(마지막 날 포함, 최대 42일). 차단 끝이 기간 시작에 닿기만 하면 제외한다. 원래 시작·끝을 유지하고 시작·ID 오름차순으로 반환한다.
-      parameters:
+      summary: &calendar_blocks_get_summary 캘린더 기간과 겹치는 활성 차단 목록
+      description: &calendar_blocks_get_description from과 to는 매장 날짜(마지막 날 포함, 최대 42일). 차단 끝이 기간 시작에 닿기만 하면 제외한다. 원래 시작·끝을 유지하고 시작·ID 오름차순으로 반환한다.
+      parameters: &calendar_blocks_get_parameters
         - {in: query, name: from, required: true, schema: {type: string, format: date}}
         - {in: query, name: to, required: true, schema: {type: string, format: date}}
         - {in: query, name: cursor, schema: {type: string}, description: 같은 기간의 이전 페이지가 돌려준 불투명 커서}
         - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
-      responses:
+      responses: &calendar_blocks_get_responses
         '200':
           description: OK
           content:
@@ -413,37 +413,46 @@ paths:
                 properties:
                   items: {type: array, items: {$ref: '#/components/schemas/CalendarBlock'}}
                   nextCursor: {type: [string, 'null']}
-        '400': {$ref: '#/components/responses/Error'} # INVALID_RANGE / INVALID_CURSOR / INVALID_LIMIT
-        default: {$ref: '#/components/responses/Error'}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [calendarBlocks, nextCursor], properties: {calendarBlocks: {type: array, items: {$ref: '#/components/schemas/CalendarBlock'}}, nextCursor: {type: [string, 'null']}}}}}]}}
+        '400': {$ref: '#/components/responses/NegotiatedError'} # INVALID_RANGE / INVALID_CURSOR / INVALID_LIMIT
+        default: {$ref: '#/components/responses/NegotiatedError'}
     post:
-      summary: 차단 등록. 기존 예약은 막지 않고 캘린더에서 충돌로 보인다(결정 R50)
-      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CalendarBlockInput'}}}}
-      responses:
-        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/CalendarBlock'}}}}
-        '422': {$ref: '#/components/responses/Error'}
-        default: {$ref: '#/components/responses/Error'}
+      summary: &calendar_blocks_post_summary 차단 등록. 기존 예약은 막지 않고 캘린더에서 충돌로 보인다(결정 R50)
+      parameters: &calendar_blocks_post_parameters [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: &calendar_blocks_post_requestBody {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CalendarBlockInput'}}}}
+      responses: &calendar_blocks_post_responses
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/CalendarBlock'}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [calendarBlock], properties: {calendarBlock: {$ref: '#/components/schemas/CalendarBlock'}}}}}]}}
+        '422': {$ref: '#/components/responses/NegotiatedError'}
+        default: {$ref: '#/components/responses/NegotiatedError'}
   /api/shops/{shopId}/calendar-blocks/{blockId}:
-    parameters: [{$ref: '#/components/parameters/ShopId'}, {in: path, name: blockId, required: true, schema: {type: string, format: uuid}}]
+    parameters: [{$ref: '#/components/parameters/ShopId'}, {$ref: '#/components/parameters/BlockId'}]
     patch:
-      summary: 차단 고치기
-      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody:
+      summary: &calendar_blocks_blockId_patch_summary 차단 고치기
+      parameters: &calendar_blocks_blockId_patch_parameters [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: &calendar_blocks_blockId_patch_requestBody
         required: true
         content: {application/json: {schema: {allOf: [{$ref: '#/components/schemas/CalendarBlockPatchable'}, {type: object, required: [version], properties: {version: {type: integer}}}]}}}
-      responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/CalendarBlock'}}}}
-        '409': {$ref: '#/components/responses/Error'}
-        '422': {$ref: '#/components/responses/Error'}
-        default: {$ref: '#/components/responses/Error'}
+      responses: &calendar_blocks_blockId_patch_responses
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/CalendarBlock'}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [calendarBlock], properties: {calendarBlock: {$ref: '#/components/schemas/CalendarBlock'}}}}}]}}
+        '409': {$ref: '#/components/responses/NegotiatedError'}
+        '422': {$ref: '#/components/responses/NegotiatedError'}
+        default: {$ref: '#/components/responses/NegotiatedError'}
     delete:
-      summary: 차단 제거(status=removed로 남긴다)
-      description: "version은 쿼리로 보낸다(DELETE는 본문을 쓰지 않음). 멱등 비교는 메서드·경로·쿼리·본문 전체라, 같은 Idempotency-Key로 version만 바꿔 보내면 이전 응답을 재생하지 않고 422 IDEMPOTENCY_KEY_REUSED."
-      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}, {in: query, name: version, required: true, schema: {type: integer}}]
-      responses:
+      summary: &calendar_blocks_blockId_delete_summary 차단 제거(status=removed로 남긴다)
+      description: &calendar_blocks_blockId_delete_description "version은 쿼리로 보낸다(DELETE는 본문을 쓰지 않음). 멱등 비교는 메서드·경로·쿼리·본문 전체라, 같은 Idempotency-Key로 version만 바꿔 보내면 이전 응답을 재생하지 않고 422 IDEMPOTENCY_KEY_REUSED. 204는 Accept와 상관없이 빈 본문."
+      parameters: &calendar_blocks_blockId_delete_parameters [{$ref: '#/components/parameters/IdempotencyKey'}, {in: query, name: version, required: true, schema: {type: integer}}]
+      responses: &calendar_blocks_blockId_delete_responses
         '204': {description: Removed}
-        '409': {$ref: '#/components/responses/Error'}
-        default: {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/NegotiatedError'}
+        default: {$ref: '#/components/responses/NegotiatedError'}
 
   /api/customers:
     get:
@@ -538,6 +547,34 @@ paths:
       parameters: *appointments_appointmentId_patch_parameters
       requestBody: *appointments_appointmentId_patch_requestBody
       responses: *appointments_appointmentId_patch_responses
+  # 관리 불가 시간 세션 주소(ADR-0009 B단계)
+  /api/calendar-blocks:
+    get:
+      security: [{ownerSession: []}, {appBearer: []}]
+      summary: *calendar_blocks_get_summary
+      description: *calendar_blocks_get_description
+      parameters: *calendar_blocks_get_parameters
+      responses: *calendar_blocks_get_responses
+    post:
+      security: [{ownerSession: []}, {appBearer: []}]
+      summary: *calendar_blocks_post_summary
+      parameters: *calendar_blocks_post_parameters
+      requestBody: *calendar_blocks_post_requestBody
+      responses: *calendar_blocks_post_responses
+  /api/calendar-blocks/{blockId}:
+    parameters: [{$ref: '#/components/parameters/BlockId'}]
+    patch:
+      security: [{ownerSession: []}, {appBearer: []}]
+      summary: *calendar_blocks_blockId_patch_summary
+      parameters: *calendar_blocks_blockId_patch_parameters
+      requestBody: *calendar_blocks_blockId_patch_requestBody
+      responses: *calendar_blocks_blockId_patch_responses
+    delete:
+      security: [{ownerSession: []}, {appBearer: []}]
+      summary: *calendar_blocks_blockId_delete_summary
+      description: *calendar_blocks_blockId_delete_description
+      parameters: *calendar_blocks_blockId_delete_parameters
+      responses: *calendar_blocks_blockId_delete_responses
 
 components:
   securitySchemes:
@@ -548,6 +585,7 @@ components:
     StaffId: {in: path, name: staffId, required: true, schema: {type: string, format: uuid}}
     CustomerId: {in: path, name: customerId, required: true, schema: {type: string, format: uuid}}
     AppointmentId: {in: path, name: appointmentId, required: true, schema: {type: string, format: uuid}}
+    BlockId: {in: path, name: blockId, required: true, schema: {type: string, format: uuid}}
     IdempotencyKey: {in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 1, maxLength: 255}}
     IncludeInactive: {in: query, name: includeInactive, schema: {type: boolean, default: false}}
   responses:

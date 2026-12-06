@@ -69,6 +69,26 @@ test('예약 세션 주소는 웹과 앱 인증을 명시하고 옛 주소와 �
   }
 });
 
+test('관리 불가 시간 세션 주소는 웹과 앱 인증을 명시하고 옛 주소와 계약을 공유한다', () => {
+  const sessionOps = ops(crm).filter(({ path }) => path.startsWith('/api/calendar-blocks'));
+  assert.deepEqual(sessionOps.map(({ method, path }) => `${method} ${path}`), [
+    'get /api/calendar-blocks', 'post /api/calendar-blocks', 'patch /api/calendar-blocks/{blockId}', 'delete /api/calendar-blocks/{blockId}',
+  ]);
+  for (const { path, method, op } of sessionOps) {
+    assert.deepEqual(op.security, [{ ownerSession: [] }, { appBearer: [] }]);
+    const legacy = crm.paths[path.replace('/api/', '/api/shops/{shopId}/')][method];
+    assert.deepEqual([op.parameters, op.requestBody, op.responses], [legacy.parameters, legacy.requestBody, legacy.responses]);
+    for (const response of Object.values(op.responses).filter((r) => r.$ref)) {
+      assert.equal(response.$ref, '#/components/responses/NegotiatedError', `${method} ${path}: 오류도 두 표현`);
+    }
+  }
+  const data = (method, path, status) => crm.paths[path][method].responses[status].content[ENVELOPE].schema.allOf[1].properties.data.required;
+  assert.deepEqual(data('get', '/api/calendar-blocks', '200'), ['calendarBlocks', 'nextCursor']);
+  assert.deepEqual(data('post', '/api/calendar-blocks', '201'), ['calendarBlock']);
+  assert.deepEqual(data('patch', '/api/calendar-blocks/{blockId}', '200'), ['calendarBlock']);
+  assert.equal(crm.paths['/api/calendar-blocks/{blockId}'].delete.responses['204'].content, undefined, '204는 빈 본문');
+});
+
 test('차단 목록은 날짜 범위로 조회하고 다음 페이지 커서를 반환한다', () => {
   const list = crm.paths['/api/shops/{shopId}/calendar-blocks'].get;
   assert.deepEqual(list.parameters.map(({ name, required }) => [name, required === true]),

@@ -39,6 +39,8 @@ const NEGOTIATED_JSON_INPUTS: readonly { methods: readonly string[]; path: RegEx
   },
   // 예약(옵마): 등록·미리 보기·고치기(상태 변경 포함). 옛 PUT …/status는 공통 응답이 아니다.
   { methods: ['POST', 'PATCH'], path: /^\/api\/(?:shops\/[^/]+\/)?appointments(?:\/[^/]+)?\/?$/i },
+  // 관리 불가 시간(옵마): 등록·고치기
+  { methods: ['POST', 'PATCH'], path: /^\/api\/(?:shops\/[^/]+\/)?calendar-blocks(?:\/[^/]+)?\/?$/i },
 ];
 
 function hasNegotiatedJsonInput({ method, path }: HttpRequest): boolean {
