@@ -49,6 +49,8 @@ export function createMockCards(calendar: () => Pick<CalendarApi, 'createAppoint
   const cards = new Map(seed.map((card) => [card.id, card]));
   // 진행 중인 요청도 키별로 보관한다: 같은 키가 동시에 와도 예약은 한 번만 만든다. 실패하면 지워 같은 키로 다시 시도할 수 있다.
   const replays = new Map<string, Promise<BookingAcceptResult>>();
+  // 수락 중인 카드: 다른 키로 같은 카드 수락이 동시에 오면 거절한다. 서버는 매장 쓰기 잠금 뒤 카드가 대기가 아니라 409를 준다.
+  const accepting = new Set<string>();
   // 문의 완료·치우기: 같은 키로 다시 오면 처음 결과(성공)를 돌려준다.
   const closed = new Set<string>();
   // 새 손님 id는 줄지 않는 번호로 만든다 — 카드 수로 만들면 수락으로 카드가 빠진 뒤 다른 손님이 같은 id를 받는다.
@@ -76,9 +78,12 @@ export function createMockCards(calendar: () => Pick<CalendarApi, 'createAppoint
     accept(cardId, request, key) {
       const replay = replays.get(key);
       if (replay) return replay;
+      if (accepting.has(cardId)) return Promise.reject(new HttpError(409, 'INVALID_TRANSITION'));
+      accepting.add(cardId);
       const run = acceptOnce(cardId, request);
       replays.set(key, run);
-      run.catch(() => replays.delete(key));
+      // 끝나면 카드를 풀어 준다 — 실패했으면 다시 수락할 수 있다(성공이면 카드가 대기에서 빠져 409가 된다).
+      run.then(() => accepting.delete(cardId), () => { accepting.delete(cardId); replays.delete(key); });
       return run;
     },
   };

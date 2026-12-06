@@ -45,6 +45,26 @@ describe('수락', () => {
     expect(second.customerId).not.toBe(first.customerId);
   });
 
+  it('다른 키로 같은 카드 수락이 동시에 오면 두 번째는 409로 거절해 예약은 하나만 만든다. 첫 요청이 실패하면 다시 수락할 수 있다(주드 #186)', async () => {
+    const { calendar, cards } = setup();
+    const [a, b] = await Promise.allSettled([
+      cards.accept(cardId(201), { cardVersion: 1, changes: {} }, 'k1'),
+      cards.accept(cardId(201), { cardVersion: 1, changes: {} }, 'k2'),
+    ]);
+    expect(a.status).toBe('fulfilled');
+    expect(b).toEqual({ status: 'rejected', reason: new HttpError(409, 'INVALID_TRANSITION') });
+    const { appointments } = await calendar.range('2026-12-08', '2026-12-08');
+    expect(appointments.filter(({ customerName }) => customerName === '고객K')).toHaveLength(1);
+    // 첫 수락이 실패(시간 확인 안 함)하면 카드가 풀려 다른 키로 고쳐 수락할 수 있다.
+    const [first, second] = await Promise.allSettled([
+      cards.accept(cardId(202), { cardVersion: 1, changes: {} }, 'k3'),
+      cards.accept(cardId(202), { cardVersion: 1, changes: {} }, 'k4'),
+    ]);
+    expect(first).toEqual({ status: 'rejected', reason: new HttpError(422, 'TIME_CHECK_REQUIRED') });
+    expect(second).toEqual({ status: 'rejected', reason: new HttpError(409, 'INVALID_TRANSITION') });
+    expect(await code(cards.accept(cardId(202), { cardVersion: 1, changes: { startAt: '2026-12-09T02:00:00.000Z' } }, 'k5'))).toBe('ok');
+  });
+
   it('실패한 키는 보관하지 않아 고쳐서 같은 키로 다시 보낼 수 있다', async () => {
     const { cards } = setup();
     expect(await code(cards.accept(cardId(202), { cardVersion: 1, changes: {} }, 'k1'))).toBe('422 TIME_CHECK_REQUIRED');
