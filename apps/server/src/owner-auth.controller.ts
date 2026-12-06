@@ -7,7 +7,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { ApiError } from './common/api-error';
 import { requireOwnerIdentity, requireOwnerShop, shopNotFound } from './common/owner-shop.guard';
 import { DatabaseService } from './database.service';
-import { authenticateKakaoOwner, KakaoLoginError, kakaoAuthorizationUrl } from './kakao-login';
+import { KakaoLoginError, kakaoAuthorizationUrl, verifyKakaoCallback } from './kakao-login';
+import { isInviteToken } from './provisioning/open-shop';
 import {
   authConfig, CALLBACK_PATH, makeCookie, ownerConsent, readCookie, SESSION_COOKIE,
   SESSION_SECONDS, signCookie, STATE_COOKIE, STATE_SECONDS, verifyCookie,
@@ -20,11 +21,15 @@ export class OwnerAuthController {
   @Get('auth/kakao/start')
   @Redirect()
   @Header('Cache-Control', 'no-store')
-  start(@Res({ passthrough: true }) response: ServerResponse): { url: string } {
+  // 초대 링크(?invite=)는 주소에 코드가 있다. 카카오로 넘어갈 때 Referer로 새지 않게 한다.
+  @Header('Referrer-Policy', 'no-referrer')
+  start(@Res({ passthrough: true }) response: ServerResponse, @Query('invite') invite?: unknown): { url: string } {
     const config = requireConfig();
     ownerConsent();
+    if (invite !== undefined && !isInviteToken(invite)) throw inviteInvalid();
     const state = randomBytes(32).toString('base64url');
-    const cookie = signCookie(config.key, 'oauth-state', state, STATE_SECONDS);
+    // A1-2 초대 코드는 카카오로 보내지 않고, 이 브라우저의 서명된 state 쿠키(콜백 경로 전용, HttpOnly)에만 둔다.
+    const cookie = signCookie(config.key, 'oauth-state', invite === undefined ? state : `${state}:${invite}`, STATE_SECONDS);
     response.setHeader('Set-Cookie', makeCookie(STATE_COOKIE, cookie, STATE_SECONDS, CALLBACK_PATH, config.secure));
     return { url: kakaoAuthorizationUrl(config, state).href };
   }
@@ -43,16 +48,17 @@ export class OwnerAuthController {
     const clearState = makeCookie(STATE_COOKIE, '', 0, CALLBACK_PATH, config.secure);
     response.setHeader('Set-Cookie', clearState);
     const stateCookie = readCookie(request.headers.cookie, STATE_COOKIE);
-    const expected = verifyCookie(config.key, 'oauth-state', stateCookie);
+    const [expected, invite] = (verifyCookie(config.key, 'oauth-state', stateCookie) ?? '').split(':');
     if (!expected || typeof code !== 'string' || typeof state !== 'string') throw unauthorized();
     ownerConsent();
-    const owner = await authenticateKakaoOwner(config, { code, state }, expected, this.database).catch((error: unknown) => {
+    const kakaoId = await verifyKakaoCallback(config, { code, state }, expected).catch((error: unknown) => {
       if (!(error instanceof KakaoLoginError)) throw error;
       if (error.reason === 'unavailable') {
         throw new ApiError(503, 'KAKAO_UNAVAILABLE', '카카오 로그인에 연결할 수 없습니다.');
       }
       throw unauthorized();
     });
+    const owner = invite ? await this.redeemInvite(invite, kakaoId) : await this.database.findKakaoOwner(kakaoId);
     if (!owner) throw new ApiError(403, 'OWNER_NOT_REGISTERED', '등록된 원장 계정이 아닙니다.');
     const session = signCookie(config.key, 'owner-session', owner.userId + ':' + owner.shopId, SESSION_SECONDS);
     response.setHeader('Set-Cookie', [clearState, makeCookie(SESSION_COOKIE, session, SESSION_SECONDS, '/api', config.secure)]);
@@ -94,6 +100,17 @@ export class OwnerAuthController {
     return shop;
   }
 
+  /** A1-2 초대를 쓰고 원장을 돌려준다. 이미 같은 계정으로 묶인 초대면 그냥 로그인. */
+  private async redeemInvite(invite: string, kakaoId: string): Promise<{ userId: string; shopId: string }> {
+    const redeemed = await this.database.redeemOwnerInvite(invite, kakaoId);
+    switch (redeemed.status) {
+      case 'linked': return redeemed.owner;
+      case 'expired': throw new ApiError(403, 'OWNER_INVITE_EXPIRED', '초대 링크 기한이 지났어요. 새 링크를 받아 주세요.');
+      case 'kakao_in_use': throw new ApiError(409, 'OWNER_ALREADY_REGISTERED', '이 카카오 계정은 이미 다른 매장에 연결돼 있어요.');
+      default: throw inviteInvalid();
+    }
+  }
+
   private requireShop(request: IncomingMessage): Promise<string> {
     return requireOwnerShop(this.database, request);
   }
@@ -107,4 +124,8 @@ function requireConfig() {
 
 function unauthorized(): ApiError<'UNAUTHENTICATED'> {
   return new ApiError(401, 'UNAUTHENTICATED', '다시 로그인해 주세요.');
+}
+
+function inviteInvalid(): ApiError<'OWNER_INVITE_INVALID'> {
+  return new ApiError(403, 'OWNER_INVITE_INVALID', '쓸 수 없는 초대 링크예요. 새 링크를 받아 주세요.');
 }

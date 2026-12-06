@@ -18,6 +18,22 @@ async function inTransaction(client, run) {
   }
 }
 
+// 원장에게 줄 링크. 콜백 주소(KAKAO_REDIRECT_URI)와 같은 출처의 로그인 시작 주소에 초대 코드를 붙인다.
+function inviteLink(token) {
+  const redirect = process.env.KAKAO_REDIRECT_URI;
+  if (!redirect) return null;
+  const url = new URL('/api/auth/kakao/start', new URL(redirect).origin);
+  url.searchParams.set('invite', token);
+  return url.href;
+}
+
+function printInvite(invite) {
+  console.log(`invite_token: ${invite.token}`);
+  const link = inviteLink(invite.token);
+  if (link) console.log(`invite_link: ${link}`);
+  console.log(`expires_at: ${invite.expiresAt.toISOString()}`);
+}
+
 async function main() {
   const { values } = parseArgs({ options: { name: { type: 'string' }, reissue: { type: 'string' } } });
   if ((values.name === undefined) === (values.reissue === undefined)) {
@@ -37,12 +53,9 @@ async function main() {
     if (values.name !== undefined) {
       const { shopId, invite } = await inTransaction(client, (tx) => openShop(tx, { name: values.name }));
       console.log(`shop_id: ${shopId}`);
-      console.log(`invite_token: ${invite.token}`);
-      console.log(`expires_at: ${invite.expiresAt.toISOString()}`);
+      printInvite(invite);
     } else {
-      const invite = await inTransaction(client, (tx) => reissueOwnerInvite(tx, values.reissue));
-      console.log(`invite_token: ${invite.token}`);
-      console.log(`expires_at: ${invite.expiresAt.toISOString()}`);
+      printInvite(await inTransaction(client, (tx) => reissueOwnerInvite(tx, values.reissue)));
     }
   } finally {
     await client.end();

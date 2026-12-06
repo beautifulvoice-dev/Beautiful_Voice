@@ -6,8 +6,13 @@ paths:
   /api/auth/kakao/start:
     get:
       summary: Start Kakao login in the web browser
+      parameters:
+        # A1-2 owner invite link from the shop:open command. Kept only in the signed state cookie, never sent to Kakao.
+        - {in: query, name: invite, required: false, schema: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}}
       responses:
         '302': {description: Redirect to Kakao and set a short-lived state cookie}
+        # OWNER_INVITE_INVALID: malformed invite
+        '403': {$ref: '#/components/responses/Error'}
         '503': {$ref: '#/components/responses/Error'}
   /api/auth/kakao/callback:
     get:
@@ -18,7 +23,10 @@ paths:
       responses:
         '302': {description: Set the HttpOnly session cookie and redirect to the web app}
         '401': {$ref: '#/components/responses/Error'}
+        # OWNER_NOT_REGISTERED, or with an invite: OWNER_INVITE_INVALID (unknown, used, revoked or another owner) / OWNER_INVITE_EXPIRED
         '403': {$ref: '#/components/responses/Error'}
+        # OWNER_ALREADY_REGISTERED: this Kakao account already owns another shop
+        '409': {$ref: '#/components/responses/Error'}
         '503': {$ref: '#/components/responses/Error'}
   /api/auth/session:
     get:
