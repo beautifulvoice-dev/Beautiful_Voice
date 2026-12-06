@@ -1,12 +1,12 @@
 // 고객 지갑 창구(S4 서버 #94, wallet.openapi.yaml). 화면은 이 인터페이스만 안다.
 // 매장은 로그인 세션으로 정해진다(ADR-0009 A단계) — 주소·본문에 매장 ID가 없다.
-import type { CustomerPass, PassInput, WalletEntryInput, WalletEntryRecorded } from '@bv/contracts';
+import type { CustomerPass, DeductCancelled, PassInput, WalletEntryInput, WalletEntryRecorded } from '@bv/contracts';
 import { createContext, useContext, useMemo } from 'react';
 import { FAKE_API } from '@/lib/apiMode';
 import { http, HttpError, NetworkError } from '@/lib/http';
 import { createHttpWalletApi } from './httpApi';
 import { seedWallet } from './mockData';
-import type { PassSummary, WalletEntry, WalletItem, WalletProblem, WalletSummary } from './model';
+import { DEDUCT_CANCEL_WINDOW_MS, type PassSummary, type WalletEntry, type WalletItem, type WalletProblem, type WalletSummary } from './model';
 
 export interface WalletWriteOptions {
   /** Idempotency-Key(절대 규칙 6). 같은 요청을 다시 보낼 때는 같은 키. */
@@ -21,6 +21,8 @@ export interface WalletApi {
   record(input: WalletEntryInput, options: WalletWriteOptions): Promise<WalletEntryRecorded>;
   /** 횟수권 구매·발급(+N회 결제를 함께 기록). 선불금은 바뀌지 않는다. */
   issuePass(input: PassInput, options: WalletWriteOptions): Promise<CustomerPass>;
+  /** 완료 카드 차감취소(설계 18): 같은 크기의 반대 거래 하나. version은 원래 차감 거래의 것. */
+  cancelDeduct(entry: { id: string; version: number }, options: WalletWriteOptions): Promise<DeductCancelled>;
 }
 
 /** 저장 실패 → 화면 문구. 필드 NOT_FOUND는 고르던 항목이 사라진 것이라 요약을 다시 불러온다(설계 13 §5). */
@@ -28,6 +30,11 @@ export function toWalletProblem(err: unknown): WalletProblem {
   if (err instanceof NetworkError || (err instanceof HttpError && err.status >= 500)) {
     return { message: '저장 결과를 확인하지 못했어요. 같은 내용으로 다시 시도해 주세요.', resultUnknown: true };
   }
+  if (err instanceof HttpError && err.code === 'DEDUCT_ALREADY_CANCELLED') return { message: '이미 취소된 차감이에요.', reload: true };
+  if (err instanceof HttpError && err.code === 'DEDUCT_CANCEL_EXPIRED') {
+    return { message: '차감 후 24시간이 지나 취소할 수 없어요. 필요하면 결제로 맞춰 주세요.', reload: true };
+  }
+  if (err instanceof HttpError && err.status === 404) return { message: '거래를 찾지 못했어요. 다시 불러왔으니 확인해 주세요.', reload: true };
   if (err instanceof HttpError && err.status === 409) {
     return { message: '그사이 다른 곳에서 지갑이 바뀌었어요. 최신 내용을 다시 불러왔으니 확인해 주세요.', reload: true };
   }
@@ -43,11 +50,12 @@ export function toWalletProblem(err: unknown): WalletProblem {
   return { message: '저장하지 못했어요. 다시 시도해 주세요.' };
 }
 
-type StoredEntry = WalletEntry & { customerId: string };
+type StoredEntry = Omit<WalletEntry, 'cancellableUntil'> & { customerId: string };
 
 export interface MemoryWalletSeed {
   passes: (Omit<PassSummary, 'remainingSessions'> & { customerId: string })[];
-  entries: Omit<StoredEntry, 'id' | 'appointmentId' | 'cycleSeq' | 'reversesEntryId' | 'cancellableUntil' | 'version' | 'updatedAt'>[];
+  /** appointmentId가 있는 deduct는 완료 카드 차감으로 보고 24시간 동안 취소할 수 있다. */
+  entries: (Omit<StoredEntry, 'id' | 'appointmentId' | 'cycleSeq' | 'reversesEntryId' | 'version' | 'updatedAt'> & { appointmentId?: string })[];
 }
 
 const PAGE = 20;
@@ -58,7 +66,16 @@ const isValue = (v: number) => Number.isInteger(v) && v >= 1 && v <= 2_147_483_6
 export function createMemoryWalletApi(seed: MemoryWalletSeed = seedWallet()): WalletApi {
   const passes = seed.passes.map((p) => ({ ...p }));
   let n = 0;
-  const entries: StoredEntry[] = seed.entries.map((e) => ({ ...e, id: `w${++n}`, appointmentId: null, cycleSeq: null, reversesEntryId: null, cancellableUntil: null, version: 1, updatedAt: e.createdAt }));
+  const entries: StoredEntry[] = seed.entries.map((e) => ({
+    ...e, id: `w${++n}`, appointmentId: e.appointmentId ?? null, cycleSeq: e.appointmentId ? 1 : null, reversesEntryId: null, version: 1, updatedAt: e.createdAt,
+  }));
+  // 서버와 같은 규칙: 아직 취소하지 않은 완료 카드 차감만 createdAt + 24시간.
+  const cancellableUntil = (e: StoredEntry) => (e.label === 'deduct' && e.appointmentId && !entries.some((r) => r.reversesEntryId === e.id)
+    ? new Date(Date.parse(e.createdAt) + DEDUCT_CANCEL_WINDOW_MS).toISOString() : null);
+  const view = ({ customerId, ...entry }: StoredEntry): WalletEntry => {
+    void customerId;
+    return { ...entry, cancellableUntil: cancellableUntil({ customerId, ...entry }) };
+  };
   const done = new Map<string, unknown>();
   const once = async <T,>(key: string, write: () => T): Promise<T> => {
     if (!done.has(key)) done.set(key, write());
@@ -66,9 +83,10 @@ export function createMemoryWalletApi(seed: MemoryWalletSeed = seedWallet()): Wa
   };
   const sum = (customerId: string, passId: string | null) =>
     entries.filter((e) => e.customerId === customerId && e.passId === passId).reduce((t, e) => t + e.signedDelta, 0);
-  const add = (e: Omit<StoredEntry, 'id' | 'appointmentId' | 'cycleSeq' | 'reversesEntryId' | 'cancellableUntil' | 'version' | 'createdAt' | 'updatedAt'>) => {
+  const add = (e: Omit<StoredEntry, 'id' | 'version' | 'createdAt' | 'updatedAt' | 'appointmentId' | 'cycleSeq' | 'reversesEntryId'>
+    & Partial<Pick<StoredEntry, 'appointmentId' | 'cycleSeq' | 'reversesEntryId'>>) => {
     const at = new Date().toISOString();
-    const row: StoredEntry = { ...e, id: `w${++n}`, appointmentId: null, cycleSeq: null, reversesEntryId: null, cancellableUntil: null, version: 1, createdAt: at, updatedAt: at };
+    const row: StoredEntry = { appointmentId: null, cycleSeq: null, reversesEntryId: null, ...e, id: `w${++n}`, version: 1, createdAt: at, updatedAt: at };
     entries.push(row);
     return row;
   };
@@ -87,11 +105,7 @@ export function createMemoryWalletApi(seed: MemoryWalletSeed = seedWallet()): Wa
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
       const from = cursor ? Number(cursor) : 0;
       const next = from + PAGE < all.length ? String(from + PAGE) : null;
-      const items = all.slice(from, from + PAGE).map(({ customerId, ...entry }) => {
-        void customerId;
-        return entry;
-      });
-      return { items, nextCursor: next };
+      return { items: all.slice(from, from + PAGE).map(view), nextCursor: next };
     },
     record(input, { idempotencyKey }) {
       return once(idempotencyKey, () => {
@@ -101,7 +115,7 @@ export function createMemoryWalletApi(seed: MemoryWalletSeed = seedWallet()): Wa
         const signedDelta = input.label === 'deduct' ? -input.value : input.value;
         const row = add({ customerId: input.customerId, unitType: input.unitType, passId, label: input.label, signedDelta, memo: input.memo ?? null });
         const after = sum(input.customerId, passId);
-        return { ...row, prepaidBalance: passId ? null : after, remainingSessions: passId ? after : null };
+        return { ...row, cancellableUntil: null, prepaidBalance: passId ? null : after, remainingSessions: passId ? after : null };
       });
     },
     issuePass(input, { idempotencyKey }) {
@@ -114,6 +128,24 @@ export function createMemoryWalletApi(seed: MemoryWalletSeed = seedWallet()): Wa
         passes.push(pass);
         add({ customerId: input.customerId, unitType: 'sessions', passId: pass.id, label: 'payment', signedDelta: input.sessions, memo: null });
         return { ...pass, remainingSessions: sum(input.customerId, pass.id) };
+      });
+    },
+    cancelDeduct(entry, { idempotencyKey }) {
+      return once(idempotencyKey, () => {
+        const original = entries.find((e) => e.id === entry.id);
+        if (!original) throw new HttpError(404, 'NOT_FOUND', {});
+        if (original.label !== 'deduct' || !original.appointmentId) throw new HttpError(422, 'DEDUCT_NOT_CANCELLABLE', {});
+        if (original.version !== entry.version) throw new HttpError(409, 'VERSION_CONFLICT', { currentVersion: original.version });
+        const done = entries.find((e) => e.reversesEntryId === original.id);
+        if (done) throw new HttpError(409, 'DEDUCT_ALREADY_CANCELLED', { cancelEntryId: done.id });
+        if (!cancellableUntil(original) || Date.now() >= Date.parse(cancellableUntil(original)!)) {
+          throw new HttpError(409, 'DEDUCT_CANCEL_EXPIRED', {});
+        }
+        const { customerId, unitType, passId, appointmentId, cycleSeq } = original;
+        const row = add({ customerId, unitType, passId, label: 'deduct_cancel', signedDelta: -original.signedDelta, memo: null,
+          appointmentId, cycleSeq, reversesEntryId: original.id });
+        const after = sum(customerId, passId);
+        return { ...row, cancellableUntil: null, prepaidBalance: passId ? null : after, remainingSessions: passId ? after : null, warnings: [] };
       });
     },
   };
