@@ -375,6 +375,22 @@ describe('설정 실제 어댑터 — 세션 주소·공통 응답(success·data
     expect(await api.getAppointmentRules().catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
     expect(await api.putBusinessHours(null).catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
   });
+
+  it('SW3: 휴무 3개는 세션 주소로 공통 표현을 요청하고, 목록·추가를 풀어 주고, 삭제 404는 SettingsNotFoundError다', async () => {
+    const closure = { id: 'cl-1', kind: 'weekly', weekday: 7, startDate: null, endDate: null, note: '합성 휴무' };
+    const notFound = new Response(JSON.stringify({ success: false, data: null, error: { code: 'NOT_FOUND', message: '서버 문구', details: {} } }),
+      { status: 404, headers: { 'Content-Type': ENVELOPE } });
+    const { fetcher, sent } = fakeFetch(ok({ closures: [closure] }), ok({ closure }), new Response(null, { status: 204 }), notFound, ok({ items: [] }));
+    const api = createHttpSettingsApi(createHttp(fetcher), 'shop-1');
+    expect(await api.listClosures()).toEqual([closure]);
+    expect(await api.addClosure({ kind: 'weekly', weekday: 7 }, { idempotencyKey: 'k-c' })).toEqual(closure);
+    expect(await api.removeClosure('cl-1')).toBeUndefined();
+    expect(await api.removeClosure('cl-2').catch((e: unknown) => e)).toBeInstanceOf(SettingsNotFoundError);
+    expect(await api.listClosures().catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+    expect(sent.map((s) => `${s.method} ${s.url}`).slice(0, 3)).toEqual(['GET /api/closures', 'POST /api/closures', 'DELETE /api/closures/cl-1']);
+    for (const s of sent) expect(s.headers.Accept).toBe(`${ENVELOPE}, application/json;q=0.9`);
+    expect(sent[1]!.headers['Idempotency-Key']).toBe('k-c');
+  });
 });
 
 describe('문자 양식 실제 API(계약 #116, 서버 #118)', () => {
