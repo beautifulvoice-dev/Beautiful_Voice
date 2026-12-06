@@ -10,6 +10,7 @@ import { formatPhone } from '@/features/customers/model';
 import { useActionsApi } from '@/features/actions/useActionsApi';
 import { customerText, isHomeCard, type BookingAcceptRequest, type CardsApi, type HomeCard, type HomePage } from '@/features/cards/api';
 import { useCardPreview, useCardsApi } from '@/features/cards/useCardsApi';
+import type { ContactsApi } from '@/features/contacts/api';
 import { shopDate } from '@/features/calendar/model';
 import { randomKey } from '@/features/settings/useSaveAction';
 import { HttpError } from '@/lib/http';
@@ -20,6 +21,7 @@ import { cn } from '@/lib/utils';
 import { BookingInspector, HomeCardRow, type PendingAccept, type PreviewWarnings } from './BookingInspector';
 import { FollowUpInspector } from './FollowUpInspector';
 import { InquiryInspector } from './InquiryInspector';
+import { UnreadContactsBanner } from './UnreadContacts';
 import { ConfirmTitle } from '@/components/ConfirmTitle';
 
 const date = new Intl.DateTimeFormat('ko-KR', {
@@ -48,8 +50,8 @@ const fieldButton = 'flex h-11 w-full items-center justify-between gap-2 rounded
 const sourceOf = (plan: CompletionPlan) => plan.needsChoice ? undefined
   : plan.instrument === 'pass' ? (plan.passId ? `pass:${plan.passId}` : undefined) : plan.instrument;
 
-export function CompletionHomePreview({ api: supplied, cards: suppliedCards, preview: suppliedPreview }: {
-  api?: ActionsApi; cards?: CardsApi | null; preview?: PreviewWarnings | null;
+export function CompletionHomePreview({ api: supplied, cards: suppliedCards, preview: suppliedPreview, contacts }: {
+  api?: ActionsApi; cards?: CardsApi | null; preview?: PreviewWarnings | null; contacts?: ContactsApi | null;
 }) {
   // 실제·가짜는 다른 창구처럼 apiMode로 고른다. 테스트는 api를 주입한다.
   const api = useActionsApi(supplied);
@@ -257,6 +259,7 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
   }, [state, isLoading, reload]);
   return (
     <div className="px-4 py-6 md:px-6">
+      <UnreadContactsBanner api={contacts} />
       {/* 웹 시트 12px 곡률, 안쪽은 1px 선으로만 나눈다(디자인 가이드 §3.2). */}
       <div className="grid items-start overflow-hidden rounded-xl border border-line md:grid-cols-[7fr_5fr]">
         <section aria-labelledby="completion-queue-heading" hidden={showMobileDetail}>
