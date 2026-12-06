@@ -147,6 +147,8 @@ test('설정 6개(영업시간·매장 정보·예약 규칙 GET·PUT)와 휴무
       assert.equal(response.$ref, '#/components/responses/NegotiatedError', `${name}: 오류도 두 표현`);
     }
   }
+  // 휴무 삭제는 204 본문 없음이라 위 목록에 없다 — 오류만 두 표현인지 본다(#182 리뷰).
+  assert.equal(crm.paths['/api/closures/{closureId}'].delete.responses.default.$ref, '#/components/responses/NegotiatedError');
 });
 
 test('수정 요청은 version이 필수다(동시 수정 거부)', () => {
