@@ -11,6 +11,8 @@ import { AppointmentM1Service } from './appointments-m1/appointment-m1.service';
 import { ActionTraceController } from './common/action-trace.controller';
 import { ApiExceptionFilter } from './common/api-exception.filter';
 import { CompletionPromotionScheduler } from './completion/promotion-scheduler';
+import { ContactImportController } from './contact-imports/contact-import.controller';
+import { ContactImportService } from './contact-imports/contact-import.service';
 import { CustomerImportController } from './customer-imports/customer-import.controller';
 import { CustomerImportService } from './customer-imports/customer-import.service';
 import { CustomerController } from './customers/customer.controller';
@@ -38,9 +40,9 @@ class HealthController {
 }
 
 @Module({
-  controllers: [HealthController, ActionTraceController, OwnerAuthController, SettingsController, CatalogController, CustomerController, AppointmentM1Controller, CalendarM1Controller, CalendarBlockController, WalletController, CompletionReadController, CompletionResolveController, CompletionDismissController, SmsTemplateController, CustomerImportController],
+  controllers: [HealthController, ActionTraceController, OwnerAuthController, SettingsController, CatalogController, CustomerController, AppointmentM1Controller, CalendarM1Controller, CalendarBlockController, WalletController, CompletionReadController, CompletionResolveController, CompletionDismissController, SmsTemplateController, CustomerImportController, ContactImportController],
   providers: [
-    DatabaseService, SettingsService, CatalogService, CustomerService, CustomerNoteService, CustomerSmsSync, AppointmentM1Service, CalendarBlockService, WalletService, SmsTemplateService, CustomerImportService,
+    DatabaseService, SettingsService, CatalogService, CustomerService, CustomerNoteService, CustomerSmsSync, AppointmentM1Service, CalendarBlockService, WalletService, SmsTemplateService, CustomerImportService, ContactImportService,
     CompletionPromotionScheduler, SmsDispatchScheduler,
     { provide: APP_FILTER, useClass: ApiExceptionFilter },
   ],

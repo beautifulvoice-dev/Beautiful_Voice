@@ -21,4 +21,24 @@ export function useImportBodyLimit(app: INestApplication): void {
       next(error);
     });
   });
+  // A2 연락처 가져오기(contact-imports.openapi.yaml): 2,000명 JSON은 기본 한도를 넘는다. 이 경로는 처음부터 공통 응답만 쓰므로
+  // 라우팅 전에 거절하는 413·깨진 JSON 400도 {success, data, error}로 낸다(컨트롤러 필터를 거치지 않는다).
+  app.use('/api/contact-imports', (request: unknown, response: JsonResponse, next: (error?: unknown) => void) => {
+    parse(request, response, (error) => {
+      const type = (error as { type?: string } | undefined)?.type;
+      if (type === 'entity.too.large') {
+        response.status(413).json(failure('PAYLOAD_TOO_LARGE', '요청 내용이 너무 커요.'));
+        return;
+      }
+      if (type === 'entity.parse.failed') {
+        response.status(400).json(failure('BAD_REQUEST', '요청을 읽을 수 없어요. 입력값이나 형식을 확인해 주세요.'));
+        return;
+      }
+      next(error);
+    });
+  });
+}
+
+function failure(code: string, message: string) {
+  return { success: false, data: null, error: { code, message, details: {} } };
 }

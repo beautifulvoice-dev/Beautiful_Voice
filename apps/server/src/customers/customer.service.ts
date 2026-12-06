@@ -220,7 +220,7 @@ export class CustomerService {
  * 같은 번호 검사·매장 쓰기 잠금은 부르는 쪽이 먼저 한다. 잠금을 우회한 쓰기와 부딪히면 DB UNIQUE가 409로 막는다.
  */
 export async function insertCustomer(
-  client: PoolClient, shopId: string, v: CustomerValues, source: 'manual' | 'csv_import',
+  client: PoolClient, shopId: string, v: CustomerValues, source: 'manual' | 'csv_import' | 'onboarding',
 ): Promise<CustomerRow> {
   const { rows: [row] } = await client.query<CustomerRow>(
     `INSERT INTO crm.customer (shop_id, name, phone, notes, birthdate, address, neighborhood, created_source)
