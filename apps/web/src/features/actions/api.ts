@@ -1,11 +1,13 @@
 // 홈 완료 카드(S6) 화면이 쓰는 API 모양과 차감 표시. 실제 연결은 httpApi.ts, 고르기는 useActionsApi.ts.
 import type {
-  CompletionAction, CompletionActionPage, CompletionExpectedDeduction, CompletionPlan, CompletionPreview,
+  CompletionAction, CompletionExpectedDeduction, CompletionPlan, CompletionPreview,
   CompletionPreviewRequest, CompletionResolveRequest, CompletionResolveResult, ConfirmedDeduction, CustomerWalletSummary, FillInRequest, FollowUpAction,
 } from '@bv/contracts';
+import type { HomePage } from '@/features/cards/api';
 
 export interface ActionsApi {
-  list(cursor?: string): Promise<CompletionActionPage>;
+  /** 홈 목록 — 완료·보완 카드와 예약·문의 카드가 한 목록으로 온다(설계 20 D1). */
+  list(cursor?: string): Promise<HomePage>;
   preview(id: string, request: CompletionPreviewRequest): Promise<CompletionPreview>;
   resolve(id: string, request: CompletionResolveRequest, key: string): Promise<CompletionResolveResult>;
   /** S6-12 [빈칸 채우기]·[다시 보내기] 카드 보완 발송 — 같은 /resolve에 action=submit_fill_in. */

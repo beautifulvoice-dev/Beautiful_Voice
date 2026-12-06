@@ -35,8 +35,8 @@ const PARSER_REJECTIONS = [400, 413, 415];
 const ID = '[^/]+';
 const routes = (...paths: string[]) => new RegExp(`^/api/(?:shops/${ID}/)?(?:${paths.join('|')})/?$`, 'i');
 const NEGOTIATED_JSON_INPUTS: readonly { method: string; path: RegExp }[] = [
-  // 고객 등록·동명이인 확인·기록 추가, 예약 등록·겹침 미리 보기(옛 PUT …/status는 공통 응답이 아니다)
-  { method: 'POST', path: routes('customers', 'customers/same-name-check', `customers/${ID}/notes`, 'appointments', 'appointments/preview-warnings') },
+  // 고객 등록·동명이인 확인·기록 추가, 예약 등록·겹침 미리 보기(옛 PUT …/status는 공통 응답이 아니다), 휴무 추가
+  { method: 'POST', path: routes('customers', 'customers/same-name-check', `customers/${ID}/notes`, 'appointments', 'appointments/preview-warnings', 'closures') },
   // 완료 카드: 미리 보기·승인·일괄 승인·치우기·실행 취소·다시 열기(세션 주소만 있다)
   { method: 'POST', path: new RegExp(`^/api/actions/(?:resolve-batch|${ID}/(?:preview|resolve|dismiss|undismiss|reopen))/?$`, 'i') },
   // 고객 고치기, 예약 고치기(상태 변경 포함)
