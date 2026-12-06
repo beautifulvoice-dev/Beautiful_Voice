@@ -21,6 +21,8 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     setupFiles: ['./test/setup.ts'],
+    // 화면 테스트는 혼자 1초 안팎이지만, 로컬에서 전체를 병렬로 돌리면 CPU를 나눠 써서 기본 5초를 가끔 넘겼다(12/06, CI는 통과).
+    testTimeout: 15_000,
     // SEED 패키지는 Node가 바로 읽지 못하는 레시피 경로를 쓴다 → Vite가 풀어서 테스트에 넣는다(ADR-0008).
     server: { deps: { inline: [/@seed-design\//] } },
   },

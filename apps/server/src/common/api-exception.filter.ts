@@ -29,20 +29,24 @@ interface HttpRequest {
 
 const PARSER_REJECTIONS = [400, 413, 415];
 
-// 공통 응답(@JsonRepresentation)으로 옮긴 JSON 본문 쓰기 경로. 옛 주소(/api/shops/{shopId}/…)와 세션 주소를 함께 적는다.
-// 새 리소스를 옮기면 여기에 한 줄 더한다.
-const NEGOTIATED_JSON_INPUTS: readonly { methods: readonly string[]; path: RegExp }[] = [
-  // 고객·메모(해나 PR 1): 등록·동명이인 확인·고치기·비활성·수신 거부·기록 추가
-  {
-    methods: ['POST', 'PATCH', 'PUT'],
-    path: /^\/api\/(?:shops\/[^/]+\/)?customers(?:\/same-name-check|\/[^/]+(?:\/(?:active|sms-opt-out|notes))?)?\/?$/i,
-  },
-  // 지갑(옵마): 거래 기록·횟수권 발급
-  { methods: ['POST'], path: /^\/api\/(?:wallet-entries|passes)\/?$/i },
+// 공통 응답(@JsonRepresentation)으로 옮긴 JSON 본문 쓰기 경로. 메서드마다 실제 등록된 경로만 적는다(#169 리뷰).
+// 옛 주소(/api/shops/{shopId}/…)와 세션 주소를 함께 받고, 경로 변수는 한 칸만 허용한다(ID 검사는 컨트롤러 몫).
+// 새 리소스를 옮기면 같은 메서드 줄에 경로를 더한다.
+const ID = '[^/]+';
+const routes = (...paths: string[]) => new RegExp(`^/api/(?:shops/${ID}/)?(?:${paths.join('|')})/?$`, 'i');
+const NEGOTIATED_JSON_INPUTS: readonly { method: string; path: RegExp }[] = [
+  // 고객 등록·동명이인 확인·기록 추가
+  { method: 'POST', path: routes('customers', 'customers/same-name-check', `customers/${ID}/notes`) },
+  // 지갑: 거래 기록·횟수권 발급(세션 주소만 있다)
+  { method: 'POST', path: /^\/api\/(?:wallet-entries|passes)\/?$/i },
+  // 고객 고치기
+  { method: 'PATCH', path: routes(`customers/${ID}`) },
+  // 고객 비활성·수신 거부, 설정 3개(영업시간·매장 안내 정보·예약 규칙)
+  { method: 'PUT', path: routes(`customers/${ID}/(?:active|sms-opt-out)`, 'settings/(?:business-hours|shop-info|appointment-rules)') },
 ];
 
 function hasNegotiatedJsonInput({ method, path }: HttpRequest): boolean {
-  return NEGOTIATED_JSON_INPUTS.some((input) => input.methods.includes(method) && input.path.test(path));
+  return NEGOTIATED_JSON_INPUTS.some((input) => input.method === method && input.path.test(path));
 }
 
 export interface ErrorContext {
