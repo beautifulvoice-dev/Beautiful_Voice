@@ -29,9 +29,9 @@ test('모든 $ref가 풀린다', () => {
   }
 });
 
-test('고객·설정 세션 주소는 웹과 앱 인증을 명시하고 기존 주소와 요청·응답 계약을 공유한다', () => {
-  const sessionOps = ops(crm).filter(({ path }) => path.startsWith('/api/customers') || path.startsWith('/api/settings/'));
-  assert.equal(sessionOps.length, 15);
+test('고객·설정·휴무 세션 주소는 웹과 앱 인증을 명시하고 기존 주소와 요청·응답 계약을 공유한다', () => {
+  const sessionOps = ops(crm).filter(({ path }) => ['/api/customers', '/api/settings/', '/api/closures'].some((prefix) => path.startsWith(prefix)));
+  assert.equal(sessionOps.length, 18);
   for (const { path, method, op } of sessionOps) {
     const legacy = crm.paths[path.replace('/api/', '/api/shops/{shopId}/')][method];
     assert.deepEqual(op.security, [{ ownerSession: [] }, { appBearer: [] }], `${method} ${path}`);
@@ -122,7 +122,7 @@ test('고객·메모 9개(조회 4 + 쓰기 5)는 공통 응답(success·data·e
   assert.deepEqual(crm.components.schemas.JsonFailure.required, ['success', 'data', 'error']);
 });
 
-test('설정 6개(영업시간·매장 정보·예약 규칙 GET·PUT)는 공통 응답을 함께 적고, data 안은 지금 본문 또는 리소스 이름이다', () => {
+test('설정 6개(영업시간·매장 정보·예약 규칙 GET·PUT)와 휴무 목록·추가는 공통 응답을 함께 적고, data 안은 지금 본문 또는 리소스 이름이다', () => {
   const expected = {
     'get /api/settings/business-hours': ['businessHours', 'businessHoursByDay'],
     'put /api/settings/business-hours': ['businessHours'],
@@ -130,13 +130,15 @@ test('설정 6개(영업시간·매장 정보·예약 규칙 GET·PUT)는 공통
     'put /api/settings/shop-info': ['shopInfo'],
     'get /api/settings/appointment-rules': ['requireStaffSelection'],
     'put /api/settings/appointment-rules': ['requireStaffSelection'],
+    'get /api/closures': ['closures'],
+    'post /api/closures': ['closure'],
   };
   const required = (schema) => schema.$ref ? required(resolve(crm, schema.$ref))
     : schema.allOf ? schema.allOf.flatMap(required) : schema.required;
   for (const [name, fields] of Object.entries(expected)) {
     const [method, path] = name.split(' ');
     const { responses } = crm.paths[path][method];
-    const content = responses['200'].content;
+    const content = (responses['200'] ?? responses['201']).content;
     assert.ok(content['application/json'], `${name}: 옛 표현 유지`);
     const [success, data] = content[ENVELOPE].schema.allOf;
     assert.equal(success.$ref, '#/components/schemas/JsonSuccess', name);

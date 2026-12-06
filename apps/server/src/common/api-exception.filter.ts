@@ -35,8 +35,8 @@ const PARSER_REJECTIONS = [400, 413, 415];
 const ID = '[^/]+';
 const routes = (...paths: string[]) => new RegExp(`^/api/(?:shops/${ID}/)?(?:${paths.join('|')})/?$`, 'i');
 const NEGOTIATED_JSON_INPUTS: readonly { method: string; path: RegExp }[] = [
-  // 고객 등록·동명이인 확인·기록 추가
-  { method: 'POST', path: routes('customers', 'customers/same-name-check', `customers/${ID}/notes`) },
+  // 고객 등록·동명이인 확인·기록 추가, 휴무 추가
+  { method: 'POST', path: routes('customers', 'customers/same-name-check', `customers/${ID}/notes`, 'closures') },
   // 고객 고치기
   { method: 'PATCH', path: routes(`customers/${ID}`) },
   // 고객 비활성·수신 거부, 설정 3개(영업시간·매장 안내 정보·예약 규칙)
