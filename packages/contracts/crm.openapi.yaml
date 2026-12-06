@@ -88,56 +88,56 @@ paths:
     parameters: [{$ref: '#/components/parameters/ShopId'}]
     get:
       summary: 메뉴 목록. 기본은 사용 중(active)만
-      parameters: [{$ref: '#/components/parameters/IncludeInactive'}]
-      responses:
-        '200': {description: OK, content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Menu'}}}}}}}
-        default: {$ref: '#/components/responses/Error'}
+      parameters: &catalog_list_parameters [{$ref: '#/components/parameters/IncludeInactive'}]
+      responses: &menus_get_responses
+        '200': {description: OK, content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Menu'}}}}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [menus], properties: {menus: {type: array, items: {$ref: '#/components/schemas/Menu'}}}}}}]}}}}
+        default: {$ref: '#/components/responses/NegotiatedError'}
     post:
       summary: 메뉴 추가
-      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/MenuInput'}}}}
-      responses:
-        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/Menu'}}}}
-        '422': {$ref: '#/components/responses/Error'} # VALIDATION_FAILED, details.fields
-        default: {$ref: '#/components/responses/Error'}
+      parameters: &catalog_write_parameters [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: &menus_post_requestBody {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/MenuInput'}}}}
+      responses: &menus_post_responses
+        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/Menu'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [menu], properties: {menu: {$ref: '#/components/schemas/Menu'}}}}}]}}}}
+        '422': {$ref: '#/components/responses/NegotiatedError'} # VALIDATION_FAILED, details.fields
+        default: {$ref: '#/components/responses/NegotiatedError'}
   /api/shops/{shopId}/menus/{menuId}:
-    parameters: [{$ref: '#/components/parameters/ShopId'}, {in: path, name: menuId, required: true, schema: {type: string, format: uuid}}]
+    parameters: [{$ref: '#/components/parameters/ShopId'}, {$ref: '#/components/parameters/MenuId'}]
     patch:
-      summary: 메뉴 고치기·쓰지 않음(active=false). 지우지 않는다 — 지난 예약이 메뉴를 가리킨다
-      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/MenuPatch'}}}}
-      responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Menu'}}}}
-        '409': {$ref: '#/components/responses/Error'} # VERSION_CONFLICT
-        '422': {$ref: '#/components/responses/Error'}
-        default: {$ref: '#/components/responses/Error'}
+      summary: &menus_patch_summary 메뉴 고치기·쓰지 않음(active=false). 지우지 않는다 — 지난 예약이 메뉴를 가리킨다
+      parameters: *catalog_write_parameters
+      requestBody: &menus_patch_requestBody {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/MenuPatch'}}}}
+      responses: &menus_patch_responses
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Menu'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [menu], properties: {menu: {$ref: '#/components/schemas/Menu'}}}}}]}}}}
+        '409': {$ref: '#/components/responses/NegotiatedError'} # VERSION_CONFLICT
+        '422': {$ref: '#/components/responses/NegotiatedError'}
+        default: {$ref: '#/components/responses/NegotiatedError'}
   /api/shops/{shopId}/staff:
     parameters: [{$ref: '#/components/parameters/ShopId'}]
     get:
       summary: 담당자 목록(로그인하지 않는 예약 자원). 기본은 active만
-      parameters: [{$ref: '#/components/parameters/IncludeInactive'}]
-      responses:
-        '200': {description: OK, content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Staff'}}}}}}}
-        default: {$ref: '#/components/responses/Error'}
+      parameters: *catalog_list_parameters
+      responses: &staff_get_responses
+        '200': {description: OK, content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Staff'}}}}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [staff], properties: {staff: {type: array, items: {$ref: '#/components/schemas/Staff'}}}}}}]}}}}
+        default: {$ref: '#/components/responses/NegotiatedError'}
     post:
       summary: 담당자 추가
-      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [name], properties: {name: {type: string}}}}}}
-      responses:
-        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/Staff'}}}}
-        '422': {$ref: '#/components/responses/Error'}
-        default: {$ref: '#/components/responses/Error'}
+      parameters: *catalog_write_parameters
+      requestBody: &staff_post_requestBody {required: true, content: {application/json: {schema: {type: object, required: [name], properties: {name: {type: string}}}}}}
+      responses: &staff_post_responses
+        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/Staff'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [staffMember], properties: {staffMember: {$ref: '#/components/schemas/Staff'}}}}}]}}}}
+        '422': {$ref: '#/components/responses/NegotiatedError'}
+        default: {$ref: '#/components/responses/NegotiatedError'}
   /api/shops/{shopId}/staff/{staffId}:
     parameters: [{$ref: '#/components/parameters/ShopId'}, {$ref: '#/components/parameters/StaffId'}]
     patch:
-      summary: 담당자 이름 고치기·쓰지 않음. 기존 예약은 그대로 둔다
-      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [version], properties: {version: {type: integer}, name: {type: string}, active: {type: boolean}}}}}}
-      responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Staff'}}}}
-        '409': {$ref: '#/components/responses/Error'}
-        '422': {$ref: '#/components/responses/Error'}
-        default: {$ref: '#/components/responses/Error'}
+      summary: &staff_patch_summary 담당자 이름 고치기·쓰지 않음. 기존 예약은 그대로 둔다
+      parameters: *catalog_write_parameters
+      requestBody: &staff_patch_requestBody {required: true, content: {application/json: {schema: {type: object, required: [version], properties: {version: {type: integer}, name: {type: string}, active: {type: boolean}}}}}}
+      responses: &staff_patch_responses
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Staff'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [staffMember], properties: {staffMember: {$ref: '#/components/schemas/Staff'}}}}}]}}}}
+        '409': {$ref: '#/components/responses/NegotiatedError'}
+        '422': {$ref: '#/components/responses/NegotiatedError'}
+        default: {$ref: '#/components/responses/NegotiatedError'}
 
   # ── 고객 (BEA-172·173, 2A-2) ───────────────────────────
   /api/shops/{shopId}/customers:
@@ -555,6 +555,18 @@ paths:
   /api/closures/{closureId}:
     parameters: [{in: path, name: closureId, required: true, schema: {type: string, format: uuid}}]
     delete: {security: [{ownerSession: []}, {appBearer: []}], summary: '휴무 지우기', description: *closures_delete_description, parameters: *closures_delete_parameters, responses: *closures_delete_responses}
+  /api/menus:
+    get: {security: [{ownerSession: []}, {appBearer: []}], summary: '메뉴 목록', parameters: *catalog_list_parameters, responses: *menus_get_responses}
+    post: {security: [{ownerSession: []}, {appBearer: []}], summary: '메뉴 추가', parameters: *catalog_write_parameters, requestBody: *menus_post_requestBody, responses: *menus_post_responses}
+  /api/menus/{menuId}:
+    parameters: [{$ref: '#/components/parameters/MenuId'}]
+    patch: {security: [{ownerSession: []}, {appBearer: []}], summary: *menus_patch_summary, parameters: *catalog_write_parameters, requestBody: *menus_patch_requestBody, responses: *menus_patch_responses}
+  /api/staff:
+    get: {security: [{ownerSession: []}, {appBearer: []}], summary: '담당자 목록', parameters: *catalog_list_parameters, responses: *staff_get_responses}
+    post: {security: [{ownerSession: []}, {appBearer: []}], summary: '담당자 추가', parameters: *catalog_write_parameters, requestBody: *staff_post_requestBody, responses: *staff_post_responses}
+  /api/staff/{staffId}:
+    parameters: [{$ref: '#/components/parameters/StaffId'}]
+    patch: {security: [{ownerSession: []}, {appBearer: []}], summary: *staff_patch_summary, parameters: *catalog_write_parameters, requestBody: *staff_patch_requestBody, responses: *staff_patch_responses}
 
 components:
   securitySchemes:
@@ -563,6 +575,7 @@ components:
   parameters:
     ShopId: {in: path, name: shopId, required: true, schema: {type: string, format: uuid}}
     StaffId: {in: path, name: staffId, required: true, schema: {type: string, format: uuid}}
+    MenuId: {in: path, name: menuId, required: true, schema: {type: string, format: uuid}}
     CustomerId: {in: path, name: customerId, required: true, schema: {type: string, format: uuid}}
     AppointmentId: {in: path, name: appointmentId, required: true, schema: {type: string, format: uuid}}
     IdempotencyKey: {in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 1, maxLength: 255}}
