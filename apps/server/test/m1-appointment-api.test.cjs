@@ -11,9 +11,9 @@ const { Client } = require('pg');
 const { DatabaseService } = require('../dist/database.service.js');
 const { ApiExceptionFilter } = require('../dist/common/api-exception.filter.js');
 const { lockShopWrites } = require('../dist/common/shop-lock.js');
-const { AppointmentM1Controller } = require('../dist/appointments-m1/appointment-m1.controller.js');
+const { AppointmentM1Controller, CalendarM1Controller } = require('../dist/appointments-m1/appointment-m1.controller.js');
 const { AppointmentM1Service } = require('../dist/appointments-m1/appointment-m1.service.js');
-const { signCookie } = require('../dist/owner-session.js');
+const { APP_SESSION_PURPOSE, signCookie } = require('../dist/owner-session.js');
 const { SettingsController } = require('../dist/settings/settings.controller.js');
 const { SettingsService } = require('../dist/settings/settings.service.js');
 
@@ -49,7 +49,7 @@ before(async () => {
   await admin.query("INSERT INTO crm.shop_closure (shop_id, kind, start_date, end_date) VALUES ($1, 'holiday', '2026-12-25', '2026-12-25')", [shopA]);
 
   class TestModule {}
-  Module({ controllers: [AppointmentM1Controller, SettingsController], providers: [DatabaseService, AppointmentM1Service, SettingsService] })(TestModule);
+  Module({ controllers: [AppointmentM1Controller, CalendarM1Controller, SettingsController], providers: [DatabaseService, AppointmentM1Service, SettingsService] })(TestModule);
   app = await NestFactory.create(TestModule, { logger: false });
   app.useGlobalFilters(new ApiExceptionFilter());
   await app.listen(0, '127.0.0.1');
@@ -77,13 +77,18 @@ const ownerA = cookieOf(userA, shopA);
 const ownerB = cookieOf(userB, shopB);
 const A = `/api/shops/${shopA}/appointments`;
 
-async function call(method, path, { cookie = ownerA, body, key = randomUUID() } = {}) {
-  const headers = { Cookie: cookie };
+async function call(method, path, { cookie = ownerA, bearer, accept, body, key = randomUUID() } = {}) {
+  const headers = cookie ? { Cookie: cookie } : {};
+  if (bearer) headers.Authorization = `Bearer ${bearer}`;
+  if (accept) headers.Accept = accept;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (key && method !== 'GET') headers['Idempotency-Key'] = key;
   const res = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await res.text();
-  return { status: res.status, body: text ? JSON.parse(text) : null, replayed: res.headers.get('idempotent-replayed') };
+  return {
+    status: res.status, body: text ? JSON.parse(text) : null, replayed: res.headers.get('idempotent-replayed'),
+    type: res.headers.get('content-type')?.split(';')[0],
+  };
 }
 // 서울 시각으로 적는다. 2026-12-01은 화요일.
 const at = (day, hhmm) => `2026-12-${day}T${hhmm}:00+09:00`;
@@ -373,4 +378,80 @@ test('변경 재판정 범위(D2): 메모만은 판정 없음, 정리만은 겹�
   const toOther = await patch(b.body.id, { version: 2, staffId: staff2, durationMin: 60, startAt: at('11', '10:00') });
   assert.deepEqual([toOther.status, ...warn(toOther)], [200], '다른 담당자로 옮기면 같은 시각도 경고 없음');
   assert.deepEqual(warn(await patch(b.body.id, { version: 3, staffId: staff1 })), [['OVERLAP_APPOINTMENT', a.body.id]]);
+});
+
+// ADR-0009 B단계: 세션 주소(/api/appointments) + 옛 주소 별칭. 다른 매장은 현행대로 404.
+const S = '/api/appointments';
+const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
+const appToken = (user, shop) => signCookie(Buffer.from(SECRET, 'hex'), APP_SESSION_PURPOSE, `${user}:${shop}`, 600);
+const countA = async () => (await admin.query('SELECT count(*)::int AS n FROM crm.appointment_m1 WHERE shop_id = $1', [shopA])).rows[0].n;
+
+test('세션 주소: 쿠키·앱 Bearer 200, Accept: application/json은 지금 모양, 공통 Accept는 success·data·error', async () => {
+  const body = { customerId: customerA, staffId: staff1, startAt: at('22', '10:00'), durationMin: 60 };
+  const created = await call('POST', S, { body, accept: 'application/json' });
+  assert.deepEqual([created.status, created.type, created.body.success], [201, 'application/json', undefined]);
+  assert.deepEqual(created.body.warnings, []);
+  const id = created.body.id;
+  const viaApp = await call('GET', `${S}/${id}`, { cookie: null, bearer: appToken(userA, shopA) });
+  assert.equal(viaApp.status, 200);
+  assert.deepEqual(viaApp.body, (await call('GET', `${A}/${id}`)).body);
+
+  const wrapped = await call('POST', S, { body: { ...body, staffId: staff2 }, accept: ENVELOPE });
+  assert.deepEqual([wrapped.status, wrapped.type, wrapped.body.success, wrapped.body.error], [201, ENVELOPE, true, null]);
+  assert.deepEqual(Object.keys(wrapped.body.data).sort(), ['appointment', 'warnings']);
+  assert.equal(wrapped.body.data.appointment.warnings, undefined, 'warnings는 appointment와 형제');
+  const detail = await call('GET', `${S}/${id}`, { accept: ENVELOPE });
+  assert.deepEqual(detail.body.data, { appointment: viaApp.body });
+  const preview = await call('POST', `${S}/preview-warnings`, { body, key: null, accept: ENVELOPE });
+  assert.deepEqual(preview.body.data.warnings.map((w) => [w.code, ...w.relatedIds]), [['OVERLAP_APPOINTMENT', id]]);
+  const edited = await call('PATCH', `${S}/${id}`, { body: { version: 1, memo: '합성 세션 수정' }, accept: ENVELOPE });
+  assert.deepEqual([edited.status, edited.body.data.appointment.version, edited.body.data.warnings], [200, 2, []]);
+  const done = await call('PATCH', `${S}/${id}`, { body: { version: 2, status: 'cancelled' }, accept: ENVELOPE });
+  assert.equal(done.body.data.appointment.status, 'cancelled');
+  const stale = await call('PATCH', `${S}/${id}`, { body: { version: 1, memo: '늦은 수정' }, accept: ENVELOPE });
+  assert.deepEqual([stale.status, stale.type, stale.body.success, stale.body.data, stale.body.error.code], [409, ENVELOPE, false, null, 'VERSION_CONFLICT']);
+  // 상태 PUT·캘린더 집계는 옛 주소에만 있다.
+  assert.equal((await call('PUT', `${S}/${id}/status`, { body: { version: 3, status: 'scheduled' } })).status, 404);
+  assert.equal((await call('GET', '/api/calendar?from=2026-12-22&to=2026-12-22')).status, 404);
+});
+
+test('세션 주소: 미로그인 401, 옛 주소로 다른 매장은 404이고 아무것도 바뀌지 않는다', async () => {
+  const unauth = await call('GET', `${S}/${randomUUID()}`, { cookie: null, accept: ENVELOPE });
+  assert.deepEqual([unauth.status, unauth.body.success, unauth.body.error.code], [401, false, 'UNAUTHENTICATED']);
+  assert.equal((await call('POST', S, { cookie: null, body: {} })).status, 401);
+  const mine = await book({ startAt: at('23', '15:00') });
+  const before = await countA();
+  const body = { customerId: customerA, staffId: staff1, startAt: at('23', '11:00'), durationMin: 30 };
+  assert.equal((await call('POST', A, { cookie: ownerB, body })).status, 404);
+  assert.equal((await call('PATCH', `${A}/${mine.body.id}`, { cookie: ownerB, body: { version: 1, memo: '남의 수정' } })).status, 404);
+  // 세션 주소에서 남의 예약 id는 자기 매장 기준 404
+  assert.equal((await call('PATCH', `${S}/${mine.body.id}`, { cookie: ownerB, body: { version: 1, memo: '남의 수정' } })).status, 404);
+  assert.equal(await countA(), before);
+  assert.equal((await call('GET', `${S}/${mine.body.id}`)).body.memo, null);
+});
+
+test('옛 주소로 저장한 요청을 새 주소·같은 키로 재시도하면 재생, 같은 키·다른 본문은 422', async () => {
+  const key = randomUUID();
+  const body = { customerId: customerA, staffId: staff2, startAt: at('23', '17:00'), durationMin: 30 };
+  const original = await call('POST', A, { body, key });
+  const before = await countA();
+  const replay = await call('POST', S, { cookie: null, bearer: appToken(userA, shopA), body, key });
+  assert.deepEqual([replay.status, replay.replayed, replay.body], [201, 'true', original.body]);
+  assert.equal(await countA(), before, '중복 생성 없음');
+  const reused = await call('POST', S, { body: { ...body, durationMin: 50 }, key });
+  assert.deepEqual([reused.status, reused.body.code], [422, 'IDEMPOTENCY_KEY_REUSED']);
+});
+
+test('세션 주소의 깨진 JSON은 공통 Accept면 공통 오류 표현, 아니면 지금 모양 — 파서 문구는 내보내지 않는다', async () => {
+  const malformed = (path, accept) => fetch(base + path, {
+    method: 'POST', headers: { Cookie: ownerA, Accept: accept, 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() }, body: '합성 입력',
+  });
+  for (const path of [S, `${S}/preview-warnings`, A]) {
+    const wrapped = await malformed(path, ENVELOPE);
+    assert.equal(wrapped.status, 400);
+    const error = await wrapped.json();
+    assert.deepEqual([error.success, error.data, error.error.code, error.error.details], [false, null, 'BAD_REQUEST', {}], path);
+    assert.ok(!error.error.message.includes('합성 입력'));
+  }
+  assert.equal((await (await malformed(S, 'application/json')).json()).code, 'BAD_REQUEST');
 });
