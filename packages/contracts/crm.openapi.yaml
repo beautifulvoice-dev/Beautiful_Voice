@@ -161,10 +161,14 @@ paths:
       parameters: &customers_post_parameters [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: &customers_post_requestBody {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CustomerInput'}}}}
       responses: &customers_post_responses
-        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/Customer'}}}}
-        '409': {$ref: '#/components/responses/Error'} # PHONE_IN_USE, details {customerId, active}
-        '422': {$ref: '#/components/responses/Error'} # VALIDATION_FAILED, details.fields [{field, code}]
-        default: {$ref: '#/components/responses/Error'}
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Customer'}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [customer], properties: {customer: {$ref: '#/components/schemas/Customer'}}}}}]}}
+        '409': {$ref: '#/components/responses/NegotiatedError'} # PHONE_IN_USE, details {customerId, active}
+        '422': {$ref: '#/components/responses/NegotiatedError'} # VALIDATION_FAILED, details.fields [{field, code}]
+        default: {$ref: '#/components/responses/NegotiatedError'}
   /api/shops/{shopId}/customers/same-name-check:
     parameters: [{$ref: '#/components/parameters/ShopId'}]
     post:
@@ -193,10 +197,14 @@ paths:
       parameters: &customers_customerId_patch_parameters [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: &customers_customerId_patch_requestBody {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CustomerPatch'}}}}
       responses: &customers_customerId_patch_responses
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Customer'}}}}
-        '409': {$ref: '#/components/responses/Error'} # VERSION_CONFLICT · PHONE_IN_USE {customerId, active}
-        '422': {$ref: '#/components/responses/Error'}
-        default: {$ref: '#/components/responses/Error'}
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Customer'}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [customer], properties: {customer: {$ref: '#/components/schemas/Customer'}}}}}]}}
+        '409': {$ref: '#/components/responses/NegotiatedError'} # VERSION_CONFLICT · PHONE_IN_USE {customerId, active}
+        '422': {$ref: '#/components/responses/NegotiatedError'}
+        default: {$ref: '#/components/responses/NegotiatedError'}
   /api/shops/{shopId}/customers/{customerId}/active:
     parameters: [{$ref: '#/components/parameters/ShopId'}, {$ref: '#/components/parameters/CustomerId'}]
     put:
@@ -204,9 +212,13 @@ paths:
       parameters: &customers_customerId_active_put_parameters [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: &customers_customerId_active_put_requestBody {required: true, content: {application/json: {schema: {type: object, required: [version, active], properties: {version: {type: integer}, active: {type: boolean}}}}}}
       responses: &customers_customerId_active_put_responses
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Customer'}}}}
-        '409': {$ref: '#/components/responses/Error'} # VERSION_CONFLICT · NO_CHANGE
-        default: {$ref: '#/components/responses/Error'}
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Customer'}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [customer], properties: {customer: {$ref: '#/components/schemas/Customer'}}}}}]}}
+        '409': {$ref: '#/components/responses/NegotiatedError'} # VERSION_CONFLICT · NO_CHANGE
+        default: {$ref: '#/components/responses/NegotiatedError'}
 
   /api/shops/{shopId}/customers/{customerId}/sms-opt-out:
     parameters: [{$ref: '#/components/parameters/ShopId'}, {$ref: '#/components/parameters/CustomerId'}]
@@ -215,9 +227,13 @@ paths:
       parameters: &customers_customerId_sms_opt_out_put_parameters [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: &customers_customerId_sms_opt_out_put_requestBody {required: true, content: {application/json: {schema: {type: object, required: [version, smsOptOut], properties: {version: {type: integer}, smsOptOut: {type: boolean}}}}}}
       responses: &customers_customerId_sms_opt_out_put_responses
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Customer'}}}}
-        '409': {$ref: '#/components/responses/Error'} # VERSION_CONFLICT · NO_CHANGE
-        default: {$ref: '#/components/responses/Error'}
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Customer'}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [customer], properties: {customer: {$ref: '#/components/schemas/Customer'}}}}}]}}
+        '409': {$ref: '#/components/responses/NegotiatedError'} # VERSION_CONFLICT · NO_CHANGE
+        default: {$ref: '#/components/responses/NegotiatedError'}
   /api/shops/{shopId}/customers/{customerId}/notes:
     parameters: [{$ref: '#/components/parameters/ShopId'}, {$ref: '#/components/parameters/CustomerId'}]
     get:
@@ -237,9 +253,13 @@ paths:
       parameters: &customers_customerId_notes_post_parameters [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: &customers_customerId_notes_post_requestBody {required: true, content: {application/json: {schema: {type: object, required: [content], properties: {content: {type: string}}}}}}
       responses: &customers_customerId_notes_post_responses
-        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/CustomerNote'}}}}
-        '422': {$ref: '#/components/responses/Error'} # VALIDATION_FAILED, fields [{field: content, code: CONTENT_REQUIRED}]
-        default: {$ref: '#/components/responses/Error'}
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/CustomerNote'}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [note], properties: {note: {$ref: '#/components/schemas/CustomerNote'}}}}}]}}
+        '422': {$ref: '#/components/responses/NegotiatedError'} # VALIDATION_FAILED, fields [{field: content, code: CONTENT_REQUIRED}]
+        default: {$ref: '#/components/responses/NegotiatedError'}
 
   # ── 캘린더·예약 (BEA-175·160·177·176·178·179, 2A-3) ─────
   /api/shops/{shopId}/calendar:
