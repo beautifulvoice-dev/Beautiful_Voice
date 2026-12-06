@@ -149,8 +149,9 @@ test('E6: 깨진 JSON은 설정 PUT에서 공통 400이고, 공통 응답 대상
   }
   const big = JSON.stringify({ refundPolicy: '합'.repeat(60_000) });
   assertFailure(await call('PUT', `${S}/shop-info`, { raw: big }), 413, 'PAYLOAD_TOO_LARGE');
-  // 공통 응답 대상이 아닌 경로는 Accept로 공통 표현을 골라도 413 일반 JSON(#169 리뷰). 본문 파서는 라우팅 전이라 이 앱에 없는 경로로 본다.
-  const notTarget = await call('POST', '/api/sms-templates', { raw: JSON.stringify({ body: '합'.repeat(60_000) }) });
+  // 공통 응답 대상이 아닌 경로는 Accept로 공통 표현을 골라도 413 일반 JSON(#169 리뷰). 본문 파서는 라우팅 전이라, 다른 리소스를 옮겨도
+  // 뜻이 바뀌지 않게 어디에도 없는 경로로 본다(#194 리뷰 🟡1).
+  const notTarget = await call('POST', '/api/not-a-negotiated-route', { raw: JSON.stringify({ body: '합'.repeat(60_000) }) });
   assert.deepEqual([notTarget.status, notTarget.type, notTarget.body.code, notTarget.body.success], [413, 'application/json', 'PAYLOAD_TOO_LARGE', undefined]);
 });
 

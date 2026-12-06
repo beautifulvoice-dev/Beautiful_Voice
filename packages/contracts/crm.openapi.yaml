@@ -88,7 +88,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/ShopId'}]
     get:
       summary: 메뉴 목록. 기본은 사용 중(active)만
-      parameters: &menus_get_parameters [{$ref: '#/components/parameters/IncludeInactive'}]
+      parameters: &catalog_list_parameters [{$ref: '#/components/parameters/IncludeInactive'}]
       responses: &menus_get_responses
         '200': {description: OK, content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Menu'}}}}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [menus], properties: {menus: {type: array, items: {$ref: '#/components/schemas/Menu'}}}}}}]}}}}
         default: {$ref: '#/components/responses/NegotiatedError'}
@@ -115,7 +115,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/ShopId'}]
     get:
       summary: 담당자 목록(로그인하지 않는 예약 자원). 기본은 active만
-      parameters: *menus_get_parameters
+      parameters: *catalog_list_parameters
       responses: &staff_get_responses
         '200': {description: OK, content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Staff'}}}}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [staff], properties: {staff: {type: array, items: {$ref: '#/components/schemas/Staff'}}}}}}]}}}}
         default: {$ref: '#/components/responses/NegotiatedError'}
@@ -556,13 +556,13 @@ paths:
     parameters: [{in: path, name: closureId, required: true, schema: {type: string, format: uuid}}]
     delete: {security: [{ownerSession: []}, {appBearer: []}], summary: '휴무 지우기', description: *closures_delete_description, parameters: *closures_delete_parameters, responses: *closures_delete_responses}
   /api/menus:
-    get: {security: [{ownerSession: []}, {appBearer: []}], summary: '메뉴 목록', parameters: *menus_get_parameters, responses: *menus_get_responses}
+    get: {security: [{ownerSession: []}, {appBearer: []}], summary: '메뉴 목록', parameters: *catalog_list_parameters, responses: *menus_get_responses}
     post: {security: [{ownerSession: []}, {appBearer: []}], summary: '메뉴 추가', parameters: *catalog_write_parameters, requestBody: *menus_post_requestBody, responses: *menus_post_responses}
   /api/menus/{menuId}:
     parameters: [{$ref: '#/components/parameters/MenuId'}]
     patch: {security: [{ownerSession: []}, {appBearer: []}], summary: *menus_patch_summary, parameters: *catalog_write_parameters, requestBody: *menus_patch_requestBody, responses: *menus_patch_responses}
   /api/staff:
-    get: {security: [{ownerSession: []}, {appBearer: []}], summary: '담당자 목록', parameters: *menus_get_parameters, responses: *staff_get_responses}
+    get: {security: [{ownerSession: []}, {appBearer: []}], summary: '담당자 목록', parameters: *catalog_list_parameters, responses: *staff_get_responses}
     post: {security: [{ownerSession: []}, {appBearer: []}], summary: '담당자 추가', parameters: *catalog_write_parameters, requestBody: *staff_post_requestBody, responses: *staff_post_responses}
   /api/staff/{staffId}:
     parameters: [{$ref: '#/components/parameters/StaffId'}]
