@@ -48,8 +48,15 @@ test('명령 한 번으로 매장·설정 행·기본 문자 양식·원장 자�
   assert.deepEqual(shop, { name: 'A1 합성 매장', timezone: 'Asia/Seoul' });
   const settings = await admin.query('SELECT 1 FROM crm.shop_settings WHERE shop_id = $1', [shopId]);
   assert.equal(settings.rowCount, 1);
-  const templates = await admin.query('SELECT template_key FROM crm.sms_templates WHERE shop_id = $1 ORDER BY 1', [shopId]);
-  assert.deepEqual(templates.rows.map((row) => row.template_key), ['post_amount', 'post_general', 'post_session', 'pre_visit']);
+  // 기본 문구(정본 부록 91.1, D-96·D-116): 메뉴·금액·"오늘" 없이, 사후 세 칸은 같은 문구.
+  const after = '[{매장 이름}] {고객 이름}님, 방문 감사합니다.';
+  const templates = await admin.query('SELECT template_key, body FROM crm.sms_templates WHERE shop_id = $1 ORDER BY 1', [shopId]);
+  assert.deepEqual(templates.rows, [
+    { template_key: 'post_amount', body: after },
+    { template_key: 'post_general', body: after },
+    { template_key: 'post_session', body: after },
+    { template_key: 'pre_visit', body: '[{매장 이름}] {고객 이름}님, {예약 날짜·시간} 약속이세요. 감사합니다.' },
+  ]);
   const { rows: [owner] } = await admin.query('SELECT user_id, kakao_user_id FROM crm.user_membership WHERE shop_id = $1', [shopId]);
   assert.ok(owner.user_id);
   assert.equal(owner.kakao_user_id, null, '원장 카카오 계정은 초대를 쓸 때 묶인다');
@@ -120,4 +127,38 @@ test('앱 역할(bv_app)은 매장을 만들거나 초대를 읽을 수 없다',
       await admin.query('ROLLBACK');
     }
   }
+});
+
+test('이미 있는 매장은 019·027 기본 문구 그대로인 칸만 새 기본 문구로 바뀌고, 원장이 고친 칸은 그대로다', async () => {
+  const { readFileSync } = require('node:fs');
+  const path = require('node:path');
+  const sql = readFileSync(path.join(__dirname, '..', 'db', 'migrations', '031-a1-open-shop.sql'), 'utf8');
+  const update = sql.slice(sql.indexOf('ALTER TABLE crm.sms_templates NO FORCE'),
+    sql.indexOf('ALTER TABLE crm.sms_templates FORCE ROW LEVEL SECURITY;'));
+  const { rows: [shop] } = await admin.query("INSERT INTO crm.shop (name) VALUES ('A1 기존 매장') RETURNING id");
+  created.push(shop.id);
+  const edited = '[{매장 이름}] {고객 이름}님, 원장이 고친 문구예요.';
+  await admin.query(`
+    INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES
+      ($1, 'pre_visit', '[{매장 이름}] {고객 이름}님, {예약 날짜·시간} {메뉴} 예약 안내드립니다.'),
+      ($1, 'post_session', E'[{매장 이름}] {고객 이름}님, 오늘 {메뉴} 받으시느라 고생 많으셨습니다.\\n오늘 {오늘 차감 횟수} 차감되어 남은 횟수는 {남은 횟수}입니다.'),
+      ($1, 'post_amount', '[{매장 이름}] {고객 이름}님, 오늘 {오늘 차감 금액} 차감 후 잔액 {지갑 잔액}입니다.'),
+      ($1, 'post_general', $2)`, [shop.id, edited]);
+  await admin.query('BEGIN');
+  try {
+    await admin.query(update);
+    await admin.query('ALTER TABLE crm.sms_templates FORCE ROW LEVEL SECURITY');
+    await admin.query('COMMIT');
+  } catch (error) {
+    await admin.query('ROLLBACK');
+    throw error;
+  }
+  const { rows } = await admin.query('SELECT template_key, body, version FROM crm.sms_templates WHERE shop_id = $1 ORDER BY 1', [shop.id]);
+  const visit = '[{매장 이름}] {고객 이름}님, 방문 감사합니다.';
+  assert.deepEqual(rows, [
+    { template_key: 'post_amount', body: visit, version: 2 },
+    { template_key: 'post_general', body: edited, version: 1 },
+    { template_key: 'post_session', body: visit, version: 2 },
+    { template_key: 'pre_visit', body: '[{매장 이름}] {고객 이름}님, {예약 날짜·시간} 약속이세요. 감사합니다.', version: 2 },
+  ]);
 });
