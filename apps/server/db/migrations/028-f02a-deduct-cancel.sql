@@ -1,6 +1,9 @@
 -- F02-a 완료 카드 차감취소(정본 D-71·D-79, 카본 12/06 결정 10). 차감 하나에 반대 거래(deduct_cancel) 하나만 건다.
 -- 원래 차감은 고치지 않는다. 같은 트랜잭션에서 그 예약·회차의 보내기 전 사후 문자를 취소하고(deduction_cancelled)
 -- 대기 보완 카드를 치운다. 번호: 문자 설계(21)는 029를 쓴다. PR 직전 main의 마지막 번호 + 1로 다시 맞춘다.
+-- 주의: 이 파일은 sms_messages_check·reschedule_pre_visit_only 정책·protect_approved_sms_content 트리거·
+-- action_cards_dismiss_reason_check를 지우고 목록 전체로 다시 만든다. 같은 목록을 고치는 다음 마이그레이션은
+-- 여기 값(deduction_cancelled 포함)을 그대로 이어받아야 한다. 빠뜨리면 차감취소가 조용히 막힌다.
 
 -- 반대 거래가 되돌린 원래 거래. 매장 포함 FK라 다른 매장 거래를 가리킬 수 없다.
 -- CHECK 이름은 label_sign보다 뒤에 정렬되게 둔다(PostgreSQL은 이름순으로 검사해 첫 위반을 알린다 — s4 테스트가 label_sign을 기대).
