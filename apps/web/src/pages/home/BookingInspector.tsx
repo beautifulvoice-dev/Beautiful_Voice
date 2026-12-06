@@ -9,6 +9,8 @@ import { appointmentStartTimes, shopDate, shopTime } from '@/features/calendar/m
 import { formatPhone } from '@/features/customers/model';
 import { useIsPhone } from '@/lib/useLayout';
 
+
+const DATE_WARNINGS: ReadonlySet<string> = new Set(['OUTSIDE_BUSINESS_HOURS', 'CLOSED_DAY']);
 export const when = new Intl.DateTimeFormat('ko-KR', {
   timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit',
 });
@@ -81,6 +83,8 @@ export function BookingInspector({ card, pending, onAccept, onRetry }: {
   if (nameIn && nameIn !== card.customer.name) changes.customerName = nameIn;
   if (phoneIn && phoneIn !== card.customer.phone) changes.customerPhone = phoneIn;
   if (startAt && (card.timeCheck || startAt !== card.startAt)) changes.startAt = startAt;
+  // 날짜에 기대는 경고(영업시간 밖·휴무일)는 고른 시각이 있어야 문구를 만들 수 있다(없으면 Invalid time value).
+  const validAt = startAt && !Number.isNaN(Date.parse(startAt)) ? startAt : null;
   const canAccept = !!startAt && !!(finalName || finalPhone) && !pending;
   const relinks = !!card.customer.id && !!(changes.customerName || changes.customerPhone);
   const { all, inside } = appointmentStartTimes(date || shopDate(Date.now()), null);
@@ -131,8 +135,8 @@ export function BookingInspector({ card, pending, onAccept, onRetry }: {
             <span className="font-semibold">메뉴</span>{' '}
             {card.menu ? card.menu.name : <span className="text-ink-soft">비어 있음 · 비워도 수락돼요. 나중에 캘린더에서 채울 수 있어요.</span>}
           </p>
-          {card.warnings.map((warning) => (
-            <p key={warning.code} className="text-sm text-critical-text">{warningText(warning, { ...NO_CALENDAR, startAt: startAt ?? '' })}</p>
+          {card.warnings.filter(({ code }) => validAt || !DATE_WARNINGS.has(code)).map((warning) => (
+            <p key={warning.code} className="text-sm text-critical-text">{warningText(warning, { ...NO_CALENDAR, startAt: validAt ?? '' })}</p>
           ))}
         </fieldset>
         {pending ? (

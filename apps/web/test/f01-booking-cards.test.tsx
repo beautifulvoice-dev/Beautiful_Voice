@@ -90,6 +90,19 @@ it('시간 확인 카드는 날짜를 고르기 전에는 수락할 수 없고, 
   expect(accept.mock.calls[0]![1].changes.startAt).toBe('2026-12-09T02:00:00.000Z');
 });
 
+it('시간 확인 카드에 휴무일·영업시간 경고가 있어도 열리고, 시각을 고른 뒤에 그 날짜로 알린다(코덱스 #187)', async () => {
+  const seed = seedHomeCards(TODAY).map((card) => card.id.endsWith('202') && card.kind === 'booking_registration'
+    ? { ...card, warnings: [{ code: 'CLOSED_DAY', relatedIds: [] }, { code: 'OUTSIDE_BUSINESS_HOURS', relatedIds: [] }] } as BookingCard
+    : card);
+  const { user } = setup(seed);
+  const panel = await openCard(/010-0000-0202/, user);
+  expect(within(panel).queryByText(/휴무일이에요/)).not.toBeInTheDocument();
+  const [rule] = within(panel).getAllByRole('radio');
+  await user.click(rule!);
+  expect(within(panel).getByText(/휴무일이에요/)).toBeInTheDocument();
+  expect(within(panel).getByText(/영업시간.*밖이에요/)).toBeInTheDocument();
+});
+
 it('결과를 모르면 입력을 잠그고, 카드가 목록에서 빠져도 최초 본문·같은 키로 다시 확인해 첫 결과를 받는다', async () => {
   const { accept, real, create, user } = setup();
   // 서버는 저장했는데 응답을 잃은 경우.
