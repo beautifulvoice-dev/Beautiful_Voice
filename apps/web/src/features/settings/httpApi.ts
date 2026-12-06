@@ -1,7 +1,7 @@
 // 설정 창구의 실제 API 구현(#45·#46 서버, 계약 #42). 화면은 SettingsApi만 안다 — 서버 오류 code를 기존 오류 클래스로 옮긴다.
 import type { AppointmentRules, BusinessHours, BusinessHoursBody, Closure, Menu, ShopInfo, Staff } from '@bv/contracts';
 import type { ResourceErrorCode, ResourceField, SettingsError } from '@bv/scheduling/shop-settings';
-import { HttpError, shopPath, type Http } from '@/lib/http';
+import { HttpError, isRecord, resourceOf, sessionPath, shopPath, type Http } from '@/lib/http';
 import { randomKey } from './useSaveAction';
 import { FieldsInvalidError, SettingsInvalidError, SettingsNotFoundError, VersionConflictError, type SettingsApi } from './api';
 
@@ -23,25 +23,40 @@ export function toSettingsError(err: unknown): unknown {
   }
 }
 
+// 공통 응답 data 확인 — 모양이 다르면 던져서 연결 실패(NetworkError)로 보인다(고객과 같은 방식).
+const hoursData = (data: unknown) => {
+  if (!isRecord(data) || !Object.hasOwn(data, 'businessHours') || (data.businessHours !== null && !isRecord(data.businessHours))) {
+    throw new Error('공통 응답 data에 businessHours가 없다');
+  }
+  return data;
+};
+const rulesData = (data: unknown) => {
+  if (!isRecord(data) || typeof data.requireStaffSelection !== 'boolean') throw new Error('공통 응답 data에 requireStaffSelection이 없다');
+  return data;
+};
+const shopInfoData = resourceOf('shopInfo');
+
 export function createHttpSettingsApi(http: Http, shopId: string): SettingsApi {
   const path = (...s: string[]) => shopPath(shopId, ...s);
+  // 설정 6개는 세션 주소 + 공통 응답. 메뉴·담당자·휴무는 다음 PR에서 옮긴다.
+  const settings = (name: string) => sessionPath('settings', name);
   const mapped = <T,>(p: Promise<T>) => p.catch((e: unknown) => Promise.reject(toSettingsError(e)));
   const key = (o?: { idempotencyKey?: string }) => ({ idempotencyKey: o?.idempotencyKey ?? randomKey() });
   const includeInactive = (o?: { includeInactive?: boolean }) => (o?.includeInactive ? { includeInactive: true } : undefined);
 
   return {
     async getBusinessHours() {
-      return (await mapped(http.get<BusinessHoursBody>(path('settings', 'business-hours')))).businessHours as BusinessHours | null;
+      return (await mapped(http.get<BusinessHoursBody>(settings('business-hours'), { envelope: hoursData }))).businessHours as BusinessHours | null;
     },
     async putBusinessHours(hours, o) {
-      const r = await mapped(http.send<BusinessHoursBody>('PUT', path('settings', 'business-hours'), { body: { businessHours: hours }, ...key(o) }));
+      const r = await mapped(http.send<BusinessHoursBody>('PUT', settings('business-hours'), { envelope: hoursData, body: { businessHours: hours }, ...key(o) }));
       return r.businessHours as BusinessHours | null;
     },
-    getShopInfo: () => mapped(http.get<ShopInfo>(path('settings', 'shop-info'))),
-    putShopInfo: (info, o) => mapped(http.send<ShopInfo>('PUT', path('settings', 'shop-info'), { body: info, ...key(o) })),
-    getAppointmentRules: () => mapped(http.get<AppointmentRules>(path('settings', 'appointment-rules'))),
+    getShopInfo: () => mapped(http.get<ShopInfo>(settings('shop-info'), { envelope: shopInfoData })),
+    putShopInfo: (info, o) => mapped(http.send<ShopInfo>('PUT', settings('shop-info'), { envelope: shopInfoData, body: info, ...key(o) })),
+    getAppointmentRules: () => mapped(http.get<AppointmentRules>(settings('appointment-rules'), { envelope: rulesData })),
     saveAppointmentRules: (rules, o) =>
-      mapped(http.send<AppointmentRules>('PUT', path('settings', 'appointment-rules'), { body: { requireStaffSelection: rules.requireStaffSelection }, ...key(o) })),
+      mapped(http.send<AppointmentRules>('PUT', settings('appointment-rules'), { envelope: rulesData, body: { requireStaffSelection: rules.requireStaffSelection }, ...key(o) })),
     async listClosures() {
       return (await mapped(http.get<{ items: Closure[] }>(path('closures')))).items;
     },
