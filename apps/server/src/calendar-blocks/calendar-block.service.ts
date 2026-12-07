@@ -4,19 +4,22 @@ import type { PoolClient } from 'pg';
 import { invalid, notFound, parseInstant, UUID, versionConflict, type FieldError } from '../appointments-m1/appointment-m1.service';
 import { ApiError } from '../common/api-error';
 import { lockShopWrites } from '../common/shop-lock';
+import type { SourceChannel } from '../common/source-channel';
 import { findActiveBlock } from './block-queries';
 
 // 캘린더 차단 등록·제거(BEA-179, 설계 09 D1·D3·D6). 기존 예약과 겹쳐도 저장한다 — 겹침은 조회에서 blockedBy로 보인다(R50).
 // 모든 함수는 idempotentWrite → withShop 트랜잭션의 client를 받고, 업무 조회 전에 매장 쓰기 잠금을 잡는다(Q3).
 @Injectable()
 export class CalendarBlockService {
-  async create(client: PoolClient, shopId: string, input: unknown): Promise<CalendarBlock> {
+  /** source는 서버가 정한 출처(M12-R8, 설계 22 D8). 만든 뒤에는 바꾸지 않는다(D3). */
+  async create(client: PoolClient, shopId: string, input: unknown, source: SourceChannel): Promise<CalendarBlock> {
     const block = readBlockInput(input);
     await lockShopWrites(client, shopId);
     await checkStaff(client, shopId, block.staffIds);
     const { rows: [row] } = await client.query<{ id: string }>(
-      `INSERT INTO crm.calendar_block (shop_id, start_at, end_at, all_staff, memo) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-      [shopId, block.start, block.end, block.allStaff, block.memo]);
+      `INSERT INTO crm.calendar_block (shop_id, start_at, end_at, all_staff, memo, created_source)
+       VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+      [shopId, block.start, block.end, block.allStaff, block.memo, source]);
     for (const staffId of block.staffIds) {
       await client.query('INSERT INTO crm.calendar_block_staff (shop_id, block_id, staff_id) VALUES ($1, $2, $3)', [shopId, row!.id, staffId]);
     }

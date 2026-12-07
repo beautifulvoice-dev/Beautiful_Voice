@@ -3,7 +3,8 @@ import { Body, Controller, Delete, Get, Header, Param, Patch, Post, Query, Req, 
 import { readCalendarRange } from '../common/calendar-range';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
 import { JsonRepresentation, pageData } from '../common/json-representation';
-import { ShopSessionGuard, OwnerShopId } from '../common/owner-shop.guard';
+import { ManualSource, ShopSessionGuard, OwnerShopId } from '../common/owner-shop.guard';
+import type { SourceChannel } from '../common/source-channel';
 import { DatabaseService } from '../database.service';
 import { listActiveBlocks } from './block-queries';
 import { CalendarBlockService } from './calendar-block.service';
@@ -31,10 +32,11 @@ export class CalendarBlockController {
   @JsonRepresentation(blockData)
   @Post()
   create(
-    @OwnerShopId() shopId: string, @Body() body: unknown,
+    @OwnerShopId() shopId: string, @Body() body: unknown, @ManualSource() source: SourceChannel,
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
   ): Promise<CalendarBlock> {
-    return idempotentWrite(this.database, shopId, request, response, 201, (client) => this.blocks.create(client, shopId, body));
+    return idempotentWrite(this.database, shopId, request, response, 201,
+      (client) => this.blocks.create(client, shopId, body, source));
   }
 
   @JsonRepresentation(blockData)

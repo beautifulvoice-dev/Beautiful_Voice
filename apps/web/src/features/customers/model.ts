@@ -49,8 +49,6 @@ export function visitHistory(visits: readonly Visit[]): (Visit & { status: Exclu
 export interface CustomerNote {
   id: string;
   content: string;
-  /** manual(원장 웹) · voice_task · csv_import · migrated(M1 특이사항에서 옮김) */
-  createdSource: 'manual' | 'voice_task' | 'csv_import' | 'migrated';
   createdAt: string;
 }
 

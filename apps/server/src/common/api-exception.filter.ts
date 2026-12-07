@@ -38,6 +38,8 @@ const NEGOTIATED_JSON_INPUTS: readonly { method: string; path: RegExp }[] = [
   { method: 'POST', path: routes('customers', 'customers/same-name-check', `customers/${ID}/notes`, 'appointments', 'appointments/preview-warnings', 'closures', 'menus', 'staff', 'calendar-blocks') },
   // 지갑: 거래 기록·횟수권 발급·차감취소(세션 주소만 있다)
   { method: 'POST', path: /^\/api\/(?:wallet-entries(?:\/[^/]+\/cancellations)?|passes)\/?$/i },
+  // 완료 카드: 미리 보기·승인·일괄 승인·치우기·실행 취소·다시 열기(세션 주소만 있다)
+  { method: 'POST', path: new RegExp(`^/api/actions/(?:resolve-batch|${ID}/(?:preview|resolve|dismiss|undismiss|reopen))/?$`, 'i') },
   // 고객 고치기, 예약 고치기(상태 변경 포함), 메뉴·담당자 고치기, 관리 불가 시간 고치기
   { method: 'PATCH', path: routes(`customers/${ID}`, `appointments/${ID}`, `menus/${ID}`, `staff/${ID}`, `calendar-blocks/${ID}`) },
   // 장부 가져오기·미리 보기(세션 주소만 있다)

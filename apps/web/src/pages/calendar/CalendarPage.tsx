@@ -332,6 +332,8 @@ function CalendarScreen() {
             data={shown}
             today={today}
             now={Date.now()}
+            openId={openId}
+            editingId={entry?.editId}
             onOpen={setOpen}
             onOpenBlock={openBlock}
             staffName={staffName}

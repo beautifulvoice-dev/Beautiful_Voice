@@ -116,10 +116,10 @@ async function fixture({ phone = null, pass = false } = {}) {
   const customerId = randomUUID();
   const appointmentId = randomUUID();
   const cardId = randomUUID();
-  await admin.query("INSERT INTO crm.customer (id, shop_id, name, phone, created_source) VALUES ($1, $2, 'Synthetic', $3, 'manual')",
+  await admin.query("INSERT INTO crm.customer (id, shop_id, name, phone, created_source) VALUES ($1, $2, 'Synthetic', $3, 'web_manual')",
     [customerId, shop, phone]);
-  await admin.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, menu_id, start_at, duration_min)
-    VALUES ($1, $2, $3, $4, now() - interval '56 min', 60)`, [appointmentId, shop, customerId, menu]);
+  await admin.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
+    VALUES ($1, $2, $3, $4, now() - interval '56 min', 60, 'web_manual')`, [appointmentId, shop, customerId, menu]);
   await database.withShop(shop, (tx) => wallet.recordManual(tx, shop, { customerId, unitType: 'amount', label: 'payment', value: 50000 }));
   const passId = pass ? (await database.withShop(shop, (tx) => wallet.issuePass(tx, shop,
     { customerId, name: '합성 10회권', menuId: menu, sessions: 10, isPrimary: true }))).id : null;

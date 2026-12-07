@@ -107,19 +107,19 @@ test('미리 보기는 저장하지 않고, 가져오기와 같은 건수를 보
   assert.match(done.body.id, /^[0-9a-f-]{36}$/u);
 });
 
-test('가져오기: 고객·기록·선불·횟수권이 csv_import로 생기고, 0은 거래 없음·음수는 그대로', async () => {
+test('가져오기: 고객·기록·선불·횟수권이 csv로 생기고, 0은 거래 없음·음수는 그대로', async () => {
   const content = csv('가져하늘,010-0000-7101,30000,윤곽,3,첫 기록,1991-01-02,합성동', '가져하늘,01000007101,,등관리,0,,,', '가져지민,,-20000,리프팅,-1,,,');
   const res = await run(content);
   assert.equal(res.status, 201);
   const { rows: customers } = await admin.query(
     "SELECT id, name, phone, birthdate::text, neighborhood, created_source FROM crm.customer WHERE shop_id = $1 AND name LIKE '가져%' ORDER BY phone NULLS FIRST", [shopA]);
   assert.deepEqual(customers.map((c) => [c.name, c.phone, c.birthdate, c.neighborhood, c.created_source]), [
-    ['가져지민', null, null, null, 'csv_import'],
-    ['가져하늘', '01000007101', '1991-01-02', '합성동', 'csv_import'],
+    ['가져지민', null, null, null, 'csv'],
+    ['가져하늘', '01000007101', '1991-01-02', '합성동', 'csv'],
   ]);
   const [jimin, haneul] = customers;
   const { rows: notes } = await admin.query('SELECT content, created_source FROM crm.customer_notes WHERE shop_id = $1 AND customer_id = $2', [shopA, haneul.id]);
-  assert.deepEqual(notes, [{ content: '첫 기록', created_source: 'csv_import' }]);
+  assert.deepEqual(notes, [{ content: '첫 기록', created_source: 'csv' }]);
   const entries = async (customerId) => (await admin.query(
     `SELECT e.unit_type, p.name AS pass, e.label, e.signed_delta FROM crm.wallet_entry e LEFT JOIN crm.customer_pass p ON p.id = e.pass_id
       WHERE e.shop_id = $1 AND e.customer_id = $2 ORDER BY e.unit_type, p.name`, [shopA, customerId])).rows;
@@ -181,10 +181,10 @@ test('같은 키 재전송은 처음 응답 그대로, 같은 키에 다른 파�
 });
 
 test('매장에 이미 있는 번호는 건너뛰고, 같은 이름+잔액 고객은 경고 — 다른 매장 고객은 상관없음', async () => {
-  await admin.query("INSERT INTO crm.customer (shop_id, name, phone, created_source) VALUES ($1, '있던하늘', '01000007401', 'manual')", [shopA]);
-  await admin.query("INSERT INTO crm.customer (shop_id, name, phone, active, deactivated_at, created_source) VALUES ($1, '숨긴하늘', '01000007402', false, now(), 'manual')", [shopA]);
-  await admin.query("INSERT INTO crm.customer (shop_id, name, phone, created_source) VALUES ($1, '비슷지민', null, 'manual')", [shopA]);
-  await admin.query("INSERT INTO crm.customer (shop_id, name, phone, created_source) VALUES ($1, '남의하늘', '01000007403', 'manual')", [shopB]);
+  await admin.query("INSERT INTO crm.customer (shop_id, name, phone, created_source) VALUES ($1, '있던하늘', '01000007401', 'web_manual')", [shopA]);
+  await admin.query("INSERT INTO crm.customer (shop_id, name, phone, active, deactivated_at, created_source) VALUES ($1, '숨긴하늘', '01000007402', false, now(), 'web_manual')", [shopA]);
+  await admin.query("INSERT INTO crm.customer (shop_id, name, phone, created_source) VALUES ($1, '비슷지민', null, 'web_manual')", [shopA]);
+  await admin.query("INSERT INTO crm.customer (shop_id, name, phone, created_source) VALUES ($1, '남의하늘', '01000007403', 'web_manual')", [shopB]);
   const res = await preview(csv('새하늘,010-0000-7401,,,,,,', '새숨김,01000007402,,,,,,', '비슷 지민,,,,,,,', '남의하늘,01000007403,,,,,,'));
   assert.deepEqual(res.body.rows.map((r) => [r.status, r.issues.map((i) => i.code)]), [
     ['skipped_existing', ['PHONE_EXISTS']],

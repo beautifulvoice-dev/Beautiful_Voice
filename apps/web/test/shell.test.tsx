@@ -6,7 +6,7 @@ import { RouterProvider } from 'react-router/dom';
 import { describe, expect, it, vi } from 'vitest';
 import { EmptyState, ErrorState } from '@/components/states/DataState';
 import { SessionLoaderProvider } from '@/features/auth/session';
-import { FALLBACK_SHOP_NAME, ShopNameLoaderProvider, type ShopNameLoader } from '@/features/shop/shopName';
+import { FALLBACK_SHOP_NAME, fetchShopName, ShopNameLoaderProvider, type ShopNameLoader } from '@/features/shop/shopName';
 import { routes } from '@/routes';
 
 // 웹셸은 로그인한 뒤의 화면이다 — 로그인 상태는 합성 매장으로 채운다(로그인 자체는 auth.test.tsx).
@@ -50,12 +50,28 @@ describe('웹셸 내비게이션', () => {
   });
 
   it('머리줄에 Beautiful Voice와 로그인한 매장 이름이 보인다(설계서 §3.1, 이름은 11/21 옵마 결정)', async () => {
-    const loader = vi.fn(async (shopId: string) => (shopId === 'shop-1' ? '합성 매장' : '다른 매장'));
+    const loader = vi.fn(async () => '합성 매장');
     await renderAt('/calendar', loader);
     const header = screen.getByRole('banner');
     expect(header).toHaveTextContent('Beautiful Voice');
     expect(await within(header).findByLabelText('매장')).toHaveTextContent('합성 매장');
-    expect(loader).toHaveBeenCalledWith('shop-1');
+    expect(loader).toHaveBeenCalledTimes(1);
+  });
+
+  it('매장 이름은 매장 id 없이 세션 주소 GET /api/shop의 공통 응답 data.shop에서 읽는다', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ success: true, data: { shop: { id: 'shop-1', name: '합성 매장' } }, error: null }), {
+        headers: { 'Content-Type': 'application/vnd.beautifulvoice.envelope+json' },
+      }),
+    );
+    try {
+      expect(await fetchShopName()).toBe('합성 매장');
+      const [url, init] = fetchSpy.mock.calls[0]!;
+      expect(url).toBe('/api/shop');
+      expect((init?.headers as Record<string, string>).Accept).toContain('application/vnd.beautifulvoice.envelope+json');
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it('매장 이름을 못 받아도 화면은 그대로, 자리 글자를 보인다', async () => {

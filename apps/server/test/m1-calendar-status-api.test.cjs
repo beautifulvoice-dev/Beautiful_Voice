@@ -35,7 +35,7 @@ before(async () => {
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic CA'), ($2, 'Synthetic CB')", [shopA, shopB]);
   await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
   await admin.query(`INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES
-    ($1, $3, '합성 고객', 'manual'), ($2, $4, '합성 B', 'manual')`, [customerA, customerB, shopA, shopB]);
+    ($1, $3, '합성 고객', 'web_manual'), ($2, $4, '합성 B', 'web_manual')`, [customerA, customerB, shopA, shopB]);
   // 생성 순서를 고정하려고 created_at을 직접 넣는다(담당자 정렬 = 생성 시각·id).
   await admin.query(`INSERT INTO crm.staff (id, shop_id, name, active, created_at) VALUES
     ($1, $6, 'S1', true, '2026-01-01T00:00:00Z'), ($2, $6, 'S2', true, '2026-01-02T00:00:00Z'),
@@ -95,8 +95,8 @@ const setStatus = (id, body, opts = {}) => call('PATCH', `${A}/appointments/${id
 /** 영업시간 검사를 거치지 않고 행을 직접 넣는다(자정 근처·휴무일 예약 — 설정을 바꾸기 전 예약과 같은 상태). */
 async function insert({ shop = shopA, customer = customerA, staff = staff1, start, duration = 60, cleanup = 0, status = 'scheduled', menu = null }) {
   const { rows: [{ id }] } = await admin.query(`INSERT INTO crm.appointment_m1
-    (shop_id, customer_id, staff_id, menu_id, start_at, duration_min, cleanup_min, status, menu_name_snapshot)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (SELECT name FROM crm.menu WHERE id = $4)) RETURNING id`,
+    (shop_id, customer_id, staff_id, menu_id, start_at, duration_min, cleanup_min, status, menu_name_snapshot, created_source)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (SELECT name FROM crm.menu WHERE id = $4), 'web_manual') RETURNING id`,
   [shop, customer, staff, menu, start, duration, cleanup, status]);
   return id;
 }
@@ -290,7 +290,7 @@ test('예약 메모는 미승인 카드를 유지하고 시술 시간이 바뀌�
 test('예약 고객만 바꾸면 기존 고객의 미승인 완료 카드가 해제된다', async () => {
   const nextCustomer = randomUUID();
   await admin.query(
-    "INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, '합성 변경 고객', 'manual')",
+    "INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, '합성 변경 고객', 'web_manual')",
     [nextCustomer, shopA],
   );
   const id = await insert({ start: '2027-04-07T10:00:00+09:00' });
