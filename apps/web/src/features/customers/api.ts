@@ -65,13 +65,25 @@ export interface CustomerWriteOptions {
   version?: number;
 }
 
+export interface CustomerPageOptions {
+  active?: boolean;
+  cursor?: string | null;
+  limit?: number;
+}
+export interface CustomerPage {
+  items: Customer[];
+  nextCursor: string | null;
+}
+
 export interface CustomerApi {
   /**
    * 이름(띄어쓰기 무시) 또는 전화번호 숫자 일부로 찾는다. 빈 검색어는 전체.
    * 기본은 활성 고객만. includeInactive면 비활성도 **포함**한다(서버 #48 includeInactive와 같은 뜻) — 비활성만 보기는 화면이 거른다.
-   * limit을 주면 첫 페이지만 읽는다.
+   * 첫 쪽만 읽는다(limit 기본 100). 끝까지 따라가지 않는다 — 목록 화면은 listPage로 더 본다.
    */
   list(query: string, options?: { includeInactive?: boolean; limit?: number }): Promise<Customer[]>;
+  /** 한 쪽씩 읽는다. active를 주면 그 상태 고객만(서버 active 거르기). nextCursor가 있으면 더 보기. */
+  listPage(query: string, options?: CustomerPageOptions): Promise<CustomerPage>;
   get(id: string): Promise<CustomerDetail | null>;
   checkSameName(subject: Subject): Promise<SameNameCheck>;
   create(input: NewCustomerInput, options?: CustomerWriteOptions): Promise<Customer>;
@@ -120,6 +132,15 @@ export function createMemoryCustomerApi(seed: MemorySeed = seedCustomers()): Cus
     if (c.memo && !notes[c.id]) notes[c.id] = [{ id: `n-mig-${c.id}`, content: c.memo, createdAt: '2026-11-01T00:00:00Z' }];
   }
   let nextNote = 1;
+  const search = (query: string, keep: (c: Customer) => boolean) => {
+    const q = query.trim();
+    const key = nameKey(q);
+    const digits = q.replace(/\D/g, '');
+    return customers
+      .filter(keep)
+      .filter((c) => !q || nameKey(c.name).includes(key) || (digits.length >= 3 && (c.phone ?? '').includes(digits)))
+      .sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+  };
   const pushNote = (customerId: string, content: string) => {
     const note: CustomerNote = { id: `n-mem-${nextNote++}`, content, createdAt: new Date().toISOString() };
     (notes[customerId] ??= []).push(note);
@@ -128,15 +149,14 @@ export function createMemoryCustomerApi(seed: MemorySeed = seedCustomers()): Cus
 
   return {
     async list(query, options) {
-      const q = query.trim();
-      const key = nameKey(q);
-      const digits = q.replace(/\D/g, '');
-      return customers
-        .filter((c) => options?.includeInactive || c.active !== false)
-        .filter((c) => !q || nameKey(c.name).includes(key) || (digits.length >= 3 && (c.phone ?? '').includes(digits)))
-        .sort((a, b) => a.name.localeCompare(b.name, 'ko'))
-        .slice(0, options?.limit)
-        .map(out);
+      return search(query, (c) => options?.includeInactive || c.active !== false).slice(0, options?.limit ?? 100).map(out);
+    },
+    async listPage(query, options) {
+      // 커서는 앞에서 몇 명째인지(메모리 저장소 전용). 실제 서버는 이름순 keyset 커서.
+      const all = search(query, (c) => options?.active === undefined || (c.active !== false) === options.active);
+      const from = Number(options?.cursor ?? 0);
+      const to = from + (options?.limit ?? 100);
+      return { items: all.slice(from, to).map(out), nextCursor: to < all.length ? String(to) : null };
     },
     async get(id) {
       const c = find(id);

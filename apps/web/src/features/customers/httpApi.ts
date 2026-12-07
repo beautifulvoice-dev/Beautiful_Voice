@@ -6,9 +6,8 @@ import { randomKey } from '@/features/settings/useSaveAction';
 import { CustomerConflictError, CustomerPhoneInUseError, CustomerValidationError, NoteContentError, type CustomerApi } from './api';
 import type { Customer, CustomerNote } from './model';
 
-/** 목록을 끝까지 따라가는 상한. 1인 매장 M1 규모에서 100명 × 20쪽이면 충분하다. ASSUMPTION: 화면 쪽수 나누기는 후속. */
+/** list의 기본 한 쪽 크기(서버 최대 100). 목록 화면은 listPage로 쪽마다 더 본다. */
 const PAGE = 100;
-const MAX_PAGES = 20;
 
 const toCustomer = (c: ContractCustomer): Customer => ({
   id: c.id,
@@ -55,22 +54,23 @@ const customerData = resourceOf('customer');
 export function createHttpCustomerApi(http: Http): CustomerApi {
   const path = (...s: string[]) => sessionPath('customers', ...s);
   const mapped = <T,>(p: Promise<T>) => p.catch((e: unknown) => Promise.reject(toCustomerError(e)));
+  const getPage = async (
+    query: string, extra: { limit?: number; cursor?: string | null; includeInactive?: string; active?: boolean },
+  ): Promise<{ items: Customer[]; nextCursor: string | null }> => {
+    const page: { items: ContractCustomer[]; nextCursor: string | null } = await http.get(path(), {
+      envelope: pageOf('customers'),
+      query: { q: query.trim(), ...extra, limit: extra.limit ?? PAGE },
+    });
+    return { items: page.items.map(toCustomer), nextCursor: page.nextCursor };
+  };
 
   return {
     async list(query, options) {
-      const limit = options?.limit;
-      const out: Customer[] = [];
-      let cursor: string | null = null;
-      for (let i = 0; i < MAX_PAGES; i++) {
-        const page: { items: ContractCustomer[]; nextCursor: string | null } = await http.get(path(), {
-          envelope: pageOf('customers'),
-          query: { q: query.trim(), limit: limit ?? PAGE, cursor, includeInactive: options?.includeInactive ? 'true' : undefined },
-        });
-        out.push(...page.items.map(toCustomer));
-        cursor = page.nextCursor;
-        if (!cursor || limit !== undefined) break;
-      }
-      return out;
+      const page = await getPage(query, { limit: options?.limit, includeInactive: options?.includeInactive ? 'true' : undefined });
+      return page.items;
+    },
+    async listPage(query, options) {
+      return getPage(query, { limit: options?.limit, cursor: options?.cursor ?? null, active: options?.active });
     },
     async get(id) {
       try {

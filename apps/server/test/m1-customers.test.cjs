@@ -142,6 +142,18 @@ test('검색: 이름은 띄어쓰기·대소문자 무시 부분 일치, 전화�
   assert.deepEqual(await names('searchlee', '&includeInactive=true'), [lee.id]);
 });
 
+test('active 거르기: false면 비활성만, true면 활성만(includeInactive보다 앞선다), 다른 값은 400, 다른 매장 고객은 없다', async () => {
+  const on = await add({ name: '상태거르기 활성' });
+  const off = await add({ name: '상태거르기 비활성' });
+  await admin.query('UPDATE crm.customer SET active = false, deactivated_at = now() WHERE id = $1', [off.id]);
+  const ids = async (extra, cookie) => (await call('GET', `${C}?q=${encodeURIComponent('상태거르기')}&limit=100${extra}`, { cookie })).body.items.map((c) => c.id);
+  assert.deepEqual(await ids('&active=false'), [off.id]);
+  assert.deepEqual(await ids('&active=true&includeInactive=true'), [on.id]);
+  assert.deepEqual(await ids('&active=false', ownerB), [], 'B 원장의 비활성 목록에는 A 고객이 없다');
+  const bad = await call('GET', `${C}?active=no`);
+  assert.deepEqual([bad.status, bad.body.code], [400, 'INVALID_ACTIVE']);
+});
+
 test('목록은 이름순, 커서로 넘겨도 빠짐·중복 없음, 잘못된 커서·limit은 400', async () => {
   const all = (await call('GET', `${C}?limit=100`)).body.items;
   const seen = [];
@@ -259,7 +271,7 @@ test('기록 추가: 내용은 앞뒤 공백만 정리, 출처 web_manual, 고�
   const note = await call('POST', `${C}/${c.id}/notes`, { body: { content: '  민감성 피부\n재방문 희망 ' }, key });
   assert.equal(note.status, 201);
   assert.deepEqual({ ...note.body, id: undefined, createdAt: undefined },
-    { id: undefined, createdAt: undefined, customerId: c.id, content: '민감성 피부\n재방문 희망' });
+    { id: undefined, createdAt: undefined, content: '민감성 피부\n재방문 희망' });
   const { rows: [saved] } = await admin.query('SELECT created_source FROM crm.customer_notes WHERE id = $1', [note.body.id]);
   assert.equal(saved.created_source, 'web_manual', '출처는 DB에만 있고 응답에는 없다(M12-R8)');
   const again = await call('POST', `${C}/${c.id}/notes`, { body: { content: '  민감성 피부\n재방문 희망 ' }, key });
@@ -302,7 +314,7 @@ test('기록: 다른 매장·없는 고객은 404', async () => {
 test('등록 때 firstNote는 같은 저장에서 첫 기록 1건, 비었으면 기록 없음, 같은 번호로 거부되면 기록도 없음', async () => {
   const c = await add({ name: '첫기록 합성', phone: '01000000141', firstNote: ' 첫 방문 ' });
   const notes = (await call('GET', `${C}/${c.id}/notes`)).body.items;
-  assert.deepEqual(notes.map((n) => [n.content, Object.keys(n).sort()]), [['첫 방문', ['content', 'createdAt', 'customerId', 'id']]]);
+  assert.deepEqual(notes.map((n) => [n.content, Object.keys(n).sort()]), [['첫 방문', ['content', 'createdAt', 'id']]]);
   const { rows: firstSaved } = await admin.query('SELECT created_source FROM crm.customer_notes WHERE customer_id = $1', [c.id]);
   assert.deepEqual(firstSaved, [{ created_source: 'web_manual' }]);
   const none = await add({ name: '첫기록 없음', firstNote: '   ' });

@@ -156,6 +156,7 @@ paths:
       parameters:
         - {in: query, name: q, schema: {type: string}}
         - {$ref: '#/components/parameters/IncludeInactive'}
+        - {in: query, name: active, schema: {type: boolean}, description: '주면 그 상태 고객만(false = 비활성만). 주면 includeInactive는 무시. true·false 아니면 400 INVALID_ACTIVE'}
         - {in: query, name: cursor, schema: {type: string}}
         - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
       responses:
@@ -585,10 +586,10 @@ components:
       allOf: [{$ref: '#/components/schemas/CustomerFields'}, {type: object, required: [name], properties: {firstNote: {type: [string, 'null'], description: '등록 화면 특이사항 → 같은 저장에서 첫 기록(설계 D8). 비었으면 기록 없음'}}}]
     CustomerNote:
       type: object
-      required: [id, customerId, content, createdAt]
+      description: '부모 고객 id는 주소(/api/customers/{customerId}/notes)에 있어 응답에 다시 싣지 않는다'
+      required: [id, content, createdAt]
       properties:
         id: {type: string, format: uuid}
-        customerId: {type: string, format: uuid}
         content: {type: string}
         createdAt: {type: string, format: date-time}
     CustomerFields:

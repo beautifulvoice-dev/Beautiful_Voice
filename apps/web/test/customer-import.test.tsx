@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { SessionLoaderProvider } from '@/features/auth/session';
 import { CustomerImportApiProvider, createHttpCustomerImportApi, type CustomerImportApi } from '@/features/customerImports/api';
 import { readCsvFile, TEMPLATE_CSV } from '@/features/customerImports/model';
-import { HttpError, NetworkError, type Http } from '@/lib/http';
+import { createHttp, HttpError, NetworkError, type Http } from '@/lib/http';
 import { routes } from '@/routes';
 import { setTestWidth } from './setup';
 
@@ -156,8 +156,23 @@ describe('실제 API 창구', () => {
     await api.preview(file);
     await api.run(file, 'key-1');
     expect(send.mock.calls).toEqual([
-      ['POST', '/api/customer-imports/preview', { body: file }],
-      ['POST', '/api/customer-imports', { body: file, idempotencyKey: 'key-1' }],
+      ['POST', '/api/customer-imports/preview', { envelope: expect.any(Function), body: file }],
+      ['POST', '/api/customer-imports', { envelope: expect.any(Function), body: file, idempotencyKey: 'key-1' }],
     ]);
+  });
+
+  it('공통 표현을 요청해 report·customerImport를 풀고, 모양이 다르면 연결 실패로 본다', async () => {
+    const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
+    const replies = [{ report }, { customerImport: job() }, { items: [] }];
+    const accepts: (string | null)[] = [];
+    const api = createHttpCustomerImportApi(createHttp(async (_url, init) => {
+      accepts.push(new Headers(init.headers).get('Accept'));
+      return new Response(JSON.stringify({ success: true, data: replies.shift(), error: null }), { status: 200, headers: { 'Content-Type': ENVELOPE } });
+    }));
+    const file = { fileName: 'a.csv', content: '이름\n고객' };
+    expect(await api.preview(file)).toEqual(report);
+    expect(await api.run(file, 'key-2')).toEqual(job());
+    expect(await api.preview(file).catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+    expect(accepts).toEqual(Array(3).fill(`${ENVELOPE}, application/json;q=0.9`));
   });
 });

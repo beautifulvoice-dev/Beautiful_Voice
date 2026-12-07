@@ -2,7 +2,7 @@
 import type { AppointmentRules, BusinessHours, BusinessHoursBody, Closure, Menu, ShopInfo, Staff } from '@bv/contracts';
 import { toDayList } from '@bv/scheduling/shop-settings';
 import type { ResourceErrorCode, ResourceField, SettingsError } from '@bv/scheduling/shop-settings';
-import { HttpError, isRecord, resourceOf, sessionPath, type Http } from '@/lib/http';
+import { HttpError, isRecord, listOf, resourceOf, sessionPath, type Http } from '@/lib/http';
 import { randomKey } from './useSaveAction';
 import { FieldsInvalidError, SettingsInvalidError, SettingsNotFoundError, VersionConflictError, type SettingsApi } from './api';
 
@@ -43,12 +43,6 @@ const shopInfoData = resourceOf('shopInfo');
 const closureData = resourceOf('closure');
 const menuData = resourceOf('menu');
 const staffMemberData = resourceOf('staffMember');
-// 목록은 옛 JSON({ items })으로 답해도 같은 모양으로 읽게 { items }로 돌려준다(고객 목록과 같은 방식).
-export const listOf = (name: string) => (data: unknown) => {
-  const items = isRecord(data) ? data[name] : undefined;
-  if (!Array.isArray(items) || !items.every(isRecord)) throw new Error(`공통 응답 data에 ${name} 목록이 없다`);
-  return { items };
-};
 
 export function createHttpSettingsApi(http: Http): SettingsApi {
   // 설정 6개·휴무 3개·메뉴·담당자 6개는 세션 주소 + 공통 응답. 캘린더(calendar/httpApi)도 같은 도우미로 공통 응답을 읽는다.
