@@ -49,7 +49,7 @@ export function planContactImport(contacts: readonly PhoneContact[], existingPho
     const name = normalizeName(contact.name);
     const rawPhone = contact.phone?.trim() ?? "";
     // 번호를 먼저 본다: 번호 없는 줄은 이름이 비어도 "번호 없음"으로 건너뛴다(넣을 수 없는 줄이라 이유는 하나만).
-    // ASSUMPTION(Q-017, PM 답 전): 번호 없는 연락처는 고객으로 만들지 않는다(M1.7 "미정 — PM이 정함").
+    // 번호 없는 연락처는 고객으로 만들지 않는다(정본 D-130. 앱 목록에서도 빠진다).
     if (rawPhone === "") return skipped({ code: "PHONE_MISSING", relatedIndex: null });
     const phone = normalizePhone(rawPhone);
     if (!phone.ok) return error("PHONE_INVALID");
