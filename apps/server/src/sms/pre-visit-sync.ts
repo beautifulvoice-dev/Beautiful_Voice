@@ -20,6 +20,7 @@ interface ReminderInputs {
   wallet_balance: string;
   pass_name: string | null;
   remaining_sessions: string | null;
+  owner_contact_phone: string | null;
 }
 
 /** Runs under the appointment/customer write transaction and its shop lock. */
@@ -86,7 +87,10 @@ export async function syncPreVisit(
   ]);
 }
 
-/** Called after saving the pre-visit template, under the same shop write lock. */
+/**
+ * Called after saving the pre-visit template or filling the owner contact phone (M7-R14: an empty phone
+ * keeps reminders blocked), under the same shop write lock.
+ */
 export async function recoverPreVisitReminders(client: PoolClient, shopId: string): Promise<void> {
   const { rows } = await client.query<{ id: string; appointment_id: string }>(`
     SELECT id, appointment_id FROM crm.sms_messages
@@ -115,7 +119,7 @@ async function readReminderInputs(client: PoolClient, shopId: string, appointmen
   const { rows: [input] } = await client.query<ReminderInputs>(`
     SELECT a.customer_id, a.start_at, a.status, a.menu_name_snapshot AS menu_name,
       c.name AS customer_name, c.phone, c.active, c.sms_opt_out, s.timezone, s.name AS shop_name,
-      settings.pre_visit_hours AS lead_hours, template.body AS template_body,
+      settings.pre_visit_hours AS lead_hours, settings.owner_contact_phone, template.body AS template_body,
       concat_ws(' ', nullif(btrim(settings.location_text), ''), nullif(btrim(settings.naver_place_url), '')) AS shop_location,
       (SELECT coalesce(sum(e.signed_delta), 0)::text FROM crm.wallet_entry e
         WHERE e.shop_id = a.shop_id AND e.customer_id = a.customer_id
@@ -146,6 +150,7 @@ function renderReminder(input: ReminderInputs) {
     walletBalance: Number(input.wallet_balance),
     passName: input.pass_name,
     remainingSessions: input.remaining_sessions === null ? null : Number(input.remaining_sessions),
+    ownerContactPhone: input.owner_contact_phone,
   }) : null;
   return rendered?.ok ? rendered.value : null;
 }

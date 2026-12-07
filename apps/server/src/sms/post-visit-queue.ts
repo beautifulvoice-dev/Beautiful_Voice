@@ -11,7 +11,7 @@ type PostVisitQueueResult =
   | { outcome: 'queued'; messageId: string }
   | { outcome: 'already_queued' }
   | { outcome: 'needs_input'; reason: 'missing_phone' | 'invalid_phone' | 'missing_template' | 'invalid_template'; templateCode?: string }
-  | { outcome: 'skipped'; reason: 'opted_out' | 'landline' | 'inactive_customer' };
+  | { outcome: 'skipped'; reason: 'opted_out' | 'landline' | 'inactive_customer' | 'missing_owner_phone' };
 
 const slotByDeduction = {
   none: 'post_general', amount: 'post_amount', sessions: 'post_session',
@@ -36,6 +36,7 @@ export async function queueApprovedPostVisit(
     menu_name_snapshot: string | null;
     shop_name: string;
     shop_location: string | null;
+    owner_contact_phone: string | null;
     template_body: string | null;
     wallet_balance: string;
     primary_pass_name: string | null;
@@ -44,7 +45,7 @@ export async function queueApprovedPostVisit(
   }>(`
     SELECT a.customer_id, a.cycle_seq, a.start_at, a.menu_name_snapshot, s.timezone,
       c.name AS customer_name, c.phone, c.sms_opt_out, c.active,
-      s.name AS shop_name, template.body AS template_body,
+      s.name AS shop_name, settings.owner_contact_phone, template.body AS template_body,
       concat_ws(' ', nullif(btrim(settings.location_text), ''), nullif(btrim(settings.naver_place_url), '')) AS shop_location,
       pass.name AS primary_pass_name,
       (SELECT coalesce(sum(e.signed_delta), 0) FROM crm.wallet_entry e
@@ -67,6 +68,8 @@ export async function queueApprovedPostVisit(
       AND card.kind = 'completion_cycle' AND card.status = 'resolved'`, [shopId, appointmentId, cardId, slot]);
   if (!snapshot) throw new Error('Post-visit message requires the approved card for the completed appointment');
   if (snapshot.already_queued) return { outcome: 'already_queued' };
+  // M7-R14: 원장 연락 번호가 없으면 문자를 만들지 않는다. 완료·차감은 그대로 진행한다(D-73).
+  if (!snapshot.owner_contact_phone) return { outcome: 'skipped', reason: 'missing_owner_phone' };
   if (snapshot.sms_opt_out) return { outcome: 'skipped', reason: 'opted_out' };
   if (!snapshot.active) return { outcome: 'skipped', reason: 'inactive_customer' };
   if (!snapshot.phone) return { outcome: 'needs_input', reason: 'missing_phone' };
@@ -88,6 +91,7 @@ export async function queueApprovedPostVisit(
     remainingSessions: deduction.kind === 'sessions' ? deduction.remainingSessions
       : snapshot.primary_pass_remaining === null ? null : Number(snapshot.primary_pass_remaining),
     passName: deduction.kind === 'sessions' ? deduction.passName : snapshot.primary_pass_name,
+    ownerContactPhone: snapshot.owner_contact_phone,
   });
   if (!rendered.ok) return { outcome: 'needs_input', reason: 'invalid_template', templateCode: rendered.error.code };
 

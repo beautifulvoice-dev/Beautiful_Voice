@@ -39,6 +39,7 @@ const cardChangedMessage = '새 연락으로 카드가 바뀌었어요. 바뀐 �
 const warningText: Record<string, string> = {
   MENU_MISMATCH: '메뉴 불일치', INSUFFICIENT_BALANCE: '잔액 부족', INVALID_OVERRIDE: '차감 방법을 다시 골라 주세요',
   missing_phone: '전화번호를 채워 주세요', missing_template: '사후 문자 문구가 없어요',
+  missing_owner_phone: '원장 연락 번호가 없어 문자가 나가지 않아요',
   // 완료를 되돌린 뒤 다시 연 회차: 앞 회차 차감이 남아 있다(rev.3.1 §5.3-4).
   DUPLICATE_DEDUCTION: '중복 차감 주의 · 앞 회차 차감이 남아 있어요',
 };

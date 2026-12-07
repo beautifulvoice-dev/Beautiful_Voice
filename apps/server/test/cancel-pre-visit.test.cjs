@@ -7,13 +7,15 @@ const { SmsTemplateService } = require('../dist/sms-templates/sms-template.servi
 const { syncPreVisit } = require('../dist/sms/pre-visit-sync.js');
 const { CustomerSmsSync } = require('../dist/customers/customer-sms-sync.js');
 const { cancelPreVisit } = require('../dist/sms/cancel-pre-visit.js');
+const { SettingsService } = require('../dist/settings/settings.service.js');
 
 const startsAt = '2026-12-01T06:00:00Z';
 
-async function seedShop(client) {
+async function seedShop(client, { ownerPhone = '01000000000' } = {}) {
   const shopId = randomUUID();
   const customerId = randomUUID();
   await client.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic SMS shop')", [shopId]);
+  await client.query('UPDATE crm.shop_settings SET owner_contact_phone = $2 WHERE shop_id = $1', [shopId, ownerPhone]);
   await client.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, 'Synthetic customer', 'web_manual')", [customerId, shopId]);
   return { shopId, customerId };
 }
@@ -207,7 +209,43 @@ test('editing the pre-visit template revives future reminders without rescheduli
     assert.deepEqual(await reminder(future), blocked);
     await templates.update(client, shop.shopId, template.id, { version: unchanged.version, body: '예약 안내' });
 
-    assert.deepEqual(await reminder(future), { ...blocked, status: 'scheduled', rendered_body: '예약 안내' });
+    assert.deepEqual(await reminder(future), { ...blocked, status: 'scheduled', rendered_body: '예약 안내\n문의 010-0000-0000' });
+    assert.equal((await reminder(overdue)).status, 'blocked_missing_vars');
+  } finally {
+    await client.query('ROLLBACK').finally(() => client.end());
+  }
+});
+
+test('M7-R14: without an owner contact phone the reminder is held, and filling the phone revives only future ones', async () => {
+  const client = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
+  await client.connect();
+  const upcoming = new Date();
+  upcoming.setUTCDate(upcoming.getUTCDate() + 7);
+  upcoming.setUTCHours(13, 0, 0, 0);
+  try {
+    await client.query('BEGIN');
+    const shop = await seedShop(client, { ownerPhone: null });
+    const future = await seedAppointment(client, shop, upcoming);
+    const overdue = await seedAppointment(client, shop, new Date(upcoming.getTime() + 86400_000));
+    await client.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'pre_visit', '예약 안내')", [shop.shopId]);
+    await client.query("UPDATE crm.customer SET phone = '01000000001' WHERE shop_id = $1 AND id = $2", [shop.shopId, shop.customerId]);
+    await client.query('SET LOCAL ROLE bv_app');
+    await client.query("SELECT set_config('app.shop_id', $1, true)", [shop.shopId]);
+    await lockShopWrites(client, shop.shopId);
+    await syncPreVisit(client, shop.shopId, future.appointmentId);
+    await syncPreVisit(client, shop.shopId, overdue.appointmentId);
+    await client.query("UPDATE crm.sms_messages SET scheduled_at = clock_timestamp() - interval '1 minute' WHERE shop_id = $1 AND appointment_id = $2",
+      [shop.shopId, overdue.appointmentId]);
+    const reminder = async ({ appointmentId }) => (await client.query(
+      'SELECT status, rendered_body FROM crm.sms_messages WHERE shop_id = $1 AND appointment_id = $2', [shop.shopId, appointmentId])).rows[0];
+    assert.deepEqual(await reminder(future), { status: 'blocked_missing_vars', rendered_body: null });
+
+    const settings = new SettingsService();
+    const info = { refundPolicy: null, naverPlaceUrl: null, instagramUrl: null, landingUrl: null, locationText: null };
+    await settings.saveShopInfo(client, shop.shopId, info);
+    assert.equal((await reminder(future)).status, 'blocked_missing_vars', 'a save without the phone keeps it empty');
+    await settings.saveShopInfo(client, shop.shopId, { ...info, ownerContactPhone: '02-0000-0000' });
+    assert.deepEqual(await reminder(future), { status: 'scheduled', rendered_body: '예약 안내\n문의 02-0000-0000' });
     assert.equal((await reminder(overdue)).status, 'blocked_missing_vars');
   } finally {
     await client.query('ROLLBACK').finally(() => client.end());

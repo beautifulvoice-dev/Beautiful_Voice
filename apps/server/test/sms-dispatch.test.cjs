@@ -39,6 +39,7 @@ async function fixture(t) {
     await pool.query('DELETE FROM crm.shop WHERE id = $1', [shopId]);
   });
   await pool.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic dispatch')", [shopId]);
+  await pool.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = $1", [shopId]);
   await pool.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'pre_visit', 'Reminder')", [shopId]);
   await pool.query("INSERT INTO crm.customer (id, shop_id, name, phone, created_source) VALUES ($1,$2,'Fixture',$3,'web_manual')",
     [customerId, shopId, phone]);
@@ -46,6 +47,7 @@ async function fixture(t) {
     [appointmentId, shopId, customerId, start]);
   return {
     shopId,
+    clearOwnerPhone: () => pool.query('UPDATE crm.shop_settings SET owner_contact_phone = NULL WHERE shop_id = $1', [shopId]),
     editTemplate: (body) => pool.query("UPDATE crm.sms_templates SET body = $2 WHERE shop_id = $1 AND template_key = 'pre_visit'", [shopId, body]),
     async seedApproved() {
       await pool.query("UPDATE crm.appointment_m1 SET status = 'completed' WHERE shop_id = $1 AND id = $2", [shopId, appointmentId]);
@@ -170,7 +172,7 @@ test('first claim uses the saved template and freezes it across retries', async 
     return { status: 'not_accepted' };
   }, { clock: () => now });
   const snapshot = await state(id);
-  const body = 'A'.repeat(91) + ' Fixture 0원';
+  const body = 'A'.repeat(91) + ' Fixture 0원\n문의 010-0000-0000';
   assert.equal(snapshot.rendered_body, body);
   assert.equal(snapshot.message_type, 'LMS');
   assert.equal(snapshot.lms_title, 'Synthetic dispatch');
@@ -209,4 +211,29 @@ test('missing substitutions block the reminder and do not rewrite approved post-
   await dispatchSmsForShop(db, shop.shopId, deliver, { clock: () => now });
   assert.deepEqual(send, ['Approved']);
   assert.equal((await state(post)).rendered_body, 'Approved');
+});
+
+test('S5-R9: a cleared owner contact phone holds the reminder and cancels claimed or approved SMS before sending', async (t) => {
+  const shop = await fixture(t);
+  const approved = await fixture(t);
+  const id = await shop.seed();
+  const retry = await shop.seed({ claimed: now });
+  const post = await approved.seedApproved();
+  await shop.clearOwnerPhone();
+  await approved.clearOwnerPhone();
+  const send = [];
+  const deliver = async (message) => {
+    send.push(message.body);
+    return { status: 'sent', providerId: 'synthetic-sent' };
+  };
+  await dispatchSmsForShop(db, shop.shopId, deliver, { clock: () => now });
+  await dispatchSmsForShop(db, approved.shopId, deliver, { clock: () => now });
+  assert.deepEqual(send, []);
+  const held = await state(id);
+  assert.deepEqual([held.status, held.quota_reserved_at], ['blocked_missing_vars', null]);
+  assert.equal((await state(retry)).status, 'cancelled');
+  assert.equal((await state(post)).status, 'cancelled');
+  const { rows } = await pool.query(`SELECT shop_id, count(*)::int AS n FROM crm.action_logs
+    WHERE shop_id = ANY($1::uuid[]) AND result_code = 'owner_phone_missing' GROUP BY shop_id`, [[shop.shopId, approved.shopId]]);
+  assert.deepEqual(Object.fromEntries(rows.map(({ shop_id, n }) => [shop_id, n])), { [shop.shopId]: 2, [approved.shopId]: 1 });
 });

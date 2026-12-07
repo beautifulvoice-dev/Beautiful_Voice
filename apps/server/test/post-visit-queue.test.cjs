@@ -6,8 +6,9 @@ const snapshot = {
   customer_id: 'fixture-customer', cycle_seq: 1, customer_name: '합성',
   phone: '01000001234', start_at: new Date('2026-11-26T00:30:00Z'),
   timezone: 'America/Los_Angeles', shop_name: '합성 매장', active: true, sms_opt_out: false,
-  wallet_balance: '75000', primary_pass_name: '대표 관리권', primary_pass_remaining: '6',
+  wallet_balance: '75000', primary_pass_name: '대표 관리권', primary_pass_remaining: '6', owner_contact_phone: '01000000000',
 };
+const FOOTER = '\n문의 010-0000-0000';
 const holdings = '{횟수권 이름} / {남은 횟수} / {지갑 잔액}';
 
 async function queue(selected, deduction) {
@@ -28,9 +29,9 @@ async function queue(selected, deduction) {
 test('post-visit SMS: amount uses current primary pass and confirmed amount balance; sessions uses current amount balance', async () => {
   const amount = await queue({ template_body: '{예약 날짜·시간} / ' + holdings }, { kind: 'amount', amount: 10000, walletBalance: 65000 });
   assert.deepEqual(amount.result, { outcome: 'queued', messageId: 'fixture-message' });
-  assert.equal(amount.stored, '11월 25일(수) 오후 4시 30분 / 대표 관리권 / 6회 / 65,000원');
+  assert.equal(amount.stored, '11월 25일(수) 오후 4시 30분 / 대표 관리권 / 6회 / 65,000원' + FOOTER);
   const sessions = await queue({ template_body: holdings }, { kind: 'sessions', sessions: 1, remainingSessions: 0, passName: '차감 관리권' });
-  assert.equal(sessions.stored, '차감 관리권 / 0회 / 75,000원');
+  assert.equal(sessions.stored, '차감 관리권 / 0회 / 75,000원' + FOOTER);
 });
 
 test('post-visit SMS: existing outbox wins; an absent pass stays missing', async () => {
@@ -50,5 +51,10 @@ test('post-visit SMS: midnight in the shop timezone is stored as 오전 12시', 
     template_body: '{예약 날짜·시간}',
   }, { kind: 'none' });
   assert.deepEqual(result.result, { outcome: 'queued', messageId: 'fixture-message' });
-  assert.equal(result.stored, '11월 26일(목) 오전 12시');
+  assert.equal(result.stored, '11월 26일(목) 오전 12시' + FOOTER);
+});
+
+test('post-visit SMS: without the owner contact phone nothing is queued (M7-R14)', async () => {
+  const result = await queue({ template_body: holdings, owner_contact_phone: null }, { kind: 'none' });
+  assert.deepEqual(result, { result: { outcome: 'skipped', reason: 'missing_owner_phone' }, stored: undefined });
 });
