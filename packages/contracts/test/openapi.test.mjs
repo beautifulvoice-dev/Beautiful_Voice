@@ -236,7 +236,7 @@ test('응답 스키마는 모든 칸을 보낸다(값이 없으면 null) — crm
 
 test('기록 응답 칸 = 계약 칸 — 출처(createdSource)는 응답에 없다(M12-R8)', () => {
   const note = crm.components.schemas.CustomerNote;
-  const fields = ['id', 'customerId', 'content', 'createdAt'];
+  const fields = ['id', 'content', 'createdAt'];
   assert.deepEqual(note.required, fields);
   assert.deepEqual(Object.keys(note.properties), fields);
 });
@@ -606,4 +606,10 @@ test('매장은 세션 주소 GET /api/shop으로만 읽는다 — 웹과 앱 �
   assert.deepEqual(ok['application/json'], { schema: { $ref: '#/components/schemas/Shop' } });
   assert.deepEqual(ok[ENVELOPE].schema.properties.data.properties.shop, { $ref: '#/components/schemas/Shop' });
   for (const status of ['401', '403', '404', '503']) assert.deepEqual(op.responses[status], { $ref: '#/components/responses/NegotiatedError' });
+});
+
+test('고객 메모는 주소에 있는 부모 고객 id를 응답에 다시 싣지 않는다', () => {
+  const note = crm.components.schemas.CustomerNote;
+  assert.deepEqual(note.required, ['id', 'content', 'createdAt']);
+  assert.equal('customerId' in note.properties, false);
 });

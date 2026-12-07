@@ -71,9 +71,9 @@ async function requireCustomer(client: PoolClient, shopId: string, customerId: s
   if (rowCount === 0) throw notFound();
 }
 
-const NOTE_COLUMNS = `id, customer_id AS "customerId", content, created_at AS "createdAt"`;
+const NOTE_COLUMNS = `id, content, created_at AS "createdAt"`;
 const CURSOR_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
 type NoteRow = CustomerNote & { cursorAt: string };
 const toNote = (row: NoteRow): CustomerNote => ({
-  id: row.id, customerId: row.customerId, content: row.content, createdAt: row.createdAt,
+  id: row.id, content: row.content, createdAt: row.createdAt,
 });

@@ -232,7 +232,7 @@ describe('고객 실제 어댑터', () => {
   });
 
   it('기록 목록·추가, 수신 거부는 각 경로로 보내고 이미 그 상태면 최신 행을 돌려준다', async () => {
-    const note = { id: 'n-1', customerId: 'c-1', content: '합성 기록', createdAt: '2026-11-29T01:00:00Z' };
+    const note = { id: 'n-1', content: '합성 기록', createdAt: '2026-11-29T01:00:00Z' };
     const { fetcher, sent } = fakeFetch(
       json(200, { items: [note], nextCursor: 'nx' }),
       json(201, note),
@@ -258,7 +258,7 @@ describe('고객 실제 어댑터 — 공통 응답(success·data·error)', () =
     new Response(JSON.stringify({ success: true, data, error: null }), { status, headers: { 'Content-Type': ENVELOPE } });
   const bad = (status: number, code: string, details: unknown = {}) =>
     new Response(JSON.stringify({ success: false, data: null, error: { code, message: '서버 문구', details } }), { status, headers: { 'Content-Type': ENVELOPE } });
-  const note = { id: 'n-1', customerId: 'c-1', content: '합성 기록', createdAt: '2026-11-29T01:00:00Z' };
+  const note = { id: 'n-1', content: '합성 기록', createdAt: '2026-11-29T01:00:00Z' };
 
   it('W1·W2: 9개 호출 모두 공통 표현을 요청하고, data 안 리소스 이름을 풀어 지금과 같은 값을 돌려준다', async () => {
     const candidate = { customerId: 'c-9', name: '합성 고객', phone: null, hint: 'phone_missing', active: true };

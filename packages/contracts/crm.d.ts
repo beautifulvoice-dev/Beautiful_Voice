@@ -114,7 +114,6 @@ export interface Customer extends CustomerFields, RowMeta {
 /** 고객 누적 기록(customer_notes). 쓰기만 — 고치기·지우기 없음. 출처는 응답에 없다(M12-R8). */
 export interface CustomerNote {
   id: string;
-  customerId: string;
   content: string;
   createdAt: string;
 }
