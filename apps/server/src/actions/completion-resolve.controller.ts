@@ -1,6 +1,7 @@
 import { Controller, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
 import { AppointmentM1Service } from '../appointments-m1/appointment-m1.service';
 import type { WriteRequest, WriteResponse } from '../common/idempotent-write';
+import { JsonRepresentation } from '../common/json-representation';
 import { OwnerSessionGuard, type OwnerSessionRequest } from '../common/owner-shop.guard';
 import { CustomerService } from '../customers/customer.service';
 import { DatabaseService } from '../database.service';
@@ -12,6 +13,7 @@ import { CompletionResolveService } from './completion-resolve.service';
 
 @Controller('api/actions')
 @UseGuards(OwnerSessionGuard)
+@JsonRepresentation()
 export class CompletionResolveController {
   private readonly resolver: CompletionResolveService;
   private readonly batch: CompletionBatchService;

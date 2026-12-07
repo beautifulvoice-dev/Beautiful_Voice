@@ -327,7 +327,7 @@ test('S10 카드 동작: 보류 목록·치우기·실행 취소·다시 열기�
   for (const path of writes) {
     const op = actions.paths[path].post;
     assert.deepEqual(op.parameters, [{ $ref: '#/components/parameters/IdempotencyKey' }], path);
-    assert.equal(op.responses.default.$ref, '#/components/responses/Error', path);
+    assert.equal(op.responses.default.$ref, path === '/api/undo/{id}' ? '#/components/responses/Error' : '#/components/responses/NegotiatedError', path);
     assert.ok(op.responses['200'].headers['Idempotent-Replayed'], path);
   }
   assert.deepEqual(schemas.DismissRequest.required, ['mode', 'cardVersion']);
@@ -343,6 +343,40 @@ test('S10 카드 동작: 보류 목록·치우기·실행 취소·다시 열기�
   assert.deepEqual(schemas.ResolveBatchRequest.properties.dateScope.enum, ['today', 'any']);
   assert.deepEqual(Object.keys(schemas.ResolveBatchResult.properties.skippedCounts.properties), schemas.BatchSkipReason.enum);
   assert.deepEqual(schemas.UndoBlocked.allOf[1].properties.code.enum, ['UNDO_BLOCKED']);
+});
+
+test('완료 카드 7개 경로는 공통 응답을 함께 적는다 — 목록은 data.actions, 나머지는 본문 그대로 data, 오류는 두 표현', () => {
+  const actions = load('actions.openapi.yaml');
+  const { schemas, responses } = actions.components;
+  const expected = {
+    '/api/actions': ['get', '#/components/schemas/ActionListData'],
+    '/api/actions/{id}/preview': ['post', '#/components/schemas/CompletionPreview'],
+    '/api/actions/{id}/resolve': ['post', null],
+    '/api/actions/resolve-batch': ['post', '#/components/schemas/ResolveBatchResult'],
+    '/api/actions/{id}/dismiss': ['post', '#/components/schemas/DismissingResult'],
+    '/api/actions/{id}/undismiss': ['post', '#/components/schemas/UndismissResult'],
+    '/api/actions/{id}/reopen': ['post', '#/components/schemas/CompletionAction'],
+  };
+  for (const [path, [method, dataRef]] of Object.entries(expected)) {
+    const op = actions.paths[path][method];
+    const content = op.responses['200'].content;
+    assert.ok(content['application/json'], `${path}: 옛 표현 유지`);
+    const [success, data] = content[ENVELOPE].schema.allOf;
+    assert.equal(success.$ref, '#/components/schemas/JsonSuccess', path);
+    if (dataRef) assert.equal(data.properties.data.$ref, dataRef, path);
+    else assert.deepEqual(data.properties.data.oneOf, content['application/json'].schema.oneOf, path);
+    assert.equal(op.responses.default.$ref, '#/components/responses/NegotiatedError', path);
+    for (const [status, response] of Object.entries(op.responses)) {
+      const body = response.$ref ? resolve(actions, response.$ref) : response;
+      assert.ok(body.content[ENVELOPE], `${path} ${status}: 두 표현`);
+    }
+  }
+  assert.deepEqual(schemas.ActionListData.required, ['actions', 'nextCursor']);
+  assert.deepEqual(schemas.JsonSuccess.required, ['success', 'data', 'error']);
+  assert.deepEqual(schemas.JsonFailure.required, ['success', 'data', 'error']);
+  assert.equal(responses.NegotiatedError.content[ENVELOPE].schema.$ref, '#/components/schemas/JsonFailure');
+  assert.equal(responses.CardConflict.content[ENVELOPE].schema.allOf[1].properties.error.$ref, '#/components/schemas/CardActionConflict');
+  assert.equal(actions.paths['/api/undo/{id}'].post.responses['200'].content[ENVELOPE], undefined, '서버 라우트 없음 — 그대로');
 });
 
 test('대기 목록은 [빈칸 채우기]·병합 선택 카드도 kind로 구분해 내려 준다(S6-12)', () => {
