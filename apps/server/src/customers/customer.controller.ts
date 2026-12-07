@@ -24,7 +24,7 @@ export class CustomerController {
   @Header('Cache-Control', 'no-store')
   list(
     @OwnerShopId() shopId: string,
-    @Query() query: { q?: string; includeInactive?: string; cursor?: string; limit?: string },
+    @Query() query: { q?: string; includeInactive?: string; active?: string; cursor?: string; limit?: string },
   ): Promise<Page<Customer>> {
     return this.database.withShop(shopId, (client) => this.customers.list(client, shopId, query));
   }

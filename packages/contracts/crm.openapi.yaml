@@ -156,6 +156,7 @@ paths:
       parameters:
         - {in: query, name: q, schema: {type: string}}
         - {$ref: '#/components/parameters/IncludeInactive'}
+        - {in: query, name: active, schema: {type: boolean}, description: '주면 그 상태 고객만(false = 비활성만). 주면 includeInactive는 무시. true·false 아니면 400 INVALID_ACTIVE'}
         - {in: query, name: cursor, schema: {type: string}}
         - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
       responses:
