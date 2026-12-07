@@ -3,9 +3,10 @@
 // 줄은 시안대로 이름 · 번호 한 줄(같은 이름이면 "동명 n", 번호 없으면 "연락처 미등록"), 고른 고객은 연보라 표면(D-2).
 // 검색어(고객 이름·전화번호)는 주소에 넣지 않는다 — 복사·공유되는 URL에 개인정보가 남지 않게.
 // 대신 라우터 기록 상태(location.state)에 둬서 고객 카드에서 뒤로 오면 검색이 유지된다.
-// 거르기 칩 `활성 · 비활성`(결정 R30, 기본 활성, BEA-173): 서버 includeInactive는 비활성을 "포함"하는 뜻이라,
-// 비활성 보기는 포함해서 받은 뒤 화면에서 비활성만 남긴다(M1 규모 — 목록 API가 끝까지 따라감).
+// 거르기 칩 `활성 · 비활성`(결정 R30, 기본 활성, BEA-173): 서버 active 거르기로 그 상태 고객만 받는다.
+// 쪽 나누기: 처음 50명, 다음 쪽이 있으면 목록 아래 [더 보기]. 검색어·거르기를 바꾸면 첫 쪽부터 다시 읽는다.
 // ASSUMPTION: 디자인의 "마지막 방문"·잔액·장부 옮기기 카드는 아직 데이터(계약 목록에 마지막 방문 없음, 지갑 M2, 장부 M4)가 없어 넣지 않는다.
+import type { CustomerPage } from '@/features/customers/api';
 import type { Customer } from '@/features/customers/model';
 import { ActionButton, Chip, RadioGroupItemHiddenInput, ResponsiveDialog, SearchInput } from '@seed-design/react';
 import { useCallback, useState } from 'react';
@@ -19,6 +20,9 @@ import { CustomerForm } from './CustomerFormPage';
 import { DialogHeader } from '@/components/DialogHeader';
 
 type Show = 'active' | 'inactive';
+const PAGE_SIZE = 50;
+/** 첫 쪽(base)에 이어 더 본 고객. base가 바뀌면(검색어·거르기·다시 불러오기) 버린다 — 늦게 온 응답이 새 목록에 섞이지 않게. */
+type More = { base: CustomerPage; items: Customer[]; nextCursor: string | null; loading: boolean; failed: boolean };
 
 export function CustomersPage() {
   const api = useCustomerApi();
@@ -27,11 +31,26 @@ export function CustomersPage() {
   const listState = (location.state as { q?: string; show?: Show } | null) ?? {};
   const q = listState.q ?? '';
   const show: Show = listState.show ?? 'active';
-  const load = useCallback(
-    async () => (show === 'inactive' ? (await api.list(q, { includeInactive: true })).filter((c) => c.active === false) : api.list(q)),
-    [api, q, show],
-  );
+  const load = useCallback(() => api.listPage(q, { active: show === 'active', limit: PAGE_SIZE }), [api, q, show]);
   const { state, reload } = useLoad(load);
+  const [more, setMore] = useState<More | null>(null);
+  const first = state.status === 'ok' ? state.data : null;
+  const extra = first && more?.base === first ? more : null;
+  const customers = first ? [...first.items, ...(extra?.items ?? [])] : [];
+  const nextCursor = extra ? extra.nextCursor : (first?.nextCursor ?? null);
+  const loadMore = async () => {
+    if (!first || !nextCursor || extra?.loading) return;
+    const before = extra ?? { base: first, items: [], nextCursor, loading: false, failed: false };
+    setMore({ ...before, loading: true, failed: false });
+    try {
+      const page = await api.listPage(q, { active: show === 'active', limit: PAGE_SIZE, cursor: nextCursor });
+      setMore((m) => (m?.base === first ? { base: first, items: [...before.items, ...page.items], nextCursor: page.nextCursor, loading: false, failed: false } : m));
+    } catch {
+      setMore((m) => (m?.base === first ? { ...before, loading: false, failed: true } : m));
+    }
+  };
+  // ASSUMPTION: 다음 쪽이 남았으면 고객 수 뒤에 "+"(정본에 목록 쪽수·전체 수 표시 규칙이 없다). 전체 수가 필요하면 서버 totalCount를 더한다.
+  const count = `${customers.length}명${nextCursor ? '+' : ''}`;
   const keep = (next: { q?: string; show?: Show }) => {
     const merged = { q, show, ...next };
     navigate(location.pathname, { replace: true, state: merged.q || merged.show === 'inactive' ? merged : null });
@@ -68,7 +87,7 @@ export function CustomersPage() {
           <h1 className="text-lg font-bold text-ink">고객</h1>
           {state.status === 'ok' && (
             <p className="text-sm text-ink-soft">
-              {q ? `찾은 고객 ${state.data.length}명` : `${show === 'inactive' ? '비활성' : '활성'} 고객 ${state.data.length}명`}
+              {q ? `찾은 고객 ${count}` : `${show === 'inactive' ? '비활성' : '활성'} 고객 ${count}`}
             </p>
           )}
         </div>
@@ -94,7 +113,7 @@ export function CustomersPage() {
       {state.status === 'loading' && <p className="py-8 text-center text-sm text-ink-soft">불러오는 중…</p>}
       {state.status === 'error' && <ErrorState onRetry={reload} />}
       {state.status === 'ok' &&
-        state.data.length === 0 &&
+        customers.length === 0 &&
         (q ? (
           <EmptyState title="검색 결과가 없어요" description={`"${q}"와 맞는 고객이 없어요.`} />
         ) : show === 'inactive' ? (
@@ -102,7 +121,21 @@ export function CustomersPage() {
         ) : (
           <EmptyState title="아직 고객이 없어요" description="직접 넣어 첫 고객을 등록해 보세요." action={addButton} />
         ))}
-      {state.status === 'ok' && state.data.length > 0 && <CustomerRows customers={state.data} openId={openId} />}
+      {state.status === 'ok' && customers.length > 0 && <CustomerRows customers={customers} openId={openId} />}
+      {extra?.failed ? (
+        <p className="pb-4 text-center text-sm text-ink-soft">
+          고객을 더 불러오지 못했어요.{' '}
+          <button type="button" className="underline" onClick={loadMore}>
+            다시 시도
+          </button>
+        </p>
+      ) : (
+        nextCursor && (
+          <ActionButton variant="neutralWeak" size="medium" className="mb-4" loading={extra?.loading} onClick={loadMore}>
+            더 보기
+          </ActionButton>
+        )
+      )}
     </div>
 
       <ResponsiveDialog.Root open={adding} onOpenChange={(open) => !open && closeAdd()}>

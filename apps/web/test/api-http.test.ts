@@ -146,17 +146,23 @@ const row = (over: Record<string, unknown> = {}) => ({
 });
 
 describe('고객 실제 어댑터', () => {
-  it('목록은 커서를 끝까지 따라간다', async () => {
+  it('목록은 첫 쪽만 읽고 끝까지 따라가지 않는다', async () => {
+    const { fetcher, sent } = fakeFetch(json(200, { items: [row()], nextCursor: 'n1' }));
+    const api = createHttpCustomerApi(createHttp(fetcher));
+    expect((await api.list(' 합성 ')).map((c) => c.id)).toEqual(['c-1']);
+    expect(sent.map((s) => s.url)).toEqual(['/api/customers?q=%ED%95%A9%EC%84%B1&limit=100']);
+  });
+
+  it('한 쪽 읽기는 active·cursor·limit을 보내고 다음 커서를 돌려준다', async () => {
     const { fetcher, sent } = fakeFetch(
-      json(200, { items: [row()], nextCursor: 'n1' }),
-      json(200, { items: [row({ id: 'c-2', name: '합성 둘' })], nextCursor: null }),
+      json(200, { items: [row({ active: false })], nextCursor: 'n2' }),
+      json(200, { items: [row({ id: 'c-2' })], nextCursor: null }),
     );
     const api = createHttpCustomerApi(createHttp(fetcher));
-    expect((await api.list(' 합성 ')).map((c) => c.id)).toEqual(['c-1', 'c-2']);
-    expect(sent.map((s) => s.url)).toEqual([
-      '/api/customers?q=%ED%95%A9%EC%84%B1&limit=100',
-      '/api/customers?q=%ED%95%A9%EC%84%B1&limit=100&cursor=n1',
-    ]);
+    const page = await api.listPage('', { active: false, limit: 50 });
+    expect([page.items[0]!.active, page.nextCursor]).toEqual([false, 'n2']);
+    expect(await api.listPage('', { active: true, limit: 50, cursor: 'n2' })).toMatchObject({ items: [{ id: 'c-2' }], nextCursor: null });
+    expect(sent.map((s) => s.url)).toEqual(['/api/customers?limit=50&active=false', '/api/customers?limit=50&cursor=n2&active=true']);
   });
 
   it('비활성 포함 목록은 includeInactive=true를 보낸다(W5 비활성 칩)', async () => {
@@ -224,7 +230,7 @@ describe('고객 실제 어댑터', () => {
   });
 
   it('기록 목록·추가는 기록 경로로, 수신 거부는 고객 PATCH로 보낸다', async () => {
-    const note = { id: 'n-1', customerId: 'c-1', content: '합성 기록', createdAt: '2026-11-29T01:00:00Z' };
+    const note = { id: 'n-1', content: '합성 기록', createdAt: '2026-11-29T01:00:00Z' };
     const { fetcher, sent } = fakeFetch(
       json(200, { items: [note], nextCursor: 'nx' }),
       json(201, note),
@@ -247,7 +253,7 @@ describe('고객 실제 어댑터 — 공통 응답(success·data·error)', () =
     new Response(JSON.stringify({ success: true, data, error: null }), { status, headers: { 'Content-Type': ENVELOPE } });
   const bad = (status: number, code: string, details: unknown = {}) =>
     new Response(JSON.stringify({ success: false, data: null, error: { code, message: '서버 문구', details } }), { status, headers: { 'Content-Type': ENVELOPE } });
-  const note = { id: 'n-1', customerId: 'c-1', content: '합성 기록', createdAt: '2026-11-29T01:00:00Z' };
+  const note = { id: 'n-1', content: '합성 기록', createdAt: '2026-11-29T01:00:00Z' };
 
   it('W1·W2: 9개 호출 모두 공통 표현을 요청하고, data 안 리소스 이름을 풀어 지금과 같은 값을 돌려준다', async () => {
     const candidate = { customerId: 'c-9', name: '합성 고객', phone: null, hint: 'phone_missing', active: true };
