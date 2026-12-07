@@ -10,7 +10,7 @@ const { NestFactory } = require('@nestjs/core');
 const { Client } = require('pg');
 const { DatabaseService } = require('../dist/database.service.js');
 const { ApiExceptionFilter } = require('../dist/common/api-exception.filter.js');
-const { AppointmentM1Controller, CalendarM1Controller } = require('../dist/appointments-m1/appointment-m1.controller.js');
+const { AppointmentM1Controller } = require('../dist/appointments-m1/appointment-m1.controller.js');
 const { AppointmentM1Service } = require('../dist/appointments-m1/appointment-m1.service.js');
 const { CalendarBlockController } = require('../dist/calendar-blocks/calendar-block.controller.js');
 const { CalendarBlockService } = require('../dist/calendar-blocks/calendar-block.service.js');
@@ -44,7 +44,7 @@ before(async () => {
 
   class TestModule {}
   Module({
-    controllers: [AppointmentM1Controller, CalendarM1Controller, CalendarBlockController],
+    controllers: [AppointmentM1Controller, CalendarBlockController],
     providers: [DatabaseService, AppointmentM1Service, CalendarBlockService],
   })(TestModule);
   app = await NestFactory.create(TestModule, { logger: false });

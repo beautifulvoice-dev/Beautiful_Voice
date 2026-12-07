@@ -11,7 +11,7 @@ const { Client } = require('pg');
 const { DatabaseService } = require('../dist/database.service.js');
 const { ApiExceptionFilter } = require('../dist/common/api-exception.filter.js');
 const { lockShopWrites } = require('../dist/common/shop-lock.js');
-const { AppointmentM1Controller, CalendarM1Controller } = require('../dist/appointments-m1/appointment-m1.controller.js');
+const { AppointmentM1Controller } = require('../dist/appointments-m1/appointment-m1.controller.js');
 const { AppointmentM1Service } = require('../dist/appointments-m1/appointment-m1.service.js');
 const { APP_SESSION_PURPOSE, signCookie } = require('../dist/owner-session.js');
 const { SettingsController } = require('../dist/settings/settings.controller.js');
@@ -49,7 +49,7 @@ before(async () => {
   await admin.query("INSERT INTO crm.shop_closure (shop_id, kind, start_date, end_date) VALUES ($1, 'holiday', '2026-12-25', '2026-12-25')", [shopA]);
 
   class TestModule {}
-  Module({ controllers: [AppointmentM1Controller, CalendarM1Controller, SettingsController], providers: [DatabaseService, AppointmentM1Service, SettingsService] })(TestModule);
+  Module({ controllers: [AppointmentM1Controller, SettingsController], providers: [DatabaseService, AppointmentM1Service, SettingsService] })(TestModule);
   app = await NestFactory.create(TestModule, { logger: false });
   app.useGlobalFilters(new ApiExceptionFilter());
   await app.listen(0, '127.0.0.1');

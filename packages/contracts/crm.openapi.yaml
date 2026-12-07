@@ -306,7 +306,6 @@ paths:
                   error: {type: 'null'}
         '400': {$ref: '#/components/responses/AppointmentListError'} # INVALID_RANGE / INVALID_CURSOR / INVALID_LIMIT
         '401': {$ref: '#/components/responses/AppointmentListError'}
-        '404': {$ref: '#/components/responses/AppointmentListError'}
         default: {$ref: '#/components/responses/AppointmentListError'}
     post:
       security: [{ownerSession: []}, {appBearer: []}]
