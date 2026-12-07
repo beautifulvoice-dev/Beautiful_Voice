@@ -200,3 +200,80 @@ test('033은 모르는 옛 값이 있으면 통째로 실패한다(ELSE 없는 �
     "SELECT domain_name FROM information_schema.columns WHERE table_schema = 'crm' AND table_name = 'customer' AND column_name = 'created_source'");
   assert.equal(column.domain_name, null, '되돌려져 옛 칸 그대로');
 });
+
+// 033 되돌리기(db/rollback/033-…down.sql) — 새 API가 뜨지 않으면 옛 API로 돌아가기 위해 손으로 실행한다(deploy/README 4절, #197 리뷰).
+const DOWN = join(__dirname, '..', 'db', 'rollback', '033-m12-source-channel.down.sql');
+
+async function apply033Down(client) {
+  await client.query('BEGIN');
+  try {
+    await client.query(await readFile(DOWN, 'utf8'));
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  }
+}
+
+/** migrate.cjs처럼 033까지 적용했다는 기록을 남긴다(되돌리기가 이 기록을 지운다). */
+async function recordApplied(client) {
+  await client.query('CREATE TABLE IF NOT EXISTS crm.schema_migration (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())');
+  await client.query('INSERT INTO crm.schema_migration (name) VALUES ($1)', [MIGRATION]);
+}
+
+test('되돌리기: 033 전후에 쓴 값이 옛 값으로 돌아가고, 옛 API의 쓰기 4종이 다시 되며, 033을 다시 올릴 수 있다', async () => {
+  const client = await databaseBefore033();
+  const legacy = {};
+  for (const old of ['manual', 'voice_task', 'onboarding', 'csv_import']) legacy[old] = await addCustomer(client, shopA, old);
+  await apply033(client);
+  await recordApplied(client);
+  // 033 뒤 새 API가 쓴 행(웹·앱 손 입력, 장부)
+  const appCustomer = await addCustomer(client, shopA, 'app_manual');
+  const csvCustomer = await addCustomer(client, shopA, 'csv');
+  await insertRow(client, 'customer_notes', shopA, appCustomer, 'app_manual');
+  await insertRow(client, 'calendar_block', shopA, null, 'web_manual');
+  await insertRow(client, 'appointment_m1', shopA, appCustomer, 'app_manual');
+  const versions = 'SELECT id, version, updated_at FROM crm.customer ORDER BY id';
+  const beforeVersions = (await client.query(versions)).rows;
+
+  await apply033Down(client);
+
+  assert.deepEqual((await client.query(versions)).rows, beforeVersions, '되돌리기는 version·수정 시각을 바꾸지 않는다');
+  const { rows: c } = await client.query('SELECT id, created_source FROM crm.customer WHERE shop_id = $1', [shopA]);
+  const sourceOf = Object.fromEntries(c.map((r) => [r.id, r.created_source]));
+  assert.deepEqual(
+    [...Object.values(legacy), appCustomer, csvCustomer].map((id) => sourceOf[id]),
+    ['manual', 'voice_task', 'onboarding', 'csv_import', 'manual', 'csv_import']);
+  assert.deepEqual((await client.query('SELECT created_source FROM crm.customer_notes')).rows, [{ created_source: 'manual' }]);
+  assert.deepEqual((await client.query('SELECT created_source FROM crm.calendar_block')).rows, [{ created_source: 'manual' }]);
+  const { rows: column } = await client.query(
+    "SELECT 1 FROM information_schema.columns WHERE table_schema = 'crm' AND table_name = 'appointment_m1' AND column_name = 'created_source'");
+  assert.equal(column.length, 0, '예약 출처 칸이 없다');
+  assert.equal((await client.query('SELECT 1 FROM crm.schema_migration WHERE name = $1', [MIGRATION])).rowCount, 0);
+
+  // 옛 API처럼 쓴다: 고객은 manual, 기록·차단·예약은 출처 없이(기본값).
+  await asApp(client, shopA, async () => {
+    const id = await addCustomer(client, shopA, 'manual');
+    await insertRow(client, 'customer_notes', shopA, id, undefined);
+    await insertRow(client, 'calendar_block', shopA, null, undefined);
+    await insertRow(client, 'appointment_m1', shopA, id, undefined);
+  });
+  await assert.rejects(addCustomer(client, shopA, 'web_manual'), { code: '23514' }, '새 값은 옛 CHECK에 막힌다');
+  await asApp(client, shopA, async () => {
+    await assert.rejects(insertRow(client, 'calendar_block', shopA, null, 'manual'), { code: '42501' }, '차단 출처 쓰기 권한도 되돌린다');
+  });
+
+  await apply033(client); // 고친 뒤 다시 올릴 수 있다
+  assert.equal((await client.query('SELECT created_source FROM crm.appointment_m1')).rows[0].created_source, 'web_manual');
+});
+
+test('되돌리기는 옛 코드가 받지 못하는 값이 있으면 통째로 실패한다(ELSE 없는 매핑)', async () => {
+  const client = await databaseBefore033();
+  await apply033(client);
+  await recordApplied(client);
+  await addCustomer(client, shopA, 'sms');
+  await assert.rejects(apply033Down(client), { code: '23502' });
+  const { rows: [column] } = await client.query(
+    "SELECT domain_name FROM information_schema.columns WHERE table_schema = 'crm' AND table_name = 'customer' AND column_name = 'created_source'");
+  assert.equal(column.domain_name, 'source_channel', '아무것도 바뀌지 않았다');
+});

@@ -116,3 +116,35 @@ curl -fsS https://dev.example.com/api/health
 브라우저에서 카카오 로그인 후 최초 동의 문구가 표시되는지 확인한다. 동의를 저장하면 시연 매장이 열리고, 새로고침해도 동의 화면이 다시 뜨지 않아야 한다. 다른 매장 조회도 거부되는지 확인한다. 재배포에도 같은 공개 주소·포트 설정을 사용한다. 장애 시 `"${compose[@]}" ps`와 `"${compose[@]}" logs --tail=100 api web`으로 어느 서비스에서 실패했는지 확인한다.
 
 Caddy 접근 로그를 켜는 경우 고객 목록 요청의 `q`와 `cursor` 쿼리 값을 로그에서 가린다. 검색어와 페이지 커서에는 고객 이름이나 전화번호가 포함될 수 있다.
+
+## 4. 쓰기를 멈추고 하는 마이그레이션 (033 출처 10종)
+
+`033-m12-source-channel.sql`은 고객·기록·차단 출처를 새 값으로 바꾸고, 예약에 기본값 없는 출처 칸을 더한다. 적용하는 순간 **옛 API의 쓰기 4종(고객 등록·기록 추가·예약 등록·관리 불가 시간 등록)이 모두 실패**하고, 컨테이너만 옛 버전으로 돌려서는 복구되지 않는다. 그래서 API를 멈춘 채 마이그레이션하고, 새 API의 쓰기를 확인한 뒤 연다. 실기기 확인처럼 dev를 쓰는 일정과 겹치지 않는 시간에 한다.
+
+1. **준비:** 배포할 커밋을 체크아웃하고 `"${compose[@]}" build`까지 끝낸다(멈춘 시간을 줄인다). 지금 돌고 있는 커밋 해시를 적어 둔다. RDS 콘솔에서 수동 스냅샷을 만든다.
+2. **쓰기 멈춤:** `"${compose[@]}" stop api` — 웹은 열려 있어도 `/api/*`가 502라 쓰기가 들어오지 않는다.
+3. **마이그레이션:** 2절의 마이그레이션 명령을 그대로 실행한다. 실패하면 한 트랜잭션이라 DB는 그대로다 → 옛 커밋으로 `up -d --wait`하고 끝낸다.
+4. **새 API 시작:** `"${compose[@]}" up -d --wait` 후 `curl -fsS http://127.0.0.1:8080/api/health`.
+5. **쓰기 4종 확인:** 시연 원장으로 로그인해 합성 데이터로 고객 등록 → 그 고객에 기록 추가 → 예약 등록 → 관리 불가 시간 등록을 한 번씩 한다. 넷 다 저장되면 연다. 확인용 고객은 숨기고 예약·차단은 지운다.
+6. **실패 복구(4·5에서 실패):** 아래 순서로 033 이전으로 되돌린다.
+
+```bash
+"${compose[@]}" stop api
+read -rsp 'Migration DB URL: ' migration_url
+printf '\n'
+printf '%s' "$migration_url" | "${compose[@]}" run --rm -T --no-deps api node -e '
+  const fs = require("node:fs");
+  const { Client } = require("pg");
+  const sql = fs.readFileSync("db/rollback/033-m12-source-channel.down.sql", "utf8");
+  (async () => {
+    const client = new Client({ connectionString: fs.readFileSync(0, "utf8") });
+    await client.connect();
+    try { await client.query("BEGIN"); await client.query(sql); await client.query("COMMIT"); }
+    catch (error) { await client.query("ROLLBACK"); throw error; }
+    finally { await client.end(); }
+  })().catch((error) => { console.error(error.message); process.exitCode = 1; });
+'
+unset migration_url
+```
+
+되돌리기가 성공하면 적어 둔 옛 커밋을 체크아웃해 `build` → `up -d --wait` → 헬스 체크 → 쓰기 4종을 다시 확인한다. 되돌리기는 033 뒤에 쓴 값도 옛 값으로 바꾸고(웹·앱 손 입력 → `manual`), 예약 출처 칸은 지운다. 옛 코드가 받지 못하는 값(`sms`·`naver` 등)이 있으면 통째로 실패하는데, 그때는 1에서 만든 RDS 스냅샷으로 복원한다.
