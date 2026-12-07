@@ -318,9 +318,9 @@ function CalendarScreen() {
 
       {loading && <p className="py-8 text-center text-sm text-ink-soft">불러오는 중…</p>}
       {failed && <ErrorState onRetry={reload} />}
-      {resources.map(({ label, status, retry }) => status !== 'ok' && (
+      {resources.map(({ label, status, retry, note }) => status !== 'ok' && (
         <p key={label} role="status" className={cn('text-sm text-ink-soft', phone && 'px-5')}>
-          {status === 'loading' ? `${label} 불러오는 중…` : `${label} 조회를 완료하지 못했어요. `}
+          {status === 'loading' ? `${label} 불러오는 중…` : `${label} 조회를 완료하지 못했어요. ${note ?? ''}`}
           {status === 'error' && <button type="button" className="font-bold underline" onClick={retry}>다시 불러오기</button>}
         </p>
       ))}

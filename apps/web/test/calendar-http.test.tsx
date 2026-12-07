@@ -335,6 +335,29 @@ describe('캘린더 화면의 독립 조회', () => {
     expect(sent.filter(({ url }) => url.split('?')[0]?.endsWith(`/${resource}`))).toHaveLength(2);
   });
 
+  it('차단 재조회는 성공하고 함께 다시 읽은 예약만 실패하면 이전 겹침 판정을 쓰지 않고 미확인으로 알린다', async () => {
+    const replies = defaults();
+    // 처음: 예약은 b1과 겹친다는 판정, 차단 조회는 503. 다시 불러오기: 차단은 b1이 지워진 결과, 예약은 503. 마지막: 예약 판정 갱신.
+    replies['GET /appointments'] = [appointments([appt('a1', { blockedBy: ['b1'] })]), fail(503, 'UNAVAILABLE'), appointments([appt('a1')])];
+    replies['GET /calendar-blocks'] = [fail(503, 'UNAVAILABLE'), json(200, { items: [], nextCursor: null })];
+    const { api } = fake(replies);
+    renderCalendar(api);
+
+    expect(await screen.findByRole('button', { name: /합성 고객.*겹침/ })).toHaveAttribute('data-overlap', 'true');
+    const blocksError = (await screen.findByText('관리 불가 시간 조회를 완료하지 못했어요.')).closest('[role="status"]')!;
+    await userEvent.click(within(blocksError as HTMLElement).getByRole('button', { name: '다시 불러오기' }));
+
+    const stale = (await screen.findByText(/예약 조회를 완료하지 못했어요\. 겹침 표시는 다시 불러온 뒤 보여요\./)).closest('[role="status"]')!;
+    expect(screen.queryByText('관리 불가 시간 조회를 완료하지 못했어요.')).not.toBeInTheDocument();
+    const card = screen.getByRole('button', { name: /합성 고객/ });
+    expect(card).not.toHaveAttribute('data-overlap');
+    expect(within(card).queryByText('겹침')).not.toBeInTheDocument();
+
+    await userEvent.click(within(stale as HTMLElement).getByRole('button', { name: '다시 불러오기' }));
+    await waitFor(() => expect(screen.queryByText(/겹침 표시는 다시 불러온 뒤 보여요/)).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: /합성 고객/ })).not.toHaveAttribute('data-overlap');
+  });
+
   it('모바일 월간에서 예약 조회가 실패해도 선택한 날의 관리 불가 시간을 표시한다', async () => {
     setTestWidth(375);
     const { api } = fake({ ...defaults(), 'GET /appointments': [fail(503, 'UNAVAILABLE')] });
