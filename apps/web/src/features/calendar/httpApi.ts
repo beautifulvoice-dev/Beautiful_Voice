@@ -17,7 +17,7 @@ import type {
   Page,
 } from '@bv/contracts';
 import { randomKey } from '@/features/settings/useSaveAction';
-import { HttpError, NetworkError, shopPath, type Http } from '@/lib/http';
+import { HttpError, NetworkError, sessionPath, type Http } from '@/lib/http';
 import type { CalendarApi, CalendarReads, SavedAppointment, SaveReject, SaveResult } from './api';
 import { visibleStaff, type CalendarAppointment, type CalendarBlock, type Menu, type Staff } from './model';
 
@@ -65,8 +65,8 @@ function toReject(err: unknown): SaveResult<never> {
 /** 화면 표시용 칸 — 바꾸기 요청에 싣지 않는다. */
 const DISPLAY_ONLY = new Set(['customerName', 'customerPhone', 'menuName']);
 
-export function createHttpCalendarApi(http: Http, shopId: string): CalendarApi {
-  const path = (...s: string[]) => shopPath(shopId, ...s);
+export function createHttpCalendarApi(http: Http): CalendarApi {
+  const path = sessionPath;
   async function list<T>(fetchPage: (cursor: string | null) => Promise<Page<T>>): Promise<T[]> {
     const items: T[] = [];
     const seen = new Set<string>();
