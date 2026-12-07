@@ -42,6 +42,8 @@ const NEGOTIATED_JSON_INPUTS: readonly { method: string; path: RegExp }[] = [
   { method: 'POST', path: new RegExp(`^/api/actions/(?:resolve-batch|${ID}/(?:preview|resolve|dismiss|undismiss|reopen))/?$`, 'i') },
   // 고객 고치기, 예약 고치기(상태 변경 포함), 메뉴·담당자 고치기, 관리 불가 시간 고치기
   { method: 'PATCH', path: routes(`customers/${ID}`, `appointments/${ID}`, `menus/${ID}`, `staff/${ID}`, `calendar-blocks/${ID}`) },
+  // 장부 가져오기·미리 보기(세션 주소만 있다)
+  { method: 'POST', path: /^\/api\/customer-imports(?:\/preview)?\/?$/i },
   // 문자 양식 고치기(세션 주소만 있다)
   { method: 'PATCH', path: /^\/api\/sms-templates\/[^/]+\/?$/i },
   // 고객 비활성·수신 거부, 설정 3개(영업시간·매장 안내 정보·예약 규칙)
@@ -153,7 +155,7 @@ export class AppointmentListExceptionFilter extends ApiExceptionFilter {
   }
 }
 
-function failure(error: ErrorResponse<string>, status: number): JsonFailure<string> {
+export function failure(error: ErrorResponse<string>, status: number): JsonFailure<string> {
   return {
     success: false,
     data: null,

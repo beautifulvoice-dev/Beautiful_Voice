@@ -6,7 +6,7 @@ import { FieldsInvalidError, SettingsInvalidError, SettingsNotFoundError, Versio
 import { createHttpSettingsApi } from '@/features/settings/httpApi';
 import { SmsTemplateConflictError, SmsTemplateInvalidError } from '@/features/smsTemplates/api';
 import { createHttpSmsTemplateApi } from '@/features/smsTemplates/httpApi';
-import { createHttp, HttpError, NetworkError, sessionPath, shopPath, type Fetcher } from '@/lib/http';
+import { createHttp, HttpError, NetworkError, sessionPath, type Fetcher } from '@/lib/http';
 import { createRetryKey } from '@/lib/retryKey';
 
 interface Sent {
@@ -38,10 +38,9 @@ const json = (status: number, body: unknown) =>
 const fail = (status: number, code: string, details: unknown = {}) => json(status, { code, message: '서버 문구', details });
 
 describe('공통 요청부', () => {
-  it('매장 경로는 칸마다 인코딩하고, 빈 쿼리는 빼고, 쓰기에는 키·JSON 헤더를 붙인다', async () => {
+  it('세션 경로는 칸마다 인코딩하고, 빈 쿼리는 빼고, 쓰기에는 키·JSON 헤더를 붙인다', async () => {
     const { fetcher, sent } = fakeFetch(json(200, { ok: 1 }), new Response(null, { status: 204 }));
     const h = createHttp(fetcher);
-    expect(shopPath('s 1', 'customers', 'a/b')).toBe('/api/shops/s%201/customers/a%2Fb');
     expect(sessionPath('actions', 'a/b', 'resolve')).toBe('/api/actions/a%2Fb/resolve');
     expect(await h.get('/x', { query: { q: '김 하늘', cursor: null, limit: 20, empty: '' } })).toEqual({ ok: 1 });
     expect(sent[0]!.url).toBe('/x?q=%EA%B9%80+%ED%95%98%EB%8A%98&limit=20');
@@ -227,7 +226,7 @@ describe('고객 실제 어댑터', () => {
   });
 
   it('기록 목록·추가, 수신 거부는 각 경로로 보내고 이미 그 상태면 최신 행을 돌려준다', async () => {
-    const note = { id: 'n-1', content: '합성 기록', createdSource: 'manual', createdAt: '2026-11-29T01:00:00Z' };
+    const note = { id: 'n-1', content: '합성 기록', createdAt: '2026-11-29T01:00:00Z' };
     const { fetcher, sent } = fakeFetch(
       json(200, { items: [note], nextCursor: 'nx' }),
       json(201, note),
@@ -236,7 +235,7 @@ describe('고객 실제 어댑터', () => {
       json(200, row({ smsOptOut: true, version: 4 })),
     );
     const api = createHttpCustomerApi(createHttp(fetcher));
-    expect(await api.listNotes('c-1', 'cur')).toEqual({ items: [{ id: 'n-1', content: '합성 기록', createdSource: 'manual', createdAt: '2026-11-29T01:00:00Z' }], nextCursor: 'nx' });
+    expect(await api.listNotes('c-1', 'cur')).toEqual({ items: [{ id: 'n-1', content: '합성 기록', createdAt: '2026-11-29T01:00:00Z' }], nextCursor: 'nx' });
     expect(sent[0]!.url).toBe('/api/customers/c-1/notes?limit=20&cursor=cur');
     await api.addNote('c-1', '합성 기록', { idempotencyKey: 'k-n' });
     expect(sent[1]).toMatchObject({ method: 'POST', url: '/api/customers/c-1/notes', body: { content: '합성 기록' } });
@@ -253,7 +252,7 @@ describe('고객 실제 어댑터 — 공통 응답(success·data·error)', () =
     new Response(JSON.stringify({ success: true, data, error: null }), { status, headers: { 'Content-Type': ENVELOPE } });
   const bad = (status: number, code: string, details: unknown = {}) =>
     new Response(JSON.stringify({ success: false, data: null, error: { code, message: '서버 문구', details } }), { status, headers: { 'Content-Type': ENVELOPE } });
-  const note = { id: 'n-1', content: '합성 기록', createdSource: 'manual', createdAt: '2026-11-29T01:00:00Z' };
+  const note = { id: 'n-1', content: '합성 기록', createdAt: '2026-11-29T01:00:00Z' };
 
   it('W1·W2: 9개 호출 모두 공통 표현을 요청하고, data 안 리소스 이름을 풀어 지금과 같은 값을 돌려준다', async () => {
     const candidate = { customerId: 'c-9', name: '합성 고객', phone: null, hint: 'phone_missing', active: true };
@@ -272,7 +271,7 @@ describe('고객 실제 어댑터 — 공통 응답(success·data·error)', () =
     expect((await api.list('')).map((c) => c.id)).toEqual(['c-1']);
     expect(await api.get('c-1')).toMatchObject({ id: 'c-1', visits: null });
     expect(await api.checkSameName({ name: '합성 고객', phone: null })).toEqual({ needsReview: true, candidates: [candidate] });
-    expect(await api.listNotes('c-1')).toEqual({ items: [{ id: 'n-1', content: '합성 기록', createdSource: 'manual', createdAt: '2026-11-29T01:00:00Z' }], nextCursor: 'nx' });
+    expect(await api.listNotes('c-1')).toEqual({ items: [{ id: 'n-1', content: '합성 기록', createdAt: '2026-11-29T01:00:00Z' }], nextCursor: 'nx' });
     expect(await api.create({ name: '합성 고객' })).toMatchObject({ id: 'c-2', version: 1 });
     expect(await api.update('c-1', { memo: '새 메모' }, { version: 2 })).toMatchObject({ memo: '새 메모', version: 3 });
     expect(await api.setActive('c-1', false, { version: 3 })).toMatchObject({ active: false, version: 4 });

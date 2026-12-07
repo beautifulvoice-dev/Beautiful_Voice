@@ -3,6 +3,7 @@ import { AppShell } from '@/components/layout/AppShell';
 import { EmptyState } from '@/components/states/DataState';
 import { RequireSession } from '@/features/auth/RequireSession';
 import { CompletionHomePreview } from '@/pages/home/CompletionHomePreview';
+import { UnreadContactsPage } from '@/pages/home/UnreadContacts';
 import { CalendarPage } from '@/pages/calendar/CalendarPage';
 import { LoginPage } from '@/pages/LoginPage';
 import { CustomerDetailPage } from '@/pages/customers/CustomerDetailPage';
@@ -31,6 +32,7 @@ export const routes: RouteObject[] = [
       // 앱도 허가 탭이 초기 진입 화면이다(QA#16, 12/02).
       { index: true, element: <Navigate to="/home" replace /> },
       { path: 'home', element: <CompletionHomePreview /> },
+      { path: 'home/contacts', element: <UnreadContactsPage /> },
       { path: 'calendar', element: <CalendarPage /> },
       {
         // 2단 배치(설계 2026-11-29 L1~L3): /customers·/customers/:id가 같은 틀(왼쪽 목록 | 오른쪽 칸)을 쓴다 —

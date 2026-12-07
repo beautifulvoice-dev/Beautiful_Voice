@@ -57,7 +57,7 @@ export type PreviewWarnings = CalendarApi['previewWarnings'];
 const NO_CALENDAR = { data: { appointments: [], blocks: [], businessHours: null }, startAt: '' };
 const CUSTOM = 'custom';
 
-export function BookingInspector({ card, pending, preview, onAccept, onRetry }: {
+export function BookingInspector({ card, pending, preview, onAccept, onRetry, onDismiss }: {
   card: BookingCard;
   /** 보내는 중이거나 결과를 모르는 앞선 수락. 있으면 입력을 잠근다. 결과를 모를 때만 [다시 확인]을 보인다. */
   pending?: PendingAccept;
@@ -65,6 +65,8 @@ export function BookingInspector({ card, pending, preview, onAccept, onRetry }: 
   preview?: PreviewWarnings | null;
   onAccept: (body: BookingAcceptRequest) => void;
   onRetry: () => void;
+  /** [치우기] — 3초 실행 취소는 홈이 맡는다(S3-R3). 보내는 중이거나 결과를 모르는 수락이 있으면 숨긴다. */
+  onDismiss: () => void;
 }) {
   const phoneLayout = useIsPhone();
   const panel = useRef<HTMLElement>(null);
@@ -163,8 +165,11 @@ export function BookingInspector({ card, pending, preview, onAccept, onRetry }: 
             <ActionButton variant="brandSolid" size="large" className="w-full rounded-lg" loading={pending.sending} onClick={onRetry}>다시 확인</ActionButton>
           </div>
         ) : (
-          <ActionButton variant="brandSolid" size="large" className="w-full rounded-lg" disabled={!canAccept} loading={pending?.sending}
-            onClick={() => canAccept && onAccept({ cardVersion: card.cardVersion, changes })}>수락</ActionButton>
+          <div className="grid gap-2">
+            <ActionButton variant="brandSolid" size="large" className="w-full rounded-lg" disabled={!canAccept} loading={pending?.sending}
+              onClick={() => canAccept && onAccept({ cardVersion: card.cardVersion, changes })}>수락</ActionButton>
+            {!pending && <ActionButton variant="ghost" size="medium" className="w-full" onClick={onDismiss}>치우기</ActionButton>}
+          </div>
         )}
       </div>
     </aside>

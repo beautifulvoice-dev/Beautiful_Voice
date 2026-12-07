@@ -45,11 +45,6 @@ export interface Http {
   send<T>(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, options?: RequestOptions): Promise<T>;
 }
 
-/** '/api/shops/{shopId}/…' — 칸마다 인코딩한다. */
-export function shopPath(shopId: string, ...segments: string[]): string {
-  return sessionPath('shops', shopId, ...segments);
-}
-
 /** '/api/…' — 매장은 로그인 세션으로 결정한다. */
 export function sessionPath(...segments: string[]): string {
   return ['/api', ...segments.map((segment) => encodeURIComponent(segment))].join('/');
@@ -71,6 +66,13 @@ export const resourceOf = (name: string) => (data: unknown) => {
   const resource = isRecord(data) ? data[name] : undefined;
   if (!isRecord(resource)) throw new Error(`공통 응답 data에 ${name}이 없다`);
   return resource;
+};
+
+/** 공통 응답 data 안의 목록. 옛 JSON({ items })과 같은 모양으로 돌려줘 화면 코드는 그대로다. 모양이 다르면 던진다(위와 같은 이유). */
+export const listOf = (name: string) => (data: unknown) => {
+  const items = isRecord(data) ? data[name] : undefined;
+  if (!Array.isArray(items) || !items.every(isRecord)) throw new Error(`공통 응답 data에 ${name} 목록이 없다`);
+  return { items };
 };
 
 export function envelopeField(name: string) {

@@ -33,12 +33,12 @@ async function openCard(name: RegExp, user: ReturnType<typeof userEvent.setup>) 
 
 const acceptButton = () => screen.getByRole('button', { name: '수락' });
 
-it('예약 카드가 완료 카드와 한 목록에 보이고, 수락 창구가 없으면(실제 모드 전) 보이지 않는다', async () => {
+it('예약·문의 카드가 완료 카드와 한 목록에 보이고, 수락 창구가 없으면(실제 모드 전) 보이지 않는다', async () => {
   const cards = createMockCards(() => null, seedHomeCards(TODAY));
   const { unmount } = render(<MemoryRouter><CompletionHomePreview api={createMockActions(() => cards.pending())} cards={cards} /></MemoryRouter>);
   const queue = screen.getByRole('region', { name: /내가 허가할 일/ });
   expect(await within(queue).findByRole('button', { name: /예약.*고객K/ })).toBeInTheDocument();
-  expect(within(queue).queryByRole('button', { name: /문의.*고객N/ })).not.toBeInTheDocument(); // 문의 카드는 다음 PR
+  expect(within(queue).getByRole('button', { name: /문의.*고객N/ })).toBeInTheDocument();
   unmount();
   render(<MemoryRouter><CompletionHomePreview api={createMockActions(() => cards.pending())} cards={null} /></MemoryRouter>);
   await screen.findByRole('region', { name: /내가 허가할 일/ });
@@ -212,4 +212,38 @@ it('번호가 있는 카드는 수락하면 확정 문자를 보낸다고 한 �
   const { user } = setup();
   const panel = await openCard(/고객K/, user);
   expect(within(panel).getByText('수락하면 확정 문자를 보내요.')).toBeInTheDocument();
+});
+
+it('예약 카드 [치우기]: 바로 목록에서 빠지고, 3초 안에 [실행 취소]하면 대기로 돌아와 아무것도 보내지 않는다. 3초가 지나면 보낸다(AC-S3-3)', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const { cards, create } = setup();
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const dismiss = vi.spyOn(cards, 'dismiss');
+    let panel = await openCard(/고객K/, user);
+    await user.click(within(panel).getByRole('button', { name: '치우기' }));
+    expect(screen.queryByRole('button', { name: /예약.*고객K/ })).not.toBeInTheDocument();
+    expect(screen.getByText('고객K님 예약 카드를 치웠어요.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /실행 취소/ }));
+    expect(screen.getByRole('button', { name: /예약.*고객K/ })).toBeInTheDocument();
+    await act(async () => { vi.advanceTimersByTime(3_200); });
+    expect(dismiss).not.toHaveBeenCalled();
+    panel = await openCard(/고객K/, user);
+    await user.click(within(panel).getByRole('button', { name: '치우기' }));
+    await act(async () => { vi.advanceTimersByTime(3_000); });
+    expect(dismiss).toHaveBeenCalledWith(expect.stringMatching(/201$/), 1, expect.any(String));
+    expect(create).not.toHaveBeenCalled();
+    expect(cards.pending().some(({ id }) => id.endsWith('201'))).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('결과를 모르는 수락이 남아 있으면 [치우기]를 숨긴다', async () => {
+  const { accept, user } = setup();
+  accept.mockRejectedValueOnce(new NetworkError());
+  const panel = await openCard(/고객K/, user);
+  await user.click(acceptButton());
+  expect(await within(panel).findByRole('button', { name: '다시 확인' })).toBeInTheDocument();
+  expect(within(panel).queryByRole('button', { name: '치우기' })).not.toBeInTheDocument();
 });

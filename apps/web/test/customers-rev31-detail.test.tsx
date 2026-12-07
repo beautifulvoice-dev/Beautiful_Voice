@@ -29,8 +29,8 @@ const seed = () => ({
   visits: {},
   notes: {
     c1: [
-      { id: 'n1', content: '첫 상담 방문', createdSource: 'migrated' as const, createdAt: '2026-10-28T04:25:00Z' },
-      { id: 'n2', content: '건성·민감성 피부', createdSource: 'manual' as const, createdAt: '2026-11-11T06:10:00Z' },
+      { id: 'n1', content: '첫 상담 방문', createdAt: '2026-10-28T04:25:00Z' },
+      { id: 'n2', content: '건성·민감성 피부', createdAt: '2026-11-11T06:10:00Z' },
     ],
   },
 });

@@ -3,7 +3,7 @@
 import type { ImportJob, ImportReport, ImportRow } from '@bv/contracts';
 import { createContext, useContext, useMemo } from 'react';
 import { FAKE_API } from '@/lib/apiMode';
-import { HttpError, http, sessionPath, type Http } from '@/lib/http';
+import { HttpError, http, resourceOf, sessionPath, type Http } from '@/lib/http';
 
 export interface ImportFile {
   fileName: string;
@@ -17,10 +17,15 @@ export interface CustomerImportApi {
   run(file: ImportFile, idempotencyKey: string): Promise<ImportJob>;
 }
 
+// 공통 응답 data를 풀어 지금 모양으로 돌려준다. 서버가 옛 JSON으로 답해도 같은 값이고, 모양이 다르면 연결 실패로 본다(lib/http).
+const reportData = resourceOf('report');
+const customerImportData = resourceOf('customerImport');
+
 export function createHttpCustomerImportApi(client: Http): CustomerImportApi {
   return {
-    preview: (file) => client.send<ImportReport>('POST', sessionPath('customer-imports', 'preview'), { body: file }),
-    run: (file, idempotencyKey) => client.send<ImportJob>('POST', sessionPath('customer-imports'), { body: file, idempotencyKey }),
+    preview: (file) => client.send<ImportReport>('POST', sessionPath('customer-imports', 'preview'), { envelope: reportData, body: file }),
+    run: (file, idempotencyKey) =>
+      client.send<ImportJob>('POST', sessionPath('customer-imports'), { envelope: customerImportData, body: file, idempotencyKey }),
   };
 }
 

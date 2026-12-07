@@ -128,13 +128,13 @@ test('browser login issues a session and only authorizes the current shop', asyn
     + sessionCookie.slice(signatureAt + 1);
 
   assert.equal((await request('/api/auth/session', tampered)).status, 401);
-  assert.equal((await request('/api/shops/' + shopId)).status, 401);
+  assert.equal((await request('/api/shop')).status, 401);
   const session = await request('/api/auth/session', sessionCookie);
   assert.equal(session.status, 200);
   const pending = await session.json();
   assert.equal(pending.shopId, shopId);
   assert.equal(pending.consent.text, 'Synthetic consent');
-  assert.equal((await request('/api/shops/' + shopId, sessionCookie)).status, 403);
+  assert.equal((await request('/api/shop', sessionCookie)).status, 403);
   assert.equal((await sessionProbe({ Authorization: appBearer(60) })).status, 403);
   const accept = (version, origin) => browserFetch(base + '/api/auth/consent', {
     method: 'POST',
@@ -149,7 +149,7 @@ test('browser login issues a session and only authorizes the current shop', asyn
     assert.equal((await request('/api/auth/kakao/start')).status, 503);
     assert.equal((await request(callback + state, stateCookie)).status, 503);
     assert.equal((await request('/api/auth/session', sessionCookie)).status, 503);
-    assert.equal((await request('/api/shops/' + shopId, sessionCookie)).status, 503);
+    assert.equal((await request('/api/shop', sessionCookie)).status, 503);
     assert.equal((await accept(pending.consent.version, 'https://example.test')).status, 503);
     assert.equal(accepted.size, 0);
   } finally {
@@ -170,13 +170,27 @@ test('browser login issues a session and only authorizes the current shop', asyn
   assert.equal((await sessionProbe({ Authorization: appBearer(-1), Cookie: sessionCookie })).status, 401);
   assert.equal((await sessionProbe({ Authorization: 'Bearer ' + sessionCookie.slice('bv_session='.length) })).status, 401);
   assert.equal((await sessionProbe({ Cookie: 'bv_session=' + appBearer(60).slice('Bearer '.length) })).status, 401);
-  const blocked = await request('/api/shops/' + otherShop, sessionCookie);
-  assert.equal(blocked.status, 404);
-  assert.equal((await blocked.json()).code, 'SHOP_NOT_FOUND');
+  // 옛 주소 GET /api/shops/{shopId}는 없앴다 — 매장은 세션 주소로만 읽는다(ADR-0009).
+  assert.equal((await request('/api/shops/' + shopId, sessionCookie)).status, 404);
   assert.equal(shopReads, 0);
-  const allowed = await request('/api/shops/' + shopId, sessionCookie);
+  // 세션 주소 GET /api/shop: 웹 쿠키·앱 Bearer 모두 세션의 매장을 준다. 공통 응답은 data.shop.
+  const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
+  const currentShop = (headers) => browserFetch(base + '/api/shop', { headers });
+  const allowed = await currentShop({ Cookie: sessionCookie });
   assert.equal(allowed.status, 200);
   assert.deepEqual(await allowed.json(), shop);
+  // 앱이 다른 매장 id를 보내도 세션의 매장만 준다.
+  assert.deepEqual(await (await currentShop({ Authorization: appBearer(60), 'X-Shop-Id': otherShop })).json(), shop);
+  const wrapped = await currentShop({ Authorization: appBearer(60), Accept: ENVELOPE });
+  assert.equal(wrapped.status, 200);
+  assert.equal(wrapped.headers.get('content-type').split(';')[0], ENVELOPE);
+  assert.equal(wrapped.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await wrapped.json(), { success: true, data: { shop }, error: null });
+  const anonymous = await currentShop({ Accept: ENVELOPE });
+  assert.equal(anonymous.status, 401);
+  assert.deepEqual(await anonymous.json(), {
+    success: false, data: null, error: { code: 'UNAUTHENTICATED', message: '다시 로그인해 주세요.', details: {} },
+  });
   membership = otherShop;
   assert.equal((await request('/api/auth/session', sessionCookie)).status, 401);
   assert.equal((await sessionProbe({ Authorization: appBearer(60) })).status, 401);

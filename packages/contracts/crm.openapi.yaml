@@ -9,7 +9,7 @@ info:
     동시 수정: 고칠 수 있는 행은 version을 돌려주고, 수정 요청에 받은 version을 실어 보낸다. 다르면 409 VERSION_CONFLICT.
     설정은 사람만 바꾼다(결정 R0). 이 경로들은 원장 세션 전용이고 AI 실행기는 쓰지 않는다.
     DB(#43, 스키마 crm): 예약은 appointment_m1. 메뉴·담당자·고객·예약의 version·updatedAt은 수정 때 DB 트리거가 올린다. 매장 설정 행은 매장을 만들 때 DB가 만든다.
-    고객 created_source는 서버가 채운다(웹 등록 = manual) — 계약에는 없다.
+    고객·기록의 출처(created_source)는 서버가 정하고 응답에 없다(M12-R8).
 paths:
   # ── 설정 (BEA-166·167, 2A-1) ───────────────────────────
   /api/settings/business-hours:
@@ -578,11 +578,10 @@ components:
     CustomerNote:
       type: object
       description: '부모 고객 id는 주소(/api/customers/{customerId}/notes)에 있어 응답에 다시 싣지 않는다'
-      required: [id, content, createdSource, createdAt]
+      required: [id, content, createdAt]
       properties:
         id: {type: string, format: uuid}
         content: {type: string}
-        createdSource: {enum: [manual, voice_task, csv_import, migrated]}
         createdAt: {type: string, format: date-time}
     CustomerFields:
       type: object
