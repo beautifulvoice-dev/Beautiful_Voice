@@ -44,7 +44,7 @@ function toCustomerError(err: unknown): unknown {
 // 공통 응답({ success, data, error })을 고른다. data 안의 리소스 이름을 지금 타입으로 풀어 화면 코드는 바뀌지 않는다.
 // 서버가 옛 JSON으로 답해도(전환 중) 같은 값으로 읽는다(lib/http).
 // 이름이 없거나 모양이 다르면 던진다 — lib/http가 연결 실패(NetworkError)로 바꿔, 화면은 "다시 시도"를 보인다(#168 리뷰 🟡1).
-const pageOf = (name: string) => (data: unknown) => {
+export const pageOf = (name: string) => (data: unknown) => {
   const items = isRecord(data) ? data[name] : undefined;
   const nextCursor = isRecord(data) ? data.nextCursor : undefined;
   if (!Array.isArray(items) || (nextCursor !== null && typeof nextCursor !== 'string')) throw new Error(`공통 응답 data에 ${name} 목록이 없다`);
