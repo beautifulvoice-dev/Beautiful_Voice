@@ -26,14 +26,14 @@ function fake(replies: Record<string, Reply[]>) {
     const method = init.method ?? 'GET';
     const headers = init.headers as Record<string, string>;
     sent.push({ url, method, key: headers['Idempotency-Key'], body: init.body ? JSON.parse(init.body as string) : undefined });
-    const route = `${method} ${url.split('?')[0]!.replace('/api/shops/shop-1', '')}`;
+    const route = `${method} ${url.split('?')[0]!.replace(/^\/api/, '')}`;
     const next = replies[route]?.shift();
     if (!next) throw new Error(`준비한 응답이 없다: ${route}`);
     if (typeof next === 'function') return next(url);
     if (!(next instanceof Response)) throw next;
     return next;
   };
-  return { api: createHttpCalendarApi(createHttp(fetcher), 'shop-1'), sent };
+  return { api: createHttpCalendarApi(createHttp(fetcher)), sent };
 }
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
 const fail = (status: number, code: string, details: unknown = {}) => json(status, { code, message: '서버 문구', details });
@@ -70,12 +70,14 @@ describe('캘린더 조회', () => {
     const data = await api.range('2026-11-30', '2026-12-06');
     const range = 'from=2026-11-30&to=2026-12-06';
     expect(sent.map(({ url }) => url)).toEqual(expect.arrayContaining([
-      `/api/shops/shop-1/appointments?${range}&limit=100`,
-      `/api/shops/shop-1/appointments?${range}&cursor=a-next&limit=100`,
-      `/api/shops/shop-1/calendar-blocks?${range}&cursor=b-next&limit=100`,
-      '/api/shops/shop-1/staff?includeInactive=true',
+      `/api/appointments?${range}&limit=100`,
+      `/api/appointments?${range}&cursor=a-next&limit=100`,
+      `/api/calendar-blocks?${range}&cursor=b-next&limit=100`,
+      '/api/staff?includeInactive=true',
     ]));
     expect(sent.some(({ url }) => url.includes('/calendar?'))).toBe(false);
+    // 매장은 세션이 정한다(ADR-0009) — 매장 id 주소를 쓰지 않는다.
+    expect(sent.some(({ url }) => url.includes('/shops/'))).toBe(false);
     expect(data.staff.map((s) => s.id)).toEqual(['s1', 'off-shown']);
     expect(data.appointments.map((a) => a.status)).toEqual(['scheduled', 'scheduled', 'cancelled']);
     expect(data.blocks.map((b) => b.id)).toEqual(['b1']);
@@ -119,7 +121,7 @@ describe('상태 바꾸기', () => {
     expect(await api.setStatus('a1', 'cancelled')).toMatchObject({ ok: true, value: { status: 'cancelled', version: 5 } });
     expect(await api.setStatus('a1', 'scheduled')).toMatchObject({ ok: true, value: { status: 'scheduled', version: 6 } });
     const patches = sent.filter((s) => s.method === 'PATCH');
-    expect(patches.map(({ url }) => url)).toEqual(Array(2).fill('/api/shops/shop-1/appointments/a1'));
+    expect(patches.map(({ url }) => url)).toEqual(Array(2).fill('/api/appointments/a1'));
     expect(sent.some(({ url }) => url.endsWith('/status'))).toBe(false);
     expect(patches.map((s) => s.body)).toEqual([{ version: 4, status: 'cancelled' }, { version: 5, status: 'scheduled' }]);
     expect(patches[0]!.key).toBeTruthy();
