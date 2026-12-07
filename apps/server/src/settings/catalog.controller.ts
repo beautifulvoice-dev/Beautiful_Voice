@@ -2,7 +2,7 @@ import type { Menu, Staff } from '@bv/contracts';
 import { Body, Controller, Get, Header, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
 import { JsonRepresentation } from '../common/json-representation';
-import { OwnerShopAliasGuard, OwnerShopId } from '../common/owner-shop.guard';
+import { ShopSessionGuard, OwnerShopId } from '../common/owner-shop.guard';
 import { DatabaseService } from '../database.service';
 import { CatalogService } from './catalog.service';
 
@@ -13,10 +13,10 @@ const staffData = ({ items }: { items: Staff[] }) => ({ staff: items });
 const staffMemberData = (staffMember: Staff) => ({ staffMember });
 
 // 계약 #42 "설정" 묶음 중 BEA-167(메뉴·담당자). version과 숨김(active)이 있어 영업시간·휴무와 따로 둔다(설계 D2).
-// 세션 주소(/api/menus, /api/staff)와 옛 주소(/api/shops/{shopId}/…)를 함께 받는다(설정 컨트롤러와 같은 방식).
+// 세션 주소(/api/menus, /api/staff)만 받는다. 매장은 세션으로 정한다(ADR-0009).
 // 공통 응답(@JsonRepresentation)은 Accept로 고른다. 캘린더처럼 Accept: application/json으로 부르면 지금 모양 그대로다.
-@Controller(['api/shops/:shopId', 'api'])
-@UseGuards(OwnerShopAliasGuard)
+@Controller('api')
+@UseGuards(ShopSessionGuard)
 export class CatalogController {
   constructor(private readonly database: DatabaseService, private readonly catalog: CatalogService) {}
 

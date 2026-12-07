@@ -69,9 +69,7 @@ async function call(method, path, { cookie = ownerA, body, key = randomUUID() } 
   const text = await res.text();
   return { status: res.status, body: text ? JSON.parse(text) : null, replayed: res.headers.get('idempotent-replayed') };
 }
-const A = `/api/shops/${shopA}`;
-
-const C = `${A}/customers`;
+const C = '/api/customers';
 
 test('비활성화해도 예약은 예정 그대로, 고객 조회·예약 기록은 남고, 재활성화가 된다', async () => {
   const customer = (await call('POST', C, { body: { name: '비활성 합성', phone: '01000000077' } })).body;
@@ -115,7 +113,7 @@ test('이미 그 상태면 409 NO_CHANGE, 옛 version은 409 VERSION_CONFLICT, �
 
 test('다른 매장 원장은 비활성화할 수 없고, 같은 키 재전송은 한 번만 적용된다', async () => {
   const customer = (await call('POST', C, { body: { name: '격리 비활성 합성' } })).body;
-  assert.equal((await call('PUT', `/api/shops/${shopB}/customers/${customer.id}/active`, { cookie: ownerB, body: { version: 1, active: false } })).status, 404);
+  assert.equal((await call('PUT', `${C}/${customer.id}/active`, { cookie: ownerB, body: { version: 1, active: false } })).status, 404);
   const key = randomUUID();
   const first = await call('PUT', `${C}/${customer.id}/active`, { body: { version: 1, active: false }, key });
   const again = await call('PUT', `${C}/${customer.id}/active`, { body: { version: 1, active: false }, key });
