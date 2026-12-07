@@ -24,7 +24,7 @@ const toCustomer = (c: ContractCustomer): Customer => ({
   phoneKind: c.phoneKind ?? null,
 });
 
-const toNote = (n: ContractNote): CustomerNote => ({ id: n.id, content: n.content, createdSource: n.createdSource, createdAt: n.createdAt });
+const toNote = (n: ContractNote): CustomerNote => ({ id: n.id, content: n.content, createdAt: n.createdAt });
 
 function toCustomerError(err: unknown): unknown {
   if (!(err instanceof HttpError)) return err;

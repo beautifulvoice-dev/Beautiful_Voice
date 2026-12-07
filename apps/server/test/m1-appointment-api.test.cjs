@@ -35,7 +35,7 @@ before(async () => {
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic A'), ($2, 'Synthetic B')", [shopA, shopB]);
   await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
   await admin.query(`INSERT INTO crm.customer (id, shop_id, name, created_source, active, deactivated_at) VALUES
-    ($1, $4, '합성 고객', 'manual', true, NULL), ($2, $4, '합성 휴면', 'manual', false, now()), ($3, $5, '합성 B', 'manual', true, NULL)`,
+    ($1, $4, '합성 고객', 'web_manual', true, NULL), ($2, $4, '합성 휴면', 'web_manual', false, now()), ($3, $5, '합성 B', 'web_manual', true, NULL)`,
   [customerA, customerOff, customerB, shopA, shopB]);
   await admin.query(`INSERT INTO crm.staff (id, shop_id, name, active) VALUES
     ($1, $5, 'S1', true), ($2, $5, 'S2', true), ($3, $5, 'S-off', false), ($4, $6, 'SB', true)`,
@@ -361,8 +361,8 @@ test('변경: 자기 자신과는 겹치지 않고 조금 옮길 수 있다, 오
 
 test('변경 재판정 범위(D2): 메모만은 판정 없음, 정리만은 겹침만, 길이가 마감을 넘으면 영업시간 경고', async () => {
   // 영업시간을 줄이기 전에 만들어진 예약 — 일요일 행을 직접 넣는다(파생 S2: 기존 예약은 그대로 남는다).
-  const { rows: [{ id: sunday }] } = await admin.query(`INSERT INTO crm.appointment_m1 (shop_id, customer_id, staff_id, start_at, duration_min)
-    VALUES ($1, $2, $3, '2026-12-13T01:00:00Z', 60) RETURNING id`, [shopA, customerOff, staffOff]);
+  const { rows: [{ id: sunday }] } = await admin.query(`INSERT INTO crm.appointment_m1 (shop_id, customer_id, staff_id, start_at, duration_min, created_source)
+    VALUES ($1, $2, $3, '2026-12-13T01:00:00Z', 60, 'web_manual') RETURNING id`, [shopA, customerOff, staffOff]);
   assert.deepEqual(warn(await patch(sunday, { version: 1, memo: '메모만' })), [], '비활성 고객·담당자의 기존 예약도 메모는 고친다');
   assert.deepEqual(warn(await patch(sunday, { version: 2, cleanupMin: 15 })), [], '정리만 바꾸면 영업시간을 보지 않는다');
   assert.deepEqual(warn(await patch(sunday, { version: 3, durationMin: 90 })), [['CLOSED_DAY']], '종료가 바뀌면 재판정');
@@ -474,4 +474,27 @@ test('세션 주소의 깨진 JSON은 공통 Accept면 공통 오류 표현, 아
     assert.ok(!error.error.message.includes('합성 입력'));
   }
   assert.equal((await (await malformed(S, 'application/json')).json()).code, 'BAD_REQUEST');
+});
+
+// M12-F3 출처(설계 22 D8): 손 입력 출처는 서버가 인증 종류로 정한다. 본문의 출처 칸은 받지 않는다.
+const appointmentSource = async (id) =>
+  (await admin.query('SELECT created_source FROM crm.appointment_m1 WHERE shop_id = $1 AND id = $2', [shopA, id])).rows[0]?.created_source;
+
+test('출처: 세션 주소 쿠키 = web_manual, 앱 Bearer = app_manual, 옛 주소 = web_manual', async () => {
+  const body = { customerId: customerA, staffId: staff1, startAt: at('28', '10:00'), durationMin: 30 };
+  const web = await call('POST', S, { body });
+  const viaApp = await call('POST', S, { cookie: null, bearer: appToken(userA, shopA), body });
+  const legacy = await call('POST', A, { body });
+  assert.deepEqual([web.status, viaApp.status, legacy.status], [201, 201, 201]);
+  assert.deepEqual(
+    [await appointmentSource(web.body.id), await appointmentSource(viaApp.body.id), await appointmentSource(legacy.body.id)],
+    ['web_manual', 'app_manual', 'web_manual']);
+});
+
+test('출처: 본문에 source를 보내면 422 UNKNOWN_FIELD이고 예약은 생기지 않는다', async () => {
+  const before = await countA();
+  const res = await call('POST', S, { body: { customerId: customerA, staffId: staff1, startAt: at('28', '12:00'), durationMin: 30, source: 'sms' } });
+  assert.equal(res.status, 422);
+  assert.deepEqual(res.body.details.fields, [{ field: 'source', code: 'UNKNOWN_FIELD' }]);
+  assert.equal(await countA(), before);
 });

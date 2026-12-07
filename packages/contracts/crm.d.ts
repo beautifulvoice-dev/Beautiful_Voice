@@ -102,7 +102,7 @@ export type CustomerInput = Pick<CustomerFields, 'name'> & Partial<Omit<Customer
   firstNote?: string | null;
 };
 export type CustomerPatch = PatchOf<CustomerFields>;
-/** created_source(manual·voice_task·onboarding)는 서버가 채우고 응답에 넣지 않는다. 웹 등록은 manual. */
+/** 출처(created_source)는 서버가 정하고 응답에 넣지 않는다(M12-R8). */
 export interface Customer extends CustomerFields, RowMeta {
   active: boolean;
   deactivatedAt: string | null;
@@ -111,13 +111,11 @@ export interface Customer extends CustomerFields, RowMeta {
   /** 서버가 번호로 계산(저장 안 함). landline이면 화면이 "문자 수신 불가 번호" 표시. 번호 없거나 알 수 없으면 null. */
   phoneKind: 'mobile' | 'landline' | null;
 }
-/** 고객 누적 기록(customer_notes). 쓰기만 — 고치기·지우기 없음. */
+/** 고객 누적 기록(customer_notes). 쓰기만 — 고치기·지우기 없음. 출처는 응답에 없다(M12-R8). */
 export interface CustomerNote {
   id: string;
   customerId: string;
   content: string;
-  /** manual(원장 웹) · voice_task · csv_import · migrated(M1 특이사항에서 옮김) */
-  createdSource: 'manual' | 'voice_task' | 'csv_import' | 'migrated';
   createdAt: string;
 }
 export interface CustomerNoteInput {

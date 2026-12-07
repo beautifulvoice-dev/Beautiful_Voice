@@ -40,9 +40,9 @@ async function fixture(t) {
   });
   await pool.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic dispatch')", [shopId]);
   await pool.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'pre_visit', 'Reminder')", [shopId]);
-  await pool.query("INSERT INTO crm.customer (id, shop_id, name, phone, created_source) VALUES ($1,$2,'Fixture',$3,'manual')",
+  await pool.query("INSERT INTO crm.customer (id, shop_id, name, phone, created_source) VALUES ($1,$2,'Fixture',$3,'web_manual')",
     [customerId, shopId, phone]);
-  await pool.query('INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, start_at, duration_min) VALUES ($1,$2,$3,$4,60)',
+  await pool.query("INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, start_at, duration_min, created_source) VALUES ($1,$2,$3,$4,60,'web_manual')",
     [appointmentId, shopId, customerId, start]);
   return {
     shopId,

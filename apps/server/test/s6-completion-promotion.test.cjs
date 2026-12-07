@@ -32,15 +32,15 @@ async function seedShop(client) {
   const customerId = randomUUID();
   const menuId = randomUUID();
   await client.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic promotion shop')", [shopId]);
-  await client.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, 'Synthetic', 'manual')", [customerId, shopId]);
+  await client.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, 'Synthetic', 'web_manual')", [customerId, shopId]);
   await client.query("INSERT INTO crm.menu (id, shop_id, name, default_price) VALUES ($1, $2, 'Synthetic menu', 30000)", [menuId, shopId]);
   return { shopId, customerId, menuId };
 }
 
 async function appointment(client, { shopId, customerId, menuId }, startAt, durationMin = 60) {
   const { rows: [row] } = await client.query(`
-    INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, menu_id, start_at, duration_min)
-    VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, version`, [randomUUID(), shopId, customerId, menuId, startAt, durationMin]);
+    INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
+    VALUES ($1, $2, $3, $4, $5, $6, 'web_manual') RETURNING id, version`, [randomUUID(), shopId, customerId, menuId, startAt, durationMin]);
   return row;
 }
 

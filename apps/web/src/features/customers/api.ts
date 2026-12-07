@@ -117,11 +117,11 @@ export function createMemoryCustomerApi(seed: MemorySeed = seedCustomers()): Cus
   const notes: Record<string, CustomerNote[]> = Object.fromEntries(Object.entries(seed.notes ?? {}).map(([k, v]) => [k, [...v]]));
   // 016과 같게: 예전 특이사항(memo)이 있고 기록이 없으면 첫 기록(migrated)으로 보인다.
   for (const c of customers) {
-    if (c.memo && !notes[c.id]) notes[c.id] = [{ id: `n-mig-${c.id}`, content: c.memo, createdSource: 'migrated', createdAt: '2026-11-01T00:00:00Z' }];
+    if (c.memo && !notes[c.id]) notes[c.id] = [{ id: `n-mig-${c.id}`, content: c.memo, createdAt: '2026-11-01T00:00:00Z' }];
   }
   let nextNote = 1;
   const pushNote = (customerId: string, content: string) => {
-    const note: CustomerNote = { id: `n-mem-${nextNote++}`, content, createdSource: 'manual', createdAt: new Date().toISOString() };
+    const note: CustomerNote = { id: `n-mem-${nextNote++}`, content, createdAt: new Date().toISOString() };
     (notes[customerId] ??= []).push(note);
     return note;
   };

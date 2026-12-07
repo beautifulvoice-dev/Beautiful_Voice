@@ -3,7 +3,8 @@ import { Body, Controller, Get, Header, HttpCode, Param, Patch, Post, Query, Req
 import { AppointmentListExceptionFilter } from '../common/api-exception.filter';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
 import { JsonRepresentation } from '../common/json-representation';
-import { ShopSessionGuard, OwnerShopId } from '../common/owner-shop.guard';
+import { ManualSource, ShopSessionGuard, OwnerShopId } from '../common/owner-shop.guard';
+import type { SourceChannel } from '../common/source-channel';
 import { DatabaseService } from '../database.service';
 import { AppointmentM1Service } from './appointment-m1.service';
 
@@ -29,11 +30,11 @@ export class AppointmentM1Controller {
   @JsonRepresentation(savedData)
   @Post()
   create(
-    @OwnerShopId() shopId: string, @Body() body: unknown,
+    @OwnerShopId() shopId: string, @Body() body: unknown, @ManualSource() source: SourceChannel,
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
   ): Promise<AppointmentSaved> {
     return idempotentWrite(this.database, shopId, request, response, 201,
-      (client) => this.appointments.create(client, shopId, body));
+      (client) => this.appointments.create(client, shopId, body, source));
   }
 
   /** 저장 전 경고 미리 보기(설계 12 D4) — 쓰지 않으므로 Idempotency-Key 없음. 200 { warnings }. */
