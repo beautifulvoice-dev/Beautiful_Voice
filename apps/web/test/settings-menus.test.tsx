@@ -354,7 +354,7 @@ describe('메뉴 화면', () => {
       const payload = method === 'GET' ? { items: [menu] } : { ...menu, ...(body as object), version: 4 };
       return new Response(JSON.stringify(payload), { status: method === 'POST' ? 201 : 200, headers: { 'Content-Type': 'application/json' } });
     };
-    renderAt('/settings/menus', createHttpSettingsApi(createHttp(fetcher), 'shop-1'));
+    renderAt('/settings/menus', createHttpSettingsApi(createHttp(fetcher)));
     await userEvent.click(await screen.findByRole('button', { name: /수분 관리/ }));
     let d = await sheet();
     await userEvent.clear(priceBox(d));
@@ -369,10 +369,10 @@ describe('메뉴 화면', () => {
     await closed();
 
     const patch = sent.find((r) => r.method === 'PATCH');
-    expect(patch).toMatchObject({ url: '/api/shops/shop-1/menus/menu-1', body: { version: 3, defaultPrice: 85000 } });
+    expect(patch).toMatchObject({ url: '/api/menus/menu-1', body: { version: 3, defaultPrice: 85000 } });
     expect(patch?.key).toBeTruthy();
     const post = sent.find((r) => r.method === 'POST');
-    expect(post).toMatchObject({ url: '/api/shops/shop-1/menus', body: { name: '얼굴 관리', defaultPrice: 70000 } });
+    expect(post).toMatchObject({ url: '/api/menus', body: { name: '얼굴 관리', defaultPrice: 70000 } });
     expect(post?.key).toBeTruthy();
   });
 });

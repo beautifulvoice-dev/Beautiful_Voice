@@ -114,13 +114,13 @@ describe('설정 실제 어댑터', () => {
   it('영업시간은 {businessHours}로 주고받고, 숨긴 것까지는 includeInactive=true', async () => {
     const hours = { '1': [{ open: '10:00', close: '20:00' }] };
     const { fetcher, sent } = fakeFetch(json(200, { businessHours: hours }), json(200, { businessHours: null }), json(200, { items: [] }));
-    const api = createHttpSettingsApi(createHttp(fetcher), 'shop-1');
+    const api = createHttpSettingsApi(createHttp(fetcher));
     expect(await api.getBusinessHours()).toEqual(hours);
     expect(await api.putBusinessHours(null, { idempotencyKey: 'k' })).toBeNull();
     expect(sent[1]).toMatchObject({ method: 'PUT', url: '/api/settings/business-hours', body: { businessHours: null } });
     expect(sent[1]!.headers['Idempotency-Key']).toBe('k');
     await api.listStaff({ includeInactive: true });
-    expect(sent[2]!.url).toBe('/api/shops/shop-1/staff?includeInactive=true');
+    expect(sent[2]!.url).toBe('/api/staff?includeInactive=true');
   });
 
   it('서버 거절을 화면이 아는 오류로 옮긴다', async () => {
@@ -130,7 +130,7 @@ describe('설정 실제 어댑터', () => {
       fail(409, 'VERSION_CONFLICT', { currentVersion: 4 }),
       fail(404, 'NOT_FOUND'),
     );
-    const api = createHttpSettingsApi(createHttp(fetcher), 'shop-1');
+    const api = createHttpSettingsApi(createHttp(fetcher));
     const e1 = await api.putBusinessHours({}).catch((e: unknown) => e);
     expect(e1).toBeInstanceOf(SettingsInvalidError);
     expect((e1 as SettingsInvalidError).error).toEqual({ code: 'OPEN_NOT_BEFORE_CLOSE', at: '3[0]' });
@@ -351,7 +351,7 @@ describe('설정 실제 어댑터 — 세션 주소·공통 응답(success·data
       ok({ requireStaffSelection: false }),
       ok({ requireStaffSelection: true }),
     );
-    const api = createHttpSettingsApi(createHttp(fetcher), 'shop-1');
+    const api = createHttpSettingsApi(createHttp(fetcher));
     expect(await api.getBusinessHours()).toEqual(hours);
     expect(await api.putBusinessHours(null, { idempotencyKey: 'k-h' })).toBeNull();
     expect(await api.getShopInfo()).toEqual(info);
@@ -369,7 +369,7 @@ describe('설정 실제 어댑터 — 세션 주소·공통 응답(success·data
 
   it('SW2: data 모양이 계약과 다르면 TypeError 대신 연결 실패로 본다', async () => {
     const { fetcher } = fakeFetch(ok({ hours }), ok({ info }), ok({ requireStaffSelection: 'yes' }), ok({ businessHours: [] }));
-    const api = createHttpSettingsApi(createHttp(fetcher), 'shop-1');
+    const api = createHttpSettingsApi(createHttp(fetcher));
     expect(await api.getBusinessHours().catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
     expect(await api.getShopInfo().catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
     expect(await api.getAppointmentRules().catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
@@ -381,7 +381,7 @@ describe('설정 실제 어댑터 — 세션 주소·공통 응답(success·data
     const notFound = new Response(JSON.stringify({ success: false, data: null, error: { code: 'NOT_FOUND', message: '서버 문구', details: {} } }),
       { status: 404, headers: { 'Content-Type': ENVELOPE } });
     const { fetcher, sent } = fakeFetch(ok({ closures: [closure] }), ok({ closure }), new Response(null, { status: 204 }), notFound, ok({ items: [] }));
-    const api = createHttpSettingsApi(createHttp(fetcher), 'shop-1');
+    const api = createHttpSettingsApi(createHttp(fetcher));
     expect(await api.listClosures()).toEqual([closure]);
     expect(await api.addClosure({ kind: 'weekly', weekday: 7 }, { idempotencyKey: 'k-c' })).toEqual(closure);
     expect(await api.removeClosure('cl-1')).toBeUndefined();
@@ -390,6 +390,25 @@ describe('설정 실제 어댑터 — 세션 주소·공통 응답(success·data
     expect(sent.map((s) => `${s.method} ${s.url}`).slice(0, 3)).toEqual(['GET /api/closures', 'POST /api/closures', 'DELETE /api/closures/cl-1']);
     for (const s of sent) expect(s.headers.Accept).toBe(`${ENVELOPE}, application/json;q=0.9`);
     expect(sent[1]!.headers['Idempotency-Key']).toBe('k-c');
+  });
+
+  it('SW4: 메뉴·담당자 6개는 세션 주소로 공통 표현을 요청하고, menus·menu·staff·staffMember를 풀어 지금과 같은 값을 돌려준다', async () => {
+    const menu = { id: 'm-1', name: '합성 메뉴', active: true, version: 1 };
+    const member = { id: 'st-1', name: '합성 담당', active: true, version: 1 };
+    const { fetcher, sent } = fakeFetch(ok({ menus: [menu] }), ok({ menu }), ok({ menu }), ok({ staff: [member] }), ok({ staffMember: member }), ok({ staffMember: member }), ok({ staff: member }));
+    const api = createHttpSettingsApi(createHttp(fetcher));
+    expect(await api.listMenus({ includeInactive: true })).toEqual([menu]);
+    expect(await api.addMenu({ name: '합성 메뉴' }, { idempotencyKey: 'k-m' })).toEqual(menu);
+    expect(await api.updateMenu('m-1', { version: 1, name: '합성 메뉴' })).toEqual(menu);
+    expect(await api.listStaff()).toEqual([member]);
+    expect(await api.addStaff({ name: '합성 담당' })).toEqual(member);
+    expect(await api.updateStaff('st-1', { version: 1, name: '합성 담당' })).toEqual(member);
+    expect(await api.listStaff().catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+    expect(sent.map((s) => `${s.method} ${s.url}`).slice(0, 6)).toEqual([
+      'GET /api/menus?includeInactive=true', 'POST /api/menus', 'PATCH /api/menus/m-1', 'GET /api/staff', 'POST /api/staff', 'PATCH /api/staff/st-1',
+    ]);
+    for (const s of sent) expect(s.headers.Accept).toBe(`${ENVELOPE}, application/json;q=0.9`);
+    expect(sent[1]!.headers['Idempotency-Key']).toBe('k-m');
   });
 });
 
