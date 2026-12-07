@@ -146,17 +146,23 @@ const row = (over: Record<string, unknown> = {}) => ({
 });
 
 describe('고객 실제 어댑터', () => {
-  it('목록은 커서를 끝까지 따라간다', async () => {
+  it('목록은 첫 쪽만 읽고 끝까지 따라가지 않는다', async () => {
+    const { fetcher, sent } = fakeFetch(json(200, { items: [row()], nextCursor: 'n1' }));
+    const api = createHttpCustomerApi(createHttp(fetcher));
+    expect((await api.list(' 합성 ')).map((c) => c.id)).toEqual(['c-1']);
+    expect(sent.map((s) => s.url)).toEqual(['/api/customers?q=%ED%95%A9%EC%84%B1&limit=100']);
+  });
+
+  it('한 쪽 읽기는 active·cursor·limit을 보내고 다음 커서를 돌려준다', async () => {
     const { fetcher, sent } = fakeFetch(
-      json(200, { items: [row()], nextCursor: 'n1' }),
-      json(200, { items: [row({ id: 'c-2', name: '합성 둘' })], nextCursor: null }),
+      json(200, { items: [row({ active: false })], nextCursor: 'n2' }),
+      json(200, { items: [row({ id: 'c-2' })], nextCursor: null }),
     );
     const api = createHttpCustomerApi(createHttp(fetcher));
-    expect((await api.list(' 합성 ')).map((c) => c.id)).toEqual(['c-1', 'c-2']);
-    expect(sent.map((s) => s.url)).toEqual([
-      '/api/customers?q=%ED%95%A9%EC%84%B1&limit=100',
-      '/api/customers?q=%ED%95%A9%EC%84%B1&limit=100&cursor=n1',
-    ]);
+    const page = await api.listPage('', { active: false, limit: 50 });
+    expect([page.items[0]!.active, page.nextCursor]).toEqual([false, 'n2']);
+    expect(await api.listPage('', { active: true, limit: 50, cursor: 'n2' })).toMatchObject({ items: [{ id: 'c-2' }], nextCursor: null });
+    expect(sent.map((s) => s.url)).toEqual(['/api/customers?limit=50&active=false', '/api/customers?limit=50&cursor=n2&active=true']);
   });
 
   it('비활성 포함 목록은 includeInactive=true를 보낸다(W5 비활성 칩)', async () => {
