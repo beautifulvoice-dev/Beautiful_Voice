@@ -3,17 +3,17 @@ import { Body, Controller, Delete, Get, Header, Param, Patch, Post, Query, Req, 
 import { readCalendarRange } from '../common/calendar-range';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
 import { JsonRepresentation, pageData } from '../common/json-representation';
-import { OwnerShopAliasGuard, OwnerShopId } from '../common/owner-shop.guard';
+import { ShopSessionGuard, OwnerShopId } from '../common/owner-shop.guard';
 import { DatabaseService } from '../database.service';
 import { listActiveBlocks } from './block-queries';
 import { CalendarBlockService } from './calendar-block.service';
 
 const blockData = (calendarBlock: CalendarBlock) => ({ calendarBlock });
 
-// 계약 #42 캘린더 차단 등록·수정·제거(BEA-179, 설계 09 D2). ADR-0009 B단계: 세션 주소 + 옛 주소 별칭.
+// 계약 #42 캘린더 차단 등록·수정·제거(BEA-179, 설계 09 D2). 매장은 세션으로 정한다(ADR-0009).
 // Accept가 공통 미디어 타입이면 { success, data, error }로 감싼다(DELETE 204는 빈 본문). 아니면 지금 모양 그대로.
-@Controller(['api/shops/:shopId/calendar-blocks', 'api/calendar-blocks'])
-@UseGuards(OwnerShopAliasGuard)
+@Controller('api/calendar-blocks')
+@UseGuards(ShopSessionGuard)
 export class CalendarBlockController {
   constructor(private readonly database: DatabaseService, private readonly blocks: CalendarBlockService) {}
 
