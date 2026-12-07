@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { validateBusinessHours, validateClosure, validateMenu, validateShopInfo, validateStaff } from "../src/shop-settings.ts";
+import { fromDayList, toDayList, validateBusinessHours, validateClosure, validateMenu, validateShopInfo, validateStaff } from "../src/shop-settings.ts";
 
 describe("영업시간", () => {
   it("요일(1=월 … 7=일)별 구간을 시작 순으로 정리해 돌려준다", () => {
@@ -166,5 +166,22 @@ describe("매장 안내 정보(환불 정책·링크·위치)", () => {
   it("빠진 칸·글이 아닌 값은 거부 — 5칸 모두 보내야 한다(통째로 저장)", () => {
     const result = validateShopInfo({ refundPolicy: 3, naverPlaceUrl: null, instagramUrl: null, landingUrl: null });
     assert.deepEqual(result, { ok: false, errors: [{ field: "refundPolicy", code: "INVALID_TEXT" }, { field: "locationText", code: "INVALID_TEXT" }] });
+  });
+});
+
+describe("영업시간 요일 배열 ↔ 요일 키 객체", () => {
+  it("toDayList: 영업하는 요일만 월요일부터, 빈 객체는 빈 배열, null은 null", () => {
+    const w = [{ open: "10:00", close: "19:00" }];
+    assert.deepEqual(toDayList({ 6: w, 1: w }), [{ weekday: 1, windows: w }, { weekday: 6, windows: w }]);
+    assert.deepEqual(toDayList({}), []);
+    assert.equal(toDayList(null), null);
+  });
+
+  it("fromDayList: 요일 키 객체로 바꾸고, 모양·요일이 틀리거나 같은 요일이 두 번이면 거절한다", () => {
+    const w = [{ open: "10:00", close: "19:00" }];
+    assert.deepEqual(fromDayList([{ weekday: 2, windows: w }]), { ok: true, value: { 2: w } });
+    assert.deepEqual(fromDayList(["x"]), { ok: false, error: { code: "INVALID_SHAPE" } });
+    assert.deepEqual(fromDayList([{ weekday: 8, windows: w }]), { ok: false, error: { code: "INVALID_WEEKDAY" } });
+    assert.deepEqual(fromDayList([{ weekday: 2, windows: w }, { weekday: 2, windows: w }]), { ok: false, error: { code: "INVALID_WEEKDAY", at: "2" } });
   });
 });

@@ -24,11 +24,25 @@ export function toSettingsError(err: unknown): unknown {
 }
 
 // 공통 응답 data 확인 — 모양이 다르면 던져서 연결 실패(NetworkError)로 보인다(고객과 같은 방식).
-export const hoursData = (data: unknown) => {
-  if (!isRecord(data) || !Object.hasOwn(data, 'businessHours') || (data.businessHours !== null && !isRecord(data.businessHours))) {
-    throw new Error('공통 응답 data에 businessHours가 없다');
+// 영업시간은 두 모양을 다 읽어 화면이 쓰는 요일 키 객체({ businessHours })로 돌려준다(#209 1단계 — 배포 순서와 상관없이 안 깨지게).
+// - 지금 서버: businessHours(요일 키 객체) + GET에는 businessHoursByDay(요일 배열). 요일 배열이 있으면 그쪽을 읽는다.
+// - 2단계 서버: businessHours가 요일 배열 하나.
+type DayRow = { weekday: number; windows: unknown[] };
+const isDayList = (v: unknown): v is DayRow[] =>
+  Array.isArray(v) && v.every((d) => isRecord(d) && Number.isInteger(d.weekday) && Array.isArray(d.windows));
+const fromDays = (days: DayRow[]) => Object.fromEntries(days.map((d) => [String(d.weekday), d.windows])) as BusinessHours;
+export const hoursData = (data: unknown): BusinessHoursBody => {
+  if (!isRecord(data)) throw new Error('공통 응답 data에 businessHours가 없다');
+  const byDay = data.businessHoursByDay;
+  if (byDay !== undefined) {
+    if (byDay === null) return { businessHours: null };
+    if (isDayList(byDay)) return { businessHours: fromDays(byDay) };
   }
-  return data;
+  const hours = data.businessHours;
+  if (hours === null) return { businessHours: null };
+  if (isDayList(hours)) return { businessHours: fromDays(hours) };
+  if (isRecord(hours)) return { businessHours: hours as BusinessHours };
+  throw new Error('공통 응답 data에 businessHours가 없다');
 };
 export const rulesData = (data: unknown) => {
   if (!isRecord(data) || typeof data.requireStaffSelection !== 'boolean') throw new Error('공통 응답 data에 requireStaffSelection이 없다');
@@ -51,7 +65,9 @@ export function createHttpSettingsApi(http: Http): SettingsApi {
       return (await mapped(http.get<BusinessHoursBody>(settings('business-hours'), { envelope: hoursData }))).businessHours as BusinessHours | null;
     },
     async putBusinessHours(hours, o) {
-      const r = await mapped(http.send<BusinessHoursBody>('PUT', settings('business-hours'), { envelope: hoursData, body: { businessHours: hours }, ...key(o) }));
+      // 1단계: 저장은 아직 요일 키 객체로 보낸다 — 새 웹이 배포 전 서버를 만나도 저장된다. 요일 배열 본문은 2단계에서.
+      const body = { businessHours: hours };
+      const r = await mapped(http.send<BusinessHoursBody>('PUT', settings('business-hours'), { envelope: hoursData, body, ...key(o) }));
       return r.businessHours as BusinessHours | null;
     },
     getShopInfo: () => mapped(http.get<ShopInfo>(settings('shop-info'), { envelope: shopInfoData })),

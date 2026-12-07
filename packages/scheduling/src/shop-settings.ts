@@ -62,6 +62,37 @@ export function validateBusinessHours(input: unknown): SettingsResult<BusinessHo
   return { ok: true, value };
 }
 
+/** 요일 배열 한 칸. 공통 응답·저장 본문의 영업시간 모양(요일 숫자 키 객체 대신). */
+export interface BusinessHoursDay {
+  weekday: Weekday;
+  windows: OpenWindow[];
+}
+
+/** 저장 모양(요일 키 객체) → 요일 배열. 영업하는 요일만 월요일부터. 빈 배열은 모두 휴무, null은 미설정. */
+export function toDayList(hours: BusinessHours | null): BusinessHoursDay[] | null {
+  if (hours === null) return null;
+  return ([1, 2, 3, 4, 5, 6, 7] as const).flatMap((weekday) => {
+    const windows = hours[weekday];
+    return windows?.length ? [{ weekday, windows }] : [];
+  });
+}
+
+/**
+ * 요일 배열 본문 → 요일 키 객체. 모양만 바꾸고 시각 검사는 validateBusinessHours가 한다 —
+ * 그래서 오류 위치(at)가 객체 본문과 같은 요일 기준("2[1]")이다. 같은 요일이 두 번이면 INVALID_WEEKDAY(at = 그 요일).
+ */
+export function fromDayList(input: unknown[]): SettingsResult<Record<string, unknown>> {
+  const out: Record<string, unknown> = {};
+  for (const day of input) {
+    if (typeof day !== "object" || day === null || Array.isArray(day)) return fail("INVALID_SHAPE");
+    const { weekday, windows } = day as Record<string, unknown>;
+    if (!isWeekday(weekday)) return fail("INVALID_WEEKDAY");
+    if (Object.hasOwn(out, String(weekday))) return fail("INVALID_WEEKDAY", String(weekday));
+    out[String(weekday)] = windows;
+  }
+  return { ok: true, value: out };
+}
+
 /** 휴무 한 건(shop_closure 한 행). 매주 요일 또는 날짜 구간(공휴일·휴가, 시작·끝 포함). */
 export function validateClosure(input: unknown): SettingsResult<Closure> {
   if (typeof input !== "object" || input === null) return fail("INVALID_SHAPE");

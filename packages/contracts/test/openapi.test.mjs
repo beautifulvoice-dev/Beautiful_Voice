@@ -110,10 +110,22 @@ test('영업시간 요일 배열은 GET 응답에만 추가한다', () => {
   const readRef = hours.get.responses['200'].content['application/json'].schema.$ref;
   assert.equal(readRef, '#/components/schemas/BusinessHoursResponse');
   const [legacy, byDay] = resolve(crm, readRef).allOf;
-  assert.equal(legacy.$ref, hours.put.requestBody.content['application/json'].schema.$ref);
+  assert.equal(legacy.$ref, hours.put.requestBody.content['application/json'].schema.anyOf[1].$ref);
   assert.equal(legacy.$ref, hours.put.responses['200'].content['application/json'].schema.$ref);
   assert.deepEqual(byDay.required, ['businessHoursByDay']);
   assert.deepEqual(byDay.properties.businessHoursByDay.type, ['array', 'null']);
+});
+
+test('영업시간 1단계: 공통 응답은 지금 모양 그대로(배포 중 옛 웹 호환), PUT 본문은 요일 배열과 옛 객체를 둘 다 받는다', () => {
+  const hours = crm.paths['/api/settings/business-hours'];
+  const dataOf = (op) => op.responses['200'].content[ENVELOPE].schema.allOf[1].properties.data.$ref;
+  assert.equal(dataOf(hours.get), '#/components/schemas/BusinessHoursResponse');
+  assert.equal(dataOf(hours.put), '#/components/schemas/BusinessHoursBody');
+  const data = crm.components.schemas.BusinessHoursData;
+  assert.deepEqual(data.required, ['businessHours']);
+  assert.equal(data.properties.businessHours.items.$ref, '#/components/schemas/BusinessHoursDay');
+  assert.deepEqual(hours.put.requestBody.content['application/json'].schema.anyOf.map((s) => s.$ref),
+    ['#/components/schemas/BusinessHoursData', '#/components/schemas/BusinessHoursBody']);
 });
 
 test('쓰기(POST·PUT·PATCH·DELETE)는 Idempotency-Key를 받는다 — 저장하지 않는 조회 same-name-check·preview-warnings만 예외', () => {
