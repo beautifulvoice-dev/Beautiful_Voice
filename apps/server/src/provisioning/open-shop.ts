@@ -61,6 +61,16 @@ export async function reissueOwnerInvite(client: ClientBase, shopId: string): Pr
   return issueInvite(client, shopId);
 }
 
+/** 초대 코드 모양: 32바이트 base64url(43자). 카카오로 보내기 전에 모양부터 거른다. */
+export function isInviteToken(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
+}
+
+/** A1-2 초대 쓰기 결과(DB 함수 crm.redeem_owner_invite). */
+export type OwnerInviteResult =
+  | { status: 'linked'; owner: { userId: string; shopId: string } }
+  | { status: 'invalid' | 'expired' | 'kakao_in_use' };
+
 export function hashInviteToken(token: string): Buffer {
   return createHash('sha256').update(token).digest();
 }

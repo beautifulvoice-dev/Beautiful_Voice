@@ -1,5 +1,6 @@
 import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { Pool, type PoolClient } from 'pg';
+import { hashInviteToken, isInviteToken, type OwnerInviteResult } from './provisioning/open-shop';
 
 const roleUrls = {
   bv_app: 'DATABASE_URL',
@@ -115,6 +116,22 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         [kakaoId],
       );
       return owner ? { userId: owner.user_id, shopId: owner.shop_id } : null;
+    });
+  }
+
+  /**
+   * A1-2 초대 링크 로그인. kakaoId는 카카오에서 받은 값만 넘긴다. 초대 원문은 해시로만 DB에 간다.
+   * DB 함수(032)가 초대를 확인하고 원장 자리에 묶는다 — 앱 역할은 초대 표에 직접 권한이 없다.
+   */
+  async redeemOwnerInvite(token: string, kakaoId: string): Promise<OwnerInviteResult> {
+    if (!isInviteToken(token)) return { status: 'invalid' };
+    return this.inTransaction(async (client) => {
+      const { rows: [row] } = await client.query<{ result: OwnerInviteResult['status']; owner_user_id: string | null; owner_shop_id: string | null }>(
+        'SELECT result, owner_user_id, owner_shop_id FROM crm.redeem_owner_invite($1, $2)', [hashInviteToken(token), kakaoId]);
+      if (row?.result === 'linked' && row.owner_user_id && row.owner_shop_id) {
+        return { status: 'linked', owner: { userId: row.owner_user_id, shopId: row.owner_shop_id } };
+      }
+      return { status: row?.result === 'expired' || row?.result === 'kakao_in_use' ? row.result : 'invalid' };
     });
   }
 
