@@ -121,7 +121,7 @@ export function createHttpCalendarApi(http: Http): CalendarApi {
       return items.map(({ id, name, active }) => ({ id, name, active }));
     },
     async businessHours() {
-      // 공통 응답의 요일 배열은 hoursData가 요일 키 객체로 바꾼다(설정 화면과 같은 도우미).
+      // 지금 모양(객체 + 요일 배열)과 2단계 모양(요일 배열 하나) 모두 hoursData가 요일 키 객체로 바꾼다(설정 화면과 같은 도우미).
       return (await http.get<BusinessHoursBody>(path('settings', 'business-hours'), { envelope: hoursData })).businessHours;
     },
     async closures() {

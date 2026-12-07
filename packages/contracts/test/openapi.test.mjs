@@ -116,11 +116,11 @@ test('영업시간 요일 배열은 GET 응답에만 추가한다', () => {
   assert.deepEqual(byDay.properties.businessHoursByDay.type, ['array', 'null']);
 });
 
-test('영업시간 공통 응답(GET·PUT)은 요일 배열 하나이고, PUT 본문은 배열과 옛 객체를 둘 다 받는다', () => {
+test('영업시간 1단계: 공통 응답은 지금 모양 그대로(배포 중 옛 웹 호환), PUT 본문은 요일 배열과 옛 객체를 둘 다 받는다', () => {
   const hours = crm.paths['/api/settings/business-hours'];
   const dataOf = (op) => op.responses['200'].content[ENVELOPE].schema.allOf[1].properties.data.$ref;
-  assert.equal(dataOf(hours.get), '#/components/schemas/BusinessHoursData');
-  assert.equal(dataOf(hours.put), '#/components/schemas/BusinessHoursData');
+  assert.equal(dataOf(hours.get), '#/components/schemas/BusinessHoursResponse');
+  assert.equal(dataOf(hours.put), '#/components/schemas/BusinessHoursBody');
   const data = crm.components.schemas.BusinessHoursData;
   assert.deepEqual(data.required, ['businessHours']);
   assert.equal(data.properties.businessHours.items.$ref, '#/components/schemas/BusinessHoursDay');
@@ -178,7 +178,7 @@ test('고객·메모 9개(조회 4 + 쓰기 5)는 공통 응답(success·data·e
 
 test('설정 6개(영업시간·매장 정보·예약 규칙 GET·PUT)와 휴무 목록·추가, 메뉴·담당자 6개는 공통 응답을 함께 적고, data 안은 지금 본문 또는 리소스 이름이다', () => {
   const expected = {
-    'get /api/settings/business-hours': ['businessHours'],
+    'get /api/settings/business-hours': ['businessHours', 'businessHoursByDay'],
     'put /api/settings/business-hours': ['businessHours'],
     'get /api/settings/shop-info': ['shopInfo'],
     'put /api/settings/shop-info': ['shopInfo'],

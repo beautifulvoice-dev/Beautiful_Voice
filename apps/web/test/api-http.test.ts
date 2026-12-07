@@ -349,8 +349,8 @@ describe('설정 실제 어댑터 — 세션 주소·공통 응답(success·data
 
   it('SW1: 설정 6개는 세션 주소로 공통 표현을 요청하고, data를 풀어 지금과 같은 값을 돌려준다', async () => {
     const { fetcher, sent } = fakeFetch(
-      ok({ businessHours: [{ weekday: 1, windows: hours['1'] }] }),
-      ok({ businessHours: [{ weekday: 1, windows: hours['1'] }] }),
+      ok({ businessHours: hours, businessHoursByDay: [{ weekday: 1, windows: hours['1'] }] }),
+      ok({ businessHours: null }),
       ok({ shopInfo: info }),
       ok({ shopInfo: info }),
       ok({ requireStaffSelection: false }),
@@ -358,7 +358,7 @@ describe('설정 실제 어댑터 — 세션 주소·공통 응답(success·data
     );
     const api = createHttpSettingsApi(createHttp(fetcher));
     expect(await api.getBusinessHours()).toEqual(hours);
-    expect(await api.putBusinessHours(hours, { idempotencyKey: 'k-h' })).toEqual(hours);
+    expect(await api.putBusinessHours(null, { idempotencyKey: 'k-h' })).toBeNull();
     expect(await api.getShopInfo()).toEqual(info);
     expect(await api.putShopInfo(info)).toEqual(info);
     expect(await api.getAppointmentRules()).toEqual({ requireStaffSelection: false });
@@ -370,11 +370,20 @@ describe('설정 실제 어댑터 — 세션 주소·공통 응답(success·data
     ]);
     for (const s of sent) expect(s.headers.Accept).toBe(`${ENVELOPE}, application/json;q=0.9`);
     expect(sent[1]!.headers['Idempotency-Key']).toBe('k-h');
-    expect(sent[1]!.body).toEqual({ businessHours: [{ weekday: 1, windows: hours['1'] }] });
+  });
+
+  it('SW1-b(#209 1단계): 2단계 모양(businessHours = 요일 배열 하나)도 읽고, 저장 본문은 아직 요일 키 객체로 보낸다', async () => {
+    const days = [{ weekday: 1, windows: hours['1'] }];
+    const { fetcher, sent } = fakeFetch(ok({ businessHours: days }), ok({ businessHours: hours }), ok({ businessHours: [] }));
+    const api = createHttpSettingsApi(createHttp(fetcher));
+    expect(await api.getBusinessHours()).toEqual(hours);
+    expect(await api.putBusinessHours(hours, { idempotencyKey: 'k-h' })).toEqual(hours);
+    expect(sent[1]!.body).toEqual({ businessHours: hours });
+    expect(await api.getBusinessHours()).toEqual({});
   });
 
   it('SW2: data 모양이 계약과 다르면 TypeError 대신 연결 실패로 본다', async () => {
-    const { fetcher } = fakeFetch(ok({ hours }), ok({ info }), ok({ requireStaffSelection: 'yes' }), ok({ businessHours: hours }));
+    const { fetcher } = fakeFetch(ok({ hours }), ok({ info }), ok({ requireStaffSelection: 'yes' }), ok({ businessHours: '합성 잘못된 값' }));
     const api = createHttpSettingsApi(createHttp(fetcher));
     expect(await api.getBusinessHours().catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
     expect(await api.getShopInfo().catch((e: unknown) => e)).toBeInstanceOf(NetworkError);

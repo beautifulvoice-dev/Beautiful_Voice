@@ -1,6 +1,5 @@
 // 설정 창구의 실제 API 구현(#45·#46 서버, 계약 #42). 화면은 SettingsApi만 안다 — 서버 오류 code를 기존 오류 클래스로 옮긴다.
 import type { AppointmentRules, BusinessHours, BusinessHoursBody, Closure, Menu, ShopInfo, Staff } from '@bv/contracts';
-import { toDayList } from '@bv/scheduling/shop-settings';
 import type { ResourceErrorCode, ResourceField, SettingsError } from '@bv/scheduling/shop-settings';
 import { HttpError, isRecord, listOf, resourceOf, sessionPath, type Http } from '@/lib/http';
 import { randomKey } from './useSaveAction';
@@ -25,15 +24,25 @@ export function toSettingsError(err: unknown): unknown {
 }
 
 // 공통 응답 data 확인 — 모양이 다르면 던져서 연결 실패(NetworkError)로 보인다(고객과 같은 방식).
-// 영업시간 공통 응답은 요일 배열([{weekday, windows}]) — 화면이 쓰는 요일 키 객체({ businessHours })로 바꿔 돌려준다.
-// 옛 JSON(요일 키 객체)으로 답해도 같은 모양이라 설정·캘린더 코드는 한 모양만 읽는다.
+// 영업시간은 두 모양을 다 읽어 화면이 쓰는 요일 키 객체({ businessHours })로 돌려준다(#209 1단계 — 배포 순서와 상관없이 안 깨지게).
+// - 지금 서버: businessHours(요일 키 객체) + GET에는 businessHoursByDay(요일 배열). 요일 배열이 있으면 그쪽을 읽는다.
+// - 2단계 서버: businessHours가 요일 배열 하나.
+type DayRow = { weekday: number; windows: unknown[] };
+const isDayList = (v: unknown): v is DayRow[] =>
+  Array.isArray(v) && v.every((d) => isRecord(d) && Number.isInteger(d.weekday) && Array.isArray(d.windows));
+const fromDays = (days: DayRow[]) => Object.fromEntries(days.map((d) => [String(d.weekday), d.windows])) as BusinessHours;
 export const hoursData = (data: unknown): BusinessHoursBody => {
-  const days = isRecord(data) ? data.businessHours : undefined;
-  if (days === null) return { businessHours: null };
-  if (!Array.isArray(days) || !days.every((d) => isRecord(d) && Number.isInteger(d.weekday) && Array.isArray(d.windows))) {
-    throw new Error('공통 응답 data에 businessHours 요일 배열이 없다');
+  if (!isRecord(data)) throw new Error('공통 응답 data에 businessHours가 없다');
+  const byDay = data.businessHoursByDay;
+  if (byDay !== undefined) {
+    if (byDay === null) return { businessHours: null };
+    if (isDayList(byDay)) return { businessHours: fromDays(byDay) };
   }
-  return { businessHours: Object.fromEntries(days.map((d) => [String(d.weekday), d.windows])) as BusinessHours };
+  const hours = data.businessHours;
+  if (hours === null) return { businessHours: null };
+  if (isDayList(hours)) return { businessHours: fromDays(hours) };
+  if (isRecord(hours)) return { businessHours: hours as BusinessHours };
+  throw new Error('공통 응답 data에 businessHours가 없다');
 };
 export const rulesData = (data: unknown) => {
   if (!isRecord(data) || typeof data.requireStaffSelection !== 'boolean') throw new Error('공통 응답 data에 requireStaffSelection이 없다');
@@ -56,8 +65,8 @@ export function createHttpSettingsApi(http: Http): SettingsApi {
       return (await mapped(http.get<BusinessHoursBody>(settings('business-hours'), { envelope: hoursData }))).businessHours as BusinessHours | null;
     },
     async putBusinessHours(hours, o) {
-      // 저장 본문도 요일 배열(계약 BusinessHoursData). 서버는 옛 객체 본문도 받는다.
-      const body = { businessHours: toDayList(hours) };
+      // 1단계: 저장은 아직 요일 키 객체로 보낸다 — 새 웹이 배포 전 서버를 만나도 저장된다. 요일 배열 본문은 2단계에서.
+      const body = { businessHours: hours };
       const r = await mapped(http.send<BusinessHoursBody>('PUT', settings('business-hours'), { envelope: hoursData, body, ...key(o) }));
       return r.businessHours as BusinessHours | null;
     },

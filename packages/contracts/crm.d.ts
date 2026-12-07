@@ -30,11 +30,11 @@ export interface BusinessHoursDay {
   weekday: 1 | 2 | 3 | 4 | 5 | 6 | 7;
   windows: OpenWindow[];
 }
-/** 공통 응답·저장 본문(권장)의 영업시간: 요일 배열. 월~일 순서로 영업하는 요일만, 빈 배열은 모두 휴무, null은 미설정. */
+/** 저장 본문의 영업시간: 요일 배열. 빈 배열은 모두 휴무, null은 미설정. 2단계에서 공통 응답도 이 모양 하나가 된다. */
 export interface BusinessHoursData {
   businessHours: BusinessHoursDay[] | null;
 }
-/** 옛 JSON 응답. 공통 응답은 BusinessHoursData. */
+/** 영업시간 응답(옛 JSON·공통 응답 같은 모양). 요일 키 객체는 2단계에서 공통 응답에서 뺀다. */
 export interface BusinessHoursResponse extends BusinessHoursBody {
   businessHoursByDay: BusinessHoursDay[] | null;
 }

@@ -85,13 +85,14 @@ function assertFailure(res, status, code) {
 }
 
 test('E1: 설정 6개는 세션 주소에서 공통 표현을 고르면 200을 지키며 data에 감싼다', async () => {
-  // 영업시간 공통 응답은 GET·PUT 모두 요일 배열 하나. 저장 본문도 요일 배열을 받는다.
+  // 영업시간 1단계(#209): 응답 모양은 그대로(배포 중 열려 있던 웹이 깨지지 않게), 저장 본문은 요일 배열도 받는다.
   const DAYS = [{ weekday: 1, windows: HOURS[1] }];
-  const savedHours = assertEnvelope(await call('PUT', `${S}/business-hours`, { body: { businessHours: DAYS } }), 200, ['businessHours']);
-  assert.deepEqual(savedHours, { businessHours: DAYS });
-  assert.deepEqual(assertEnvelope(await call('GET', `${S}/business-hours`), 200, ['businessHours']), { businessHours: DAYS });
-  // 옛 객체 본문도 받고, 옛 JSON 응답은 요일 키 객체 + businessHoursByDay 그대로다.
-  assert.deepEqual(assertEnvelope(await call('PUT', `${S}/business-hours`, { body: { businessHours: HOURS } }), 200, ['businessHours']), { businessHours: DAYS });
+  const savedHours = assertEnvelope(await call('PUT', `${S}/business-hours`, { body: { businessHours: HOURS } }), 200, ['businessHours']);
+  assert.deepEqual(savedHours.businessHours, HOURS);
+  const hours = assertEnvelope(await call('GET', `${S}/business-hours`), 200, ['businessHours', 'businessHoursByDay']);
+  assert.deepEqual(hours, { businessHours: HOURS, businessHoursByDay: DAYS });
+  const savedDays = assertEnvelope(await call('PUT', `${S}/business-hours`, { body: { businessHours: DAYS } }), 200, ['businessHours']);
+  assert.deepEqual(savedDays.businessHours, HOURS, '요일 배열로 저장해도 같은 값, 응답은 지금 모양');
   assert.deepEqual((await call('GET', `${S}/business-hours`, { envelope: false })).body, { businessHours: HOURS, businessHoursByDay: DAYS });
 
   assert.deepEqual(assertEnvelope(await call('PUT', `${S}/shop-info`, { body: INFO }), 200, ['shopInfo']).shopInfo, INFO);
@@ -108,8 +109,8 @@ test('E2: Accept가 application/json이면 지금 모양 그대로이고, 앱 Be
   assert.deepEqual(assertEnvelope(await call('GET', `${S}/shop-info`), 200, ['shopInfo']).shopInfo, plain.body);
 
   const bearer = signCookie(Buffer.from(SECRET, 'hex'), APP_SESSION_PURPOSE, `${userA}:${shopA}`, 600);
-  const viaApp = assertEnvelope(await call('GET', `${S}/business-hours`, { cookie: '', bearer }), 200, ['businessHours']);
-  assert.deepEqual(viaApp.businessHours, (await call('GET', `${S}/business-hours`, { envelope: false })).body.businessHoursByDay);
+  const viaApp = assertEnvelope(await call('GET', `${S}/business-hours`, { cookie: '', bearer }), 200, ['businessHours', 'businessHoursByDay']);
+  assert.deepEqual(viaApp, (await call('GET', `${S}/business-hours`, { envelope: false })).body);
 });
 
 test('E3: 미로그인은 401 공통 오류, 다른 매장 세션은 자기 매장 설정만 보고 바꾼다', async () => {
