@@ -10,6 +10,7 @@ import type { PoolClient } from 'pg';
 import { ApiError } from '../common/api-error';
 import { decodeCursor, parseLimit, toPage } from '../common/pagination';
 import { lockShopWrites } from '../common/shop-lock';
+import type { SourceChannel } from '../common/source-channel';
 import { contentOf, insertNote } from './customer-notes.service';
 import { CustomerSmsSync } from './customer-sms-sync';
 
@@ -26,12 +27,17 @@ export class CustomerService {
    * 이름(띄어쓰기·대소문자 무시) 또는 전화번호 숫자 3자리 이상, 부분 일치. 이름순 + keyset 커서(설계 D1·D2).
    * 전화는 전체 번호면 등록과 같은 normalizePhone으로 맞춘다("+82 10-…"로 등록·검색해도 찾음).
    * 인덱스 없이 매장 고객을 훑는다 — 1인 매장 규모(수백~수천 명)에서 충분. 커지면 name_key + pg_trgm(스키마 변경).
+   * active=true|false면 그 상태만 돌려준다(비활성 보기가 쪽마다 비지 않게). 없으면 includeInactive를 따른다.
    */
   async list(
     client: PoolClient, shopId: string,
-    query: { q?: string; includeInactive?: string; cursor?: string; limit?: string },
+    query: { q?: string; includeInactive?: string; active?: string; cursor?: string; limit?: string },
   ): Promise<Page<Customer>> {
     const limit = parseLimit(query.limit);
+    if (query.active !== undefined && query.active !== 'true' && query.active !== 'false') {
+      throw new ApiError(400, 'INVALID_ACTIVE', 'active must be true or false');
+    }
+    const active = query.active === undefined ? null : query.active === 'true';
     const cursor = decodeCursor(query.cursor);
     if (cursor && (typeof cursor.v !== 'string' || !UUID.test(cursor.id))) throw new ApiError(400, 'INVALID_CURSOR', 'cursor is invalid');
     const q = typeof query.q === 'string' ? query.q.trim() : '';
@@ -43,12 +49,12 @@ export class CustomerService {
     const { rows } = await client.query<CustomerRow>(
       `SELECT ${COLUMNS} FROM crm.customer
         WHERE shop_id = $1
-          AND (active OR $2)
+          AND (CASE WHEN $8::boolean IS NULL THEN active OR $2 ELSE active = $8 END)
           AND ($3::text IS NULL OR ${NAME_KEY_SQL} LIKE $3 ESCAPE '\\' OR ($4::text IS NOT NULL AND phone LIKE $4))
           AND ($5::text IS NULL OR (name COLLATE "C", id) > ($5::text COLLATE "C", $6::uuid))
         ORDER BY name COLLATE "C", id
         LIMIT $7`,
-      [shopId, query.includeInactive === 'true', key, phone, cursor?.v ?? null, cursor?.id ?? null, limit + 1]);
+      [shopId, query.includeInactive === 'true', key, phone, cursor?.v ?? null, cursor?.id ?? null, limit + 1, active]);
     return toPage(rows.map(toCustomer), limit, (c) => ({ v: c.name, id: c.id }));
   }
 
@@ -61,7 +67,7 @@ export class CustomerService {
   }
 
   /** 이름만 있어도 등록된다. 동명이인은 막지 않는다 — 화면이 먼저 sameNameCheck로 묻는다. 같은 번호는 409(rev.3.1 AC-MS-09). */
-  async create(client: PoolClient, shopId: string, input: unknown): Promise<Customer> {
+  async create(client: PoolClient, shopId: string, input: unknown, source: SourceChannel): Promise<Customer> {
     const body = objectOf(input);
     const typeErrors: FieldError[] = [];
     const checked = validateNewCustomer({
@@ -76,10 +82,10 @@ export class CustomerService {
     if (typeErrors.length > 0 || !checked.ok) throw invalid([...typeErrors, ...(checked.ok ? [] : checked.errors)]);
     const v = checked.value;
     if (v.phone !== null) await this.refuseTakenPhone(client, shopId, v.phone, null);
-    // created_source는 서버가 정한다: 원장 웹 등록 = manual(계약 #42).
-    const row = await insertCustomer(client, shopId, v, 'manual');
+    // 출처는 서버가 정한다(M12-R8, 설계 22 D8): 손 입력은 인증 종류로 web_manual/app_manual. 첫 기록도 같은 출처.
+    const row = await insertCustomer(client, shopId, v, source);
     // 같은 트랜잭션: 등록이 거부되면 첫 기록도 남지 않는다.
-    if (firstNote !== null) await insertNote(client, shopId, row.id, firstNote);
+    if (firstNote !== null) await insertNote(client, shopId, row.id, firstNote, source);
     return toCustomer(row);
   }
 
@@ -220,7 +226,7 @@ export class CustomerService {
  * 같은 번호 검사·매장 쓰기 잠금은 부르는 쪽이 먼저 한다. 잠금을 우회한 쓰기와 부딪히면 DB UNIQUE가 409로 막는다.
  */
 export async function insertCustomer(
-  client: PoolClient, shopId: string, v: CustomerValues, source: 'manual' | 'csv_import',
+  client: PoolClient, shopId: string, v: CustomerValues, source: SourceChannel,
 ): Promise<CustomerRow> {
   const { rows: [row] } = await client.query<CustomerRow>(
     `INSERT INTO crm.customer (shop_id, name, phone, notes, birthdate, address, neighborhood, created_source)

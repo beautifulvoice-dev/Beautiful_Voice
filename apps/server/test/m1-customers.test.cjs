@@ -71,17 +71,16 @@ async function call(method, path, { cookie = ownerA, bearer, body, key = randomU
   const text = await res.text();
   return { status: res.status, body: text ? JSON.parse(text) : null, replayed: res.headers.get('idempotent-replayed') };
 }
-const A = `/api/shops/${shopA}`;
-const C = `${A}/customers`;
+const C = '/api/customers';
 const add = async (body) => (await call('POST', C, { body })).body;
 
-test('고객 세션 주소는 쿠키·Bearer로 매장을 확인하고 기존 주소의 쓰기를 재생한다', async () => {
+test('고객 주소는 쿠키·Bearer로 매장을 확인하고, 웹 쿠키로 쓴 키를 같은 매장의 앱 Bearer로 재생한다', async () => {
   const bearer = signCookie(Buffer.from(SECRET, 'hex'), APP_SESSION_PURPOSE, `${userA}:${shopA}`, 600);
   const body = { name: '세션 주소 합성 고객' };
   const key = randomUUID();
   const original = await call('POST', C, { body, key });
   assert.equal(original.status, 201);
-  const replay = await call('POST', '/api/customers', { body, key, bearer, cookie: '' });
+  const replay = await call('POST', C, { body, key, bearer, cookie: '' });
   assert.equal(replay.replayed, 'true');
   assert.deepEqual(replay.body, original.body);
   const path = `/api/customers/${original.body.id}`;
@@ -143,6 +142,18 @@ test('검색: 이름은 띄어쓰기·대소문자 무시 부분 일치, 전화�
   assert.deepEqual(await names('searchlee', '&includeInactive=true'), [lee.id]);
 });
 
+test('active 거르기: false면 비활성만, true면 활성만(includeInactive보다 앞선다), 다른 값은 400, 다른 매장 고객은 없다', async () => {
+  const on = await add({ name: '상태거르기 활성' });
+  const off = await add({ name: '상태거르기 비활성' });
+  await admin.query('UPDATE crm.customer SET active = false, deactivated_at = now() WHERE id = $1', [off.id]);
+  const ids = async (extra, cookie) => (await call('GET', `${C}?q=${encodeURIComponent('상태거르기')}&limit=100${extra}`, { cookie })).body.items.map((c) => c.id);
+  assert.deepEqual(await ids('&active=false'), [off.id]);
+  assert.deepEqual(await ids('&active=true&includeInactive=true'), [on.id]);
+  assert.deepEqual(await ids('&active=false', ownerB), [], 'B 원장의 비활성 목록에는 A 고객이 없다');
+  const bad = await call('GET', `${C}?active=no`);
+  assert.deepEqual([bad.status, bad.body.code], [400, 'INVALID_ACTIVE']);
+});
+
 test('목록은 이름순, 커서로 넘겨도 빠짐·중복 없음, 잘못된 커서·limit은 400', async () => {
   const all = (await call('GET', `${C}?limit=100`)).body.items;
   const seen = [];
@@ -180,8 +191,7 @@ test('수정: 보낸 칸만, 두 곳에서 같은 version으로 고치면 뒤의
 test('다른 매장 원장은 404, 같은 키 재전송은 한 번만 등록', async () => {
   const c = await add({ name: '격리 합성' });
   assert.equal((await call('GET', `${C}/${c.id}`, { cookie: ownerB })).status, 404);
-  assert.equal((await call('GET', `/api/shops/${shopB}/customers/${c.id}`, { cookie: ownerB })).status, 404);
-  assert.deepEqual((await call('GET', `/api/shops/${shopB}/customers?q=${encodeURIComponent('격리')}`, { cookie: ownerB })).body.items, []);
+  assert.deepEqual((await call('GET', `${C}?q=${encodeURIComponent('격리')}`, { cookie: ownerB })).body.items, [], 'B 원장의 목록에는 A 고객이 없다');
 
   const key = randomUUID();
   const first = await call('POST', C, { body: { name: '재전송 합성' }, key });
@@ -216,7 +226,7 @@ test('같은 매장에 같은 번호(하이픈만 달라도)면 409 PHONE_IN_USE
   const again = await call('POST', C, { body: { name: '새 합성', phone: '01000000102' } });
   assert.deepEqual([again.status, again.body.details], [409, { customerId: hidden.id, active: false }]);
 
-  assert.equal((await call('POST', `/api/shops/${shopB}/customers`, { cookie: ownerB, body: { name: '타 매장', phone: '01000000101' } })).status, 201, '다른 매장은 상관없음');
+  assert.equal((await call('POST', C, { cookie: ownerB, body: { name: '타 매장', phone: '01000000101' } })).status, 201, '다른 매장은 상관없음');
   assert.equal((await call('POST', C, { body: { name: '번호 없음 1' } })).status, 201);
   assert.equal((await call('POST', C, { body: { name: '번호 없음 2' } })).status, 201, '번호 없는 고객은 여러 명');
 });
@@ -255,13 +265,15 @@ test('새 칸: 동네 저장·수정, 수신 거부 기본 false, 번호 종류�
 });
 
 // ── rev.3.1 §4.1 누적 기록(BEA-227 ③, 설계 D2·D8) ──
-test('기록 추가: 내용은 앞뒤 공백만 정리, 출처 manual, 고객 version은 그대로, 같은 키 재전송은 한 번만', async () => {
+test('기록 추가: 내용은 앞뒤 공백만 정리, 출처 web_manual, 고객 version은 그대로, 같은 키 재전송은 한 번만', async () => {
   const c = await add({ name: '기록 합성' });
   const key = randomUUID();
   const note = await call('POST', `${C}/${c.id}/notes`, { body: { content: '  민감성 피부\n재방문 희망 ' }, key });
   assert.equal(note.status, 201);
   assert.deepEqual({ ...note.body, id: undefined, createdAt: undefined },
-    { id: undefined, createdAt: undefined, customerId: c.id, content: '민감성 피부\n재방문 희망', createdSource: 'manual' });
+    { id: undefined, createdAt: undefined, content: '민감성 피부\n재방문 희망' });
+  const { rows: [saved] } = await admin.query('SELECT created_source FROM crm.customer_notes WHERE id = $1', [note.body.id]);
+  assert.equal(saved.created_source, 'web_manual', '출처는 DB에만 있고 응답에는 없다(M12-R8)');
   const again = await call('POST', `${C}/${c.id}/notes`, { body: { content: '  민감성 피부\n재방문 희망 ' }, key });
   assert.deepEqual([again.replayed, again.body.id], ['true', note.body.id]);
   assert.equal((await call('GET', `${C}/${c.id}`)).body.version, 1, '기록은 고객 정보 수정이 아니다');
@@ -292,7 +304,7 @@ test('기록 목록: 최신순, 커서로 넘겨도 빠짐·중복 없음, 숨�
 test('기록: 다른 매장·없는 고객은 404', async () => {
   const c = await add({ name: '격리기록 합성' });
   await call('POST', `${C}/${c.id}/notes`, { body: { content: '내 매장 기록' } });
-  const B = `/api/shops/${shopB}/customers/${c.id}/notes`;
+  const B = `${C}/${c.id}/notes`;
   assert.equal((await call('GET', B, { cookie: ownerB })).status, 404);
   assert.equal((await call('POST', B, { cookie: ownerB, body: { content: '남의 고객' } })).status, 404);
   assert.equal((await call('GET', `${C}/${randomUUID()}/notes`)).status, 404);
@@ -302,7 +314,9 @@ test('기록: 다른 매장·없는 고객은 404', async () => {
 test('등록 때 firstNote는 같은 저장에서 첫 기록 1건, 비었으면 기록 없음, 같은 번호로 거부되면 기록도 없음', async () => {
   const c = await add({ name: '첫기록 합성', phone: '01000000141', firstNote: ' 첫 방문 ' });
   const notes = (await call('GET', `${C}/${c.id}/notes`)).body.items;
-  assert.deepEqual(notes.map((n) => [n.content, n.createdSource]), [['첫 방문', 'manual']]);
+  assert.deepEqual(notes.map((n) => [n.content, Object.keys(n).sort()]), [['첫 방문', ['content', 'createdAt', 'id']]]);
+  const { rows: firstSaved } = await admin.query('SELECT created_source FROM crm.customer_notes WHERE customer_id = $1', [c.id]);
+  assert.deepEqual(firstSaved, [{ created_source: 'web_manual' }]);
   const none = await add({ name: '첫기록 없음', firstNote: '   ' });
   assert.deepEqual((await call('GET', `${C}/${none.id}/notes`)).body.items, []);
   const refused = await call('POST', C, { body: { name: '첫기록 중복', phone: '01000000141', firstNote: '남으면 안 됨' } });
@@ -310,4 +324,34 @@ test('등록 때 firstNote는 같은 저장에서 첫 기록 1건, 비었으면 
   const { rows } = await admin.query("SELECT count(*)::int AS n FROM crm.customer_notes WHERE content = '남으면 안 됨'");
   assert.equal(rows[0].n, 0, '등록이 거부되면 첫 기록도 남지 않는다');
   assert.equal((await call('POST', C, { body: { name: '첫기록 타입', firstNote: 3 } })).status, 422);
+});
+
+// M12-F3 출처(설계 22 D8): 손 입력 출처는 서버가 인증 종류로 정한다(쿠키 = web_manual, 앱 Bearer = app_manual).
+// 고객·기록은 모르는 칸을 무시하므로 본문의 source는 저장되지 않는다.
+const sourcesOf = async (customerId) => {
+  const { rows: [customer] } = await admin.query('SELECT created_source FROM crm.customer WHERE shop_id = $1 AND id = $2', [shopA, customerId]);
+  const { rows: notes } = await admin.query(
+    'SELECT created_source FROM crm.customer_notes WHERE shop_id = $1 AND customer_id = $2 ORDER BY created_at, id', [shopA, customerId]);
+  return [customer.created_source, ...notes.map((n) => n.created_source)];
+};
+
+test('출처: 고객 등록과 첫 기록은 같은 출처 — 쿠키 web_manual, Bearer app_manual, 옛 주소 web_manual, 본문 source는 무시', async () => {
+  const bearer = signCookie(Buffer.from(SECRET, 'hex'), APP_SESSION_PURPOSE, `${userA}:${shopA}`, 600);
+  const web = await call('POST', '/api/customers', { body: { name: '출처 웹 합성', firstNote: '합성 첫 기록', source: 'sms' } });
+  const viaApp = await call('POST', '/api/customers', { body: { name: '출처 앱 합성', firstNote: '합성 첫 기록' }, bearer, cookie: '' });
+  const legacy = await call('POST', C, { body: { name: '출처 옛 주소 합성', firstNote: '합성 첫 기록' } });
+  assert.deepEqual([web.status, viaApp.status, legacy.status], [201, 201, 201]);
+  assert.deepEqual(await sourcesOf(web.body.id), ['web_manual', 'web_manual']);
+  assert.deepEqual(await sourcesOf(viaApp.body.id), ['app_manual', 'app_manual']);
+  assert.deepEqual(await sourcesOf(legacy.body.id), ['web_manual', 'web_manual']);
+});
+
+test('출처: 기록 추가 — 쿠키 web_manual, Bearer app_manual, 옛 주소 web_manual', async () => {
+  const bearer = signCookie(Buffer.from(SECRET, 'hex'), APP_SESSION_PURPOSE, `${userA}:${shopA}`, 600);
+  const { id } = await add({ name: '출처 기록 합성' });
+  const notes = `/api/customers/${id}/notes`;
+  assert.equal((await call('POST', notes, { body: { content: '합성 웹 기록', source: 'sms' } })).status, 201);
+  assert.equal((await call('POST', notes, { body: { content: '합성 앱 기록' }, bearer, cookie: '' })).status, 201);
+  assert.equal((await call('POST', `${C}/${id}/notes`, { body: { content: '합성 옛 주소 기록' } })).status, 201);
+  assert.deepEqual(await sourcesOf(id), ['web_manual', 'web_manual', 'app_manual', 'web_manual']);
 });

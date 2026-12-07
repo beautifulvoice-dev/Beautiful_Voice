@@ -1,5 +1,5 @@
 // BEA-179 캘린더 차단 — 실제 PostgreSQL + Nest 앱으로 설계 09 "확인 기준"을 확인한다. 합성 데이터만(절대 규칙 8).
-// 등록·제거(D3), 예약 등록·이동의 OVERLAP_BLOCK 경고(Q1, S3 rev.3.1 — 거부하지 않고 저장)와 예외(Q2·메모만), 조회 blocks·blockedBy(D5), 숨긴 담당자(D6),
+// 등록·제거(D3), 예약 등록·이동의 OVERLAP_BLOCK 경고(Q1, S3 rev.3.1 — 거부하지 않고 저장)와 예외(Q2·메모만), 조회 blocks·blockedBy(D5), 숨긴 담당자가 걸린 차단(D6),
 // 두 연결의 커밋 순서(매장 쓰기 잠금 Q3), 매장 격리·RLS·지연 제약.
 require('reflect-metadata');
 const assert = require('node:assert/strict');
@@ -10,11 +10,11 @@ const { NestFactory } = require('@nestjs/core');
 const { Client } = require('pg');
 const { DatabaseService } = require('../dist/database.service.js');
 const { ApiExceptionFilter } = require('../dist/common/api-exception.filter.js');
-const { AppointmentM1Controller, CalendarM1Controller } = require('../dist/appointments-m1/appointment-m1.controller.js');
+const { AppointmentM1Controller } = require('../dist/appointments-m1/appointment-m1.controller.js');
 const { AppointmentM1Service } = require('../dist/appointments-m1/appointment-m1.service.js');
 const { CalendarBlockController } = require('../dist/calendar-blocks/calendar-block.controller.js');
 const { CalendarBlockService } = require('../dist/calendar-blocks/calendar-block.service.js');
-const { signCookie } = require('../dist/owner-session.js');
+const { APP_SESSION_PURPOSE, signCookie } = require('../dist/owner-session.js');
 
 const SECRET = 'ab'.repeat(32);
 const env = {
@@ -32,7 +32,7 @@ before(async () => {
   await admin.connect();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic BA'), ($2, 'Synthetic BB')", [shopA, shopB]);
   await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
-  await admin.query(`INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $3, '합성 고객', 'manual'), ($2, $4, '합성 B', 'manual')`,
+  await admin.query(`INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $3, '합성 고객', 'web_manual'), ($2, $4, '합성 B', 'web_manual')`,
     [customerA, customerB, shopA, shopB]);
   await admin.query(`INSERT INTO crm.staff (id, shop_id, name, active, created_at) VALUES
     ($1, $5, 'SA', true, '2026-01-01T00:00:00Z'), ($2, $5, 'SB', true, '2026-01-02T00:00:00Z'),
@@ -44,7 +44,7 @@ before(async () => {
 
   class TestModule {}
   Module({
-    controllers: [AppointmentM1Controller, CalendarM1Controller, CalendarBlockController],
+    controllers: [AppointmentM1Controller, CalendarBlockController],
     providers: [DatabaseService, AppointmentM1Service, CalendarBlockService],
   })(TestModule);
   app = await NestFactory.create(TestModule, { logger: false });
@@ -76,22 +76,33 @@ after(async () => {
 const cookieOf = (user, shop) => 'bv_session=' + signCookie(Buffer.from(SECRET, 'hex'), 'owner-session', `${user}:${shop}`, 600);
 const ownerA = cookieOf(userA, shopA);
 const ownerB = cookieOf(userB, shopB);
-const A = `/api/shops/${shopA}`;
+const A = '/api';
 
-async function call(method, path, { cookie = ownerA, body, key = randomUUID() } = {}) {
-  const headers = { Cookie: cookie };
+async function call(method, path, { cookie = ownerA, bearer, accept, body, key = randomUUID() } = {}) {
+  const headers = cookie ? { Cookie: cookie } : {};
+  if (bearer) headers.Authorization = `Bearer ${bearer}`;
+  if (accept) headers.Accept = accept;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (key && method !== 'GET') headers['Idempotency-Key'] = key;
   const res = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await res.text();
-  return { status: res.status, body: text ? JSON.parse(text) : null, replayed: res.headers.get('idempotent-replayed') };
+  return {
+    status: res.status, body: text ? JSON.parse(text) : null, replayed: res.headers.get('idempotent-replayed'),
+    type: res.headers.get('content-type')?.split(';')[0],
+  };
 }
 // 서울 시각. 2027-02-01은 월요일.
 const at = (day, hhmm) => `2027-02-${day}T${hhmm}:00+09:00`;
 const block = (body, opts) => call('POST', `${A}/calendar-blocks`, { body: { allStaff: false, staffIds: [staffA], memo: null, ...body }, ...opts });
 const removeBlock = (id, version, opts) => call('DELETE', `${A}/calendar-blocks/${id}?version=${version}`, opts);
 const book = (overrides) => call('POST', `${A}/appointments`, { body: { customerId: customerA, staffId: staffA, startAt: at('01', '10:00'), durationMin: 60, ...overrides } });
-const calendar = (from, to = from, cookie) => call('GET', `${A}/calendar?from=${from}&to=${to}`, { cookie });
+// 캘린더 화면처럼 예약 목록(늘 공통 응답)과 차단 목록을 따로 읽는다(#162, 묶음 조회는 지웠다).
+async function calendar(from, to = from, cookie) {
+  const range = `from=${from}&to=${to}&limit=100`;
+  const appointments = await call('GET', `${A}/appointments?${range}`, { cookie });
+  const blocks = await call('GET', `${A}/calendar-blocks?${range}`, { cookie });
+  return { status: appointments.status, body: { appointments: appointments.body.data.appointments, blocks: blocks.body.items } };
+}
 
 test('등록 201: UTC 시각·전체는 빈 staffIds·메모 정리, 같은 키 재생, 입력 오류는 422', async () => {
   const key = randomUUID();
@@ -120,7 +131,6 @@ test('등록 201: UTC 시각·전체는 빈 staffIds·메모 정리, 같은 키 
     assert.equal(res.body.code, 'VALIDATION_FAILED');
     assert.deepEqual(res.body.details.fields[0], expected);
   }
-  assert.equal((await call('POST', `/api/shops/${shopA}/calendar-blocks`, { cookie: ownerB, body })).status, 404, '다른 매장 원장');
 });
 
 /** 저장 응답의 차단 겹침 경고 대상(없으면 []). */
@@ -182,10 +192,10 @@ test('기존 예약은 그대로, blocks·blockedBy만 달라진다 → 제거�
 
 test('취소 되살리기는 차단으로 거부하지 않고(Q2) blockedBy로 표시, 취소·무효는 blockedBy 빈 배열', async () => {
   const appt = await book({ startAt: at('06', '10:00') });
-  assert.equal((await call('PUT', `${A}/appointments/${appt.body.id}/status`, { body: { version: 1, status: 'cancelled' } })).status, 200);
+  assert.equal((await call('PATCH', `${A}/appointments/${appt.body.id}`, { body: { version: 1, status: 'cancelled' } })).status, 200);
   const b = await block({ startAt: at('06', '10:00'), endAt: at('06', '11:00') });
   assert.deepEqual((await calendar('2027-02-06')).body.appointments.find((a) => a.id === appt.body.id).blockedBy, [], '취소는 점유가 아니다');
-  const revived = await call('PUT', `${A}/appointments/${appt.body.id}/status`, { body: { version: 2, status: 'scheduled' } });
+  const revived = await call('PATCH', `${A}/appointments/${appt.body.id}`, { body: { version: 2, status: 'scheduled' } });
   assert.equal(revived.status, 200);
   assert.deepEqual(revived.body.blockedBy, [b.body.id]);
 });
@@ -205,14 +215,14 @@ test('제거(D3): 같은 키·같은 버전 204 재생, 같은 키·다른 버�
   assert.equal((await call('DELETE', `${A}/calendar-blocks/${b.body.id}`)).body.details.fields[0].code, 'REQUIRED');
   assert.equal((await removeBlock(randomUUID(), 1)).status, 404);
   const other = await block({ startAt: at('08', '12:00'), endAt: at('08', '13:00') });
-  assert.equal((await call('DELETE', `/api/shops/${shopB}/calendar-blocks/${other.body.id}?version=1`, { cookie: ownerB })).status, 404);
+  assert.equal((await call('DELETE', `${A}/calendar-blocks/${other.body.id}?version=1`, { cookie: ownerB })).status, 404);
   const { rows: [row] } = await admin.query('SELECT status, version FROM crm.calendar_block WHERE id = $1', [b.body.id]);
   assert.deepEqual(row, { status: 'removed', version: 2 });
   const { rows: links } = await admin.query('SELECT staff_id FROM crm.calendar_block_staff WHERE block_id = $1', [b.body.id]);
   assert.deepEqual(links, [{ staff_id: staffA }], '제거해도 대상 연결은 보존');
 });
 
-test('조회: 기간과 겹치는 활성 차단만 시작·id 순, 숨긴 담당자가 걸린 차단은 그 담당자도 보낸다(D6), 다른 매장 격리', async () => {
+test('조회: 기간과 겹치는 활성 차단만 시작·id 순, 숨긴 담당자가 걸린 차단도 staffIds에 남는다(D6), 다른 매장 격리', async () => {
   const hidden = randomUUID();
   await admin.query("INSERT INTO crm.staff (id, shop_id, name, created_at) VALUES ($1, $2, 'S-hide', '2026-01-04T00:00:00Z')", [hidden, shopA]);
   const late = await block({ startAt: at('09', '15:00'), endAt: at('09', '16:00') });
@@ -220,20 +230,19 @@ test('조회: 기간과 겹치는 활성 차단만 시작·id 순, 숨긴 담당
   const removed = await block({ startAt: at('09', '12:00'), endAt: at('09', '13:00') });
   await removeBlock(removed.body.id, 1);
   await admin.query('UPDATE crm.staff SET active = false WHERE id = $1', [hidden]);
-  await call('POST', `/api/shops/${shopB}/calendar-blocks`, { cookie: ownerB, body: { startAt: at('09', '10:00'), endAt: at('09', '11:00'), allStaff: true, staffIds: [] } });
+  await call('POST', `${A}/calendar-blocks`, { cookie: ownerB, body: { startAt: at('09', '10:00'), endAt: at('09', '11:00'), allStaff: true, staffIds: [] } });
 
   const day = (await calendar('2027-02-09')).body;
   assert.deepEqual(day.blocks.map((b) => b.id), [early.body.id, late.body.id], '전날 23시에 시작해 걸친 차단 포함, 제거·다른 매장 제외');
   assert.deepEqual(day.blocks[0].staffIds, [hidden]);
-  assert.ok(day.staff.some((s) => s.id === hidden && s.active === false), '숨긴 담당자 이름을 보낸다');
-  assert.ok(!(await calendar('2027-02-10')).body.staff.some((s) => s.id === hidden), '그 차단이 없는 날엔 안 보낸다');
   const path = `${A}/calendar-blocks?from=2027-02-09&to=2027-02-09`;
   const first = await call('GET', path + '&limit=1');
   assert.equal(first.status, 200);
   assert.deepEqual(first.body.items, [day.blocks[0]]);
   assert.ok(first.body.nextCursor);
   assert.deepEqual((await call('GET', path + '&limit=1&cursor=' + first.body.nextCursor)).body, { items: [day.blocks[1]], nextCursor: null });
-  assert.deepEqual((await call('GET', path, { cookie: ownerB })).status, 404);
+  const theirs = (await call('GET', path, { cookie: ownerB })).body.items;
+  assert.deepEqual([theirs.length, theirs.some(({ id }) => [early.body.id, late.body.id].includes(id))], [1, false], 'B 원장은 자기 매장 차단만 본다');
   assert.deepEqual((await call('GET', path, { cookie: '' })).status, 401);
   assert.equal((await call('GET', path + '&limit=0')).body.code, 'INVALID_LIMIT');
   assert.equal((await call('GET', path + '&cursor=*')).body.code, 'INVALID_CURSOR');
@@ -292,12 +301,12 @@ test('#85 역할: AI 실행기는 배정 매장 차단만 읽고 쓸 수 없다,
 test('지연 제약: 지정 차단에 담당자가 없거나 전체 차단에 담당자가 있으면 커밋 실패, 제거된 차단은 다시 못 바꾼다', async () => {
   const orphan = randomUUID();
   await admin.query('BEGIN');
-  await admin.query(`INSERT INTO crm.calendar_block (id, shop_id, start_at, end_at, all_staff) VALUES ($1, $2, $3, $4, false)`,
+  await admin.query(`INSERT INTO crm.calendar_block (id, shop_id, start_at, end_at, all_staff, created_source) VALUES ($1, $2, $3, $4, false, 'web_manual')`,
     [orphan, shopA, at('11', '10:00'), at('11', '11:00')]);
   await assert.rejects(admin.query('COMMIT'), (e) => e.constraint === 'calendar_block_targets');
   const everyone = randomUUID();
   await admin.query('BEGIN');
-  await admin.query(`INSERT INTO crm.calendar_block (id, shop_id, start_at, end_at, all_staff) VALUES ($1, $2, $3, $4, true)`,
+  await admin.query(`INSERT INTO crm.calendar_block (id, shop_id, start_at, end_at, all_staff, created_source) VALUES ($1, $2, $3, $4, true, 'web_manual')`,
     [everyone, shopA, at('11', '10:00'), at('11', '11:00')]);
   await admin.query('INSERT INTO crm.calendar_block_staff (shop_id, block_id, staff_id) VALUES ($1, $2, $3)', [shopA, everyone, staffA]);
   await assert.rejects(admin.query('COMMIT'), (e) => e.constraint === 'calendar_block_targets');
@@ -336,7 +345,7 @@ async function waitForLockWait(blockerPid) {
 test('차단이 먼저 커밋되면 기다리던 예약은 그 차단을 보고 OVERLAP_BLOCK 경고와 함께 저장', async () => {
   const held = randomUUID();
   const { race, pid } = await holdLock(shopA, async (c) => {
-    await c.query(`INSERT INTO crm.calendar_block (id, shop_id, start_at, end_at, all_staff) VALUES ($1, $2, $3, $4, true)`,
+    await c.query(`INSERT INTO crm.calendar_block (id, shop_id, start_at, end_at, all_staff, created_source) VALUES ($1, $2, $3, $4, true, 'web_manual')`,
       [held, shopA, at('12', '10:00'), at('12', '12:00')]);
   });
   try {
@@ -354,7 +363,7 @@ test('차단이 먼저 커밋되면 기다리던 예약은 그 차단을 보고 
 test('예약이 먼저 커밋되면 기다리던 차단도 저장되고 예약에 겹침이 표시된다', async () => {
   const held = randomUUID();
   const { race, pid } = await holdLock(shopA, async (c) => {
-    await c.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, staff_id, start_at, duration_min) VALUES ($1, $2, $3, $4, $5, 60)`,
+    await c.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, staff_id, start_at, duration_min, created_source) VALUES ($1, $2, $3, $4, $5, 60, 'web_manual')`,
       [held, shopA, customerA, staffA, at('13', '10:00')]);
   });
   try {
@@ -374,7 +383,7 @@ test('다른 매장의 쓰기 잠금은 기다리지 않는다', async () => {
   const { race } = await holdLock(shopA);
   try {
     const res = await Promise.race([
-      call('POST', `/api/shops/${shopB}/calendar-blocks`, { cookie: ownerB, body: { startAt: at('15', '10:00'), endAt: at('15', '11:00'), allStaff: true, staffIds: [] } }),
+      call('POST', `${A}/calendar-blocks`, { cookie: ownerB, body: { startAt: at('15', '10:00'), endAt: at('15', '11:00'), allStaff: true, staffIds: [] } }),
       new Promise((r) => setTimeout(() => r({ status: 'timeout' }), 3000)),
     ]);
     assert.equal(res.status, 201);
@@ -445,5 +454,88 @@ test('고치기 오류: 오래된 version 409, 제거 404, 합친 기간·대상
   await removeBlock(b.body.id, 3);
   const gone = await patchBlock(b.body.id, { version: 4, memo: 'x' });
   assert.deepEqual([gone.status, gone.body.code], [404, 'NOT_FOUND']);
-  assert.equal((await call('PATCH', `/api/shops/${shopB}/calendar-blocks/${all.body.id}`, { cookie: ownerB, body: { version: 1, memo: 'x' } })).status, 404);
+  assert.equal((await call('PATCH', `${A}/calendar-blocks/${all.body.id}`, { cookie: ownerB, body: { version: 1, memo: 'x' } })).status, 404);
+});
+
+// 세션 주소(/api/calendar-blocks)만 있다(ADR-0009). 다른 매장 원장에게 남의 차단 id는 404.
+const S = '/api/calendar-blocks';
+const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
+const appToken = (user, shop) => signCookie(Buffer.from(SECRET, 'hex'), APP_SESSION_PURPOSE, `${user}:${shop}`, 600);
+const blockCount = async () => (await admin.query('SELECT count(*)::int AS n FROM crm.calendar_block WHERE shop_id = $1', [shopA])).rows[0].n;
+
+test('세션 주소: 쿠키·앱 Bearer 200, Accept: application/json은 지금 모양, 공통 Accept는 success·data·error, DELETE 204 빈 본문', async () => {
+  const body = { startAt: at('22', '10:00'), endAt: at('22', '11:00'), allStaff: false, staffIds: [staffA], memo: null };
+  const made = await call('POST', S, { body, accept: 'application/json' });
+  assert.deepEqual([made.status, made.type, made.body.success, made.body.version], [201, 'application/json', undefined, 1]);
+  const range = `${S}?from=2027-02-22&to=2027-02-22`;
+  const viaApp = await call('GET', range, { cookie: null, bearer: appToken(userA, shopA) });
+  assert.deepEqual([viaApp.status, viaApp.body], [200, { items: [made.body], nextCursor: null }]);
+
+  const wrapped = await call('POST', S, { body: { ...body, startAt: at('22', '12:00'), endAt: at('22', '13:00') }, accept: ENVELOPE });
+  assert.deepEqual([wrapped.status, wrapped.type, wrapped.body.success, wrapped.body.error], [201, ENVELOPE, true, null]);
+  assert.deepEqual(Object.keys(wrapped.body.data), ['calendarBlock']);
+  const page = await call('GET', range + '&limit=1', { accept: ENVELOPE });
+  assert.deepEqual(page.body.data.calendarBlocks, [made.body]);
+  const next = await call('GET', `${range}&limit=1&cursor=${page.body.data.nextCursor}`, { accept: ENVELOPE });
+  assert.deepEqual(next.body.data, { calendarBlocks: [wrapped.body.data.calendarBlock], nextCursor: null });
+  const edited = await call('PATCH', `${S}/${made.body.id}`, { body: { version: 1, memo: '합성 세션 수정' }, accept: ENVELOPE });
+  assert.deepEqual([edited.status, edited.body.data.calendarBlock.version], [200, 2]);
+  const stale = await call('PATCH', `${S}/${made.body.id}`, { body: { version: 1, memo: '늦은 수정' }, accept: ENVELOPE });
+  assert.deepEqual([stale.status, stale.type, stale.body.success, stale.body.data, stale.body.error.code], [409, ENVELOPE, false, null, 'VERSION_CONFLICT']);
+  const removed = await call('DELETE', `${S}/${made.body.id}?version=2`, { accept: ENVELOPE });
+  assert.deepEqual([removed.status, removed.body], [204, null]);
+  const gone = await call('DELETE', `${S}/${made.body.id}?version=3`, { accept: ENVELOPE });
+  assert.deepEqual([gone.status, gone.body.success, gone.body.error.code], [404, false, 'NOT_FOUND']);
+});
+
+test('세션 주소: 미로그인 401, 다른 매장 원장은 A의 차단을 바꿀 수 없고 등록은 자기 매장에 들어간다', async () => {
+  const unauth = await call('GET', `${S}?from=2027-02-23&to=2027-02-23`, { cookie: null, accept: ENVELOPE });
+  assert.deepEqual([unauth.status, unauth.body.success, unauth.body.error.code], [401, false, 'UNAUTHENTICATED']);
+  assert.equal((await call('POST', S, { cookie: null, body: {} })).status, 401);
+  const mine = await block({ startAt: at('23', '10:00'), endAt: at('23', '11:00') });
+  const before = await blockCount();
+  const body = { startAt: at('23', '12:00'), endAt: at('23', '13:00'), allStaff: true, staffIds: [] };
+  const theirs = await call('POST', S, { cookie: ownerB, body });
+  const { rows: [owner] } = await admin.query('SELECT shop_id FROM crm.calendar_block WHERE id = $1', [theirs.body.id]);
+  assert.deepEqual([theirs.status, owner.shop_id], [201, shopB], '다른 매장 원장의 등록은 그 원장의 매장에 들어간다');
+  assert.equal((await call('PATCH', `${S}/${mine.body.id}`, { cookie: ownerB, body: { version: 1, memo: '남의 수정' } })).status, 404);
+  assert.equal((await call('DELETE', `${S}/${mine.body.id}?version=1`, { cookie: ownerB })).status, 404);
+  assert.equal(await blockCount(), before);
+  const { rows: [row] } = await admin.query('SELECT status, version, memo FROM crm.calendar_block WHERE id = $1', [mine.body.id]);
+  assert.deepEqual(row, { status: 'active', version: 1, memo: null });
+});
+
+test('옛 주소로 저장한 요청을 새 주소·같은 키로 재시도하면 재생, 같은 키·다른 본문은 422 — DELETE도 같다', async () => {
+  const key = randomUUID();
+  const body = { startAt: at('24', '10:00'), endAt: at('24', '11:00'), allStaff: true, staffIds: [], memo: null };
+  const original = await call('POST', `${A}/calendar-blocks`, { body, key });
+  const before = await blockCount();
+  const replay = await call('POST', S, { cookie: null, bearer: appToken(userA, shopA), body, key });
+  assert.deepEqual([replay.status, replay.replayed, replay.body], [201, 'true', original.body]);
+  assert.equal(await blockCount(), before, '중복 생성 없음');
+  const reused = await call('POST', S, { body: { ...body, memo: '다른 본문' }, key });
+  assert.deepEqual([reused.status, reused.body.code], [422, 'IDEMPOTENCY_KEY_REUSED']);
+  const removeKey = randomUUID();
+  assert.equal((await removeBlock(original.body.id, 1, { key: removeKey })).status, 204);
+  const again = await call('DELETE', `${S}/${original.body.id}?version=1`, { key: removeKey });
+  assert.deepEqual([again.status, again.replayed], [204, 'true']);
+});
+
+test('세션 주소의 깨진 JSON은 공통 Accept면 공통 오류 표현 — 파서 문구는 내보내지 않는다', async () => {
+  for (const [method, path] of [['POST', S], ['PATCH', `${S}/${randomUUID()}`], ['POST', `${A}/calendar-blocks`]]) {
+    const res = await fetch(base + path, {
+      method, headers: { Cookie: ownerA, Accept: ENVELOPE, 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() }, body: '합성 입력',
+    });
+    const error = await res.json();
+    assert.deepEqual([res.status, error.success, error.data, error.error.code], [400, false, null, 'BAD_REQUEST'], path);
+    assert.ok(!error.error.message.includes('합성 입력'));
+  }
+});
+
+// M12-F3 출처(설계 22 D8): 차단 등록은 옛 주소(쿠키만)라 web_manual. 세션 주소 Bearer(app_manual)는 #175 뒤에 더한다.
+test('출처: 쿠키로 등록한 차단은 web_manual', async () => {
+  const made = await block({ startAt: at('26', '12:00'), endAt: at('26', '13:00'), allStaff: true, staffIds: [] });
+  assert.equal(made.status, 201);
+  const { rows: [row] } = await admin.query('SELECT created_source FROM crm.calendar_block WHERE shop_id = $1 AND id = $2', [shopA, made.body.id]);
+  assert.equal(row.created_source, 'web_manual');
 });

@@ -1,0 +1,166 @@
+openapi: 3.1.0
+info:
+  title: Beautiful Voice 폰 연락처 가져오기 API (A2)
+  version: 0.1.0
+  description: |
+    원장이 앱 초기 설정(설치 점검) 화면에서 손님으로 고른 폰 연락처만 고객 명단에 넣는다(정본 M01 1-1, D-78·D-129). 고르지 않은 연락처는 보내지 않는다.
+    매장은 로그인 세션으로 정한다(ADR-0009) — 주소·본문에 매장 ID가 없다. 앱은 원장 앱 Bearer, 웹은 세션 쿠키.
+    처음부터 공통 응답만 쓰는 경로다(api-rules R4): Accept와 상관없이 성공·실패 모두 {success, data, error}.
+
+    처리 규칙
+    - 한 요청을 한 트랜잭션(매장 쓰기 잠금 안)으로 처리한다. 줄마다 결과가 따로 나오고, 오류 줄이 있어도 나머지는 들어간다.
+    - 고객은 웹 손 입력과 같은 도메인 함수로 만들고 출처는 `onboarding`이다(ST-M1-23).
+    - 이름·번호는 고객 화면과 같은 규칙으로 다듬는다(NFC·공백 정리, 국내 번호 정규화).
+    - 매장에 이미 있는 번호(숨김 고객 포함)는 건너뛰고 덮어쓰지 않는다(1-1-R2, AC-1-1-1). 한 번호에 고객은 한 명이다.
+    - 같은 요청 안에서 같은 번호가 또 나오면 처음 줄만 넣고 뒤 줄은 건너뛴다.
+    - 같은 Idempotency-Key로 같은 본문을 다시 보내면 처음 결과를 그대로 돌려주고 `Idempotent-Replayed: true`를 붙인다.
+      새 키로 같은 연락처를 다시 보내면 모두 PHONE_EXISTS로 건너뛴다 — 두 번 생기지 않는다.
+    - 응답에 이름·번호를 다시 넣지 않는다. 앱은 보낸 순서(index)로 자기 목록과 맞춘다.
+security:
+  - SessionCookie: []
+  - AppBearer: []
+paths:
+  /api/contact-imports:
+    post:
+      operationId: importContacts
+      summary: 고른 폰 연락처를 고객으로 가져오기
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ContactImportRequest' }
+      responses:
+        '201':
+          description: 가져온 결과(새로 만든 고객이 0명이어도 201 — 줄마다 결과가 rows에 있다)
+          headers: { Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ContactImportResponse' }
+        '400': { $ref: '#/components/responses/Error' } # INVALID_IDEMPOTENCY_KEY · BAD_REQUEST(깨진 JSON)
+        '401': { $ref: '#/components/responses/Error' } # UNAUTHENTICATED
+        '403': { $ref: '#/components/responses/Error' } # 동의 전
+        '413': { $ref: '#/components/responses/Error' } # PAYLOAD_TOO_LARGE
+        '422': { $ref: '#/components/responses/Error' } # VALIDATION_FAILED(요청 모양, details.fields) · IDEMPOTENCY_KEY_REUSED
+        default: { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    SessionCookie: { type: apiKey, in: cookie, name: bv_session }
+    AppBearer: { type: http, scheme: bearer }
+  parameters:
+    IdempotencyKey: { in: header, name: Idempotency-Key, required: true, schema: { type: string, minLength: 1, maxLength: 255 } }
+  headers:
+    IdempotentReplayed:
+      description: 같은 키·같은 요청의 재전송이라 처음 결과를 돌려줌
+      schema: { type: string, enum: ['true'] }
+  responses:
+    Error:
+      description: '공통 실패 응답. message·details에 개인정보를 넣지 않는다'
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [success, data, error]
+            properties:
+              success: { const: false }
+              data: { type: 'null' }
+              error: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Error:
+      type: object
+      required: [code, message, details]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        details: { type: object, additionalProperties: true }
+    ContactImportRequest:
+      type: object
+      additionalProperties: false
+      required: [contacts]
+      properties:
+        contacts:
+          type: array
+          minItems: 1
+          # CSV 가져오기와 같은 한도(MAX_IMPORT_ROWS). 넘으면 422 VALIDATION_FAILED(fields: contacts TOO_MANY).
+          # 서버가 할 일: 2,000명 JSON은 Nest 기본 본문 한도(100KB)를 넘으므로 이 경로도 import-body-limit.ts 한도에 넣는다.
+          maxItems: 2000
+          items: { $ref: '#/components/schemas/PhoneContact' }
+    PhoneContact:
+      type: object
+      additionalProperties: false
+      required: [name, phone]
+      description: 폰 연락처 한 명. 앱은 원장이 고른 연락처만 보낸다. 번호가 여럿이면 원장이 고른 번호 하나만 보낸다.
+      properties:
+        # 길이 한도는 요청 모양 검사다(넘으면 422). 빈 이름·잘못된 번호는 요청 전체가 아니라 그 줄의 오류다.
+        name: { type: string, maxLength: 200, description: '폰에 저장된 이름 그대로. 서버가 다듬는다' }
+        phone:
+          type: [string, 'null']
+          maxLength: 40
+          description: |
+            폰에 저장된 번호 그대로(하이픈·+82 허용). 번호가 없는 연락처는 null 또는 빈 문자열.
+            번호 없는 연락처는 앱 목록에서 고를 수 없게 빼고, 서버도 고객을 만들지 않고 PHONE_MISSING으로 건너뛴다(정본 D-130).
+    ContactImportResponse:
+      type: object
+      required: [success, data, error]
+      properties:
+        success: { const: true }
+        data:
+          type: object
+          required: [contactImport]
+          properties:
+            contactImport: { $ref: '#/components/schemas/ContactImport' }
+        error: { type: 'null' }
+    ContactImport:
+      type: object
+      additionalProperties: false
+      required: [totals, rows]
+      properties:
+        totals: { $ref: '#/components/schemas/ContactImportTotals' }
+        rows:
+          type: array
+          description: 보낸 연락처마다 한 줄, 보낸 순서 그대로
+          items: { $ref: '#/components/schemas/ContactImportRow' }
+    ContactImportTotals:
+      type: object
+      additionalProperties: false
+      required: [contacts, created, skipped, errors]
+      properties:
+        contacts: { type: integer, minimum: 1, description: '보낸 연락처 수' }
+        created: { type: integer, minimum: 0, description: '새로 만든 고객 수' }
+        skipped: { type: integer, minimum: 0, description: '건너뛴 수(이미 있는 번호·같은 요청의 반복 번호·번호 없음)' }
+        errors: { type: integer, minimum: 0, description: '오류로 넣지 못한 수' }
+    ContactImportRowStatus:
+      type: string
+      description: created = 새 고객을 만듦 / skipped = 건너뜀(오류 아님) / error = 이 줄은 넣지 못함
+      enum: [created, skipped, error]
+    ContactImportIssueCode:
+      type: string
+      enum:
+        # error
+        - NAME_REQUIRED     # 다듬은 이름이 비었음
+        - PHONE_INVALID     # 국내 휴대폰·유선 번호로 정규화할 수 없음
+        # skipped
+        - PHONE_EXISTS      # 매장에 이미 있는 번호(활성·숨김). 덮어쓰지 않음
+        - PHONE_REPEATED    # 같은 요청의 앞 줄과 같은 번호. relatedIndex = 앞 줄
+        - PHONE_MISSING     # 번호 없음(정본 D-130)
+        # created에 붙는 경고
+        - LANDLINE          # 유선번호 — 고객은 만들지만 문자를 받을 수 없음
+    ContactImportRow:
+      type: object
+      additionalProperties: false
+      required: [index, status, issue]
+      properties:
+        index: { type: integer, minimum: 0, description: '요청 contacts 안의 위치(0부터)' }
+        status: { $ref: '#/components/schemas/ContactImportRowStatus' }
+        issue:
+          description: created이고 경고가 없으면 null
+          oneOf:
+            - { type: 'null' }
+            - { $ref: '#/components/schemas/ContactImportIssue' }
+    ContactImportIssue:
+      type: object
+      additionalProperties: false
+      required: [code, relatedIndex]
+      properties:
+        code: { $ref: '#/components/schemas/ContactImportIssueCode' }
+        relatedIndex: { type: [integer, 'null'], minimum: 0, description: 'PHONE_REPEATED면 같은 번호의 앞 줄 index, 그 밖에는 null' }

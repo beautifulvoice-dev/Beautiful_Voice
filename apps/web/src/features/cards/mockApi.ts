@@ -1,0 +1,111 @@
+// 예약·문의 카드 가짜 저장소(합성 데이터). 수락하면 캘린더 가짜 저장소에 예약을 만든다(설계 20 D4) — 실제 구현은 캘린더를 부르지 않는다.
+import type { CalendarApi } from '@/features/calendar/api';
+import { shopIso } from '@/features/calendar/bookingText';
+import { addDays, shopDate } from '@/features/calendar/model';
+import { HttpError } from '@/lib/http';
+import type { BookingAcceptResult, BookingCard, CardCustomer, CardsApi, HomeCard, InquiryCard } from './api';
+
+const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+
+export interface MockCards extends CardsApi {
+  /** 대기 카드 — 가짜 홈 목록(createMockActions)이 앞에 붙인다. */
+  pending(): HomeCard[];
+  /** 새 연락이 온 것처럼 카드를 넣거나 바꾼다. 같은 손님의 예약 카드가 오면 그 손님의 문의는 대체돼 빠진다(M5-R16). */
+  upsert(card: HomeCard): void;
+}
+
+export function seedHomeCards(today = shopDate(Date.now())): HomeCard[] {
+  const at = (days: number, hhmm: string) => shopIso(addDays(today, days), hhmm);
+  const received = at(0, '09:00');
+  const booking = (n: number, fields: Partial<BookingCard>): BookingCard => ({
+    id: id(n), kind: 'booking_registration', status: 'pending', cardVersion: 1, channel: 'sms', receivedAt: received,
+    summary: '예약하고 싶어요', customer: { id: null, name: null, phone: null }, startAt: null, durationMin: null,
+    menu: null, timeCheck: null, warnings: [], ...fields,
+  });
+  const inquiry = (n: number, fields: Partial<InquiryCard>): InquiryCard => ({
+    id: id(n), kind: 'inquiry', status: 'pending', cardVersion: 1, channel: 'sms', receivedAt: received,
+    summary: '시간 되는지 물어봤어요', customer: { id: null, name: null, phone: null }, askedStartAt: null,
+    suggestedReply: 'available', ...fields,
+  });
+  return [
+    booking(201, { summary: '내일 오후 3시에 예약하고 싶어요', customer: { id: id(301), name: '고객K', phone: '01000000201' }, startAt: at(1, '15:00') }),
+    booking(202, { channel: 'call', summary: '모레 오전 11시로 잡아 달라는 통화', customer: { id: null, name: null, phone: '01000000202' },
+      startAt: at(1, '11:00'), timeCheck: { ruleStartAt: at(2, '11:00'), modelStartAt: at(1, '11:00') } }),
+    booking(203, { channel: 'naver', summary: '네이버 예약 요청', customer: { id: null, name: '고객L', phone: null },
+      startAt: at(2, '14:00'), menu: { id: 'm1', name: '수분 관리' } }),
+    booking(204, { summary: '내일 오전 10시 가능할까요', customer: { id: id(304), name: '고객M', phone: '01000000204' },
+      startAt: at(1, '10:00'), warnings: [{ code: 'OVERLAP_APPOINTMENT', relatedIds: [id(404)] }] }),
+    inquiry(205, { summary: '내일 저녁 7시 되나요', customer: { id: id(305), name: '고객N', phone: '01000000205' }, askedStartAt: at(1, '19:00') }),
+    inquiry(206, { summary: '이번 주 토요일 오후 되나요', customer: { id: null, name: null, phone: '01000000206' },
+      askedStartAt: at(3, '14:00'), suggestedReply: 'other_time' }),
+  ];
+}
+
+/** 같은 손님(M5-R16): 고객 id가 같거나, 번호가 둘 다 있고 같다. 비어 있는 칸끼리는 같은 손님이 아니다. */
+const sameCustomer = (a: CardCustomer, b: CardCustomer) =>
+  (a.id !== null && a.id === b.id) || (a.phone !== null && a.phone === b.phone);
+
+export function createMockCards(calendar: () => Pick<CalendarApi, 'createAppointment'> | null, seed = seedHomeCards()): MockCards {
+  const cards = new Map(seed.map((card) => [card.id, card]));
+  // 진행 중인 요청도 키별로 보관한다: 같은 키가 동시에 와도 예약은 한 번만 만든다. 실패하면 지워 같은 키로 다시 시도할 수 있다.
+  const replays = new Map<string, Promise<BookingAcceptResult>>();
+  // 수락 중인 카드: 다른 키로 같은 카드 수락이 동시에 오면 거절한다. 서버는 매장 쓰기 잠금 뒤 카드가 대기가 아니라 409를 준다.
+  const accepting = new Set<string>();
+  // 문의 완료·치우기: 같은 키로 다시 오면 처음 결과(성공)를 돌려준다.
+  const closed = new Set<string>();
+  // 새 손님 id는 줄지 않는 번호로 만든다 — 카드 수로 만들면 수락으로 카드가 빠진 뒤 다른 손님이 같은 id를 받는다.
+  let newCustomers = 0;
+  const close = async (cardId: string, cardVersion: number, key: string, kinds: HomeCard['kind'][]) => {
+    if (closed.has(key)) return;
+    const card = cards.get(cardId);
+    if (!card || !kinds.includes(card.kind)) throw new HttpError(409, 'INVALID_TRANSITION');
+    if (card.cardVersion !== cardVersion) throw new HttpError(409, 'VERSION_CONFLICT', { currentVersion: card.cardVersion });
+    cards.delete(cardId);
+    closed.add(key);
+  };
+  return {
+    complete: (cardId, cardVersion, key) => close(cardId, cardVersion, key, ['inquiry']),
+    dismiss: (cardId, cardVersion, key) => close(cardId, cardVersion, key, ['inquiry', 'booking_registration']),
+    pending: () => [...cards.values()],
+    upsert(card) {
+      if (card.kind === 'booking_registration') {
+        for (const other of cards.values()) {
+          if (other.kind === 'inquiry' && sameCustomer(other.customer, card.customer)) cards.delete(other.id);
+        }
+      }
+      cards.set(card.id, card);
+    },
+    accept(cardId, request, key) {
+      const replay = replays.get(key);
+      if (replay) return replay;
+      if (accepting.has(cardId)) return Promise.reject(new HttpError(409, 'INVALID_TRANSITION'));
+      accepting.add(cardId);
+      const run = acceptOnce(cardId, request);
+      replays.set(key, run);
+      // 끝나면 카드를 풀어 준다 — 실패했으면 다시 수락할 수 있다(성공이면 카드가 대기에서 빠져 409가 된다).
+      run.then(() => accepting.delete(cardId), () => { accepting.delete(cardId); replays.delete(key); });
+      return run;
+    },
+  };
+
+  async function acceptOnce(cardId: string, { cardVersion, changes }: Parameters<MockCards['accept']>[1]): Promise<BookingAcceptResult> {
+    const card = cards.get(cardId);
+    if (!card || card.kind !== 'booking_registration') throw new HttpError(409, 'INVALID_TRANSITION');
+    if (card.cardVersion !== cardVersion) throw new HttpError(409, 'VERSION_CONFLICT', { currentVersion: card.cardVersion });
+    // 서버처럼 필수 칸과 시간 확인을 다시 본다(설계 20 Q2·Q3).
+    const name = changes.customerName ?? card.customer.name;
+    const phone = changes.customerPhone ?? card.customer.phone;
+    const startAt = changes.startAt ?? card.startAt;
+    if (!startAt || (!name && !phone)) throw new HttpError(422, 'VALIDATION_FAILED');
+    if (card.timeCheck && !changes.startAt) throw new HttpError(422, 'TIME_CHECK_REQUIRED');
+    const customerId = card.customer.id ?? id(500 + ++newCustomers);
+    const saved = await calendar()?.createAppointment({
+      customerId, customerName: name ?? phone!, customerPhone: phone, menuName: card.menu?.name ?? null, menuId: card.menu?.id ?? null,
+      staffId: null, startAt, durationMin: card.durationMin ?? 60, cleanupMin: 0, memo: null,
+    });
+    if (saved && !saved.ok) throw new HttpError(422, 'VALIDATION_FAILED', { reason: saved.reason });
+    const result: BookingAcceptResult = { outcome: 'accepted', appointmentId: saved?.value.id ?? id(600), customerId, startAt, warnings: saved?.value.warnings ?? card.warnings };
+    cards.delete(cardId);
+    return result;
+  }
+}

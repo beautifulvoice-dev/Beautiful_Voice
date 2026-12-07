@@ -1,16 +1,17 @@
 import type {
-  Appointment, AppointmentListResponse, AppointmentSaved, AppointmentStatus, AppointmentStatusPatch, BookingWarning, CalendarResponse, Staff,
+  Appointment, AppointmentListResponse, AppointmentSaved, AppointmentStatus, AppointmentStatusPatch, BookingWarning,
 } from '@bv/contracts';
 import { changeStatus, OCCUPYING } from '@bv/scheduling/appointment-status';
 import type { Closure, Interval, ShopHours } from '@bv/scheduling/booking';
 import { appointmentWarnings, CLEANUP_RANGE, DURATION_RANGE, minutesWithin, occupancyOf, type OccupyingAppointment } from '@bv/scheduling/warnings';
 import { Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
-import { activeBlocksIn, blockedByOf, blocksInRange } from '../calendar-blocks/block-queries';
+import { activeBlocksIn, blockedByOf } from '../calendar-blocks/block-queries';
 import { ApiError } from '../common/api-error';
 import { readCalendarRange } from '../common/calendar-range';
 import { decodeTimestampCursor, parseLimit, toPage, type CursorPosition } from '../common/pagination';
 import { lockShopWrites } from '../common/shop-lock';
+import type { SourceChannel } from '../common/source-channel';
 import { cancelPreVisit } from '../sms/cancel-pre-visit';
 import { syncPreVisit } from '../sms/pre-visit-sync';
 import { dismissPendingCompletion, lockPendingCompletion, revertCompletedCycle } from '../completion/appointment-card';
@@ -28,26 +29,6 @@ export class AppointmentM1Service {
     const { rows: [row] } = await client.query<ViewRow>(`${VIEW_SELECT} WHERE a.shop_id = $1 AND a.id = $2`, [shopId, id]);
     if (!row) throw appointmentNotFound();
     return (await withConflicts(client, shopId, [row]))[0]!;
-  }
-
-  /**
-   * 캘린더 한 화면치(#42 GET …/calendar, 설계 04 보강 D5~D7). from·to는 매장 날짜(양 끝 포함, 1~42일).
-   * 점유 [시작, 시작+시술+정리)가 [from 0시, to 다음 날 0시)와 겹치는 예약 — 경계에 닿기만 하면 빠진다.
-   * 취소·무효도 보낸다(D6, 화면이 뺀다). 담당자는 활성 + 응답 예약·차단이 가리키는 비활성(04 D7·09 D6).
-   * 차단은 기간과 겹치는 활성 차단. 예약의 blockedBy·overlappingAppointmentIds는 기간 밖 행까지 보고 조회 시점에 계산한다.
-   * 컨트롤러가 한 스냅샷에서 부른다.
-   */
-  async calendar(client: PoolClient, shopId: string, query: { from?: unknown; to?: unknown }): Promise<CalendarResponse> {
-    const range = readCalendarRange(query.from, query.to);
-    const rows = await calendarRows(client, shopId, range);
-    const appointments = await withConflicts(client, shopId, rows);
-    const blocks = await blocksInRange(client, shopId, range.start, range.end);
-    const staffIds = [...appointments.map((a) => a.staffId), ...blocks.flatMap((b) => b.staffIds)].filter((v): v is string => v !== null);
-    const { rows: staff } = await client.query<Staff>(
-      `SELECT id, version, created_at AS "createdAt", updated_at AS "updatedAt", name, active
-         FROM crm.staff WHERE shop_id = $1 AND (active OR id = ANY($2::uuid[])) ORDER BY created_at, id`,
-      [shopId, [...new Set(staffIds)]]);
-    return { staff, appointments, blocks };
   }
 
   async list(client: PoolClient, shopId: string, query: {
@@ -92,7 +73,10 @@ export class AppointmentM1Service {
     return saved(await this.find(client, shopId, id), warnings);
   }
 
-  async create(client: PoolClient, shopId: string, input: unknown, aiAppliedAt: Date | null = null): Promise<AppointmentSaved> {
+  /** source는 서버가 정한 출처(M12-R8, 설계 22 D8). 만든 뒤에는 바꾸지 않는다(D3). */
+  async create(
+    client: PoolClient, shopId: string, input: unknown, source: SourceChannel, aiAppliedAt: Date | null = null,
+  ): Promise<AppointmentSaved> {
     const { values } = readInput(input, 'create');
     // 업무 조회 전에 매장 쓰기 잠금 — 차단 등록과 순서를 맞춘다(Q3). 이후 조회는 먼저 커밋된 예약·차단을 본다.
     await lockShopWrites(client, shopId);
@@ -100,10 +84,10 @@ export class AppointmentM1Service {
     // 메뉴 이름은 저장 시점의 이름을 남긴다(menu_name_snapshot, 015) — 메뉴 이름이 나중에 바뀌어도 예약 쪽은 그대로.
     const { rows: [row] } = await client.query<{ id: string }>(
       `INSERT INTO crm.appointment_m1
-         (shop_id, customer_id, menu_id, staff_id, start_at, duration_min, cleanup_min, memo, menu_name_snapshot)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (SELECT m.name FROM crm.menu m WHERE m.shop_id = $1 AND m.id = $3))
+         (shop_id, customer_id, menu_id, staff_id, start_at, duration_min, cleanup_min, memo, menu_name_snapshot, created_source)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (SELECT m.name FROM crm.menu m WHERE m.shop_id = $1 AND m.id = $3), $9)
        RETURNING id`,
-      [shopId, next.customerId, next.menuId, next.staffId, next.start, next.durationMin, next.cleanupMin, next.memo]);
+      [shopId, next.customerId, next.menuId, next.staffId, next.start, next.durationMin, next.cleanupMin, next.memo, source]);
     await syncPreVisit(client, shopId, row!.id, aiAppliedAt);
     return saved(await this.find(client, shopId, row!.id), warnings);
   }

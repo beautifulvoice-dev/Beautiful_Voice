@@ -109,6 +109,24 @@ export function validatePassIssue(input: unknown): ValidationResult<PassIssueInp
   };
 }
 
+/** 완료 카드 차감을 되돌릴 수 있는 시간(정본 D-29·D-71). */
+export const DEDUCT_CANCEL_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/** 차감취소 마감 시각(화면 표시용). 이 시각 "전"까지만 취소된다 — 최종 판정은 서버가 DB 시각으로 한다(정확히 24시간째는 안 됨). */
+export function deductCancelDeadline(createdAt: Date): Date {
+  return new Date(createdAt.getTime() + DEDUCT_CANCEL_WINDOW_MS);
+}
+
+/** 차감취소 요청 본문(POST /api/wallet-entries/{entryId}/cancellations): 원래 차감 거래의 version만. */
+export function validateDeductCancel(input: unknown): ValidationResult<{ version: number }> {
+  if (!isObject(input)) return { ok: false, errors: [{ field: "", code: "INVALID_SHAPE" }] };
+  const errors = unknownFields(input, new Set(["version"]));
+  if (input.version === undefined) errors.push({ field: "version", code: "REQUIRED" });
+  else if (!isValue(input.version)) errors.push({ field: "version", code: "INVALID_VALUE" });
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, value: { version: input.version as number } };
+}
+
 /** 앞뒤 공백 제거·NFC. 빈 값이면 null. */
 export function normalizePassName(raw: string): string | null {
   const name = raw.normalize("NFC").trim().replace(/\s+/gu, " ");

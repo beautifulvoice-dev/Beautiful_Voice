@@ -24,18 +24,49 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [event_id, causation_id, event_type, result_code, recorded_at]
+                      # B8 문맥 칸은 늘 오고, 남기지 않은 사건(이전 기록 포함)은 null이다. 이름·번호·원문은 없다.
+                      required: [event_id, causation_id, event_type, result_code, recorded_at, actor, channel,
+                                 target_kind, target_id, contact_id, before_ref, after_ref, reason_code, rule_version, elapsed_ms]
                       properties:
                         event_id: { type: string, format: uuid }
+                        # 같은 trace의 바로 앞 업무 사건. 조회 범위(90일) 밖이면 null.
                         causation_id: { type: string, format: uuid, nullable: true }
                         event_type: { type: string }
                         result_code: { type: string }
                         recorded_at: { type: string, format: date-time }
+                        actor: { type: string, enum: [owner, system, agent, operator], nullable: true }
+                        channel:
+                          type: string
+                          nullable: true
+                          enum: [web_manual, app_manual, voice, sms, naver, naver_talktalk, call, kakao, csv, onboarding]
+                        target_kind: { $ref: '#/components/schemas/TargetKind' }
+                        target_id: { type: string, format: uuid, nullable: true }
+                        contact_id: { type: string, format: uuid, nullable: true }
+                        before_ref: { $ref: '#/components/schemas/Ref' }
+                        after_ref: { $ref: '#/components/schemas/Ref' }
+                        reason_code: { type: string, nullable: true, pattern: '^[a-z][a-z0-9_.]{0,63}$' }
+                        rule_version: { type: string, nullable: true }
+                        elapsed_ms: { type: integer, minimum: 0, nullable: true }
         '401': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '422': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
 components:
+  schemas:
+    TargetKind:
+      type: string
+      nullable: true
+      enum: [contact, action_card, appointment, customer, customer_note, calendar_block, sms_message, wallet_entry, naver_job]
+    Ref:
+      description: 변경 전후 참조. 종류·ID·버전만 있다(DB CHECK).
+      type: object
+      nullable: true
+      additionalProperties: false
+      required: [kind, id]
+      properties:
+        kind: { type: string, enum: [contact, action_card, appointment, customer, customer_note, calendar_block, sms_message, wallet_entry, naver_job] }
+        id: { type: string, format: uuid }
+        version: { type: integer, minimum: 1 }
   securitySchemes:
     OpsBearer: { type: http, scheme: bearer }
   responses:

@@ -15,29 +15,31 @@ import { overlapsBlock, overlappingBlocks, type CalendarAppointment } from '@/fe
 import { createHttp, type Fetcher } from '@/lib/http';
 import { routes } from '@/routes';
 
-type Sent = { url: string; method: string; key: string | undefined; body: unknown };
+type Sent = { url: string; method: string; key: string | undefined; accept: string; body: unknown };
 function fake(...replies: (Response | Error)[]) {
   const sent: Sent[] = [];
   const fetcher: Fetcher = async (url, init) => {
     const headers = init.headers as Record<string, string>;
-    sent.push({ url, method: init.method ?? 'GET', key: headers['Idempotency-Key'], body: init.body ? JSON.parse(init.body as string) : undefined });
+    sent.push({ url, method: init.method ?? 'GET', key: headers['Idempotency-Key'], accept: headers.Accept!, body: init.body ? JSON.parse(init.body as string) : undefined });
     const next = replies.shift()!;
     if (!(next instanceof Response)) throw next;
     return next;
   };
-  return { api: createHttpCalendarApi(createHttp(fetcher), 'shop-1'), sent };
+  return { api: createHttpCalendarApi(createHttp(fetcher)), sent };
 }
-const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
+const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
+const env = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': ENVELOPE } });
+const rejected = (status: number, code: string, details: unknown = {}) => env(status, { success: false, data: null, error: { code, message: 'x', details } });
 const meta = { createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z' };
 const blockRow = { id: 'b9', startAt: '2026-12-01T03:00:00.000Z', endAt: '2026-12-01T04:00:00.000Z', allStaff: true, staffIds: [], memo: '점심', version: 1, ...meta };
 
 describe('창구: 차단 넣기·지우기', () => {
   it('넣기는 POST(전체면 빈 staffIds)·키, 지우기는 DELETE ?version·키, 404·409·연결 실패는 이유로', async () => {
     const { api, sent } = fake(
-      json(201, blockRow),
+      env(201, { success: true, data: { calendarBlock: blockRow }, error: null }),
       new Response(null, { status: 204 }),
-      json(404, { code: 'NOT_FOUND', message: 'x', details: {} }),
-      json(409, { code: 'VERSION_CONFLICT', message: 'x', details: { currentVersion: 2 } }),
+      rejected(404, 'NOT_FOUND'),
+      rejected(409, 'VERSION_CONFLICT', { currentVersion: 2 }),
       new TypeError('Failed to fetch'),
     );
     const made = await api.createBlock(
@@ -45,9 +47,11 @@ describe('창구: 차단 넣기·지우기', () => {
       { idempotencyKey: 'k-b' },
     );
     expect(made).toEqual({ id: 'b9', startAt: blockRow.startAt, endAt: blockRow.endAt, allStaff: true, staffIds: [], memo: '점심', version: 1 });
-    expect(sent[0]).toMatchObject({ method: 'POST', url: '/api/shops/shop-1/calendar-blocks', key: 'k-b', body: { allStaff: true, staffIds: [] } });
+    expect(sent[0]).toMatchObject({ method: 'POST', url: '/api/calendar-blocks', key: 'k-b', body: { allStaff: true, staffIds: [] } });
+    expect(sent[0]!.accept.startsWith(ENVELOPE)).toBe(true);
     expect(await api.removeBlock('b9', 1, { idempotencyKey: 'k-d' })).toEqual({ ok: true, value: null });
-    expect(sent[1]).toMatchObject({ method: 'DELETE', url: '/api/shops/shop-1/calendar-blocks/b9?version=1', key: 'k-d' });
+    expect(sent[1]).toMatchObject({ method: 'DELETE', url: '/api/calendar-blocks/b9?version=1', key: 'k-d' });
+    expect(sent[1]!.accept.startsWith(ENVELOPE)).toBe(true);
     expect(await api.removeBlock('b9', 1)).toMatchObject({ ok: false, reason: 'NOT_FOUND' });
     expect(await api.removeBlock('b9', 1)).toMatchObject({ ok: false, reason: 'VERSION_CONFLICT' });
     expect(await api.removeBlock('b9', 1)).toMatchObject({ ok: false, reason: 'NETWORK' });

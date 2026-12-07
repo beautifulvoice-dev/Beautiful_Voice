@@ -1,14 +1,13 @@
 // 고객 창구의 실제 API 구현(#47·#48 서버, 계약 #42). 화면은 CustomerApi만 안다.
 import type { FieldError } from '@bv/customers';
 import type { Customer as ContractCustomer, CustomerNote as ContractNote, Page, SameNameCheckResponse } from '@bv/contracts';
-import { HttpError, sessionPath, type Http } from '@/lib/http';
+import { HttpError, isRecord, resourceOf, sessionPath, type Http } from '@/lib/http';
 import { randomKey } from '@/features/settings/useSaveAction';
 import { CustomerConflictError, CustomerPhoneInUseError, CustomerValidationError, NoteContentError, type CustomerApi } from './api';
 import type { Customer, CustomerNote } from './model';
 
-/** 목록을 끝까지 따라가는 상한. 1인 매장 M1 규모에서 100명 × 20쪽이면 충분하다. ASSUMPTION: 화면 쪽수 나누기는 후속. */
+/** list의 기본 한 쪽 크기(서버 최대 100). 목록 화면은 listPage로 쪽마다 더 본다. */
 const PAGE = 100;
-const MAX_PAGES = 20;
 
 const toCustomer = (c: ContractCustomer): Customer => ({
   id: c.id,
@@ -24,7 +23,7 @@ const toCustomer = (c: ContractCustomer): Customer => ({
   phoneKind: c.phoneKind ?? null,
 });
 
-const toNote = (n: ContractNote): CustomerNote => ({ id: n.id, content: n.content, createdSource: n.createdSource, createdAt: n.createdAt });
+const toNote = (n: ContractNote): CustomerNote => ({ id: n.id, content: n.content, createdAt: n.createdAt });
 
 function toCustomerError(err: unknown): unknown {
   if (!(err instanceof HttpError)) return err;
@@ -43,15 +42,8 @@ function toCustomerError(err: unknown): unknown {
 
 // 공통 응답({ success, data, error })을 고른다. data 안의 리소스 이름을 지금 타입으로 풀어 화면 코드는 바뀌지 않는다.
 // 서버가 옛 JSON으로 답해도(전환 중) 같은 값으로 읽는다(lib/http).
-// 이름이 없거나 모양이 다르면 던진다 — lib/http가 연결 실패(NetworkError)로 바꿔, 화면은 "다시 시도"를 보인다.
-// 서버·웹 중 한쪽만 이름을 바꿔도 알 수 없는 TypeError가 화면까지 가지 않게(#168 리뷰 🟡1).
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-const resourceOf = (name: string) => (data: unknown) => {
-  const resource = isRecord(data) ? data[name] : undefined;
-  if (!isRecord(resource)) throw new Error(`공통 응답 data에 ${name}이 없다`);
-  return resource;
-};
-const pageOf = (name: string) => (data: unknown) => {
+// 이름이 없거나 모양이 다르면 던진다 — lib/http가 연결 실패(NetworkError)로 바꿔, 화면은 "다시 시도"를 보인다(#168 리뷰 🟡1).
+export const pageOf = (name: string) => (data: unknown) => {
   const items = isRecord(data) ? data[name] : undefined;
   const nextCursor = isRecord(data) ? data.nextCursor : undefined;
   if (!Array.isArray(items) || (nextCursor !== null && typeof nextCursor !== 'string')) throw new Error(`공통 응답 data에 ${name} 목록이 없다`);
@@ -62,22 +54,23 @@ const customerData = resourceOf('customer');
 export function createHttpCustomerApi(http: Http): CustomerApi {
   const path = (...s: string[]) => sessionPath('customers', ...s);
   const mapped = <T,>(p: Promise<T>) => p.catch((e: unknown) => Promise.reject(toCustomerError(e)));
+  const getPage = async (
+    query: string, extra: { limit?: number; cursor?: string | null; includeInactive?: string; active?: boolean },
+  ): Promise<{ items: Customer[]; nextCursor: string | null }> => {
+    const page: { items: ContractCustomer[]; nextCursor: string | null } = await http.get(path(), {
+      envelope: pageOf('customers'),
+      query: { q: query.trim(), ...extra, limit: extra.limit ?? PAGE },
+    });
+    return { items: page.items.map(toCustomer), nextCursor: page.nextCursor };
+  };
 
   return {
     async list(query, options) {
-      const limit = options?.limit;
-      const out: Customer[] = [];
-      let cursor: string | null = null;
-      for (let i = 0; i < MAX_PAGES; i++) {
-        const page: { items: ContractCustomer[]; nextCursor: string | null } = await http.get(path(), {
-          envelope: pageOf('customers'),
-          query: { q: query.trim(), limit: limit ?? PAGE, cursor, includeInactive: options?.includeInactive ? 'true' : undefined },
-        });
-        out.push(...page.items.map(toCustomer));
-        cursor = page.nextCursor;
-        if (!cursor || limit !== undefined) break;
-      }
-      return out;
+      const page = await getPage(query, { limit: options?.limit, includeInactive: options?.includeInactive ? 'true' : undefined });
+      return page.items;
+    },
+    async listPage(query, options) {
+      return getPage(query, { limit: options?.limit, cursor: options?.cursor ?? null, active: options?.active });
     },
     async get(id) {
       try {

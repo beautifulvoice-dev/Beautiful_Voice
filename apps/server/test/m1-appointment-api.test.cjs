@@ -13,7 +13,7 @@ const { ApiExceptionFilter } = require('../dist/common/api-exception.filter.js')
 const { lockShopWrites } = require('../dist/common/shop-lock.js');
 const { AppointmentM1Controller } = require('../dist/appointments-m1/appointment-m1.controller.js');
 const { AppointmentM1Service } = require('../dist/appointments-m1/appointment-m1.service.js');
-const { signCookie } = require('../dist/owner-session.js');
+const { APP_SESSION_PURPOSE, signCookie } = require('../dist/owner-session.js');
 const { SettingsController } = require('../dist/settings/settings.controller.js');
 const { SettingsService } = require('../dist/settings/settings.service.js');
 
@@ -35,7 +35,7 @@ before(async () => {
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic A'), ($2, 'Synthetic B')", [shopA, shopB]);
   await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
   await admin.query(`INSERT INTO crm.customer (id, shop_id, name, created_source, active, deactivated_at) VALUES
-    ($1, $4, '합성 고객', 'manual', true, NULL), ($2, $4, '합성 휴면', 'manual', false, now()), ($3, $5, '합성 B', 'manual', true, NULL)`,
+    ($1, $4, '합성 고객', 'web_manual', true, NULL), ($2, $4, '합성 휴면', 'web_manual', false, now()), ($3, $5, '합성 B', 'web_manual', true, NULL)`,
   [customerA, customerOff, customerB, shopA, shopB]);
   await admin.query(`INSERT INTO crm.staff (id, shop_id, name, active) VALUES
     ($1, $5, 'S1', true), ($2, $5, 'S2', true), ($3, $5, 'S-off', false), ($4, $6, 'SB', true)`,
@@ -75,15 +75,20 @@ after(async () => {
 const cookieOf = (user, shop) => 'bv_session=' + signCookie(Buffer.from(SECRET, 'hex'), 'owner-session', `${user}:${shop}`, 600);
 const ownerA = cookieOf(userA, shopA);
 const ownerB = cookieOf(userB, shopB);
-const A = `/api/shops/${shopA}/appointments`;
+const A = '/api/appointments';
 
-async function call(method, path, { cookie = ownerA, body, key = randomUUID() } = {}) {
-  const headers = { Cookie: cookie };
+async function call(method, path, { cookie = ownerA, bearer, accept, body, key = randomUUID() } = {}) {
+  const headers = cookie ? { Cookie: cookie } : {};
+  if (bearer) headers.Authorization = `Bearer ${bearer}`;
+  if (accept) headers.Accept = accept;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (key && method !== 'GET') headers['Idempotency-Key'] = key;
   const res = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await res.text();
-  return { status: res.status, body: text ? JSON.parse(text) : null, replayed: res.headers.get('idempotent-replayed') };
+  return {
+    status: res.status, body: text ? JSON.parse(text) : null, replayed: res.headers.get('idempotent-replayed'),
+    type: res.headers.get('content-type')?.split(';')[0],
+  };
 }
 // 서울 시각으로 적는다. 2026-12-01은 화요일.
 const at = (day, hhmm) => `2026-12-${day}T${hhmm}:00+09:00`;
@@ -110,9 +115,8 @@ test('등록 201 → 상세 조회가 같은 값(UTC 저장, 정리 기본 0, �
   await admin.query("UPDATE crm.menu SET name = '합성 관리(새 이름)' WHERE id = $1", [menuA]);
   assert.equal((await call('GET', `${A}/${id}`)).body.menuName, '합성 관리');
   await admin.query("UPDATE crm.menu SET name = '합성 관리' WHERE id = $1", [menuA]);
-  // 다른 매장 원장은 경로부터 404, 자기 매장 경로로 남의 예약 id를 물어도 404
-  assert.equal((await call('GET', `${A}/${id}`, { cookie: ownerB })).status, 404);
-  const foreign = await call('GET', `/api/shops/${shopB}/appointments/${id}`, { cookie: ownerB });
+  // 다른 매장 원장이 남의 예약 id를 물으면 세션의 자기 매장 기준 404
+  const foreign = await call('GET', `${A}/${id}`, { cookie: ownerB });
   assert.equal(foreign.status, 404);
   assert.equal(foreign.body.code, 'NOT_FOUND');
   assert.equal((await call('GET', `${A}/not-a-uuid`)).status, 404);
@@ -124,7 +128,7 @@ test('M1 API 등록·수정·상태 변경은 원자적으로 이력이 남고 �
   const { id } = created.body;
   const updated = await patch(id, { version: 1, memo: '수정한 메모' });
   assert.equal(updated.status, 200);
-  const cancelled = await call('PUT', `${A}/${id}/status`, { body: { version: 2, status: 'cancelled' } });
+  const cancelled = await call('PATCH', `${A}/${id}`, { body: { version: 2, status: 'cancelled' } });
   assert.equal(cancelled.status, 200);
 
   const appDb = new DatabaseService();
@@ -222,7 +226,7 @@ test('담당자 필수 설정이 예약보다 먼저 잠금을 기다리면 뒤�
       assert.fail(`같은 매장 쓰기 잠금에서 요청 ${expected}건이 대기해야 한다`);
     };
 
-    requests.push(call('PUT', `/api/shops/${shopA}/settings/appointment-rules`, { body: { requireStaffSelection: true } }));
+    requests.push(call('PUT', '/api/settings/appointment-rules', { body: { requireStaffSelection: true } }));
     await waitForRequests(1);
     requests.push(book({ staffId: null, startAt: at('17', '14:00') }));
     await waitForRequests(2);
@@ -329,7 +333,9 @@ test('미리 보기: 저장과 같은 경고, 아무것도 쓰지 않는다, 수
   assert.deepEqual([missing.status, missing.body.details.fields], [422, [{ field: 'appointmentId', code: 'NOT_FOUND' }]]);
   const otherShop = await preview({ ...draft, customerId: customerB });
   assert.deepEqual(otherShop.body.details.fields, [{ field: 'customerId', code: 'NOT_FOUND' }]);
-  assert.equal((await preview(draft, { cookie: ownerB })).status, 404, '다른 매장 원장은 경로부터 404');
+  const foreignOwner = await preview(draft, { cookie: ownerB });
+  assert.equal(foreignOwner.status, 422);
+  assert.ok(foreignOwner.body.details.fields.some(({ field, code }) => field === 'customerId' && code === 'NOT_FOUND'), '다른 매장 원장에게 A 고객은 없다');
 });
 
 test('변경: 자기 자신과는 겹치지 않고 조금 옮길 수 있다, 오래된 version은 409, 보낸 필드만 바뀐다', async () => {
@@ -355,8 +361,8 @@ test('변경: 자기 자신과는 겹치지 않고 조금 옮길 수 있다, 오
 
 test('변경 재판정 범위(D2): 메모만은 판정 없음, 정리만은 겹침만, 길이가 마감을 넘으면 영업시간 경고', async () => {
   // 영업시간을 줄이기 전에 만들어진 예약 — 일요일 행을 직접 넣는다(파생 S2: 기존 예약은 그대로 남는다).
-  const { rows: [{ id: sunday }] } = await admin.query(`INSERT INTO crm.appointment_m1 (shop_id, customer_id, staff_id, start_at, duration_min)
-    VALUES ($1, $2, $3, '2026-12-13T01:00:00Z', 60) RETURNING id`, [shopA, customerOff, staffOff]);
+  const { rows: [{ id: sunday }] } = await admin.query(`INSERT INTO crm.appointment_m1 (shop_id, customer_id, staff_id, start_at, duration_min, created_source)
+    VALUES ($1, $2, $3, '2026-12-13T01:00:00Z', 60, 'web_manual') RETURNING id`, [shopA, customerOff, staffOff]);
   assert.deepEqual(warn(await patch(sunday, { version: 1, memo: '메모만' })), [], '비활성 고객·담당자의 기존 예약도 메모는 고친다');
   assert.deepEqual(warn(await patch(sunday, { version: 2, cleanupMin: 15 })), [], '정리만 바꾸면 영업시간을 보지 않는다');
   assert.deepEqual(warn(await patch(sunday, { version: 3, durationMin: 90 })), [['CLOSED_DAY']], '종료가 바뀌면 재판정');
@@ -373,4 +379,122 @@ test('변경 재판정 범위(D2): 메모만은 판정 없음, 정리만은 겹�
   const toOther = await patch(b.body.id, { version: 2, staffId: staff2, durationMin: 60, startAt: at('11', '10:00') });
   assert.deepEqual([toOther.status, ...warn(toOther)], [200], '다른 담당자로 옮기면 같은 시각도 경고 없음');
   assert.deepEqual(warn(await patch(b.body.id, { version: 3, staffId: staff1 })), [['OVERLAP_APPOINTMENT', a.body.id]]);
+});
+
+// ADR-0009 B단계: 세션 주소(/api/appointments) + 옛 주소 별칭. 다른 매장은 현행대로 404.
+const S = '/api/appointments';
+const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
+const appToken = (user, shop) => signCookie(Buffer.from(SECRET, 'hex'), APP_SESSION_PURPOSE, `${user}:${shop}`, 600);
+const countA = async () => (await admin.query('SELECT count(*)::int AS n FROM crm.appointment_m1 WHERE shop_id = $1', [shopA])).rows[0].n;
+
+test('세션 주소: 쿠키·앱 Bearer 200, Accept: application/json은 지금 모양, 공통 Accept는 success·data·error', async () => {
+  const body = { customerId: customerA, staffId: staff1, startAt: at('22', '10:00'), durationMin: 60 };
+  const created = await call('POST', S, { body, accept: 'application/json' });
+  assert.deepEqual([created.status, created.type, created.body.success], [201, 'application/json', undefined]);
+  assert.deepEqual(created.body.warnings, []);
+  const id = created.body.id;
+  const viaApp = await call('GET', `${S}/${id}`, { cookie: null, bearer: appToken(userA, shopA) });
+  assert.equal(viaApp.status, 200);
+  assert.deepEqual(viaApp.body, (await call('GET', `${A}/${id}`)).body);
+
+  const wrapped = await call('POST', S, { body: { ...body, staffId: staff2 }, accept: ENVELOPE });
+  assert.deepEqual([wrapped.status, wrapped.type, wrapped.body.success, wrapped.body.error], [201, ENVELOPE, true, null]);
+  assert.deepEqual(Object.keys(wrapped.body.data).sort(), ['appointment', 'warnings']);
+  assert.equal(wrapped.body.data.appointment.warnings, undefined, 'warnings는 appointment와 형제');
+  const detail = await call('GET', `${S}/${id}`, { accept: ENVELOPE });
+  assert.deepEqual(detail.body.data, { appointment: viaApp.body });
+  const preview = await call('POST', `${S}/preview-warnings`, { body, key: null, accept: ENVELOPE });
+  assert.deepEqual(preview.body.data.warnings.map((w) => [w.code, ...w.relatedIds]), [['OVERLAP_APPOINTMENT', id]]);
+  const edited = await call('PATCH', `${S}/${id}`, { body: { version: 1, memo: '합성 세션 수정' }, accept: ENVELOPE });
+  assert.deepEqual([edited.status, edited.body.data.appointment.version, edited.body.data.warnings], [200, 2, []]);
+  const done = await call('PATCH', `${S}/${id}`, { body: { version: 2, status: 'cancelled' }, accept: ENVELOPE });
+  assert.equal(done.body.data.appointment.status, 'cancelled');
+  const stale = await call('PATCH', `${S}/${id}`, { body: { version: 1, memo: '늦은 수정' }, accept: ENVELOPE });
+  assert.deepEqual([stale.status, stale.type, stale.body.success, stale.body.data, stale.body.error.code], [409, ENVELOPE, false, null, 'VERSION_CONFLICT']);
+  // 상태 PUT·캘린더 묶음 조회·옛 주소(/api/shops/{shopId}/…)는 없다(ADR-0009, 상태는 PATCH로 바꾼다).
+  assert.equal((await call('PUT', `${S}/${id}/status`, { body: { version: 3, status: 'scheduled' } })).status, 404);
+  assert.equal((await call('GET', '/api/calendar?from=2026-12-22&to=2026-12-22')).status, 404);
+  assert.equal((await call('GET', `/api/shops/${shopA}/appointments/${id}`)).status, 404);
+});
+
+test('세션 주소: 미로그인 401, 다른 매장 원장은 A의 고객·예약을 쓸 수 없고 아무것도 바뀌지 않는다', async () => {
+  const unauth = await call('GET', `${S}/${randomUUID()}`, { cookie: null, accept: ENVELOPE });
+  assert.deepEqual([unauth.status, unauth.body.success, unauth.body.error.code], [401, false, 'UNAUTHENTICATED']);
+  assert.equal((await call('POST', S, { cookie: null, body: {} })).status, 401);
+  const mine = await book({ startAt: at('23', '15:00') });
+  const before = await countA();
+  const body = { customerId: customerA, staffId: staff1, startAt: at('23', '11:00'), durationMin: 30 };
+  const foreign = await call('POST', S, { cookie: ownerB, body });
+  assert.deepEqual([foreign.status, foreign.body.details.fields.some(({ field, code }) => field === 'customerId' && code === 'NOT_FOUND')], [422, true]);
+  // 남의 예약 id는 세션의 자기 매장 기준 404
+  assert.equal((await call('PATCH', `${S}/${mine.body.id}`, { cookie: ownerB, body: { version: 1, memo: '남의 수정' } })).status, 404);
+  assert.equal(await countA(), before);
+  assert.equal((await call('GET', `${S}/${mine.body.id}`)).body.memo, null);
+});
+
+test('옛 주소로 저장한 요청을 새 주소·같은 키로 재시도하면 재생, 같은 키·다른 본문은 422', async () => {
+  const key = randomUUID();
+  const body = { customerId: customerA, staffId: staff2, startAt: at('23', '17:00'), durationMin: 30 };
+  const original = await call('POST', A, { body, key });
+  const before = await countA();
+  const replay = await call('POST', S, { cookie: null, bearer: appToken(userA, shopA), body, key });
+  assert.deepEqual([replay.status, replay.replayed, replay.body], [201, 'true', original.body]);
+  assert.equal(await countA(), before, '중복 생성 없음');
+  // 공통 표현으로 재생해도 저장된 옛 모양을 한 번만 감싼다.
+  const { warnings, ...appointment } = original.body;
+  const wrapped = await call('POST', S, { body, key, accept: ENVELOPE });
+  assert.deepEqual([wrapped.status, wrapped.replayed, wrapped.body], [201, 'true', { success: true, data: { appointment, warnings }, error: null }]);
+  const reused = await call('POST', S, { body: { ...body, durationMin: 50 }, key });
+  assert.deepEqual([reused.status, reused.body.code], [422, 'IDEMPOTENCY_KEY_REUSED']);
+});
+
+test('세션 주소로 저장한 요청을 옛 주소·같은 키로 재시도해도 재생한다(POST·PATCH)', async () => {
+  const key = randomUUID();
+  const body = { customerId: customerA, staffId: staff2, startAt: at('23', '19:00'), durationMin: 30 };
+  const created = await call('POST', S, { body, key });
+  const before = await countA();
+  const legacy = await call('POST', A, { body, key });
+  assert.deepEqual([legacy.status, legacy.replayed, legacy.body], [201, 'true', created.body]);
+  assert.equal(await countA(), before, '중복 생성 없음');
+  const edit = { body: { version: 1, memo: '합성 세션 수정' }, key: randomUUID() };
+  const updated = await call('PATCH', `${S}/${created.body.id}`, edit);
+  const legacyEdit = await call('PATCH', `${A}/${created.body.id}`, edit);
+  assert.deepEqual([legacyEdit.status, legacyEdit.replayed, legacyEdit.body], [200, 'true', updated.body]);
+});
+
+test('세션 주소의 깨진 JSON은 공통 Accept면 공통 오류 표현, 아니면 지금 모양 — 파서 문구는 내보내지 않는다', async () => {
+  const malformed = (path, accept) => fetch(base + path, {
+    method: 'POST', headers: { Cookie: ownerA, Accept: accept, 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() }, body: '합성 입력',
+  });
+  for (const path of [S, `${S}/preview-warnings`, A]) {
+    const wrapped = await malformed(path, ENVELOPE);
+    assert.equal(wrapped.status, 400);
+    const error = await wrapped.json();
+    assert.deepEqual([error.success, error.data, error.error.code, error.error.details], [false, null, 'BAD_REQUEST', {}], path);
+    assert.ok(!error.error.message.includes('합성 입력'));
+  }
+  assert.equal((await (await malformed(S, 'application/json')).json()).code, 'BAD_REQUEST');
+});
+
+// M12-F3 출처(설계 22 D8): 손 입력 출처는 서버가 인증 종류로 정한다. 본문의 출처 칸은 받지 않는다.
+const appointmentSource = async (id) =>
+  (await admin.query('SELECT created_source FROM crm.appointment_m1 WHERE shop_id = $1 AND id = $2', [shopA, id])).rows[0]?.created_source;
+
+test('출처: 세션 주소 쿠키 = web_manual, 앱 Bearer = app_manual, 옛 주소 = web_manual', async () => {
+  const body = { customerId: customerA, staffId: staff1, startAt: at('28', '10:00'), durationMin: 30 };
+  const web = await call('POST', S, { body });
+  const viaApp = await call('POST', S, { cookie: null, bearer: appToken(userA, shopA), body });
+  const legacy = await call('POST', A, { body });
+  assert.deepEqual([web.status, viaApp.status, legacy.status], [201, 201, 201]);
+  assert.deepEqual(
+    [await appointmentSource(web.body.id), await appointmentSource(viaApp.body.id), await appointmentSource(legacy.body.id)],
+    ['web_manual', 'app_manual', 'web_manual']);
+});
+
+test('출처: 본문에 source를 보내면 422 UNKNOWN_FIELD이고 예약은 생기지 않는다', async () => {
+  const before = await countA();
+  const res = await call('POST', S, { body: { customerId: customerA, staffId: staff1, startAt: at('28', '12:00'), durationMin: 30, source: 'sms' } });
+  assert.equal(res.status, 422);
+  assert.deepEqual(res.body.details.fields, [{ field: 'source', code: 'UNKNOWN_FIELD' }]);
+  assert.equal(await countA(), before);
 });

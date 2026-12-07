@@ -69,39 +69,60 @@ paths:
         '403': {$ref: '#/components/responses/Error'}
         '409': {$ref: '#/components/responses/Error'}
         '503': {$ref: '#/components/responses/Error'}
-  /api/shops/{shopId}:
+  /api/shop:
     get:
-      summary: Read the owner's own shop
-      security: [{ownerSession: []}]
-      parameters:
-        - {in: path, name: shopId, required: true, schema: {type: string, format: uuid}}
+      summary: Read the signed-in owner's shop (session address; the shop comes from the session, not the path)
+      description: 'Accept가 application/vnd.beautifulvoice.envelope+json이면 {success:true, data:{shop}, error:null}, 실패는 {success:false, data:null, error}. 아니면 Shop 그대로다. HTTP 상태는 같다. 옛 주소 GET /api/shops/{shopId}는 없앴다(ADR-0009).'
+      security: [{ownerSession: []}, {appBearer: []}]
       responses:
         '200':
           description: Shop
           content:
-            application/json:
+            application/json: {schema: {$ref: '#/components/schemas/Shop'}}
+            application/vnd.beautifulvoice.envelope+json:
               schema:
                 type: object
-                required: [id, name]
+                required: [success, data, error]
                 properties:
-                  id: {type: string, format: uuid}
-                  name: {type: string}
-        '401': {$ref: '#/components/responses/Error'}
-        '403': {$ref: '#/components/responses/Error'}
-        '404': {$ref: '#/components/responses/Error'}
-        '503': {$ref: '#/components/responses/Error'}
+                  success: {const: true}
+                  data: {type: object, required: [shop], properties: {shop: {$ref: '#/components/schemas/Shop'}}}
+                  error: {type: 'null'}
+        '401': {$ref: '#/components/responses/NegotiatedError'}
+        '403': {$ref: '#/components/responses/NegotiatedError'}
+        '404': {$ref: '#/components/responses/NegotiatedError'}
+        '503': {$ref: '#/components/responses/NegotiatedError'}
 components:
   securitySchemes:
     ownerSession: {type: apiKey, in: cookie, name: bv_session}
+    appBearer: {type: http, scheme: bearer}
   responses:
     Error:
       description: Request could not be completed
       content:
-        application/json:
+        application/json: {schema: {$ref: '#/components/schemas/Error'}}
+    NegotiatedError:
+      description: 'Accept가 application/vnd.beautifulvoice.envelope+json이면 {success:false, data:null, error}, 아니면 {code, message, details}'
+      content:
+        application/json: {schema: {$ref: '#/components/schemas/Error'}}
+        application/vnd.beautifulvoice.envelope+json:
           schema:
             type: object
-            required: [code, message, details]
+            required: [success, data, error]
             properties:
-              code: {type: string}
-              message: {type: string}
-              details: {type: object}
+              success: {const: false}
+              data: {type: 'null'}
+              error: {$ref: '#/components/schemas/Error'}
+  schemas:
+    Error:
+      type: object
+      required: [code, message, details]
+      properties:
+        code: {type: string}
+        message: {type: string}
+        details: {type: object}
+    Shop:
+      type: object
+      required: [id, name]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}

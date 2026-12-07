@@ -67,7 +67,7 @@ async function call(method, path, { cookie = ownerA, body, key = randomUUID() } 
   const text = await res.text();
   return { status: res.status, body: text ? JSON.parse(text) : null, replayed: res.headers.get('idempotent-replayed') };
 }
-const A = `/api/shops/${shopA}`;
+const A = '/api';
 
 test('메뉴 등록 — 기본 관리·준비 시간이 저장되고 목록에 나온다, 잘못된 값은 422', async () => {
   const facial = await call('POST', `${A}/menus`, { body: { name: '  합성 페이셜  ', defaultDurationMin: 60, defaultPrepMin: 20 } });
@@ -89,7 +89,8 @@ test('메뉴 등록 — 기본 관리·준비 시간이 저장되고 목록에 �
   assert.deepEqual(bad.body.details.fields, [
     { field: 'name', code: 'NAME_REQUIRED' }, { field: 'defaultDurationMin', code: 'INVALID_MINUTES' }, { field: 'defaultPrepMin', code: 'INVALID_MINUTES' },
   ]);
-  assert.equal((await call('GET', `${A}/menus`, { cookie: ownerB })).status, 404, '다른 매장 원장');
+  const theirs = (await call('GET', `${A}/menus`, { cookie: ownerB })).body.items.map((m) => m.id);
+  assert.ok(!theirs.includes(facial.body.id) && !theirs.includes(plain.body.id), 'B 원장의 목록에는 A 메뉴가 없다');
 });
 
 test('메뉴 수정 — 보낸 칸만 바뀌고 version이 오른다, 옛 version은 409, 없는 메뉴는 404', async () => {
@@ -129,8 +130,8 @@ test('담당자 — 원장 자신도 등록, 이름 수정·숨김, 다른 매�
   const renamed = await call('PATCH', `${A}/staff/${owner.body.id}`, { body: { version: 1, name: '원장(합성)' } });
   assert.equal(renamed.body.name, '원장(합성)');
   assert.equal(renamed.body.version, 2);
-  // B 원장이 자기 매장 경로로 A의 담당자 id를 고치려 해도 없음(RLS + shop_id 조건)
-  assert.equal((await call('PATCH', `/api/shops/${shopB}/staff/${owner.body.id}`, { cookie: ownerB, body: { version: 2, name: 'x' } })).status, 404);
+  // B 원장이 A의 담당자 id를 고치려 해도 없음(세션 매장 + RLS + shop_id 조건)
+  assert.equal((await call('PATCH', `${A}/staff/${owner.body.id}`, { cookie: ownerB, body: { version: 2, name: 'x' } })).status, 404);
   const hidden = await call('PATCH', `${A}/staff/${owner.body.id}`, { body: { version: 2, active: false } });
   assert.equal(hidden.body.active, false);
   assert.deepEqual((await call('GET', `${A}/staff`)).body.items, []);

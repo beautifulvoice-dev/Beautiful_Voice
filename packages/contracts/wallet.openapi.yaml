@@ -9,6 +9,8 @@ info:
     잔액은 저장하지 않고 원장 합계로 계산한다. 음수 잔액·잔여 횟수도 그대로 돌려준다(실패가 아니다).
     부호는 서버가 거래 종류(label)로 정한다. 웹은 양수 value만 보내고 signedDelta·예약·회차·opening_balance를 지정할 수 없다(422).
     경로의 고객이 세션 매장에 없으면 404 NOT_FOUND, 본문의 고객·횟수권·메뉴가 없으면 422 VALIDATION_FAILED + fields[].code = NOT_FOUND.
+    쓰기(POST wallet-entries·passes)는 Accept가 application/vnd.beautifulvoice.envelope+json일 때만 {success, data, error}로 감싼다(data.walletEntry · data.pass). 아니면 지금 모양 그대로.
+    쓰기 주소는 바꾸지 않는다 — 멱등 지문(메서드·경로·쿼리·본문)이 달라져 결과를 모르는 재시도가 거절되거나 중복 거래가 되지 않게.
 paths:
   /api/customers/{customerId}/wallet:
     parameters: [{$ref: '#/components/parameters/CustomerId'}]
@@ -86,10 +88,35 @@ paths:
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/WalletEntryInput'}}}}
       responses:
-        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/WalletEntryRecorded'}}}}
-        '400': {$ref: '#/components/responses/Error'} # INVALID_IDEMPOTENCY_KEY — Idempotency-Key 없음·형식 오류
-        '422': {$ref: '#/components/responses/Error'} # VALIDATION_FAILED · IDEMPOTENCY_KEY_REUSED — 같은 키로 다른 요청
-        default: {$ref: '#/components/responses/Error'}
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/WalletEntryRecorded'}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [walletEntry], properties: {walletEntry: {$ref: '#/components/schemas/WalletEntryRecorded'}}}}}]}}
+        '400': {$ref: '#/components/responses/NegotiatedError'} # INVALID_IDEMPOTENCY_KEY — Idempotency-Key 없음·형식 오류
+        '422': {$ref: '#/components/responses/NegotiatedError'} # VALIDATION_FAILED · IDEMPOTENCY_KEY_REUSED — 같은 키로 다른 요청
+        default: {$ref: '#/components/responses/NegotiatedError'}
+  /api/wallet-entries/{entryId}/cancellations:
+    parameters: [{$ref: '#/components/parameters/EntryId'}]
+    post:
+      summary: 완료 카드 차감취소 — 차감 하나에 반대 거래(deduct_cancel) 하나. 원래 거래는 그대로 둔다
+      description: |
+        완료 카드로 한 차감(label=deduct, appointmentId 있음)만, 차감 후 24시간 안(DB 시각 < createdAt + 24h)에 한 번 취소한다.
+        고객·단위·횟수권·금액·예약·회차는 원래 거래에서 서버가 복사한다. 예약의 관리 완료 상태는 바꾸지 않는다.
+        같은 트랜잭션에서 그 예약·회차의 보내기 전 사후 문자(queued)를 취소하고 대기 보완 카드를 치운다. 이미 나간 문자는 warnings로만 알린다.
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DeductCancelInput'}}}}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/DeductCancelled'}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [walletEntry, warnings], properties: {walletEntry: {$ref: '#/components/schemas/WalletEntryRecorded'}, warnings: {type: array, items: {$ref: '#/components/schemas/DeductCancelWarning'}}}}}}]}}
+        '400': {$ref: '#/components/responses/NegotiatedError'} # INVALID_IDEMPOTENCY_KEY — Idempotency-Key 없음·형식 오류
+        '404': {$ref: '#/components/responses/NegotiatedError'} # NOT_FOUND — 세션 매장에 없는 거래·지움 표시된 거래·UUID 아님
+        '409': {$ref: '#/components/responses/NegotiatedError'} # VERSION_CONFLICT(details.currentVersion) · DEDUCT_ALREADY_CANCELLED(details.cancelEntryId) · DEDUCT_CANCEL_EXPIRED(details.cancellableUntil)
+        '422': {$ref: '#/components/responses/NegotiatedError'} # VALIDATION_FAILED · DEDUCT_NOT_CANCELLABLE(완료 카드 차감이 아님) · IDEMPOTENCY_KEY_REUSED
+        default: {$ref: '#/components/responses/NegotiatedError'}
   /api/passes:
     post:
       summary: 횟수권 구매·발급 — 횟수권 + 첫 결제 +N회를 함께 기록. 선불금은 바뀌지 않는다
@@ -97,16 +124,21 @@ paths:
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PassInput'}}}}
       responses:
-        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/CustomerPass'}}}}
-        '400': {$ref: '#/components/responses/Error'} # INVALID_IDEMPOTENCY_KEY — Idempotency-Key 없음·형식 오류
-        '422': {$ref: '#/components/responses/Error'} # VALIDATION_FAILED · IDEMPOTENCY_KEY_REUSED — 같은 키로 다른 요청
-        default: {$ref: '#/components/responses/Error'}
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/CustomerPass'}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [pass], properties: {pass: {$ref: '#/components/schemas/CustomerPass'}}}}}]}}
+        '400': {$ref: '#/components/responses/NegotiatedError'} # INVALID_IDEMPOTENCY_KEY — Idempotency-Key 없음·형식 오류
+        '422': {$ref: '#/components/responses/NegotiatedError'} # VALIDATION_FAILED · IDEMPOTENCY_KEY_REUSED — 같은 키로 다른 요청
+        default: {$ref: '#/components/responses/NegotiatedError'}
 
 components:
   securitySchemes:
     ownerSession: {type: apiKey, in: cookie, name: bv_session}
   parameters:
     CustomerId: {in: path, name: customerId, required: true, schema: {type: string, format: uuid}}
+    EntryId: {in: path, name: entryId, required: true, schema: {type: string, format: uuid}}
     IdempotencyKey: {in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 1, maxLength: 255}}
   responses:
     WalletReadError:
@@ -123,15 +155,29 @@ components:
     Error:
       description: '{code, message, details}. message·details에 개인정보를 넣지 않는다'
       content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
+    NegotiatedError:
+      description: 'Accept가 application/vnd.beautifulvoice.envelope+json이면 {success:false, data:null, error}, 아니면 {code, message, details}. HTTP 상태는 같다'
+      content:
+        application/json: {schema: {$ref: '#/components/schemas/Error'}}
+        application/vnd.beautifulvoice.envelope+json: {schema: {$ref: '#/components/schemas/JsonFailure'}}
   schemas:
     Error:
       type: object
       required: [code, message, details]
       properties: {code: {type: string}, message: {type: string}, details: {type: object}}
+    JsonSuccess:
+      description: Accept에 application/vnd.beautifulvoice.envelope+json을 지정하면 받는 성공 표현. data 안은 리소스 이름
+      type: object
+      required: [success, data, error]
+      properties: {success: {const: true}, error: {type: 'null'}}
+    JsonFailure:
+      type: object
+      required: [success, data, error]
+      properties: {success: {const: false}, data: {type: 'null'}, error: {$ref: '#/components/schemas/Error'}}
     UnitType: {enum: [amount, sessions], description: 'amount = 원 단위 선불금, sessions = 횟수권 횟수'}
     EntryLabel:
       enum: [payment, deduct, opening_balance, refund, deduct_cancel, payment_cancel]
-      description: '응답에 올 수 있는 거래 종류. 웹 기록은 payment·deduct만(나머지는 CSV·Sprint 2)'
+      description: '응답에 올 수 있는 거래 종류. 웹 기록은 payment·deduct만, deduct_cancel은 차감취소 주소로만(나머지는 CSV·Sprint 2)'
     Value: {type: integer, minimum: 1, maximum: 2147483647, description: '양수 크기(원 또는 횟수). DB integer 상한'}
     PassSummary:
       type: object
@@ -193,7 +239,7 @@ components:
         memo: {type: [string, 'null']}
     CustomerWalletEntry:
       type: object
-      required: [id, unitType, passId, label, signedDelta, appointmentId, cycleSeq, memo, version, createdAt, updatedAt]
+      required: [id, unitType, passId, label, signedDelta, appointmentId, cycleSeq, reversesEntryId, cancellableUntil, memo, version, createdAt, updatedAt]
       properties:
         id: {type: string, format: uuid}
         unitType: {$ref: '#/components/schemas/UnitType'}
@@ -202,13 +248,15 @@ components:
         signedDelta: {type: integer, description: '부호 있는 변화량'}
         appointmentId: {type: [string, 'null'], format: uuid, description: '종료 5분 전 완료 카드 차감이면 그 예약'}
         cycleSeq: {type: [integer, 'null']}
+        reversesEntryId: {type: [string, 'null'], format: uuid, description: '차감취소(deduct_cancel)면 되돌린 원래 차감 거래 id, 아니면 null'}
+        cancellableUntil: {type: [string, 'null'], format: date-time, description: '아직 취소하지 않은 완료 카드 차감이면 createdAt + 24시간(이 시각 전까지 취소 가능), 아니면 null'}
         memo: {type: [string, 'null']}
         version: {type: integer}
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
     WalletEntry:
       type: object
-      required: [id, customerId, unitType, passId, label, signedDelta, appointmentId, cycleSeq, memo, version, createdAt, updatedAt]
+      required: [id, customerId, unitType, passId, label, signedDelta, appointmentId, cycleSeq, reversesEntryId, cancellableUntil, memo, version, createdAt, updatedAt]
       properties:
         id: {type: string, format: uuid}
         customerId: {type: string, format: uuid}
@@ -218,6 +266,8 @@ components:
         signedDelta: {type: integer, description: '부호 있는 변화량'}
         appointmentId: {type: [string, 'null'], format: uuid, description: '종료 5분 전 완료 카드 차감이면 그 예약'}
         cycleSeq: {type: [integer, 'null']}
+        reversesEntryId: {type: [string, 'null'], format: uuid, description: '차감취소(deduct_cancel)면 되돌린 원래 차감 거래 id, 아니면 null'}
+        cancellableUntil: {type: [string, 'null'], format: date-time, description: '아직 취소하지 않은 완료 카드 차감이면 createdAt + 24시간(이 시각 전까지 취소 가능), 아니면 null'}
         memo: {type: [string, 'null']}
         version: {type: integer}
         createdAt: {type: string, format: date-time}
@@ -230,4 +280,22 @@ components:
           properties:
             prepaidBalance: {type: [integer, 'null'], description: 'amount 거래면 적용 직후 선불 잔액, 아니면 null'}
             remainingSessions: {type: [integer, 'null'], description: 'sessions 거래면 적용 직후 잔여 횟수, 아니면 null'}
+    DeductCancelInput:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version: {type: integer, minimum: 1, description: '원래 차감 거래의 version. 다르면 409 VERSION_CONFLICT'}
+    DeductCancelWarning:
+      type: object
+      required: [code, relatedIds]
+      properties:
+        code: {enum: [POST_VISIT_CANCELLED, POST_VISIT_FOLLOW_UP_DISMISSED, POST_VISIT_ALREADY_SENT, POST_VISIT_SEND_UNCONFIRMED], description: '보내기 전 사후 문자를 취소함(문자 id) · 대기 보완 카드를 치움(카드 id) · 통신사가 발송 요청을 받음(sent, 손님 수신 확인은 아님) · 발송 중이거나 결과를 모름(sending·unknown). 뒤 둘은 문자 id이고 손님에게 다시 보내지 않는다'}
+        relatedIds: {type: array, items: {type: string, format: uuid}}
+    DeductCancelled:
+      allOf:
+        - {$ref: '#/components/schemas/WalletEntryRecorded'}
+        - type: object
+          required: [warnings]
+          properties: {warnings: {type: array, items: {$ref: '#/components/schemas/DeductCancelWarning'}}}
 security: [{ownerSession: []}]

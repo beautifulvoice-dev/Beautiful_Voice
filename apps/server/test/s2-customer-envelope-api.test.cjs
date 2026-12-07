@@ -14,6 +14,7 @@ const { CustomerController } = require('../dist/customers/customer.controller.js
 const { CustomerService } = require('../dist/customers/customer.service.js');
 const { CustomerNoteService } = require('../dist/customers/customer-notes.service.js');
 const { CustomerSmsSync } = require('../dist/customers/customer-sms-sync.js');
+const { requestFingerprint } = require('../dist/common/idempotency.js');
 const { APP_SESSION_PURPOSE, signCookie } = require('../dist/owner-session.js');
 
 const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
@@ -79,7 +80,6 @@ async function call(method, path, { cookie = ownerA, bearer, body, raw, key = ra
   };
 }
 const C = '/api/customers';
-const LEGACY = `/api/shops/${shopA}/customers`;
 // 준비 데이터는 옛 표현으로 만든다.
 const add = async (body, opts) => (await call('POST', C, { body, envelope: false, ...opts })).body;
 const addNote = async (id, content) => assert.equal((await call('POST', `${C}/${id}/notes`, { body: { content }, envelope: false })).status, 201);
@@ -121,6 +121,7 @@ test('T1: 조회 4개는 공통 표현을 고르면 data 안 리소스 이름으
 
   const notes = assertEnvelope(await call('GET', `${C}/${id}/notes`), 200, ['notes', 'nextCursor']);
   assert.deepEqual(notes.notes.map((n) => n.content), ['합성 기록']);
+  assert.deepEqual(Object.keys(notes.notes[0]).sort(), ['content', 'createdAt', 'id'], '부모 고객 id는 주소에, 출처는 DB에만 있어 응답에 없다');
 });
 
 test('T2: Accept가 application/json이면 지금 모양 그대로다(기존 소비자 보호)', async () => {
@@ -137,14 +138,12 @@ test('T2: Accept가 application/json이면 지금 모양 그대로다(기존 소
   assert.deepEqual([missing.status, missing.type, missing.body.code, missing.body.success], [404, 'application/json', 'NOT_FOUND', undefined]);
 });
 
-test('T3·T4: 옛 주소도 공통 표현을 고를 수 있고, 앱 Bearer도 쿠키와 같은 결과다', async () => {
-  const mine = await add({ name: '옛 주소 공통 합성' });
-  const legacy = assertEnvelope(await call('GET', `${LEGACY}/${mine.id}`), 200, ['customer']);
+test('T3·T4: 앱 Bearer도 웹 쿠키와 같은 결과다', async () => {
+  const mine = await add({ name: '세션 공통 합성' });
+  const viaWeb = assertEnvelope(await call('GET', `${C}/${mine.id}`), 200, ['customer']);
   const bearer = signCookie(Buffer.from(SECRET, 'hex'), APP_SESSION_PURPOSE, `${userA}:${shopA}`, 600);
   const viaApp = assertEnvelope(await call('GET', `${C}/${mine.id}`, { cookie: '', bearer }), 200, ['customer']);
-  assert.deepEqual(viaApp.customer, legacy.customer);
-  const listed = assertEnvelope(await call('GET', `${LEGACY}?q=${encodeURIComponent('옛 주소 공통')}`), 200, ['customers', 'nextCursor']);
-  assert.deepEqual(listed.customers.map((c) => c.id), [mine.id]);
+  assert.deepEqual(viaApp.customer, viaWeb.customer);
 });
 
 test('T5·T6: 미로그인은 401, 다른 매장 고객은 404 — 둘 다 공통 오류 표현', async () => {
@@ -194,8 +193,7 @@ test('T8: 쓰기 5개도 공통 표현을 고르면 상태 코드를 지키며 d
   assert.equal(optOut.customer.smsOptOut, true);
   const note = assertEnvelope(await call('POST', `${C}/${id}/notes`, { body: { content: '합성 기록' } }), 201, ['note']);
   assert.equal(note.note.content, '합성 기록');
-  const legacy = assertEnvelope(await call('POST', LEGACY, { body: { name: '옛 주소 쓰기 합성' } }), 201, ['customer']);
-  assert.equal(legacy.customer.name, '옛 주소 쓰기 합성');
+  assert.equal('customerId' in note.note, false, '추가 응답에도 부모 고객 id가 없다');
 });
 
 test('T6-쓰기: 다른 매장 고객 쓰기는 404 공통 오류이고 아무것도 바꾸지 않는다', async () => {
@@ -242,14 +240,18 @@ test('T10·T11: 같은 키·같은 본문은 재생, 같은 키·다른 본문�
   assertFailure(await call('POST', C, { body: { ...body, name: '다른 본문 합성' }, key }), 422, 'IDEMPOTENCY_KEY_REUSED');
 });
 
-test('T12: 옛 주소·옛 표현으로 저장한 쓰기를 새 주소·공통 표현으로 재시도해도 한 번만 저장된다', async () => {
+test('T12: 전환 전 옛 주소·옛 표현으로 저장된 키를 세션 주소·공통 표현으로 재시도해도 한 번만 저장된다', async () => {
+  // 옛 주소(/api/shops/{shopId}/customers) 쓰기가 남긴 그대로 — 고객 행 + 옛 주소 지문의 키(키는 만료되지 않는다, ShopSessionGuard).
   const key = randomUUID();
   const body = { name: '전환 재시도 합성', phone: '01070000010' };
-  const legacy = await call('POST', LEGACY, { body, key, envelope: false });
-  assert.equal(legacy.status, 201);
+  const legacy = await add(body);
+  await admin.query(
+    'INSERT INTO crm.idempotency_key (shop_id, key, request_hash, response_status, response_body) VALUES ($1, $2, $3, 201, $4)',
+    [shopA, key, requestFingerprint('POST', `/api/shops/${shopA}/customers`, body), JSON.stringify(legacy)],
+  );
   const retried = await call('POST', C, { body, key });
   assert.equal(retried.replayed, 'true');
-  assert.deepEqual(assertEnvelope(retried, 201, ['customer']).customer, legacy.body, '저장된 본문을 공통 표현으로만 감싼다');
+  assert.deepEqual(assertEnvelope(retried, 201, ['customer']).customer, legacy, '저장된 본문을 공통 표현으로만 감싼다');
   const { rows } = await admin.query('SELECT count(*)::int AS n FROM crm.customer WHERE shop_id = $1 AND phone = $2', [shopA, '01070000010']);
   assert.equal(rows[0].n, 1);
 });
@@ -263,7 +265,6 @@ test('T13: 깨진 JSON 본문은 라우팅 전 400이어도 공통 표현을 고
     ['PUT', `${C}/${c.id}/active`],
     ['PUT', `${C}/${c.id}/sms-opt-out`],
     ['POST', `${C}/${c.id}/notes`],
-    ['POST', LEGACY],
   ]) {
     const wrapped = await call(method, path, { raw: '{"name":' });
     assertFailure(wrapped, 400, 'BAD_REQUEST');

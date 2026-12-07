@@ -42,9 +42,9 @@ after(async () => {
 async function fixture({ at = '2026-11-29T08:00:00.123456Z', priority = 100, shopId = shop, status = 'pending' } = {}) {
   const [customer, appointment, id] = Array.from({ length: 3 }, () => randomUUID());
   const phone = '010' + String(++customerCount).padStart(8, '0');
-  await admin.query("INSERT INTO crm.customer (id,shop_id,name,phone,created_source) VALUES ($1,$2,'Synthetic',$3,'manual')", [customer, shopId, phone]);
-  await admin.query(`INSERT INTO crm.appointment_m1 (id,shop_id,customer_id,menu_id,start_at,duration_min,menu_name_snapshot)
-    VALUES ($1,$2,$3,$4,$5,60,'Synthetic menu')`, [appointment, shopId, customer, shopId === shop ? menu : null, at]);
+  await admin.query("INSERT INTO crm.customer (id,shop_id,name,phone,created_source) VALUES ($1,$2,'Synthetic',$3,'web_manual')", [customer, shopId, phone]);
+  await admin.query(`INSERT INTO crm.appointment_m1 (id,shop_id,customer_id,menu_id,start_at,duration_min,menu_name_snapshot,created_source)
+    VALUES ($1,$2,$3,$4,$5,60,'Synthetic menu','web_manual')`, [appointment, shopId, customer, shopId === shop ? menu : null, at]);
   await admin.query(`INSERT INTO crm.action_cards (id,shop_id,customer_id,appointment_id,appointment_version,available_at,
     initial_deduction,priority_rank,status,resolved_at,dismiss_reason)
     VALUES ($1,$2,$3,$4,1,now(),$5,$6,$7,CASE WHEN $7='pending' THEN NULL ELSE now() END,

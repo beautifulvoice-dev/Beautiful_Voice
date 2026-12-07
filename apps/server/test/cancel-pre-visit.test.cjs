@@ -14,14 +14,14 @@ async function seedShop(client) {
   const shopId = randomUUID();
   const customerId = randomUUID();
   await client.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic SMS shop')", [shopId]);
-  await client.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, 'Synthetic customer', 'manual')", [customerId, shopId]);
+  await client.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, 'Synthetic customer', 'web_manual')", [customerId, shopId]);
   return { shopId, customerId };
 }
 
 async function seedAppointment(client, { shopId, customerId }, start = startsAt) {
   const appointmentId = randomUUID();
-  await client.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, start_at, duration_min)
-    VALUES ($1, $2, $3, $4, 60)`, [appointmentId, shopId, customerId, start]);
+  await client.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, start_at, duration_min, created_source)
+    VALUES ($1, $2, $3, $4, 60, 'web_manual')`, [appointmentId, shopId, customerId, start]);
   return { shopId, customerId, appointmentId };
 }
 
