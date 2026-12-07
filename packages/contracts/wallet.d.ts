@@ -60,6 +60,10 @@ export interface WalletEntry {
   /** 종료 5분 전 완료 카드 차감이면 그 예약 */
   appointmentId: string | null;
   cycleSeq: number | null;
+  /** 차감취소(deduct_cancel)면 되돌린 원래 차감 거래 */
+  reversesEntryId: string | null;
+  /** 아직 취소하지 않은 완료 카드 차감이면 createdAt + 24시간(이 시각 전까지 취소 가능), 아니면 null */
+  cancellableUntil: string | null;
   memo: string | null;
   version: number;
   createdAt: string;
@@ -71,6 +75,25 @@ export interface WalletEntryRecorded extends WalletEntry {
   prepaidBalance: number | null;
   remainingSessions: number | null;
 }
+
+/** POST /api/wallet-entries/{entryId}/cancellations 본문 — 원래 차감 거래의 version */
+export interface DeductCancelInput {
+  version: number;
+}
+
+export type DeductCancelWarningCode =
+  | 'POST_VISIT_CANCELLED' | 'POST_VISIT_FOLLOW_UP_DISMISSED' | 'POST_VISIT_ALREADY_SENT' | 'POST_VISIT_SEND_UNCONFIRMED';
+export interface DeductCancelWarning {
+  code: DeductCancelWarningCode;
+  relatedIds: string[];
+}
+
+/** 차감취소 응답(application/json). envelope이면 data = { walletEntry, warnings } */
+export interface DeductCancelled extends WalletEntryRecorded {
+  warnings: DeductCancelWarning[];
+}
+
+export type DeductCancelErrorCode = 'DEDUCT_NOT_CANCELLABLE' | 'DEDUCT_ALREADY_CANCELLED' | 'DEDUCT_CANCEL_EXPIRED' | 'VERSION_CONFLICT';
 
 export type CustomerWalletSummary = Omit<WalletSummary, 'customerId'>;
 export type CustomerWalletEntry = Omit<WalletEntry, 'customerId'>;

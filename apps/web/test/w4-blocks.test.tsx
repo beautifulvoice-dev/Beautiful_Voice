@@ -25,7 +25,7 @@ function fake(...replies: (Response | Error)[]) {
     if (!(next instanceof Response)) throw next;
     return next;
   };
-  return { api: createHttpCalendarApi(createHttp(fetcher), 'shop-1'), sent };
+  return { api: createHttpCalendarApi(createHttp(fetcher)), sent };
 }
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
 const meta = { createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z' };
@@ -45,9 +45,9 @@ describe('창구: 차단 넣기·지우기', () => {
       { idempotencyKey: 'k-b' },
     );
     expect(made).toEqual({ id: 'b9', startAt: blockRow.startAt, endAt: blockRow.endAt, allStaff: true, staffIds: [], memo: '점심', version: 1 });
-    expect(sent[0]).toMatchObject({ method: 'POST', url: '/api/shops/shop-1/calendar-blocks', key: 'k-b', body: { allStaff: true, staffIds: [] } });
+    expect(sent[0]).toMatchObject({ method: 'POST', url: '/api/calendar-blocks', key: 'k-b', body: { allStaff: true, staffIds: [] } });
     expect(await api.removeBlock('b9', 1, { idempotencyKey: 'k-d' })).toEqual({ ok: true, value: null });
-    expect(sent[1]).toMatchObject({ method: 'DELETE', url: '/api/shops/shop-1/calendar-blocks/b9?version=1', key: 'k-d' });
+    expect(sent[1]).toMatchObject({ method: 'DELETE', url: '/api/calendar-blocks/b9?version=1', key: 'k-d' });
     expect(await api.removeBlock('b9', 1)).toMatchObject({ ok: false, reason: 'NOT_FOUND' });
     expect(await api.removeBlock('b9', 1)).toMatchObject({ ok: false, reason: 'VERSION_CONFLICT' });
     expect(await api.removeBlock('b9', 1)).toMatchObject({ ok: false, reason: 'NETWORK' });

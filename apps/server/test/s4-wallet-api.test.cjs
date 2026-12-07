@@ -64,14 +64,19 @@ after(async () => {
   }
 });
 
-async function call(method, path, { cookie = ownerA, body, key = randomUUID() } = {}) {
+const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
+async function call(method, path, { cookie = ownerA, body, key = randomUUID(), accept } = {}) {
   const headers = {};
   if (cookie) headers.Cookie = cookie;
+  if (accept) headers.Accept = accept;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (key && method !== 'GET') headers['Idempotency-Key'] = key;
   const res = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await res.text();
-  return { status: res.status, body: text ? JSON.parse(text) : null, replayed: res.headers.get('idempotent-replayed') };
+  return {
+    status: res.status, body: text ? JSON.parse(text) : null, replayed: res.headers.get('idempotent-replayed'),
+    type: res.headers.get('content-type')?.split(';')[0], vary: res.headers.get('vary'),
+  };
 }
 const issue = (body, opts) => call('POST', '/api/passes', { body: { customerId: customerA, name: '합성 10회권', menuId: menuA, sessions: 10, ...body }, ...opts });
 const record = (body, opts) => call('POST', '/api/wallet-entries', { body: { customerId: customerA, unitType: 'amount', label: 'payment', value: 1000, ...body }, ...opts });
@@ -131,8 +136,8 @@ test('거래 목록: 항목별·최신순·커서로 이어 읽고, 삭제 표�
   const second = await entries({ customerId: customerA, unitType: 'sessions', passId: pass.body.id, limit: '3', cursor: first.body.nextCursor });
   assert.deepEqual(second.body.items.map((e) => [e.label, e.signedDelta]), [['deduct', -1], ['payment', 10]]);
   assert.equal(second.body.nextCursor, null);
-  assert.deepEqual(Object.keys(second.body.items[0]).sort(), ['appointmentId', 'createdAt', 'customerId', 'cycleSeq', 'id', 'label', 'memo',
-    'passId', 'signedDelta', 'unitType', 'updatedAt', 'version'].sort());
+  assert.deepEqual(Object.keys(second.body.items[0]).sort(), ['appointmentId', 'cancellableUntil', 'createdAt', 'customerId', 'cycleSeq', 'id',
+    'label', 'memo', 'passId', 'reversesEntryId', 'signedDelta', 'unitType', 'updatedAt', 'version'].sort());
 
   const prepaid = await entries({ customerId: customerA, unitType: 'amount' });
   assert.ok(prepaid.body.items.every((e) => e.unitType === 'amount' && e.passId === null));
@@ -244,4 +249,68 @@ test('멱등: 키 없으면 400, 같은 키·같은 요청은 처음 응답을 �
   assert.deepEqual([againPass.replayed, againPass.body], ['true', firstPass.body]);
   const after = await summary(customer);
   assert.deepEqual([after.body.prepaidBalance, after.body.passes.length, after.body.passes[0].remainingSessions], [5000, 1, 10]);
+});
+
+test('쓰기 공통 응답: envelope Accept면 data.walletEntry·data.pass, application/json이면 그대로(주소는 같다)', async () => {
+  const customer = randomUUID();
+  await admin.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, '합성 공통 응답', 'manual')", [customer, shopA]);
+  const pass = await issue({ customerId: customer }, { accept: ENVELOPE });
+  assert.deepEqual([pass.status, pass.type, pass.body.success, pass.body.error], [201, ENVELOPE, true, null]);
+  assert.deepEqual(Object.keys(pass.body.data), ['pass']);
+  assert.deepEqual([pass.body.data.pass.customerId, pass.body.data.pass.remainingSessions], [customer, 10]);
+  assert.match(pass.vary, /accept/i);
+
+  const paid = await record({ customerId: customer, value: 3000 }, { accept: ENVELOPE });
+  assert.deepEqual([paid.status, paid.type, paid.body.success, paid.body.error], [201, ENVELOPE, true, null]);
+  assert.deepEqual(Object.keys(paid.body.data), ['walletEntry']);
+  assert.deepEqual([paid.body.data.walletEntry.signedDelta, paid.body.data.walletEntry.prepaidBalance, paid.body.data.walletEntry.remainingSessions],
+    [3000, 3000, null]);
+
+  const plain = await record({ customerId: customer, value: 1000 }, { accept: 'application/json' });
+  assert.deepEqual([plain.status, plain.type, plain.body.prepaidBalance], [201, 'application/json', 4000]);
+  assert.ok(!Object.hasOwn(plain.body, 'success'));
+  const plainPass = await issue({ customerId: customer }, { accept: 'application/json' });
+  assert.equal(plainPass.body.customerId, customer);
+});
+
+test('쓰기 공통 응답 오류: 401·다른 매장 고객·입력 오류·깨진 JSON이 error.code로, 일반 JSON은 그대로', async () => {
+  const failure = (res, status, code) =>
+    assert.deepEqual([res.status, res.type, res.body.success, res.body.data, res.body.error.code], [status, ENVELOPE, false, null, code]);
+  failure(await record({}, { cookie: null, accept: ENVELOPE }), 401, 'UNAUTHENTICATED');
+  failure(await issue({}, { cookie: null, accept: ENVELOPE }), 401, 'UNAUTHENTICATED');
+  const foreign = await record({}, { cookie: ownerB, accept: ENVELOPE });
+  failure(foreign, 422, 'VALIDATION_FAILED');
+  assert.deepEqual(foreign.body.error.details.fields, [{ field: 'customerId', code: 'NOT_FOUND' }]);
+  failure(await issue({ menuId: menuB }, { accept: ENVELOPE }), 422, 'VALIDATION_FAILED');
+  failure(await record({ unitType: 'sessions', passId: randomUUID(), label: 'deduct' }, { accept: ENVELOPE }), 422, 'VALIDATION_FAILED');
+  failure(await record({}, { key: null, accept: ENVELOPE }), 400, 'INVALID_IDEMPOTENCY_KEY');
+
+  const broken = await fetch(base + '/api/wallet-entries', {
+    method: 'POST', body: '{"customerId":',
+    headers: { Cookie: ownerA, Accept: ENVELOPE, 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
+  });
+  assert.deepEqual([broken.status, (await broken.json()).error.code], [400, 'BAD_REQUEST']);
+
+  const plain = await record({}, { cookie: null, accept: 'application/json' });
+  assert.deepEqual([plain.status, plain.body.code, Object.hasOwn(plain.body, 'success')], [401, 'UNAUTHENTICATED', false]);
+});
+
+test('쓰기 공통 응답 멱등: 일반 JSON으로 저장한 키를 envelope로 다시 보내면 감싼 재생(중복 거래 없음), 다른 본문은 422', async () => {
+  const customer = randomUUID();
+  await admin.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, '합성 재생', 'manual')", [customer, shopA]);
+  const key = randomUUID();
+  const first = await record({ customerId: customer, value: 7000 }, { key, accept: 'application/json' });
+  const again = await record({ customerId: customer, value: 7000 }, { key, accept: ENVELOPE });
+  assert.deepEqual([again.status, again.replayed, again.type], [201, 'true', ENVELOPE]);
+  assert.deepEqual(again.body, { success: true, data: { walletEntry: first.body }, error: null });
+  const reused = await record({ customerId: customer, value: 8000 }, { key, accept: ENVELOPE });
+  assert.deepEqual([reused.status, reused.body.success, reused.body.error.code], [422, false, 'IDEMPOTENCY_KEY_REUSED']);
+
+  const passKey = randomUUID();
+  const firstPass = await issue({ customerId: customer }, { key: passKey, accept: 'application/json' });
+  const againPass = await issue({ customerId: customer }, { key: passKey, accept: ENVELOPE });
+  assert.deepEqual([againPass.replayed, againPass.body.data], ['true', { pass: firstPass.body }]);
+
+  const after = await summary(customer);
+  assert.deepEqual([after.body.prepaidBalance, after.body.passes.length], [7000, 1], '재생은 거래·횟수권을 더 만들지 않는다');
 });

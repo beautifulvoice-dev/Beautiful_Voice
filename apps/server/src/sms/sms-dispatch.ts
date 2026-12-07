@@ -113,7 +113,10 @@ async function claimDueSms(client: PoolClient, shopId: string, now: Date, testRe
       a.start_at AS "startAt", s.timezone, c.phone AS "currentPhone",
       (a.customer_id = m.customer_id AND CASE m.kind
         WHEN 'pre_visit_auto' THEN a.status = 'scheduled' AND a.start_at = m.appointment_start_at
+        -- F02-a: 그 회차 차감을 취소했으면 보내지 않는다. 발송 중 취소 뒤 통신사 거절로 대기에 돌아온 문자도 다음 선점에서 여기 걸린다.
         WHEN 'post_visit_approved' THEN a.status = 'completed' AND card.status = 'resolved' AND card.cycle_seq = a.cycle_seq
+          AND NOT EXISTS (SELECT 1 FROM crm.wallet_entry w WHERE w.shop_id = m.shop_id AND w.appointment_id = m.appointment_id
+            AND w.cycle_seq = card.cycle_seq AND w.label = 'deduct_cancel')
       END) AS "validAppointment",
       (c.active AND NOT c.sms_opt_out) AS "eligibleCustomer"
       FROM crm.sms_messages m
