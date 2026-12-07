@@ -397,10 +397,10 @@ describe('설정 실제 어댑터 — 세션 주소·공통 응답(success·data
     expect(sent[1]!.headers['Idempotency-Key']).toBe('k-c');
   });
 
-  it('SW4: 메뉴·담당자 6개는 세션 주소로 공통 표현을 요청하고, menus·menu·staff·staffMember를 풀어 지금과 같은 값을 돌려준다', async () => {
+  it('SW4: 메뉴·담당자 6개는 세션 주소로 공통 표현을 요청하고, menus·menu·staff(목록·하나)를 풀어 지금과 같은 값을 돌려준다', async () => {
     const menu = { id: 'm-1', name: '합성 메뉴', active: true, version: 1 };
     const member = { id: 'st-1', name: '합성 담당', active: true, version: 1 };
-    const { fetcher, sent } = fakeFetch(ok({ menus: [menu] }), ok({ menu }), ok({ menu }), ok({ staff: [member] }), ok({ staffMember: member }), ok({ staffMember: member }), ok({ staff: member }));
+    const { fetcher, sent } = fakeFetch(ok({ menus: [menu] }), ok({ menu }), ok({ menu }), ok({ staff: [member] }), ok({ staff: member }), ok({ staff: member }), ok({ staff: member }));
     const api = createHttpSettingsApi(createHttp(fetcher));
     expect(await api.listMenus({ includeInactive: true })).toEqual([menu]);
     expect(await api.addMenu({ name: '합성 메뉴' }, { idempotencyKey: 'k-m' })).toEqual(menu);

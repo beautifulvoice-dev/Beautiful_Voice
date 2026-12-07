@@ -53,6 +53,7 @@ test('고객 하위 지갑 조회는 공통 응답과 경로의 고객 ID를 사
   for (const name of ['CustomerWalletSummary', 'CustomerWalletEntry']) {
     assert.ok(!('customerId' in doc.components.schemas[name].properties), name);
   }
+  assert.deepEqual(doc.components.schemas.CustomerWalletSummaryResponse.properties.data.required, ['wallet']);
   assert.deepEqual(history.responses['200'].content['application/json'].schema.properties.data.required, ['walletEntries', 'nextCursor']);
 });
 

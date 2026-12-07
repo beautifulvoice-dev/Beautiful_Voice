@@ -48,6 +48,7 @@
   - 서버는 핸들러에 `@JsonRepresentation(shape)`를 붙인다. 목록은 `pageData('customers')`를 쓴다. 웹은 `http` 호출에 `envelope` 옵션을 붙인다. ✅
   - 라우팅 전에 본문 파서가 거절하는 400·413도 같은 모양이 되도록, 옮긴 쓰기 경로를 `api-exception.filter.ts`의 `NEGOTIATED_JSON_INPUTS`에 **메서드와 경로를 짝지어** 더한다. ✅
 - `data` 안 이름은 리소스 이름이다. 하나면 단수(`customer`), 목록이면 복수(`customers`)다. `items`는 쓰지 않는다. 🟡
+  - 단수·복수가 같은 낱말은 둘 다 그 이름이다: 담당자는 목록·하나 모두 `staff`(목록은 배열, 하나는 객체). 고객마다 하나뿐인 하위 리소스도 감싼다: `data: { wallet: { prepaidBalance, passes } }`.
 - 목록 커서는 목록 옆에 둔다: `data: { customers: [...], nextCursor }`. ✅
 - HTTP 상태 코드는 감싸도 그대로다(201 만들기, 204 지우기는 본문 없음, 4xx·5xx 실패). ✅
 - 응답에는 요청한 쪽이 모르는 값만 넣는다. 주소에 이미 있는 ID는 다시 넣지 않는다. 🟡

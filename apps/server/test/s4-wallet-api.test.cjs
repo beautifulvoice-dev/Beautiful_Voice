@@ -156,8 +156,9 @@ test('고객 하위 GET은 같은 지갑·거래를 읽고 부모 ID 없이 커�
   const legacy = await summary(customerA);
   const nested = await call('GET', path);
   assert.deepEqual([nested.status, nested.body.success, nested.body.error], [200, true, null]);
-  assert.ok(!Object.hasOwn(nested.body.data, 'customerId'));
-  assert.deepEqual({ ...nested.body.data, customerId: customerA }, legacy.body);
+  assert.deepEqual(Object.keys(nested.body.data), ['wallet']);
+  assert.ok(!Object.hasOwn(nested.body.data.wallet, 'customerId'));
+  assert.deepEqual({ ...nested.body.data.wallet, customerId: customerA }, legacy.body);
 
   const pass = await issue({});
   await record({ unitType: 'sessions', passId: pass.body.id, label: 'deduct', value: 1 });

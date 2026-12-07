@@ -148,7 +148,7 @@ describe('지갑 실제 API', () => {
     const calls: string[] = [];
     const http = createHttp(async (url, init) => {
       calls.push(`${init.method} ${url}`);
-      const data = url.endsWith('/wallet') ? { prepaidBalance: 0, passes: [] } : { walletEntries: [], nextCursor: null };
+      const data = url.endsWith('/wallet') ? { wallet: { prepaidBalance: 0, passes: [] } } : { walletEntries: [], nextCursor: null };
       return new Response(JSON.stringify({ success: true, data, error: null }), { status: 200 });
     });
     const api = createHttpWalletApi(http);

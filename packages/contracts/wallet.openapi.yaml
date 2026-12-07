@@ -195,7 +195,7 @@ components:
       required: [success, data, error]
       properties:
         success: {const: true}
-        data: {$ref: '#/components/schemas/CustomerWalletSummary'}
+        data: {type: object, required: [wallet], properties: {wallet: {$ref: '#/components/schemas/CustomerWalletSummary'}}}
         error: {type: 'null'}
     CustomerWalletSummary:
       type: object

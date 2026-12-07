@@ -116,7 +116,7 @@ describe('완료 카드 HTTP 어댑터', () => {
     const wallet = { prepaidBalance: 20_000, passes: [
       { id: 'pass-1', name: '윤곽 관리 10회권', menuId: null, menuName: null, isPrimary: true, version: 1, remainingSessions: 6 },
     ] };
-    const { api, sent } = fakeFetch(json(200, customer), json(200, { success: true, data: wallet, error: null }));
+    const { api, sent } = fakeFetch(json(200, customer), json(200, { success: true, data: { wallet }, error: null }));
     expect(await Promise.all([api.phone(card), api.wallet(card.customerId)])).toEqual(['010-0000-0000', wallet]);
     expect(sent.map(({ method, url }) => `${method} ${url}`)).toEqual(['GET /api/customers/cust-1', 'GET /api/customers/cust-1/wallet']);
   });

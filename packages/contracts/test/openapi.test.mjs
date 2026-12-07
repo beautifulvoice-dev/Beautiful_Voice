@@ -178,8 +178,8 @@ test('설정 6개(영업시간·매장 정보·예약 규칙 GET·PUT)와 휴무
     'post /api/menus': ['menu'],
     'patch /api/menus/{menuId}': ['menu'],
     'get /api/staff': ['staff'],
-    'post /api/staff': ['staffMember'],
-    'patch /api/staff/{staffId}': ['staffMember'],
+    'post /api/staff': ['staff'],
+    'patch /api/staff/{staffId}': ['staff'],
   };
   const required = (schema) => schema.$ref ? required(resolve(crm, schema.$ref))
     : schema.allOf ? schema.allOf.flatMap(required) : schema.required;
