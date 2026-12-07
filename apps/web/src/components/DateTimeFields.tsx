@@ -140,6 +140,7 @@ export function TimeField({
   options,
   onChange,
   phone,
+  inside,
   name = '시작',
   placeholder = '시각 고르기',
   className,
@@ -149,6 +150,8 @@ export function TimeField({
   options: readonly string[];
   onChange: (time: string) => void;
   phone: boolean;
+  /** 주면 이 밖의 시각에 '영업시간 밖'을 붙이고, 빈 값에서 휠을 열 때 첫 영업 시각을 고른다(QA#20). */
+  inside?: ReadonlySet<string>;
   /** 화면 읽기용 이름(예: "월요일 여는 시각"). */
   name?: string;
   placeholder?: string;
@@ -160,6 +163,7 @@ export function TimeField({
   const list = value === '' || options.includes(value) ? options : [...options, value].sort();
   // 빈 값 = `+ 예약`으로 열어 아직 시각을 안 고름(설계 06 D1). 자리 글자를 보이고, 목록에서 골라야 채워진다.
   const shown = value || placeholder;
+  const label = (t: string) => (inside && !inside.has(t) ? `${t} · 영업시간 밖` : t);
   if (phone) {
     return (
       <Popover.Root
@@ -167,7 +171,7 @@ export function TimeField({
         onOpenChange={(next) => {
           setOpen(next);
           // 휠은 늘 한 칸을 가리키므로, 빈 값에서 열면 처음 보이는 시각을 고른 것으로 한다.
-          const first = list[0];
+          const first = list.find((t) => !inside || inside.has(t)) ?? list[0];
           if (next && !value && first) onChange(first);
         }}
         placement="bottom-end"
@@ -181,7 +185,7 @@ export function TimeField({
         <Popover.Positioner>
           <Popover.Content className="w-[180px] p-2">
             <WheelPicker.Root aria-label={name === '시작' ? '시작 시각' : name}>
-              <WheelPicker.Column options={list.map((t) => ({ value: t, label: t }))} value={value} onValueChange={(v) => onChange(v)} />
+              <WheelPicker.Column options={list.map((t) => ({ value: t, label: label(t) }))} value={value} onValueChange={(v) => onChange(v)} />
             </WheelPicker.Root>
           </Popover.Content>
         </Popover.Positioner>
@@ -198,7 +202,7 @@ export function TimeField({
         <Select.Content className="max-h-[280px] overflow-y-auto">
           {list.map((t) => (
             <Select.Item key={t} value={t}>
-              <Select.ItemLabel>{t}</Select.ItemLabel>
+              <Select.ItemLabel>{label(t)}</Select.ItemLabel>
               <Select.ItemIndicator selected={<Check />} />
             </Select.Item>
           ))}
