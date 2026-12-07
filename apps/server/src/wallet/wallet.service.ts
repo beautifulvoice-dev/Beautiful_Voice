@@ -1,10 +1,10 @@
 import {
-  normalizePassName, signedDeltaFor, validateManualEntry, validatePassIssue,
+  deductCancelDeadline, normalizePassName, signedDeltaFor, validateDeductCancel, validateManualEntry, validatePassIssue,
   type EntryLabel, type UnitType,
 } from '@bv/wallet';
 import { Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
-import { invalid } from '../appointments-m1/appointment-m1.service';
+import { invalid, notFound, UUID, versionConflict } from '../appointments-m1/appointment-m1.service';
 import { ApiError } from '../common/api-error';
 import { lockShopWrites } from '../common/shop-lock';
 
@@ -25,6 +25,8 @@ export interface WalletEntryRecord {
   signedDelta: number;
   appointmentId: string | null;
   cycleSeq: number | null;
+  reversesEntryId: string | null;
+  cancellableUntil: string | null;
   memo: string | null;
   version: number;
   createdAt: string;
@@ -85,10 +87,11 @@ interface EntryWrite {
   signedDelta: number;
   appointmentId?: string;
   cycleSeq?: number;
+  reversesEntryId?: string;
   memo?: string | null;
 }
 
-const ENTRY_COLUMNS = `id, customer_id, unit_type, pass_id, label, signed_delta, appointment_id, cycle_seq, memo, version, created_at, updated_at`;
+const ENTRY_COLUMNS = `id, customer_id, unit_type, pass_id, label, signed_delta, appointment_id, cycle_seq, reverses_entry_id, memo, version, created_at, updated_at`;
 
 @Injectable()
 export class WalletService {
@@ -202,6 +205,40 @@ export class WalletService {
   }
 
   /**
+   * F02-a 완료 카드 차감취소(설계 18, D-71·D-79). 원래 차감은 그대로 두고 같은 크기의 deduct_cancel 하나를 건다.
+   * 고객·단위·횟수권·금액·예약·회차는 원래 행에서 복사한다(완료 되돌리기·미리보기의 순차감 계산이 appointment_id로 묶는다).
+   * 판정 순서: 404 → 422(완료 차감 아님) → 409 버전 → 409 이미 취소 → 409 24시간 지남. 사후 문자 처리는 호출자가 같은 트랜잭션에서 한다.
+   */
+  async cancelDeduction(client: PoolClient, shopId: string, entryId: string, input: unknown): Promise<WalletEntryRecord> {
+    if (!UUID.test(entryId)) throw notFound('거래를 찾을 수 없습니다.');
+    const parsed = validateDeductCancel(input);
+    if (!parsed.ok) throw invalid(parsed.errors);
+    // 앱 역할은 거래를 고칠 권한이 없어 FOR UPDATE를 못 쓴다. 매장 쓰기 잠금이 순서를 정하고, 두 번째 취소는 부분 유일 인덱스가 막는다.
+    await lockShopWrites(client, shopId);
+    const { rows: [original] } = await client.query<EntryRow & { within_window: boolean; cancel_id: string | null }>(
+      `SELECT ${ENTRY_COLUMNS}, clock_timestamp() < e.created_at + interval '24 hours' AS within_window,
+              (SELECT c.id FROM crm.wallet_entry c WHERE c.shop_id = e.shop_id AND c.reverses_entry_id = e.id) AS cancel_id
+         FROM crm.wallet_entry e WHERE e.shop_id = $1 AND e.id = $2 AND e.deleted_at IS NULL`, [shopId, entryId]);
+    if (!original) throw notFound('거래를 찾을 수 없습니다.');
+    if (original.label !== 'deduct' || original.appointment_id === null || original.cycle_seq === null) {
+      throw new ApiError(422, 'DEDUCT_NOT_CANCELLABLE', '완료 카드로 한 차감만 취소할 수 있습니다.');
+    }
+    if (original.version !== parsed.value.version) throw versionConflict(original.version);
+    if (original.cancel_id) {
+      throw new ApiError(409, 'DEDUCT_ALREADY_CANCELLED', '이미 취소된 차감입니다.', { cancelEntryId: original.cancel_id });
+    }
+    if (!original.within_window) {
+      throw new ApiError(409, 'DEDUCT_CANCEL_EXPIRED', '차감 후 24시간이 지나 취소할 수 없습니다.',
+        { cancellableUntil: deductCancelDeadline(original.created_at).toISOString() });
+    }
+    const item: WalletItem = original.unit_type === 'sessions' ? { unitType: 'sessions', passId: original.pass_id! } : { unitType: 'amount' };
+    return this.write(client, shopId, {
+      customerId: original.customer_id, item, label: 'deduct_cancel', signedDelta: -original.signed_delta,
+      appointmentId: original.appointment_id, cycleSeq: original.cycle_seq, reversesEntryId: original.id,
+    });
+  }
+
+  /**
    * S7 CSV 이관(D3). 부호를 그대로 보존하고, 0이면 거래를 만들지 않고 null을 돌려준다.
    * 같은 CSV 재업로드의 중복 방지는 S7의 가져오기 멱등에서 맡는다.
    */
@@ -234,10 +271,11 @@ export class WalletService {
       if (!rowCount) throw invalid([{ field: 'passId', code: 'NOT_FOUND' }]);
     }
     const { rows: [row] } = await client.query<EntryRow>(
-      `INSERT INTO crm.wallet_entry (shop_id, customer_id, unit_type, pass_id, label, signed_delta, appointment_id, cycle_seq, memo)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING ${ENTRY_COLUMNS}`,
+      `INSERT INTO crm.wallet_entry
+         (shop_id, customer_id, unit_type, pass_id, label, signed_delta, appointment_id, cycle_seq, reverses_entry_id, memo)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING ${ENTRY_COLUMNS}`,
       [shopId, entry.customerId, entry.item.unitType, passId, entry.label, entry.signedDelta,
-        entry.appointmentId ?? null, entry.cycleSeq ?? null, entry.memo ?? null]);
+        entry.appointmentId ?? null, entry.cycleSeq ?? null, entry.reversesEntryId ?? null, entry.memo ?? null]);
     return toEntry(row!, await this.balance(client, shopId, entry.customerId, entry.item));
   }
 }
@@ -265,13 +303,17 @@ async function findPass(client: PoolClient, shopId: string, id: string): Promise
 
 interface EntryRow {
   id: string; customer_id: string; unit_type: UnitType; pass_id: string | null; label: EntryLabel; signed_delta: number;
-  appointment_id: string | null; cycle_seq: number | null; memo: string | null; version: number; created_at: Date; updated_at: Date;
+  appointment_id: string | null; cycle_seq: number | null; reverses_entry_id: string | null; memo: string | null; version: number;
+  created_at: Date; updated_at: Date;
 }
 
+/** 방금 기록한 행이라 아직 취소되지 않았다 — 완료 차감이면 마감 시각, 아니면 null. */
 function toEntry(row: EntryRow, balanceAfter: number): WalletEntryRecord {
   return {
     id: row.id, customerId: row.customer_id, unitType: row.unit_type, passId: row.pass_id, label: row.label,
-    signedDelta: row.signed_delta, appointmentId: row.appointment_id, cycleSeq: row.cycle_seq, memo: row.memo,
-    version: row.version, createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(), balanceAfter,
+    signedDelta: row.signed_delta, appointmentId: row.appointment_id, cycleSeq: row.cycle_seq,
+    reversesEntryId: row.reverses_entry_id,
+    cancellableUntil: row.label === 'deduct' && row.appointment_id !== null ? deductCancelDeadline(row.created_at).toISOString() : null,
+    memo: row.memo, version: row.version, createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(), balanceAfter,
   };
 }

@@ -136,8 +136,8 @@ test('거래 목록: 항목별·최신순·커서로 이어 읽고, 삭제 표�
   const second = await entries({ customerId: customerA, unitType: 'sessions', passId: pass.body.id, limit: '3', cursor: first.body.nextCursor });
   assert.deepEqual(second.body.items.map((e) => [e.label, e.signedDelta]), [['deduct', -1], ['payment', 10]]);
   assert.equal(second.body.nextCursor, null);
-  assert.deepEqual(Object.keys(second.body.items[0]).sort(), ['appointmentId', 'createdAt', 'customerId', 'cycleSeq', 'id', 'label', 'memo',
-    'passId', 'signedDelta', 'unitType', 'updatedAt', 'version'].sort());
+  assert.deepEqual(Object.keys(second.body.items[0]).sort(), ['appointmentId', 'cancellableUntil', 'createdAt', 'customerId', 'cycleSeq', 'id',
+    'label', 'memo', 'passId', 'reversesEntryId', 'signedDelta', 'unitType', 'updatedAt', 'version'].sort());
 
   const prepaid = await entries({ customerId: customerA, unitType: 'amount' });
   assert.ok(prepaid.body.items.every((e) => e.unitType === 'amount' && e.passId === null));
