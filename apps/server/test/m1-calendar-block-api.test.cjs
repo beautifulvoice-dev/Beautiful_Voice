@@ -192,10 +192,10 @@ test('기존 예약은 그대로, blocks·blockedBy만 달라진다 → 제거�
 
 test('취소 되살리기는 차단으로 거부하지 않고(Q2) blockedBy로 표시, 취소·무효는 blockedBy 빈 배열', async () => {
   const appt = await book({ startAt: at('06', '10:00') });
-  assert.equal((await call('PUT', `${A}/appointments/${appt.body.id}/status`, { body: { version: 1, status: 'cancelled' } })).status, 200);
+  assert.equal((await call('PATCH', `${A}/appointments/${appt.body.id}`, { body: { version: 1, status: 'cancelled' } })).status, 200);
   const b = await block({ startAt: at('06', '10:00'), endAt: at('06', '11:00') });
   assert.deepEqual((await calendar('2027-02-06')).body.appointments.find((a) => a.id === appt.body.id).blockedBy, [], '취소는 점유가 아니다');
-  const revived = await call('PUT', `${A}/appointments/${appt.body.id}/status`, { body: { version: 2, status: 'scheduled' } });
+  const revived = await call('PATCH', `${A}/appointments/${appt.body.id}`, { body: { version: 2, status: 'scheduled' } });
   assert.equal(revived.status, 200);
   assert.deepEqual(revived.body.blockedBy, [b.body.id]);
 });

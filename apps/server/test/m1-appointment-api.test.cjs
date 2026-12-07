@@ -128,7 +128,7 @@ test('M1 API 등록·수정·상태 변경은 원자적으로 이력이 남고 �
   const { id } = created.body;
   const updated = await patch(id, { version: 1, memo: '수정한 메모' });
   assert.equal(updated.status, 200);
-  const cancelled = await call('PUT', `${A}/${id}/status`, { body: { version: 2, status: 'cancelled' } });
+  const cancelled = await call('PATCH', `${A}/${id}`, { body: { version: 2, status: 'cancelled' } });
   assert.equal(cancelled.status, 200);
 
   const appDb = new DatabaseService();
