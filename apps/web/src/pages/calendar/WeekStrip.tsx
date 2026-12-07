@@ -11,11 +11,12 @@ interface Props {
   data: CalendarData;
   selected: string;
   today: string;
+  appointmentsReady?: boolean;
   onPick: (date: string) => void;
   onStep: (n: 1 | -1) => void;
 }
 
-export function WeekStrip({ days, data, selected, today, onPick, onStep }: Props) {
+export function WeekStrip({ days, data, selected, today, appointmentsReady = true, onPick, onStep }: Props) {
   const swipe = useSwipe(onStep);
   const count = (d: string) => data.appointments.filter((a) => isShown(a) && shopDate(Date.parse(a.startAt)) === d).length;
   return (
@@ -30,7 +31,7 @@ export function WeekStrip({ days, data, selected, today, onPick, onStep }: Props
             type="button"
             aria-pressed={on}
             aria-current={d === today ? 'date' : undefined}
-            aria-label={`${Number(d.slice(5, 7))}월 ${Number(d.slice(8, 10))}일 ${WEEKDAY[i]}요일 · ${closed ? '휴무' : `예약 ${String(n).padStart(2, '0')}건`}`}
+            aria-label={`${Number(d.slice(5, 7))}월 ${Number(d.slice(8, 10))}일 ${WEEKDAY[i]}요일 · ${closed ? '휴무' : !appointmentsReady ? '예약 정보 미확인' : `예약 ${String(n).padStart(2, '0')}건`}`}
             onClick={() => onPick(d)}
             className={cn(
               'grid justify-items-center gap-0.5 rounded-[14px] pt-1.5 pb-[7px] text-sm',

@@ -4,7 +4,7 @@
 
 ## 공통
 - 답변·PR·커밋 설명은 한국어. 코드 식별자·명령어는 원문.
-- 프로젝트 skill 원본은 `.claude/skills/`(contract-change, write-adr, story-to-issue, legacy-code-analysis). 해당 작업이면 그 SKILL.md 절차를 따른다.
+- 프로젝트 skill 원본은 `.claude/skills/`(contract-change, write-adr, story-to-issue, legacy-code-analysis, ssot-check). 해당 작업이면 그 SKILL.md 절차를 따른다.
 - 설계는 사람이 결정하고 코드는 AI가 쓴다: 구현 전에 데이터·API·상태 전이·화면 흐름의 선택지를 추천·이유와 함께 내고 결정을 받는다.
 - PR ≤400줄, PR을 2단 넘게 쌓지 않는다. 커밋은 파일을 지정해 추가한다.
 - PR 템플릿 "AI 사용 범위"에 어떤 에이전트가 무엇을 했는지 적는다.

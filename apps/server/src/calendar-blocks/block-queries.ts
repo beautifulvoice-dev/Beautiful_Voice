@@ -32,12 +32,6 @@ export async function findActiveBlock(client: PoolClient, shopId: string, id: st
   return row ? toBlock(row) : null;
 }
 
-/** [from, to)와 겹치는 활성 차단. 원래 시작·끝 그대로, 시작·id 순(설계 09 §캘린더 조회). */
-export async function blocksInRange(client: PoolClient, shopId: string, from: Date, to: Date): Promise<CalendarBlock[]> {
-  const rows = await blockRowsInRange(client, shopId, { start: from, end: to });
-  return rows.map(toBlock);
-}
-
 export async function listActiveBlocks(
   client: PoolClient, shopId: string, range: Interval, rawCursor?: string | string[], rawLimit?: string | string[],
 ): Promise<Page<CalendarBlock>> {
