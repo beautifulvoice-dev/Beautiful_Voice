@@ -85,10 +85,14 @@ function assertFailure(res, status, code) {
 }
 
 test('E1: 설정 6개는 세션 주소에서 공통 표현을 고르면 200을 지키며 data에 감싼다', async () => {
-  const savedHours = assertEnvelope(await call('PUT', `${S}/business-hours`, { body: { businessHours: HOURS } }), 200, ['businessHours']);
-  assert.deepEqual(savedHours.businessHours, HOURS);
-  const hours = assertEnvelope(await call('GET', `${S}/business-hours`), 200, ['businessHours', 'businessHoursByDay']);
-  assert.deepEqual(hours.businessHoursByDay, [{ weekday: 1, windows: HOURS[1] }]);
+  // 영업시간 공통 응답은 GET·PUT 모두 요일 배열 하나. 저장 본문도 요일 배열을 받는다.
+  const DAYS = [{ weekday: 1, windows: HOURS[1] }];
+  const savedHours = assertEnvelope(await call('PUT', `${S}/business-hours`, { body: { businessHours: DAYS } }), 200, ['businessHours']);
+  assert.deepEqual(savedHours, { businessHours: DAYS });
+  assert.deepEqual(assertEnvelope(await call('GET', `${S}/business-hours`), 200, ['businessHours']), { businessHours: DAYS });
+  // 옛 객체 본문도 받고, 옛 JSON 응답은 요일 키 객체 + businessHoursByDay 그대로다.
+  assert.deepEqual(assertEnvelope(await call('PUT', `${S}/business-hours`, { body: { businessHours: HOURS } }), 200, ['businessHours']), { businessHours: DAYS });
+  assert.deepEqual((await call('GET', `${S}/business-hours`, { envelope: false })).body, { businessHours: HOURS, businessHoursByDay: DAYS });
 
   assert.deepEqual(assertEnvelope(await call('PUT', `${S}/shop-info`, { body: INFO }), 200, ['shopInfo']).shopInfo, INFO);
   assert.deepEqual(assertEnvelope(await call('GET', `${S}/shop-info`), 200, ['shopInfo']).shopInfo, INFO);
@@ -104,8 +108,8 @@ test('E2: Accept가 application/json이면 지금 모양 그대로이고, 앱 Be
   assert.deepEqual(assertEnvelope(await call('GET', `${S}/shop-info`), 200, ['shopInfo']).shopInfo, plain.body);
 
   const bearer = signCookie(Buffer.from(SECRET, 'hex'), APP_SESSION_PURPOSE, `${userA}:${shopA}`, 600);
-  const viaApp = assertEnvelope(await call('GET', `${S}/business-hours`, { cookie: '', bearer }), 200, ['businessHours', 'businessHoursByDay']);
-  assert.deepEqual(viaApp, (await call('GET', `${S}/business-hours`, { envelope: false })).body);
+  const viaApp = assertEnvelope(await call('GET', `${S}/business-hours`, { cookie: '', bearer }), 200, ['businessHours']);
+  assert.deepEqual(viaApp.businessHours, (await call('GET', `${S}/business-hours`, { envelope: false })).body.businessHoursByDay);
 });
 
 test('E3: 미로그인은 401 공통 오류, 다른 매장 세션은 자기 매장 설정만 보고 바꾼다', async () => {
@@ -123,6 +127,14 @@ test('E3: 미로그인은 401 공통 오류, 다른 매장 세션은 자기 매�
 test('E4: 설정 오류 422는 공통 오류에 details를 그대로 싣는다', async () => {
   const hours = assertFailure(await call('PUT', `${S}/business-hours`, { body: { businessHours: { 2: [{ open: '18:00', close: '10:00' }] } } }), 422, 'SETTINGS_INVALID');
   assert.deepEqual(hours.details, { reason: 'OPEN_NOT_BEFORE_CLOSE', at: '2[0]' });
+  // 요일 배열 본문도 오류 위치는 요일 기준이고, 같은 요일 두 번은 INVALID_WEEKDAY다. 둘 다 저장하지 않는다.
+  const before = (await call('GET', `${S}/business-hours`, { envelope: false })).body;
+  const dayBad = assertFailure(await call('PUT', `${S}/business-hours`, { body: { businessHours: [{ weekday: 2, windows: [{ open: '18:00', close: '10:00' }] }] } }), 422, 'SETTINGS_INVALID');
+  assert.deepEqual(dayBad.details, { reason: 'OPEN_NOT_BEFORE_CLOSE', at: '2[0]' });
+  const twice = [{ weekday: 3, windows: [{ open: '10:00', close: '12:00' }] }, { weekday: 3, windows: [{ open: '13:00', close: '15:00' }] }];
+  const dup = assertFailure(await call('PUT', `${S}/business-hours`, { body: { businessHours: twice } }), 422, 'SETTINGS_INVALID');
+  assert.deepEqual(dup.details, { reason: 'INVALID_WEEKDAY', at: '3' });
+  assert.deepEqual((await call('GET', `${S}/business-hours`, { envelope: false })).body, before);
   const info = assertFailure(await call('PUT', `${S}/shop-info`, { body: { ...INFO, landingUrl: 'javascript:alert(1)' } }), 422, 'VALIDATION_FAILED');
   assert.deepEqual(info.details, { fields: [{ field: 'landingUrl', code: 'INVALID_URL' }] });
   assertFailure(await call('PUT', `${S}/appointment-rules`, { body: { requireStaffSelection: 'yes' } }), 422, 'VALIDATION_FAILED');

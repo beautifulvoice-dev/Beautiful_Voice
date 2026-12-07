@@ -56,7 +56,7 @@ const one = (id: string, over: Record<string, unknown> = {}) => env(200, { appoi
 const blocksPage = (rows: unknown[] = [], nextCursor: string | null = null) => env(200, { calendarBlocks: rows, nextCursor });
 const staffList = (rows: unknown[]) => env(200, { staff: rows });
 const noClosures = () => env(200, { closures: [] });
-const hours = { businessHours: { '2': [{ open: '10:00', close: '20:00' }] } };
+const hours = { businessHours: [{ weekday: 2, windows: [{ open: '10:00', close: '20:00' }] }] };
 
 const block = { id: 'b1', startAt: '2026-12-01T01:00:00Z', endAt: '2026-12-01T02:00:00Z', allStaff: true, staffIds: [], memo: '합성 차단', version: 1, ...meta };
 const appointments = (rows: unknown[] = [], nextCursor: string | null = null) =>
@@ -107,11 +107,11 @@ describe('캘린더 조회', () => {
     [[{ weekday: 4, windows: [{ open: '09:00', close: '18:00' }] }], { 4: [{ open: '09:00', close: '18:00' }] }],
     [[], {}],
     [null, null],
-  ])('요일 배열을 우선 읽고 빈 배열과 미설정을 구분한다 (%j)', async (businessHoursByDay, expected) => {
+  ])('공통 응답의 요일 배열을 요일 키로 바꾸고 빈 배열과 미설정을 구분한다 (%j)', async (businessHours, expected) => {
     const { api } = fake({
       ...defaults(),
       'GET /calendar-blocks': [blocksPage()],
-      'GET /settings/business-hours': [env(200, { ...hours, businessHoursByDay })],
+      'GET /settings/business-hours': [env(200, { businessHours })],
       'GET /closures': [noClosures()],
     });
     const data = await api.range('2026-12-01', '2026-12-01');

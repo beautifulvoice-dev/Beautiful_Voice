@@ -17,16 +17,16 @@ paths:
       security: [{ownerSession: []}, {appBearer: []}]
       summary: 영업시간 읽기 (null = 아직 넣지 않음 → 예약 저장 때 영업시간 검사 안 함)
       responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/BusinessHoursResponse'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {$ref: '#/components/schemas/BusinessHoursResponse'}}}]}}}}
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/BusinessHoursResponse'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {$ref: '#/components/schemas/BusinessHoursData'}}}]}}}}
         default: {$ref: '#/components/responses/NegotiatedError'}
     put:
       security: [{ownerSession: []}, {appBearer: []}]
-      summary: 영업시간 통째로 바꾸기. 이미 있는 예약은 그대로 둔다(파생 S2)
+      summary: 영업시간 통째로 바꾸기. 이미 있는 예약은 그대로 둔다(파생 S2). 본문은 요일 배열(권장) 또는 요일 키 객체(옛 모양)
       parameters: &settings_put_parameters [{$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/BusinessHoursBody'}}}}
+      requestBody: {required: true, content: {application/json: {schema: {anyOf: [{$ref: '#/components/schemas/BusinessHoursData'}, {$ref: '#/components/schemas/BusinessHoursBody'}]}}}}
       responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/BusinessHoursBody'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {$ref: '#/components/schemas/BusinessHoursBody'}}}]}}}}
-        '422': {$ref: '#/components/responses/NegotiatedError'} # SETTINGS_INVALID, details {reason, at}
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/BusinessHoursBody'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {$ref: '#/components/schemas/BusinessHoursData'}}}]}}}}
+        '422': {$ref: '#/components/responses/NegotiatedError'} # SETTINGS_INVALID, details {reason, at}. 배열 본문의 같은 요일 두 번은 INVALID_WEEKDAY(at = 그 요일)
         default: {$ref: '#/components/responses/NegotiatedError'}
   /api/settings/shop-info:
     # shop_settings의 환불 정책·매장 링크·위치(BEA-166). 영업시간처럼 매장당 한 행이라 통째로 바꾸고 version은 없다(마지막 저장이 남음).
@@ -515,7 +515,20 @@ components:
           type: [object, 'null']
           propertyNames: {pattern: '^[1-7]$'}
           additionalProperties: {type: array, items: {$ref: '#/components/schemas/OpenWindow'}}
+    BusinessHoursDay:
+      type: object
+      required: [weekday, windows]
+      properties:
+        weekday: {type: integer, minimum: 1, maximum: 7, description: '1은 월요일, 7은 일요일'}
+        windows: {type: array, minItems: 1, items: {$ref: '#/components/schemas/OpenWindow'}}
+    BusinessHoursData:
+      description: 공통 응답·저장 본문의 영업시간. 영업하는 요일만 월요일부터(응답). 빈 배열은 모든 요일 휴무, null은 미설정
+      type: object
+      required: [businessHours]
+      properties:
+        businessHours: {type: [array, 'null'], maxItems: 7, items: {$ref: '#/components/schemas/BusinessHoursDay'}}
     BusinessHoursResponse:
+      description: 옛 JSON 응답. 공통 응답은 BusinessHoursData — 쓰는 곳이 옮긴 뒤 요일 키 객체를 지운다
       allOf:
         - $ref: '#/components/schemas/BusinessHoursBody'
         - type: object
@@ -525,12 +538,7 @@ components:
               description: 영업하는 요일만 월요일부터 순서대로 반환. 빈 배열은 모든 요일 휴무, null은 미설정.
               type: [array, 'null']
               maxItems: 7
-              items:
-                type: object
-                required: [weekday, windows]
-                properties:
-                  weekday: {type: integer, minimum: 1, maximum: 7, description: '1은 월요일, 7은 일요일'}
-                  windows: {type: array, minItems: 1, items: {$ref: '#/components/schemas/OpenWindow'}}
+              items: {$ref: '#/components/schemas/BusinessHoursDay'}
     ShopInfo:
       type: object
       description: "ASSUMPTION: 링크는 http·https 주소만 받는다(고객에게 보여 줄 링크라서). 길이 제한은 명세에 없어 정하지 않았다."

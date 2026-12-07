@@ -26,9 +26,17 @@ export interface BusinessHoursBody {
   /** null = 아직 넣지 않음 → 예약 저장 때 영업시간 검사 안 함 */
   businessHours: BusinessHours | null;
 }
+export interface BusinessHoursDay {
+  weekday: 1 | 2 | 3 | 4 | 5 | 6 | 7;
+  windows: OpenWindow[];
+}
+/** 공통 응답·저장 본문(권장)의 영업시간: 요일 배열. 월~일 순서로 영업하는 요일만, 빈 배열은 모두 휴무, null은 미설정. */
+export interface BusinessHoursData {
+  businessHours: BusinessHoursDay[] | null;
+}
+/** 옛 JSON 응답. 공통 응답은 BusinessHoursData. */
 export interface BusinessHoursResponse extends BusinessHoursBody {
-  /** 월~일 순서로 영업하는 요일만 포함. 빈 배열은 모두 휴무, null은 미설정. */
-  businessHoursByDay: { weekday: 1 | 2 | 3 | 4 | 5 | 6 | 7; windows: OpenWindow[] }[] | null;
+  businessHoursByDay: BusinessHoursDay[] | null;
 }
 
 /**
