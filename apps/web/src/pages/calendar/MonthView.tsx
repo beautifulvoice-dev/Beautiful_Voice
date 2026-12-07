@@ -33,6 +33,7 @@ interface Props {
   phone?: boolean;
   /** 고른 날(주소 ?date=). 폰에서 아래 목록에 쓴다. */
   selected?: string;
+  appointmentsReady?: boolean;
   onPick?: (date: string) => void;
   onStep?: (n: 1 | -1) => void;
   staffName?: (id: string | null) => string;
@@ -41,7 +42,7 @@ interface Props {
 /** 웹 칸에 이름을 몇 건까지 적나 — 넘치면 "+N"(설계서 W1). */
 const NAMES_PER_DAY = 3;
 
-export function MonthView({ days, month, data, today, onOpen, onOpenBlock, phone = false, selected, onPick, onStep, staffName }: Props) {
+export function MonthView({ days, month, data, today, onOpen, onOpenBlock, phone = false, selected, appointmentsReady = true, onPick, onStep, staffName }: Props) {
   const shown = data.appointments.filter(isShown).sort((a, b) => a.startAt.localeCompare(b.startAt));
   const dayOf = (a: CalendarAppointment) => shopDate(Date.parse(a.startAt));
   const swipe = useSwipe((n) => onStep?.(n));
@@ -66,7 +67,7 @@ export function MonthView({ days, month, data, today, onOpen, onOpenBlock, phone
                   type="button"
                   aria-pressed={on}
                   aria-current={d === today ? 'date' : undefined}
-                  aria-label={`${Number(d.slice(8, 10))}일 · ${closed ? '휴무' : `예약 ${appts.length}건`}`}
+                  aria-label={`${Number(d.slice(8, 10))}일 · ${closed ? '휴무' : !appointmentsReady ? '예약 정보 미확인' : `예약 ${appts.length}건`}`}
                   onClick={() => onPick?.(d)}
                   className="grid min-h-[58px] w-full content-start justify-items-center gap-1 px-0.5 py-1.5 text-sm tabular-nums"
                 >
@@ -97,8 +98,10 @@ export function MonthView({ days, month, data, today, onOpen, onOpenBlock, phone
           <DayList
             date={selected}
             appointments={shown.filter((a) => dayOf(a) === selected)}
+            appointmentsReady={appointmentsReady}
             blocks={data.blocks}
             onOpen={onOpen}
+            onOpenBlock={onOpenBlock}
             staffName={staffName}
           />
         )}
@@ -208,14 +211,18 @@ const WEEKDAY_SHORT = ['일', '월', '화', '수', '목', '금', '토'];
 function DayList({
   date,
   appointments,
+  appointmentsReady,
   blocks,
   onOpen,
+  onOpenBlock,
   staffName,
 }: {
   date: string;
   appointments: CalendarAppointment[];
+  appointmentsReady: boolean;
   blocks: CalendarData['blocks'];
   onOpen: (a: CalendarAppointment) => void;
+  onOpenBlock?: (block: CalendarBlock) => void;
   staffName?: (id: string | null) => string;
 }) {
   const label = `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}(${WEEKDAY_SHORT[new Date(`${date}T00:00:00Z`).getUTCDay()]})`;
@@ -223,10 +230,21 @@ function DayList({
     <section aria-label={`${label} 예약`} className="flex flex-col gap-3.5 px-5 pt-3.5">
       <div className="flex items-baseline justify-between pt-1 text-[15px] font-bold">
         <h3>{label}</h3>
-        <span className="text-sm font-medium text-ink-soft">예약 {String(appointments.length).padStart(2, '0')}</span>
+        <span className="text-sm font-medium text-ink-soft">
+          {appointmentsReady ? `예약 ${String(appointments.length).padStart(2, '0')}` : '예약 정보 미확인'}
+        </span>
       </div>
-      {appointments.length === 0 && <p className="py-4 text-center text-sm text-ink-soft">예약이 없어요</p>}
+      {appointmentsReady && appointments.length === 0 && <p className="py-4 text-center text-sm text-ink-soft">예약이 없어요</p>}
       <ul className="flex flex-col">
+        {[...new Set(segmentsForDay(date, { appointments: [], blocks }).map((segment) => segment.sourceId))].map((id) => {
+          const block = blocks.find((candidate) => candidate.id === id)!;
+          const text = `관리 불가${block.memo ? ` · ${block.memo}` : ''}`;
+          return (
+            <li key={id} data-kind="block" className={cn('rounded-md px-2 py-1', KIND_CLASS.block)}>
+              {onOpenBlock ? <button type="button" className="w-full text-left" onClick={() => onOpenBlock(block)}>{text}</button> : text}
+            </li>
+          );
+        })}
         {appointments.map((a) => (
           <li key={a.id} className="border-b border-line last:border-b-0">
             <button type="button" onClick={() => onOpen(a)} className="flex w-full items-center gap-3 py-3 text-left">

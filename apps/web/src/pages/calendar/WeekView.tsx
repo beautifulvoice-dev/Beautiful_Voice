@@ -12,6 +12,7 @@ import {
   hourRange,
   hoursBase,
   isClosedDay,
+  isShown,
   outsideHours,
   hasOverlap,
   segmentsForDay,
@@ -79,7 +80,10 @@ export function WeekView({ days, data, today, now, onOpen, staffName, onEmpty, o
   const top = h0 * 60;
   const height = px((h1 - h0) * 60);
   const unassigned = byDay.some((segs) => segs.some((s) => s.staffId === UNASSIGNED_LANE));
-  const staffLanes = data.staff.length > 0 ? data.staff.map((s) => s.id) : [];
+  const staffLanes = [...new Set([
+    ...data.staff.map((s) => s.id),
+    ...data.appointments.filter(isShown).flatMap(({ staffId }) => staffId === null ? [] : [staffId]),
+  ])];
   const lanes: (string | null)[] =
     staffLanes.length >= 2 ? [...staffLanes, ...(unassigned ? [UNASSIGNED_LANE] : [])] : staffLanes.length === 1 ? staffLanes : [null];
   const appt = new Map(data.appointments.map((a) => [a.id, a]));
@@ -273,7 +277,7 @@ export function WeekView({ days, data, today, now, onOpen, staffName, onEmpty, o
             <span />
             {lanes.map((id) => (
               <span key={id} role="columnheader">
-                {id === UNASSIGNED_LANE ? '미지정' : data.staff.find((st) => st.id === id)?.name}
+                {id === UNASSIGNED_LANE ? '미지정' : staffName?.(id) ?? data.staff.find((st) => st.id === id)?.name ?? '담당자 미상'}
               </span>
             ))}
           </div>
