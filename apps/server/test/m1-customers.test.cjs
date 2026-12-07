@@ -259,7 +259,7 @@ test('기록 추가: 내용은 앞뒤 공백만 정리, 출처 manual, 고객 ve
   const note = await call('POST', `${C}/${c.id}/notes`, { body: { content: '  민감성 피부\n재방문 희망 ' }, key });
   assert.equal(note.status, 201);
   assert.deepEqual({ ...note.body, id: undefined, createdAt: undefined },
-    { id: undefined, createdAt: undefined, customerId: c.id, content: '민감성 피부\n재방문 희망', createdSource: 'manual' });
+    { id: undefined, createdAt: undefined, content: '민감성 피부\n재방문 희망', createdSource: 'manual' });
   const again = await call('POST', `${C}/${c.id}/notes`, { body: { content: '  민감성 피부\n재방문 희망 ' }, key });
   assert.deepEqual([again.replayed, again.body.id], ['true', note.body.id]);
   assert.equal((await call('GET', `${C}/${c.id}`)).body.version, 1, '기록은 고객 정보 수정이 아니다');

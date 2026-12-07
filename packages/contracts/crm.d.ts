@@ -114,7 +114,6 @@ export interface Customer extends CustomerFields, RowMeta {
 /** 고객 누적 기록(customer_notes). 쓰기만 — 고치기·지우기 없음. */
 export interface CustomerNote {
   id: string;
-  customerId: string;
   content: string;
   /** manual(원장 웹) · voice_task · csv_import · migrated(M1 특이사항에서 옮김) */
   createdSource: 'manual' | 'voice_task' | 'csv_import' | 'migrated';

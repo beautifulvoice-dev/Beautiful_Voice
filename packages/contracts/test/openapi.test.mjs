@@ -529,3 +529,9 @@ test('운영 trace 사건 칸은 서버 응답 칸과 같고 모두 늘 온다 (
   assert.equal(ref.additionalProperties, false);
   assert.deepEqual(Object.keys(ref.properties).sort(), ['id', 'kind', 'version']);
 });
+
+test('고객 메모는 주소에 있는 부모 고객 id를 응답에 다시 싣지 않는다', () => {
+  const note = crm.components.schemas.CustomerNote;
+  assert.deepEqual(note.required, ['id', 'content', 'createdSource', 'createdAt']);
+  assert.equal('customerId' in note.properties, false);
+});

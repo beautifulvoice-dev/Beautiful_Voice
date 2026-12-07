@@ -121,6 +121,7 @@ test('T1: 조회 4개는 공통 표현을 고르면 data 안 리소스 이름으
 
   const notes = assertEnvelope(await call('GET', `${C}/${id}/notes`), 200, ['notes', 'nextCursor']);
   assert.deepEqual(notes.notes.map((n) => n.content), ['합성 기록']);
+  assert.deepEqual(Object.keys(notes.notes[0]).sort(), ['content', 'createdAt', 'createdSource', 'id'], '부모 고객 id는 주소에 있어 응답에 없다');
 });
 
 test('T2: Accept가 application/json이면 지금 모양 그대로다(기존 소비자 보호)', async () => {
@@ -192,6 +193,7 @@ test('T8: 쓰기 5개도 공통 표현을 고르면 상태 코드를 지키며 d
   assert.equal(optOut.customer.smsOptOut, true);
   const note = assertEnvelope(await call('POST', `${C}/${id}/notes`, { body: { content: '합성 기록' } }), 201, ['note']);
   assert.equal(note.note.content, '합성 기록');
+  assert.equal('customerId' in note.note, false, '추가 응답에도 부모 고객 id가 없다');
 });
 
 test('T6-쓰기: 다른 매장 고객 쓰기는 404 공통 오류이고 아무것도 바꾸지 않는다', async () => {
