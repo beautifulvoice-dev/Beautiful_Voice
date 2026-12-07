@@ -282,7 +282,7 @@ test('완료를 되돌린 뒤에도 취소되고, 다시 완료한 새 회차의
   const card = await approved({ phone: '01000000820' });
   const setStatus = async (status) => {
     const { rows: [{ version }] } = await admin.query('SELECT version FROM crm.appointment_m1 WHERE id = $1', [card.appointmentId]);
-    const res = await call('PATCH', `/api/shops/${shop}/appointments/${card.appointmentId}`, { body: { version, status }, accept: 'application/json' });
+    const res = await call('PATCH', `/api/appointments/${card.appointmentId}`, { body: { version, status }, accept: 'application/json' });
     assert.equal(res.status, 200, JSON.stringify(res.body));
     return res.body;
   };
@@ -306,7 +306,7 @@ test('차감취소 뒤 완료를 되돌리면 남은 차감 경고(LINKED_DEDUCT
   const card = await approved();
   assert.equal((await cancel(card.debitId)).status, 201);
   const { rows: [{ version }] } = await admin.query('SELECT version FROM crm.appointment_m1 WHERE id = $1', [card.appointmentId]);
-  const res = await call('PATCH', `/api/shops/${shop}/appointments/${card.appointmentId}`,
+  const res = await call('PATCH', `/api/appointments/${card.appointmentId}`,
     { body: { version, status: 'scheduled' }, accept: 'application/json' });
   assert.equal(res.status, 200, JSON.stringify(res.body));
   assert.ok(!res.body.warnings.some(({ code }) => code === 'LINKED_DEDUCTION_REMAINS'));

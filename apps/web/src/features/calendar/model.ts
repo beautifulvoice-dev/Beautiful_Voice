@@ -358,6 +358,11 @@ export function appointmentPanelTime(a: CalendarAppointment): [string, string | 
   return [main, cleanup];
 }
 
+export function visibleStaff(staff: Staff[], appointments: CalendarAppointment[]): Staff[] {
+  const shownStaff = new Set(appointments.filter(isShown).map((a) => a.staffId));
+  return staff.filter((s) => s.active || shownStaff.has(s.id));
+}
+
 /** 담당자 거르기. null = 전체. 매장 전체 차단과 담당자 미지정 예약은 누구를 골라도 보인다(ASSUMPTION: 미지정은 모두와 겹칠 수 있어서). */
 export function forStaff(data: CalendarData, staffId: string | null): CalendarData {
   if (staffId === null) return data;

@@ -15,7 +15,7 @@ import {
   useSnackbarAdapter,
 } from '@seed-design/react';
 import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { useShopName } from '@/components/layout/AppShell';
 import { ErrorState } from '@/components/states/DataState';
@@ -26,18 +26,17 @@ import {
   addMonths,
   forStaff,
   isShown,
+  UNASSIGNED_LANE,
   monthGrid,
   shopDate,
   weekDays,
   weekTitle,
   type AppointmentStatus,
   type CalendarAppointment,
-  type CalendarData,
   type Staff,
 } from '@/features/calendar/model';
 import { useIsPhone } from '@/lib/useLayout';
 import { FAKE_API } from '@/lib/apiMode';
-import { useLoad } from '@/lib/useLoad';
 import { cn } from '@/lib/utils';
 import { AppointmentPanel, PANEL_WIDTH, type PanelTab } from './AppointmentPanel';
 import { BlockPanel } from './BlockPanel';
@@ -45,6 +44,7 @@ import { EntrySheet, type EntryStart, type SaveNotice } from './EntrySheet';
 import { MonthView } from './MonthView';
 import { WeekStrip } from './WeekStrip';
 import { WeekView } from './WeekView';
+import { useCalendarRead } from './useCalendarRead';
 
 type View = 'week' | 'month';
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -100,8 +100,7 @@ function CalendarScreen() {
   const from = days[0]!;
   const to = days[days.length - 1]!;
 
-  const load = useCallback(() => api.range(from, to), [api, from, to]);
-  const { state, reload } = useLoad<CalendarData>(load);
+  const { data, loading, failed, reload, resources, appointmentsReady, availabilityReady } = useCalendarRead(api, from, to);
   const [openId, setOpenId] = useState<string | null>(null);
   // 저장 뒤 "새로 겹치는 예약" 안내로 열면 비교 탭(기존 예약)부터(설계 12 §5-1).
   const [openTab, setOpenTab] = useState<PanelTab>('request');
@@ -122,9 +121,9 @@ function CalendarScreen() {
   };
   // 담당자 거르기(W1). 주소에 두지 않는다 — 화면 안 보기 상태.
   const [staffId, setStaffId] = useState<string>(ALL);
-  const data = state.status === 'ok' ? state.data : null;
   // 폰 배치엔 담당자 칩이 없으므로 거르기를 쓰지 않는다 — 웹에서 고른 뒤 폭이 좁아져도 다른 담당자 예약이 숨지 않게(#66 리뷰).
-  const shown = data ? forStaff(data, phone || staffId === ALL ? null : staffId) : null;
+  const selectedStaff = staffId === UNASSIGNED_LANE || data?.staff.some((s) => s.id === staffId) ? staffId : ALL;
+  const shown = data ? forStaff(data, phone || selectedStaff === ALL ? null : selectedStaff) : null;
   const open = data?.appointments.find((a) => a.id === openId) ?? null;
   const openBlock =
     api.supportsBlocks === true && !entry
@@ -315,28 +314,19 @@ function CalendarScreen() {
         </div>
       )}
 
-      {!phone && data && <StaffFilter staff={data.staff} unassigned={view === 'week' && data.appointments.some((a) => isShown(a) && a.staffId === null)} value={staffId} onChange={setStaffId} />}
+      {!phone && data && <StaffFilter staff={data.staff} unassigned={view === 'week' && data.appointments.some((a) => isShown(a) && a.staffId === null)} value={selectedStaff} onChange={setStaffId} />}
 
-      {state.status === 'loading' && <p className="py-8 text-center text-sm text-ink-soft">불러오는 중…</p>}
-      {state.status === 'error' && <ErrorState onRetry={reload} />}
-      {/* 영업시간·휴무만 못 불러왔으면 예약은 그대로 보이고, 열린 날처럼 보이지 않게 따로 알린다(설계 05 D3). */}
-      {data?.hoursUnavailable && (
-        <p role="status" className={cn('text-sm text-ink-soft', phone && 'px-5')}>
-          영업시간·휴무를 불러오지 못해 쉬는 시간 표시를 뺐어요.{' '}
-          <button type="button" className="font-bold underline" onClick={reload}>
-            다시 불러오기
-          </button>
+      {loading && <p className="py-8 text-center text-sm text-ink-soft">불러오는 중…</p>}
+      {failed && <ErrorState onRetry={reload} />}
+      {resources.map(({ label, status, retry, note }) => status !== 'ok' && (
+        <p key={label} role="status" className={cn('text-sm text-ink-soft', phone && 'px-5')}>
+          {status === 'loading' ? `${label} 불러오는 중…` : `${label} 조회를 완료하지 못했어요. ${note ?? ''}`}
+          {status === 'error' && <button type="button" className="font-bold underline" onClick={retry}>다시 불러오기</button>}
         </p>
-      )}
-      {data?.blocksUnavailable && (
-        <p role="status" className={cn('text-sm text-ink-soft', phone && 'px-5')}>
-          최신 관리 불가 시간을 확인하지 못해 캘린더와 함께 받은 정보를 표시해요.{' '}
-          <button type="button" className="font-bold underline" onClick={reload}>다시 불러오기</button>
-        </p>
-      )}
+      ))}
       {shown && view === 'week' && (
         <>
-          {phone && <WeekStrip days={days} data={shown} selected={date} today={today} onPick={(d) => go({ date: d })} onStep={step} />}
+          {phone && <WeekStrip days={days} data={shown} selected={date} today={today} appointmentsReady={appointmentsReady} onPick={(d) => go({ date: d })} onStep={step} />}
           <WeekView
             days={phone ? [date] : days}
             data={shown}
@@ -346,7 +336,7 @@ function CalendarScreen() {
             onOpenBlock={openBlock}
             staffName={staffName}
             phone={phone}
-            onEmpty={canEnter ? (d, minute, lane) => newEntry({ date: d, time: hhmm(minute), staffId: lane }) : undefined}
+            onEmpty={canEnter && availabilityReady ? (d, minute, lane) => newEntry({ date: d, time: hhmm(minute), staffId: lane }) : undefined}
           />
         </>
       )}
@@ -360,6 +350,7 @@ function CalendarScreen() {
           onOpenBlock={openBlock}
           phone={phone}
           selected={date}
+          appointmentsReady={appointmentsReady}
           onPick={(d) => go({ date: d })}
           onStep={step}
           staffName={shown.staff.length > 1 ? staffName : undefined}
