@@ -122,6 +122,21 @@ test('숨김 고객의 번호도 건너뛰고 덮어쓰지 않는다 (AC-1-1-1)'
   assert.deepEqual(row, { name: '숨긴 손님', active: false });
 });
 
+test('이름에 NUL 문자가 섞인 줄이 있어도 요청 전체가 롤백되지 않는다 — NUL은 지우고, NUL뿐인 이름은 그 줄만 오류', async () => {
+  const res = await send({ contacts: [
+    { name: '나\u0000래', phone: '010-0000-8001' },
+    { name: '\u0000', phone: '010-0000-8002' },
+    { name: '나무', phone: '010-0000-8003' },
+  ] });
+  assert.equal(res.status, 201);
+  assert.deepEqual(res.body.data.contactImport.rows.map((r) => [r.status, r.issue?.code ?? null]), [
+    ['created', null], ['error', 'NAME_REQUIRED'], ['created', null],
+  ]);
+  assert.deepEqual((await customers()).filter((c) => c.phone?.startsWith('0100000800')).map((c) => [c.name, c.phone]), [
+    ['나래', '01000008001'], ['나무', '01000008003'],
+  ]);
+});
+
 test('줄마다 결과: 반복 번호·번호 없음·잘못된 번호·빈 이름·유선번호가 섞여도 넣을 수 있는 줄은 들어간다', async () => {
   const res = await send({ contacts: [
     { name: '최별', phone: '010-0000-4001' },

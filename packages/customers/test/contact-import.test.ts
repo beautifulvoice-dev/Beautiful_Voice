@@ -72,6 +72,16 @@ describe("planContactImport", () => {
     assert.deepEqual(plan.customers.map((c) => c.index), [1]);
   });
 
+  it("이름의 NUL 문자는 지우고 넣는다 — NUL만 있으면 그 줄만 NAME_REQUIRED", () => {
+    const plan = planContactImport([
+      { name: "서\u0000윤", phone: "010-0000-6001" },
+      { name: "\u0000\u0000", phone: "010-0000-6002" },
+      { name: "서준", phone: "010-0000-6003" },
+    ], new Set());
+    assert.deepEqual(plan.customers.map((c) => [c.index, c.values.name]), [[0, "서윤"], [2, "서준"]]);
+    assert.deepEqual(plan.result.rows[1], { index: 1, status: "error", issue: { code: "NAME_REQUIRED", relatedIndex: null } });
+  });
+
   it("유선번호는 고객으로 만들고 LANDLINE 경고를 붙인다", () => {
     const plan = planContactImport([{ name: "가게 손님", phone: "02-000-0000" }], new Set());
     assert.equal(plan.customers.length, 1);

@@ -46,7 +46,9 @@ export function planContactImport(contacts: readonly PhoneContact[], existingPho
     const error = (code: "NAME_REQUIRED" | "PHONE_INVALID"): ContactImportRow =>
       ({ index, status: "error", issue: { code, relatedIndex: null } });
 
-    const name = normalizeName(contact.name);
+    // 폰 주소록 이름에 NUL(U+0000)이 섞여 오면 PostgreSQL text에 저장되지 않아 같은 요청의 정상 줄까지 롤백된다.
+    // 화면에 보이지 않는 문자라 지우고 다듬는다. 지우고 나서 비면 NAME_REQUIRED.
+    const name = normalizeName(contact.name.replaceAll("\u0000", ""));
     const rawPhone = contact.phone?.trim() ?? "";
     // 번호를 먼저 본다: 번호 없는 줄은 이름이 비어도 "번호 없음"으로 건너뛴다(넣을 수 없는 줄이라 이유는 하나만).
     // 번호 없는 연락처는 고객으로 만들지 않는다(정본 D-130. 앱 목록에서도 빠진다).
