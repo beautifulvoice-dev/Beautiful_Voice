@@ -21,7 +21,7 @@ export type ContactImportIssueCode =
   | 'PHONE_EXISTS'
   /** 같은 요청의 앞 줄과 같은 번호. relatedIndex = 앞 줄. */
   | 'PHONE_REPEATED'
-  /** ASSUMPTION(Q-017): 번호 없는 연락처는 건너뜀. */
+  /** 번호 없는 연락처는 건너뜀(정본 D-130). */
   | 'PHONE_MISSING'
   /** 경고: 유선번호라 문자를 받을 수 없음(고객은 만듦). */
   | 'LANDLINE';

@@ -3,7 +3,7 @@ info:
   title: Beautiful Voice 폰 연락처 가져오기 API (A2)
   version: 0.1.0
   description: |
-    원장이 앱에서 손님으로 고른 폰 연락처만 고객 명단에 넣는다(정본 M01 1-1, D-78). 고르지 않은 연락처는 보내지 않는다.
+    원장이 앱 초기 설정(설치 점검) 화면에서 손님으로 고른 폰 연락처만 고객 명단에 넣는다(정본 M01 1-1, D-78·D-129). 고르지 않은 연락처는 보내지 않는다.
     매장은 로그인 세션으로 정한다(ADR-0009) — 주소·본문에 매장 ID가 없다. 앱은 원장 앱 Bearer, 웹은 세션 쿠키.
     처음부터 공통 응답만 쓰는 경로다(api-rules R4): Accept와 상관없이 성공·실패 모두 {success, data, error}.
 
@@ -98,8 +98,7 @@ components:
           maxLength: 40
           description: |
             폰에 저장된 번호 그대로(하이픈·+82 허용). 번호가 없는 연락처는 null 또는 빈 문자열.
-            ASSUMPTION(Q-017 PM 답 전): 번호 없는 연락처는 고객으로 만들지 않고 PHONE_MISSING으로 건너뛴다.
-            앱 목록에서도 고를 수 없게 하는 것을 권한다.
+            번호 없는 연락처는 앱 목록에서 고를 수 없게 빼고, 서버도 고객을 만들지 않고 PHONE_MISSING으로 건너뛴다(정본 D-130).
     ContactImportResponse:
       type: object
       required: [success, data, error]
@@ -143,7 +142,7 @@ components:
         # skipped
         - PHONE_EXISTS      # 매장에 이미 있는 번호(활성·숨김). 덮어쓰지 않음
         - PHONE_REPEATED    # 같은 요청의 앞 줄과 같은 번호. relatedIndex = 앞 줄
-        - PHONE_MISSING     # 번호 없음(ASSUMPTION, Q-017)
+        - PHONE_MISSING     # 번호 없음(정본 D-130)
         # created에 붙는 경고
         - LANDLINE          # 유선번호 — 고객은 만들지만 문자를 받을 수 없음
     ContactImportRow:
