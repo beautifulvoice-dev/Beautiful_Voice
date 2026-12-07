@@ -268,6 +268,6 @@ export function useSettingsApi(): SettingsApi {
     if (injected) return injected;
     if (FAKE_API) return (fakeApi ??= createMemorySettingsApi());
     if (!shopId) throw new Error('useSettingsApi는 RequireSession 안에서만 쓴다');
-    return createHttpSettingsApi(http, shopId);
+    return createHttpSettingsApi(http);
   }, [injected, shopId]);
 }

@@ -29,9 +29,9 @@ test('모든 $ref가 풀린다', () => {
   }
 });
 
-test('고객·설정·휴무 세션 주소는 웹과 앱 인증을 명시하고 기존 주소와 요청·응답 계약을 공유한다', () => {
-  const sessionOps = ops(crm).filter(({ path }) => ['/api/customers', '/api/settings/', '/api/closures'].some((prefix) => path.startsWith(prefix)));
-  assert.equal(sessionOps.length, 18);
+test('고객·설정·휴무·메뉴·담당자 세션 주소는 웹과 앱 인증을 명시하고 기존 주소와 요청·응답 계약을 공유한다', () => {
+  const sessionOps = ops(crm).filter(({ path }) => ['/api/customers', '/api/settings/', '/api/closures', '/api/menus', '/api/staff'].some((prefix) => path.startsWith(prefix)));
+  assert.equal(sessionOps.length, 24);
   for (const { path, method, op } of sessionOps) {
     const legacy = crm.paths[path.replace('/api/', '/api/shops/{shopId}/')][method];
     assert.deepEqual(op.security, [{ ownerSession: [] }, { appBearer: [] }], `${method} ${path}`);
@@ -173,7 +173,7 @@ test('고객·메모 9개(조회 4 + 쓰기 5)는 공통 응답(success·data·e
   assert.deepEqual(crm.components.schemas.JsonFailure.required, ['success', 'data', 'error']);
 });
 
-test('설정 6개(영업시간·매장 정보·예약 규칙 GET·PUT)와 휴무 목록·추가는 공통 응답을 함께 적고, data 안은 지금 본문 또는 리소스 이름이다', () => {
+test('설정 6개(영업시간·매장 정보·예약 규칙 GET·PUT)와 휴무 목록·추가, 메뉴·담당자 6개는 공통 응답을 함께 적고, data 안은 지금 본문 또는 리소스 이름이다', () => {
   const expected = {
     'get /api/settings/business-hours': ['businessHours', 'businessHoursByDay'],
     'put /api/settings/business-hours': ['businessHours'],
@@ -183,6 +183,12 @@ test('설정 6개(영업시간·매장 정보·예약 규칙 GET·PUT)와 휴무
     'put /api/settings/appointment-rules': ['requireStaffSelection'],
     'get /api/closures': ['closures'],
     'post /api/closures': ['closure'],
+    'get /api/menus': ['menus'],
+    'post /api/menus': ['menu'],
+    'patch /api/menus/{menuId}': ['menu'],
+    'get /api/staff': ['staff'],
+    'post /api/staff': ['staffMember'],
+    'patch /api/staff/{staffId}': ['staffMember'],
   };
   const required = (schema) => schema.$ref ? required(resolve(crm, schema.$ref))
     : schema.allOf ? schema.allOf.flatMap(required) : schema.required;
