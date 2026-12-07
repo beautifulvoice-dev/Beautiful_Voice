@@ -1,7 +1,7 @@
 // 설정 창구의 실제 API 구현(#45·#46 서버, 계약 #42). 화면은 SettingsApi만 안다 — 서버 오류 code를 기존 오류 클래스로 옮긴다.
 import type { AppointmentRules, BusinessHours, BusinessHoursBody, Closure, Menu, ShopInfo, Staff } from '@bv/contracts';
 import type { ResourceErrorCode, ResourceField, SettingsError } from '@bv/scheduling/shop-settings';
-import { HttpError, sessionPath, shopPath, type Http } from '@/lib/http';
+import { HttpError, isRecord, listOf, resourceOf, sessionPath, type Http } from '@/lib/http';
 import { randomKey } from './useSaveAction';
 import { FieldsInvalidError, SettingsInvalidError, SettingsNotFoundError, VersionConflictError, type SettingsApi } from './api';
 
@@ -24,25 +24,23 @@ export function toSettingsError(err: unknown): unknown {
 }
 
 // 공통 응답 data 확인 — 모양이 다르면 던져서 연결 실패(NetworkError)로 보인다(고객과 같은 방식).
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-const hoursData = (data: unknown) => {
+export const hoursData = (data: unknown) => {
   if (!isRecord(data) || !Object.hasOwn(data, 'businessHours') || (data.businessHours !== null && !isRecord(data.businessHours))) {
     throw new Error('공통 응답 data에 businessHours가 없다');
   }
   return data;
 };
-const rulesData = (data: unknown) => {
+export const rulesData = (data: unknown) => {
   if (!isRecord(data) || typeof data.requireStaffSelection !== 'boolean') throw new Error('공통 응답 data에 requireStaffSelection이 없다');
   return data;
 };
-const shopInfoData = (data: unknown) => {
-  if (!isRecord(data) || !isRecord(data.shopInfo)) throw new Error('공통 응답 data에 shopInfo가 없다');
-  return data.shopInfo;
-};
+const shopInfoData = resourceOf('shopInfo');
+const closureData = resourceOf('closure');
+const menuData = resourceOf('menu');
+const staffMemberData = resourceOf('staffMember');
 
-export function createHttpSettingsApi(http: Http, shopId: string): SettingsApi {
-  const path = (...s: string[]) => shopPath(shopId, ...s);
-  // 설정 6개는 세션 주소 + 공통 응답. 메뉴·담당자·휴무는 다음 PR에서 옮긴다.
+export function createHttpSettingsApi(http: Http): SettingsApi {
+  // 설정 6개·휴무 3개·메뉴·담당자 6개는 세션 주소 + 공통 응답. 캘린더(calendar/httpApi)도 같은 도우미로 공통 응답을 읽는다.
   const settings = (name: string) => sessionPath('settings', name);
   const mapped = <T,>(p: Promise<T>) => p.catch((e: unknown) => Promise.reject(toSettingsError(e)));
   const key = (o?: { idempotencyKey?: string }) => ({ idempotencyKey: o?.idempotencyKey ?? randomKey() });
@@ -62,19 +60,19 @@ export function createHttpSettingsApi(http: Http, shopId: string): SettingsApi {
     saveAppointmentRules: (rules, o) =>
       mapped(http.send<AppointmentRules>('PUT', settings('appointment-rules'), { envelope: rulesData, body: { requireStaffSelection: rules.requireStaffSelection }, ...key(o) })),
     async listClosures() {
-      return (await mapped(http.get<{ items: Closure[] }>(path('closures')))).items;
+      return (await mapped(http.get<{ items: Closure[] }>(sessionPath('closures'), { envelope: listOf('closures') }))).items;
     },
-    addClosure: (input, o) => mapped(http.send<Closure>('POST', path('closures'), { body: input, ...key(o) })),
-    removeClosure: (id, o) => mapped(http.send<void>('DELETE', path('closures', id), key(o))),
+    addClosure: (input, o) => mapped(http.send<Closure>('POST', sessionPath('closures'), { envelope: closureData, body: input, ...key(o) })),
+    removeClosure: (id, o) => mapped(http.send<void>('DELETE', sessionPath('closures', id), { envelope: true, ...key(o) })),
     async listMenus(o) {
-      return (await mapped(http.get<{ items: Menu[] }>(path('menus'), { query: includeInactive(o) }))).items;
+      return (await mapped(http.get<{ items: Menu[] }>(sessionPath('menus'), { envelope: listOf('menus'), query: includeInactive(o) }))).items;
     },
-    addMenu: (input, o) => mapped(http.send<Menu>('POST', path('menus'), { body: input, ...key(o) })),
-    updateMenu: (id, patch, o) => mapped(http.send<Menu>('PATCH', path('menus', id), { body: patch, ...key(o) })),
+    addMenu: (input, o) => mapped(http.send<Menu>('POST', sessionPath('menus'), { envelope: menuData, body: input, ...key(o) })),
+    updateMenu: (id, patch, o) => mapped(http.send<Menu>('PATCH', sessionPath('menus', id), { envelope: menuData, body: patch, ...key(o) })),
     async listStaff(o) {
-      return (await mapped(http.get<{ items: Staff[] }>(path('staff'), { query: includeInactive(o) }))).items;
+      return (await mapped(http.get<{ items: Staff[] }>(sessionPath('staff'), { envelope: listOf('staff'), query: includeInactive(o) }))).items;
     },
-    addStaff: (input, o) => mapped(http.send<Staff>('POST', path('staff'), { body: input, ...key(o) })),
-    updateStaff: (id, patch, o) => mapped(http.send<Staff>('PATCH', path('staff', id), { body: patch, ...key(o) })),
+    addStaff: (input, o) => mapped(http.send<Staff>('POST', sessionPath('staff'), { envelope: staffMemberData, body: input, ...key(o) })),
+    updateStaff: (id, patch, o) => mapped(http.send<Staff>('PATCH', sessionPath('staff', id), { envelope: staffMemberData, body: patch, ...key(o) })),
   };
 }

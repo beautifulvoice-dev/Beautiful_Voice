@@ -1,6 +1,7 @@
-// BEA-175 캘린더 조회·BEA-176 취소(·178 상태) API — 실제 PostgreSQL + Nest 앱으로 계약 #42 calendar·/status를 확인한다.
+// BEA-175 기간 예약 조회·BEA-176 취소(·178 상태) API — 실제 PostgreSQL + Nest 앱으로 계약 #42 예약 목록(GET /api/appointments)과
+// 상태 변경(PATCH /api/appointments/{id}의 { version, status })을 확인한다. 매장은 세션으로 정한다.
 // 수용 기준(설계 04 보강): 기간 1·42·43일과 역순·없는 날짜 / 매장 자정 UTC 변환과 점유 교차(경계 닿기만 하면 제외) /
-// 관리 시작·id 정렬 / 취소·무효 포함 / 메뉴 없음 / 활성 + 참조된 비활성 담당자 / 매장 격리 /
+// 관리 시작·id 정렬 / 취소·무효 포함 / 메뉴 없음 / 비활성 담당자 예약 / 매장 격리 /
 // 취소 후 같은 시간 새 예약 / 되살릴 때 겹치면 거부, 안 겹치면 영업시간·휴무와 무관 / 재생·오래된 version·같은 상태·voided.
 // 합성 데이터만 쓴다(절대 규칙 8).
 require('reflect-metadata');
@@ -12,7 +13,7 @@ const { NestFactory } = require('@nestjs/core');
 const { Client } = require('pg');
 const { DatabaseService } = require('../dist/database.service.js');
 const { ApiExceptionFilter } = require('../dist/common/api-exception.filter.js');
-const { AppointmentM1Controller, CalendarM1Controller } = require('../dist/appointments-m1/appointment-m1.controller.js');
+const { AppointmentM1Controller } = require('../dist/appointments-m1/appointment-m1.controller.js');
 const { AppointmentM1Service } = require('../dist/appointments-m1/appointment-m1.service.js');
 const { signCookie } = require('../dist/owner-session.js');
 
@@ -34,7 +35,7 @@ before(async () => {
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic CA'), ($2, 'Synthetic CB')", [shopA, shopB]);
   await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
   await admin.query(`INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES
-    ($1, $3, '합성 고객', 'manual'), ($2, $4, '합성 B', 'manual')`, [customerA, customerB, shopA, shopB]);
+    ($1, $3, '합성 고객', 'web_manual'), ($2, $4, '합성 B', 'web_manual')`, [customerA, customerB, shopA, shopB]);
   // 생성 순서를 고정하려고 created_at을 직접 넣는다(담당자 정렬 = 생성 시각·id).
   await admin.query(`INSERT INTO crm.staff (id, shop_id, name, active, created_at) VALUES
     ($1, $6, 'S1', true, '2026-01-01T00:00:00Z'), ($2, $6, 'S2', true, '2026-01-02T00:00:00Z'),
@@ -47,7 +48,7 @@ before(async () => {
   await admin.query('UPDATE crm.shop_settings SET business_hours = $2 WHERE shop_id = $1', [shopA, JSON.stringify(week)]);
 
   class TestModule {}
-  Module({ controllers: [AppointmentM1Controller, CalendarM1Controller], providers: [DatabaseService, AppointmentM1Service] })(TestModule);
+  Module({ controllers: [AppointmentM1Controller], providers: [DatabaseService, AppointmentM1Service] })(TestModule);
   app = await NestFactory.create(TestModule, { logger: false });
   app.useGlobalFilters(new ApiExceptionFilter());
   await app.listen(0, '127.0.0.1');
@@ -73,7 +74,7 @@ after(async () => {
 const cookieOf = (user, shop) => 'bv_session=' + signCookie(Buffer.from(SECRET, 'hex'), 'owner-session', `${user}:${shop}`, 600);
 const ownerA = cookieOf(userA, shopA);
 const ownerB = cookieOf(userB, shopB);
-const A = `/api/shops/${shopA}`;
+const A = '/api';
 
 async function call(method, path, { cookie = ownerA, body, key = randomUUID() } = {}) {
   const headers = { Cookie: cookie };
@@ -83,14 +84,19 @@ async function call(method, path, { cookie = ownerA, body, key = randomUUID() } 
   const text = await res.text();
   return { status: res.status, body: text ? JSON.parse(text) : null, replayed: res.headers.get('idempotent-replayed') };
 }
-const calendar = (from, to, cookie) => call('GET', `${A}/calendar?from=${from}&to=${to}`, { cookie });
+// 기간 예약을 한 번에 읽는다. 예약 목록은 늘 공통 응답({ success, data, error })이라, 성공이면 data({ appointments, nextCursor }),
+// 실패면 error({ code, … })를 body로 펼쳐 아래 검사가 body.appointments·body.code로 읽히게 한다.
+async function calendar(from, to, cookie) {
+  const res = await call('GET', `${A}/appointments?from=${from}&to=${to}&limit=100`, { cookie });
+  return { status: res.status, body: res.body.success ? res.body.data : res.body.error };
+}
 const setStatus = (id, body, opts = {}) => call('PATCH', `${A}/appointments/${id}`, { body, ...opts });
 
 /** 영업시간 검사를 거치지 않고 행을 직접 넣는다(자정 근처·휴무일 예약 — 설정을 바꾸기 전 예약과 같은 상태). */
 async function insert({ shop = shopA, customer = customerA, staff = staff1, start, duration = 60, cleanup = 0, status = 'scheduled', menu = null }) {
   const { rows: [{ id }] } = await admin.query(`INSERT INTO crm.appointment_m1
-    (shop_id, customer_id, staff_id, menu_id, start_at, duration_min, cleanup_min, status, menu_name_snapshot)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (SELECT name FROM crm.menu WHERE id = $4)) RETURNING id`,
+    (shop_id, customer_id, staff_id, menu_id, start_at, duration_min, cleanup_min, status, menu_name_snapshot, created_source)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (SELECT name FROM crm.menu WHERE id = $4), 'web_manual') RETURNING id`,
   [shop, customer, staff, menu, start, duration, cleanup, status]);
   return id;
 }
@@ -103,7 +109,7 @@ test('기간: 1일·42일은 200, 43일·역순·없는 날짜·빠짐·다른 �
     assert.equal(res.status, 400, `${from}~${to}`);
     assert.equal(res.body.code, 'INVALID_RANGE');
   }
-  assert.equal((await call('GET', `${A}/calendar?from=2027-01-04`)).body.code, 'INVALID_RANGE');
+  assert.equal((await call('GET', `${A}/appointments?from=2027-01-04`)).body.error.code, 'INVALID_RANGE');
 });
 
 test('점유 교차: 매장 자정(UTC−9h) 경계 — 걸치면 포함, 닿기만 하면 제외, 정리만 걸쳐도 포함', async () => {
@@ -118,17 +124,16 @@ test('점유 교차: 매장 자정(UTC−9h) 경계 — 걸치면 포함, 닿기
   assert.ok(!ids.includes(endsAtMidnight), '전날 자정에 끝나는 예약은 빠진다');
   assert.ok(!ids.includes(startsAtNextMidnight), '다음 날 자정에 시작하는 예약은 빠진다');
   assert.deepEqual(ids, [cleanupInto, crossesIn], '정리만 걸친 예약 + 걸친 예약(시작 순)');
-  assert.deepEqual(day.body.blocks, []);
 });
 
-test('정렬·취소/무효 포함·메뉴 없음·담당자(활성 + 참조된 비활성)·매장 격리', async () => {
+test('정렬·취소/무효 포함·메뉴 없음·비활성 담당자 예약·매장 격리', async () => {
   // 2027-01-18(월)
   const sameStartA = await insert({ start: '2027-01-18T01:00:00Z', staff: staff1, menu: menuA });
   const sameStartB = await insert({ start: '2027-01-18T01:00:00Z', staff: staff2 });
   const cancelled = await insert({ start: '2027-01-18T00:00:00Z', status: 'cancelled' });
   const voided = await insert({ start: '2027-01-18T03:00:00Z', status: 'voided' });
   const byHidden = await insert({ start: '2027-01-18T05:00:00Z', staff: staffOff });
-  await insert({ shop: shopB, customer: customerB, staff: staffB, start: '2027-01-18T01:00:00Z' });
+  const inB = await insert({ shop: shopB, customer: customerB, staff: staffB, start: '2027-01-18T01:00:00Z' });
 
   const res = await calendar('2027-01-18', '2027-01-18');
   assert.equal(res.status, 200);
@@ -138,15 +143,10 @@ test('정렬·취소/무효 포함·메뉴 없음·담당자(활성 + 참조된 
   const withMenu = res.body.appointments.find((a) => a.id === sameStartA);
   assert.deepEqual([withMenu.customerName, withMenu.menuName, withMenu.blockedBy], ['합성 고객', '합성 관리', []]);
   assert.equal(res.body.appointments.find((a) => a.id === sameStartB).menuName, null);
-  assert.deepEqual(res.body.staff.map((s) => [s.name, s.active]), [['S1', true], ['S2', true], ['S-off', false]],
-    '참조 안 된 비활성 담당자는 빠진다, 생성 순');
-  assert.ok(res.body.staff.every((s) => s.version >= 1 && s.createdAt && s.updatedAt));
 
   const other = await calendar('2027-01-18', '2027-01-18', ownerB);
-  assert.equal(other.status, 404, '다른 매장 원장은 경로부터 404');
-  const own = await call('GET', `/api/shops/${shopB}/calendar?from=2027-01-18&to=2027-01-18`, { cookie: ownerB });
-  assert.deepEqual(own.body.staff.map((s) => s.name), ['SB']);
-  assert.equal(own.body.appointments.length, 1);
+  assert.equal(other.status, 200);
+  assert.deepEqual(other.body.appointments.map((a) => a.id), [inB], '다른 매장 원장은 자기 매장 예약만 본다');
 });
 
 test('독립 예약 목록: 경계·마이크로초·동일 시각 ID 커서와 겹침, 오류 응답 및 매장 격리', async () => {
@@ -158,7 +158,7 @@ test('독립 예약 목록: 경계·마이크로초·동일 시각 ID 커서와 
   const firstMicro = await insert({ start: '2027-03-02T01:00:00.123001Z' });
   const tied = await Promise.all([1, 2].map(() => insert({ start: '2027-03-02T01:00:00.123002Z' })));
   await insert({ start: '2027-03-02T15:00:00Z' });
-  await insert({ shop: shopB, customer: customerB, staff: staffB, start: '2027-03-02T01:00:00.123001Z' });
+  const inB = await insert({ shop: shopB, customer: customerB, staff: staffB, start: '2027-03-02T01:00:00.123001Z' });
 
   const rows = [];
   let cursor = null;
@@ -174,8 +174,11 @@ test('독립 예약 목록: 경계·마이크로초·동일 시각 ID 커서와 
   assert.deepEqual(rows.map(({ id }) => id), [cleanup, cross, firstMicro, ...tied.sort()]);
   assert.deepEqual(rows, (await calendar('2027-03-02', '2027-03-02')).body.appointments);
   assert.ok(rows.find(({ id }) => id === firstMicro).overlappingAppointmentIds.includes(tied[0]));
+  const otherShop = await call('GET', path, { cookie: ownerB });
+  assert.equal(otherShop.status, 200);
+  assert.deepEqual(otherShop.body.data.appointments.map(({ id }) => id), [inB], '다른 매장 원장 목록에는 A 매장 예약이 없다');
   for (const [url, cookie, status, code] of [
-    [path, ownerB, 404, 'SHOP_NOT_FOUND'], [path, '', 401, 'UNAUTHENTICATED'],
+    [path, '', 401, 'UNAUTHENTICATED'],
     [`${path}&cursor=!`, ownerA, 400, 'INVALID_CURSOR'], [`${path}&limit=101`, ownerA, 400, 'INVALID_LIMIT'],
     [`${A}/appointments?from=2027-03-02`, ownerA, 400, 'INVALID_RANGE'],
   ]) {
@@ -256,19 +259,6 @@ test('같은 키·같은 요청은 재생, 같은 키·다른 상태는 422 IDEM
   assert.equal((await setStatus(id, { version: 2, status: 'completed' }, { key: null })).body.code, 'INVALID_IDEMPOTENCY_KEY');
 });
 
-test('전환 전 PUT 재전송은 같은 주소에서 재생되고 PATCH로 키를 옮기면 거절된다', async () => {
-  const id = await insert({ start: '2027-01-22T01:00:00Z' });
-  const path = `${A}/appointments/${id}/status`;
-  const key = randomUUID();
-  const body = { version: 1, status: 'cancelled' };
-  const first = await call('PUT', path, { body, key });
-  assert.deepEqual([first.status, first.body.status, first.body.version], [200, 'cancelled', 2]);
-  const wrongRoute = await setStatus(id, body, { key });
-  assert.deepEqual([wrongRoute.status, wrongRoute.body.code], [422, 'IDEMPOTENCY_KEY_REUSED']);
-  const replay = await call('PUT', path, { body, key });
-  assert.deepEqual([replay.status, replay.replayed, replay.body], [200, 'true', first.body]);
-});
-
 async function seedCompletionCard(appointmentId) {
   const { rows: [card] } = await admin.query(`
     INSERT INTO crm.action_cards (shop_id, customer_id, appointment_id, appointment_version, cycle_seq, available_at)
@@ -300,7 +290,7 @@ test('예약 메모는 미승인 카드를 유지하고 시술 시간이 바뀌�
 test('예약 고객만 바꾸면 기존 고객의 미승인 완료 카드가 해제된다', async () => {
   const nextCustomer = randomUUID();
   await admin.query(
-    "INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, '합성 변경 고객', 'manual')",
+    "INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, '합성 변경 고객', 'web_manual')",
     [nextCustomer, shopA],
   );
   const id = await insert({ start: '2027-04-07T10:00:00+09:00' });

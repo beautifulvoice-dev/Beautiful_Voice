@@ -144,10 +144,10 @@ test('018: the worker can only resume a rescheduled completion card with a new s
   try {
     await client.query('BEGIN');
     await client.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic S6'), ($2, 'Synthetic other')", [shopId, otherShopId]);
-    await client.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1,$2,'Synthetic','manual')", [customerId, shopId]);
+    await client.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1,$2,'Synthetic','web_manual')", [customerId, shopId]);
     const { rows: appointments } = await client.query(`
-      INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, start_at, duration_min)
-      VALUES ($1,$3,$4,now(),30), ($2,$3,$4,now(),30) RETURNING cycle_seq`, [appointmentId, secondId, shopId, customerId]);
+      INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, start_at, duration_min, created_source)
+      VALUES ($1,$3,$4,now(),30,'web_manual'), ($2,$3,$4,now(),30,'web_manual') RETURNING cycle_seq`, [appointmentId, secondId, shopId, customerId]);
     assert.deepEqual(appointments, [{ cycle_seq: 1 }, { cycle_seq: 1 }]);
     await client.query(`
       INSERT INTO crm.action_cards (id, shop_id, customer_id, appointment_id, appointment_version, available_at, status, resolved_at, dismiss_reason)
@@ -194,7 +194,7 @@ test('018: the worker can only resume a rescheduled completion card with a new s
     await rejects(() => promote({ instrument: 'prepaid', quantity: 0 }), '23514');
     const candidateId = randomUUID();
     await client.query('RESET ROLE');
-    await client.query("INSERT INTO crm.customer (id,shop_id,name,created_source) VALUES ($1,$2,'Synthetic candidate','manual')", [candidateId, shopId]);
+    await client.query("INSERT INTO crm.customer (id,shop_id,name,created_source) VALUES ($1,$2,'Synthetic candidate','web_manual')", [candidateId, shopId]);
     await client.query('SET LOCAL ROLE bv_app');
     const child = (kind, reason, deduction, candidate, cycle = 1) => client.query(`
       INSERT INTO crm.action_cards (shop_id,customer_id,appointment_id,appointment_version,cycle_seq,kind,available_at,

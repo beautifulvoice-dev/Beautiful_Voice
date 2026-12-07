@@ -20,7 +20,11 @@ function fakeFetch(...replies: (Response | Error)[]) {
   return { api: createHttpActionsApi(createHttp(fetcher)), sent };
 }
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
-const fail = (status: number, code: string, details: unknown = {}) => json(status, { code, message: '서버 문구', details });
+const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
+/** 서버가 공통 표현으로 답한 성공·실패({ success, data, error }). */
+const ok = (data: unknown) => new Response(JSON.stringify({ success: true, data, error: null }), { status: 200, headers: { 'Content-Type': ENVELOPE } });
+const fail = (status: number, code: string, details: unknown = {}) => new Response(
+  JSON.stringify({ success: false, data: null, error: { code, message: '서버 문구', details } }), { status, headers: { 'Content-Type': ENVELOPE } });
 
 const CARD = 'card-1';
 const card = { id: CARD, customerId: 'cust-1' } as Parameters<ReturnType<typeof createHttpActionsApi>['phone']>[0];
@@ -34,9 +38,9 @@ const resolved = { outcome: 'resolved', cardStatus: 'resolved', cardVersion: 4, 
 describe('완료 카드 HTTP 어댑터', () => {
   it('카드 목록은 한 쪽만 받고, 실패하면 같은 서버 커서부터 다시 요청한다', async () => {
     const { api, sent } = fakeFetch(
-      json(200, { items: [{ id: 'a' }], nextCursor: 'c2' }),
+      ok({ actions: [{ id: 'a' }], nextCursor: 'c2' }),
       fail(503, 'UNAVAILABLE'),
-      json(200, { items: [{ id: 'b' }], nextCursor: null }),
+      ok({ actions: [{ id: 'b' }], nextCursor: null }),
     );
     const first = await api.list();
     expect(first).toEqual({ items: [{ id: 'a' }], nextCursor: 'c2' });
@@ -44,10 +48,21 @@ describe('완료 카드 HTTP 어댑터', () => {
     await expect(api.list(first.nextCursor!)).rejects.toMatchObject({ status: 503 });
     expect(await api.list(first.nextCursor!)).toEqual({ items: [{ id: 'b' }], nextCursor: null });
     expect(sent.slice(1).map(({ url }) => url)).toEqual(Array(2).fill('/api/actions?status=pending&cursor=c2&limit=100'));
+    expect(sent.every(({ headers }) => headers.Accept?.startsWith(ENVELOPE))).toBe(true);
+  });
+
+  it('공통 응답 data 모양이 다르면 연결 실패로 보고 같은 커서로 다시 받는다. 옛 JSON 응답도 같은 페이지로 읽는다', async () => {
+    const { api, sent } = fakeFetch(
+      ok({ items: [{ id: 'b' }], nextCursor: null }),
+      json(200, { items: [{ id: 'b' }], nextCursor: null }),
+    );
+    await expect(api.list('c2')).rejects.toBeInstanceOf(NetworkError);
+    expect(await api.list('c2')).toEqual({ items: [{ id: 'b' }], nextCursor: null });
+    expect(new Set(sent.map(({ url }) => url)).size).toBe(1);
   });
 
   it('미리 보기는 버전과 고친 값만 보내고 키를 붙이지 않는다(읽기 전용)', async () => {
-    const { api, sent } = fakeFetch(json(200, { renderedPreview: '' }));
+    const { api, sent } = fakeFetch(ok({ renderedPreview: '' }));
     await api.preview(CARD, { cardVersion: 3, customerVersion: 7, walletOverride: { instrument: 'prepaid', amount: 30_000 } });
     expect(sent[0]).toMatchObject({ url: '/api/actions/card-1/preview', method: 'POST',
       body: { cardVersion: 3, customerVersion: 7, walletOverride: { instrument: 'prepaid', amount: 30_000 } } });
@@ -55,16 +70,17 @@ describe('완료 카드 HTTP 어댑터', () => {
   });
 
   it('허가는 확인한 차감안·버전을 보내고 Idempotency-Key를 붙인다. 빈 번호는 보내지 않는다', async () => {
-    const { api, sent } = fakeFetch(json(200, resolved));
+    const { api, sent } = fakeFetch(ok(resolved));
     expect(await api.resolve(CARD, request, 'key-1')).toEqual(resolved);
     expect(sent[0]).toMatchObject({ url: '/api/actions/card-1/resolve', method: 'POST', headers: { 'Idempotency-Key': 'key-1' } });
+    expect(sent[0]!.headers.Accept).toMatch(/^application\/vnd\.beautifulvoice\.envelope\+json/);
     expect(sent[0]!.body).toEqual({ action: 'approve', completionStep: 'all', cardVersion: 3, customerVersion: 7, customerName: '고객A',
       expectedDeduction: { instrument: 'pass', passId: 'pass-1', quantity: 1 } });
     expect(sent[0]!.body).not.toHaveProperty('customerPhone');
   });
 
   it('결과 모름은 같은 키로, 서버가 분명히 거절하면 새 키로 다시 보낸다', async () => {
-    const { api, sent } = fakeFetch(new TypeError('끊김'), fail(409, 'VERSION_CONFLICT'), json(200, resolved));
+    const { api, sent } = fakeFetch(new TypeError('끊김'), fail(409, 'VERSION_CONFLICT'), ok(resolved));
     let n = 0;
     const retry = createRetryKey(() => `k${++n}`);
     const send = async () => {

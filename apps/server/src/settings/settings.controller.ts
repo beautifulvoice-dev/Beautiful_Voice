@@ -2,18 +2,19 @@ import type { AppointmentRules, BusinessHoursBody, BusinessHoursResponse, Closur
 import { Body, Controller, Delete, Get, Header, Param, Post, Put, Req, Res, UseGuards } from '@nestjs/common';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
 import { JsonRepresentation } from '../common/json-representation';
-import { OwnerShopAliasGuard, OwnerShopId } from '../common/owner-shop.guard';
+import { ShopSessionGuard, OwnerShopId } from '../common/owner-shop.guard';
 import { DatabaseService } from '../database.service';
 import { SettingsService } from './settings.service';
 
 const shopInfoData = (shopInfo: ShopInfo) => ({ shopInfo });
+const closuresData = ({ items }: { items: Closure[] }) => ({ closures: items });
+const closureData = (closure: Closure) => ({ closure });
 
 // 계약 #42 "설정" 묶음 중 BEA-166(영업시간·매장 안내 정보·휴무). 메뉴·담당자(BEA-167)는 별도 컨트롤러.
-// 세션 주소(/api/settings/…, /api/closures)와 옛 주소(/api/shops/{shopId}/…)를 함께 받는다(옵마 54c7247과 같은 방식).
-// 옛 주소는 경로의 shopId가 로그인한 원장의 매장인지 OwnerShopAliasGuard가 확인한다.
-// 공통 응답(@JsonRepresentation)은 설정 6개에만 붙였다. 휴무 3개는 다음 PR에서 옮긴다.
-@Controller(['api/shops/:shopId', 'api'])
-@UseGuards(OwnerShopAliasGuard)
+// 세션 주소(/api/settings/…, /api/closures)만 받는다. 매장은 세션으로 정한다(ADR-0009).
+// 공통 응답(@JsonRepresentation)은 Accept로 고른다. 옛 표현(Accept: application/json)은 그대로다.
+@Controller('api')
+@UseGuards(ShopSessionGuard)
 export class SettingsController {
   constructor(private readonly database: DatabaseService, private readonly settings: SettingsService) {}
 
@@ -69,12 +70,14 @@ export class SettingsController {
   }
 
   @Get('closures')
+  @JsonRepresentation(closuresData)
   @Header('Cache-Control', 'no-store')
   closures(@OwnerShopId() shopId: string): Promise<{ items: Closure[] }> {
     return this.database.withShop(shopId, (client) => this.settings.closures(client, shopId));
   }
 
   @Post('closures')
+  @JsonRepresentation(closureData)
   addClosure(
     @OwnerShopId() shopId: string, @Body() body: unknown,
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
@@ -84,6 +87,7 @@ export class SettingsController {
   }
 
   @Delete('closures/:closureId')
+  @JsonRepresentation()
   async removeClosure(
     @OwnerShopId() shopId: string, @Param('closureId') closureId: string,
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,

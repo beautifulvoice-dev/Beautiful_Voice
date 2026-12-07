@@ -3,7 +3,7 @@
 // 폰에서 매장 이름은 각 화면 제목 위에 둔다(디자인 .p-shop) — 화면이 useShopName()으로 받는다.
 // 색은 tokens.css 역할(bg-paper, text-ink-soft, text-brand-text …)만, 배치는 Tailwind만 쓴다.
 import { CalendarDays, House, Settings, Users } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useOutletContext } from 'react-router';
 import { BRAND_NAME } from '@/brand';
 import { useSession } from '@/features/auth/session';
@@ -90,16 +90,16 @@ function useLoadedShopName(): string {
   const { shopId } = useSession();
   const load = useShopNameLoader();
   const [name, setName] = useState(FALLBACK_SHOP_NAME);
-  const run = useCallback(() => load(shopId), [load, shopId]);
+  // 매장은 서버가 세션으로 정한다. 세션의 매장이 바뀌면 다시 받는다.
   useEffect(() => {
     let alive = true;
-    run().then(
+    load().then(
       (n) => alive && setName(n),
       () => alive && setName(FALLBACK_SHOP_NAME),
     );
     return () => {
       alive = false;
     };
-  }, [run]);
+  }, [load, shopId]);
   return name;
 }

@@ -75,7 +75,7 @@ after(async () => {
 
 async function customer(phone = null, customerShop = shop) {
   const id = randomUUID();
-  await admin.query("INSERT INTO crm.customer (id, shop_id, name, phone, created_source) VALUES ($1, $2, 'Synthetic', $3, 'manual')",
+  await admin.query("INSERT INTO crm.customer (id, shop_id, name, phone, created_source) VALUES ($1, $2, 'Synthetic', $3, 'web_manual')",
     [id, customerShop, phone]);
   return id;
 }
@@ -84,8 +84,8 @@ async function fixture(phone = null, quantity = 30000) {
   const customerId = await customer(phone);
   const appointmentId = randomUUID();
   const cardId = randomUUID();
-  await admin.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, menu_id, start_at, duration_min)
-    VALUES ($1, $2, $3, $4, now() - interval '56 min', 60)`, [appointmentId, shop, customerId, menu]);
+  await admin.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
+    VALUES ($1, $2, $3, $4, now() - interval '56 min', 60, 'web_manual')`, [appointmentId, shop, customerId, menu]);
   await admin.query(`INSERT INTO crm.action_cards (id, shop_id, customer_id, appointment_id, appointment_version, available_at, initial_deduction)
     VALUES ($1, $2, $3, $4, 1, now(), $5)`, [cardId, shop, customerId, appointmentId, { instrument: 'prepaid', quantity }]);
   await database.withShop(shop, (tx) => wallet.recordManual(tx, shop, { customerId, unitType: 'amount', label: 'payment', value: 50000 }));
@@ -104,7 +104,7 @@ async function approve({ cardId }, extra = {}, key = randomUUID(), ownerShop = s
 
 async function setStatus(appointmentId, status) {
   const { rows: [{ version }] } = await admin.query('SELECT version FROM crm.appointment_m1 WHERE id = $1', [appointmentId]);
-  const response = await fetch(`${base}/api/shops/${shop}/appointments/${appointmentId}`, {
+  const response = await fetch(`${base}/api/appointments/${appointmentId}`, {
     method: 'PATCH',
     headers: { Cookie: cookie, 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
     body: JSON.stringify({ version, status }),
@@ -182,8 +182,8 @@ test('상태 PATCH는 수동 완료 때 사전 문자를 취소하고 예정으�
   const customerId = await customer('01000000422');
   const appointmentId = randomUUID();
   await admin.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'pre_visit', 'Synthetic reminder')", [shop]);
-  await admin.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, start_at, duration_min, status)
-    VALUES ($1, $2, $3, now() + interval '7 days', 60, 'cancelled')`, [appointmentId, shop, customerId]);
+  await admin.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, start_at, duration_min, status, created_source)
+    VALUES ($1, $2, $3, now() + interval '7 days', 60, 'cancelled', 'web_manual')`, [appointmentId, shop, customerId]);
   const reminder = async () => (await admin.query(`SELECT id, status, cancel_reason FROM crm.sms_messages
     WHERE shop_id = $1 AND appointment_id = $2 AND kind = 'pre_visit_auto'`, [shop, appointmentId])).rows;
   await setStatus(appointmentId, 'scheduled');

@@ -20,7 +20,7 @@ before(async () => {
   await admin.connect();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic WA'), ($2, 'Synthetic WB')", [shopA, shopB]);
   await admin.query(`INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES
-    ($1, $4, '합성 고객', 'manual'), ($2, $4, '합성 고객 둘', 'manual'), ($3, $5, '합성 B', 'manual')`, [customerA, customerA2, customerB, shopA, shopB]);
+    ($1, $4, '합성 고객', 'web_manual'), ($2, $4, '합성 고객 둘', 'web_manual'), ($3, $5, '합성 B', 'web_manual')`, [customerA, customerA2, customerB, shopA, shopB]);
   await admin.query("INSERT INTO crm.menu (id, shop_id, name) VALUES ($1, $3, '합성 윤곽관리'), ($2, $4, '합성 B 메뉴')", [menuA, menuB, shopA, shopB]);
   await admin.query("INSERT INTO crm.staff (id, shop_id, name) VALUES ($1, $2, 'SA')", [staffA, shopA]);
   await db.onModuleInit();
@@ -50,14 +50,14 @@ let appointmentDay = 0;
 async function appointmentFor(customerId) {
   const id = randomUUID();
   appointmentDay += 1;
-  await admin.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, staff_id, start_at, duration_min)
-    VALUES ($1, $2, $3, $4, now() + make_interval(days => $5), 60)`, [id, shopA, customerId, staffA, appointmentDay]);
+  await admin.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, staff_id, start_at, duration_min, created_source)
+    VALUES ($1, $2, $3, $4, now() + make_interval(days => $5), 60, 'web_manual')`, [id, shopA, customerId, staffA, appointmentDay]);
   return id;
 }
 
 test('합계: 선불금과 두 횟수권이 따로 합산되고, 거래가 없으면 0, 음수 허용, 삭제 표시 행은 빠진다', async () => {
   const customer = randomUUID();
-  await admin.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, '합성 합계', 'manual')", [customer, shopA]);
+  await admin.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, '합성 합계', 'web_manual')", [customer, shopA]);
   assert.equal(await balance(customer, prepaid), 0);
   const first = await issue(customer);
   const second = await issue(customer, { sessions: 5 });
@@ -123,7 +123,7 @@ test('발급: 횟수권과 첫 결제가 함께 생기거나 함께 되돌아가
 
 test('대표 횟수권: 새 대표를 고르면 기존 대표가 내려가고, DB는 활성 대표 둘을 거부, 숨긴 대표는 세지 않는다', async () => {
   const customer = randomUUID();
-  await admin.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, '합성 대표', 'manual')", [customer, shopA]);
+  await admin.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, '합성 대표', 'web_manual')", [customer, shopA]);
   const first = await issue(customer, { isPrimary: true });
   const second = await issue(customer, { isPrimary: true });
   const plain = await issue(customer);
@@ -210,7 +210,7 @@ test('version 트리거와 역할: UPDATE마다 version·수정 시각이 오르
 
 test('CSV 이관: 0은 거래를 만들지 않고, 음수 초기값은 그대로 남는다', async () => {
   const customer = randomUUID();
-  await admin.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, '합성 이관', 'manual')", [customer, shopA]);
+  await admin.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, '합성 이관', 'web_manual')", [customer, shopA]);
   const pass = await inA((c) => wallet.issuePass(c, shopA, { customerId: customer, name: '합성 장부권', menuId: null, sessions: 4, isPrimary: false }));
   assert.equal(pass.menuName, null);
   assert.equal(await inA((c) => wallet.recordOpeningBalance(c, shopA, { customerId: customer, item: prepaid, value: 0 })), null);
@@ -225,7 +225,7 @@ test('CSV 이관: 0은 거래를 만들지 않고, 음수 초기값은 그대로
 
 test('CSV 횟수권 이관: 잔여 그대로 opening_balance 한 건, 0은 거래 없이 횟수권만, 음수 보존, 대표가 없을 때만 대표', async () => {
   const customer = randomUUID();
-  await admin.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, '합성 장부 이관', 'manual')", [customer, shopA]);
+  await admin.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, '합성 장부 이관', 'web_manual')", [customer, shopA]);
   const importPass = (extra) => inA((c) => wallet.importPass(c, shopA, { customerId: customer, menuId: null, ...extra }));
   const entriesOf = (passId) => admin.query('SELECT label, signed_delta FROM crm.wallet_entry WHERE pass_id = $1', [passId])
     .then(({ rows }) => rows);
@@ -256,7 +256,7 @@ test('CSV 횟수권 이관: 잔여 그대로 opening_balance 한 건, 0은 거�
 
 test('동시 기록: 같은 매장의 쓰기는 매장 잠금으로 줄을 서서 각자 직전까지의 확정 잔액을 받는다', async () => {
   const customer = randomUUID();
-  await admin.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, '합성 동시', 'manual')", [customer, shopA]);
+  await admin.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, '합성 동시', 'web_manual')", [customer, shopA]);
   const results = await Promise.all(Array.from({ length: 8 }, () =>
     manual({ customerId: customer, unitType: 'amount', label: 'payment', value: 1000 })));
   assert.deepEqual(results.map((r) => r.balanceAfter).sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8].map((n) => n * 1000));

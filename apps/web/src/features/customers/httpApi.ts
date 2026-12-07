@@ -1,7 +1,7 @@
 // 고객 창구의 실제 API 구현(#47·#48 서버, 계약 #42). 화면은 CustomerApi만 안다.
 import type { FieldError } from '@bv/customers';
 import type { Customer as ContractCustomer, CustomerNote as ContractNote, Page, SameNameCheckResponse } from '@bv/contracts';
-import { HttpError, sessionPath, type Http } from '@/lib/http';
+import { HttpError, isRecord, resourceOf, sessionPath, type Http } from '@/lib/http';
 import { randomKey } from '@/features/settings/useSaveAction';
 import { CustomerConflictError, CustomerPhoneInUseError, CustomerValidationError, NoteContentError, type CustomerApi } from './api';
 import type { Customer, CustomerNote } from './model';
@@ -24,7 +24,7 @@ const toCustomer = (c: ContractCustomer): Customer => ({
   phoneKind: c.phoneKind ?? null,
 });
 
-const toNote = (n: ContractNote): CustomerNote => ({ id: n.id, content: n.content, createdSource: n.createdSource, createdAt: n.createdAt });
+const toNote = (n: ContractNote): CustomerNote => ({ id: n.id, content: n.content, createdAt: n.createdAt });
 
 function toCustomerError(err: unknown): unknown {
   if (!(err instanceof HttpError)) return err;
@@ -43,15 +43,8 @@ function toCustomerError(err: unknown): unknown {
 
 // 공통 응답({ success, data, error })을 고른다. data 안의 리소스 이름을 지금 타입으로 풀어 화면 코드는 바뀌지 않는다.
 // 서버가 옛 JSON으로 답해도(전환 중) 같은 값으로 읽는다(lib/http).
-// 이름이 없거나 모양이 다르면 던진다 — lib/http가 연결 실패(NetworkError)로 바꿔, 화면은 "다시 시도"를 보인다.
-// 서버·웹 중 한쪽만 이름을 바꿔도 알 수 없는 TypeError가 화면까지 가지 않게(#168 리뷰 🟡1).
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-const resourceOf = (name: string) => (data: unknown) => {
-  const resource = isRecord(data) ? data[name] : undefined;
-  if (!isRecord(resource)) throw new Error(`공통 응답 data에 ${name}이 없다`);
-  return resource;
-};
-const pageOf = (name: string) => (data: unknown) => {
+// 이름이 없거나 모양이 다르면 던진다 — lib/http가 연결 실패(NetworkError)로 바꿔, 화면은 "다시 시도"를 보인다(#168 리뷰 🟡1).
+export const pageOf = (name: string) => (data: unknown) => {
   const items = isRecord(data) ? data[name] : undefined;
   const nextCursor = isRecord(data) ? data.nextCursor : undefined;
   if (!Array.isArray(items) || (nextCursor !== null && typeof nextCursor !== 'string')) throw new Error(`공통 응답 data에 ${name} 목록이 없다`);

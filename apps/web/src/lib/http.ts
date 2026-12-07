@@ -45,11 +45,6 @@ export interface Http {
   send<T>(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, options?: RequestOptions): Promise<T>;
 }
 
-/** '/api/shops/{shopId}/…' — 칸마다 인코딩한다. */
-export function shopPath(shopId: string, ...segments: string[]): string {
-  return sessionPath('shops', shopId, ...segments);
-}
-
 /** '/api/…' — 매장은 로그인 세션으로 결정한다. */
 export function sessionPath(...segments: string[]): string {
   return ['/api', ...segments.map((segment) => encodeURIComponent(segment))].join('/');
@@ -63,8 +58,30 @@ function withQuery(path: string, query: Query | undefined): string {
   return qs ? `${path}?${qs}` : path;
 }
 
+export const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** 공통 응답 data 안의 리소스 하나. 이름이 없거나 모양이 다르면 던진다 — 아래 request가 연결 실패(NetworkError)로 바꿔,
+ *  서버·웹 중 한쪽만 이름을 바꿔도 알 수 없는 TypeError가 화면까지 가지 않는다(#168 리뷰 🟡1). */
+export const resourceOf = (name: string) => (data: unknown) => {
+  const resource = isRecord(data) ? data[name] : undefined;
+  if (!isRecord(resource)) throw new Error(`공통 응답 data에 ${name}이 없다`);
+  return resource;
+};
+
+/** 공통 응답 data 안의 목록. 옛 JSON({ items })과 같은 모양으로 돌려줘 화면 코드는 그대로다. 모양이 다르면 던진다(위와 같은 이유). */
+export const listOf = (name: string) => (data: unknown) => {
+  const items = isRecord(data) ? data[name] : undefined;
+  if (!Array.isArray(items) || !items.every(isRecord)) throw new Error(`공통 응답 data에 ${name} 목록이 없다`);
+  return { items };
+};
+
 export function envelopeField(name: string) {
-  return (data: unknown) => (data as Record<string, unknown>)[name];
+  return (data: unknown) => {
+    const value = (data as Record<string, unknown> | null)?.[name];
+    // 감싼 성공인데 리소스가 없으면 결과 모름으로 본다(request의 catch가 NetworkError로 바꾼다).
+    if (typeof value !== 'object' || value === null) throw new Error(`공통 응답 data에 ${name}이 없다`);
+    return value;
+  };
 }
 
 export function createHttp(fetcher: Fetcher = (input, init) => fetch(input, init)): Http {
