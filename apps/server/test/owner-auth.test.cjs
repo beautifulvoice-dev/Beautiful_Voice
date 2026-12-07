@@ -135,6 +135,7 @@ test('browser login issues a session and only authorizes the current shop', asyn
   assert.equal(pending.shopId, shopId);
   assert.equal(pending.consent.text, 'Synthetic consent');
   assert.equal((await request('/api/shops/' + shopId, sessionCookie)).status, 403);
+  assert.equal((await request('/api/shop', sessionCookie)).status, 403);
   assert.equal((await sessionProbe({ Authorization: appBearer(60) })).status, 403);
   const accept = (version, origin) => browserFetch(base + '/api/auth/consent', {
     method: 'POST',
@@ -177,6 +178,20 @@ test('browser login issues a session and only authorizes the current shop', asyn
   const allowed = await request('/api/shops/' + shopId, sessionCookie);
   assert.equal(allowed.status, 200);
   assert.deepEqual(await allowed.json(), shop);
+  // 세션 주소 GET /api/shop: 웹 쿠키·앱 Bearer 모두 세션의 매장을 준다. 공통 응답은 data.shop.
+  const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
+  const currentShop = (headers) => browserFetch(base + '/api/shop', { headers });
+  assert.deepEqual(await (await currentShop({ Cookie: sessionCookie })).json(), shop);
+  const wrapped = await currentShop({ Authorization: appBearer(60), Accept: ENVELOPE });
+  assert.equal(wrapped.status, 200);
+  assert.equal(wrapped.headers.get('content-type').split(';')[0], ENVELOPE);
+  assert.equal(wrapped.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await wrapped.json(), { success: true, data: { shop }, error: null });
+  const anonymous = await currentShop({ Accept: ENVELOPE });
+  assert.equal(anonymous.status, 401);
+  assert.deepEqual(await anonymous.json(), {
+    success: false, data: null, error: { code: 'UNAUTHENTICATED', message: '다시 로그인해 주세요.', details: {} },
+  });
   membership = otherShop;
   assert.equal((await request('/api/auth/session', sessionCookie)).status, 401);
   assert.equal((await sessionProbe({ Authorization: appBearer(60) })).status, 401);

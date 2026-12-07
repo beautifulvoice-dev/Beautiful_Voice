@@ -6,7 +6,7 @@ import { FieldsInvalidError, SettingsInvalidError, SettingsNotFoundError, Versio
 import { createHttpSettingsApi } from '@/features/settings/httpApi';
 import { SmsTemplateConflictError, SmsTemplateInvalidError } from '@/features/smsTemplates/api';
 import { createHttpSmsTemplateApi } from '@/features/smsTemplates/httpApi';
-import { createHttp, HttpError, NetworkError, sessionPath, shopPath, type Fetcher } from '@/lib/http';
+import { createHttp, HttpError, NetworkError, sessionPath, type Fetcher } from '@/lib/http';
 import { createRetryKey } from '@/lib/retryKey';
 
 interface Sent {
@@ -38,10 +38,9 @@ const json = (status: number, body: unknown) =>
 const fail = (status: number, code: string, details: unknown = {}) => json(status, { code, message: '서버 문구', details });
 
 describe('공통 요청부', () => {
-  it('매장 경로는 칸마다 인코딩하고, 빈 쿼리는 빼고, 쓰기에는 키·JSON 헤더를 붙인다', async () => {
+  it('세션 경로는 칸마다 인코딩하고, 빈 쿼리는 빼고, 쓰기에는 키·JSON 헤더를 붙인다', async () => {
     const { fetcher, sent } = fakeFetch(json(200, { ok: 1 }), new Response(null, { status: 204 }));
     const h = createHttp(fetcher);
-    expect(shopPath('s 1', 'customers', 'a/b')).toBe('/api/shops/s%201/customers/a%2Fb');
     expect(sessionPath('actions', 'a/b', 'resolve')).toBe('/api/actions/a%2Fb/resolve');
     expect(await h.get('/x', { query: { q: '김 하늘', cursor: null, limit: 20, empty: '' } })).toEqual({ ok: 1 });
     expect(sent[0]!.url).toBe('/x?q=%EA%B9%80+%ED%95%98%EB%8A%98&limit=20');
