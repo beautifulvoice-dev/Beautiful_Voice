@@ -12,7 +12,7 @@
 - 깊이는 **모음 / 하나 / 하위 모음**, 2단계까지가 기본이다: `/api/customers/{customerId}/notes`. 하위 리소스는 부모 없이 뜻이 없을 때만 둔다. ✅
   - 3단계는 부모 둘이 다 있어야 뜻이 정해질 때만 쓰고, 설계 문서에 이유를 한 줄 적는다. 예: `/api/customers/{customerId}/wallet/entries`.
   - 더 깊어지면 하위 리소스를 최상위로 올리고 부모 ID는 쿼리로 받는다: `/api/wallet-entries?customerId=…`.
-- **주소에 `shopId`를 넣지 않는다.** 1계정 = 1매장이라 서버가 세션(웹 쿠키, 앱 Bearer)에서 매장을 정한다. 새 API는 ✅, 기존 `/api/shops/{shopId}/…`는 별칭으로 전환 중이다(ADR-0009).
+- **주소에 `shopId`를 넣지 않는다.** 1계정 = 1매장이라 서버가 세션(웹 쿠키, 앱 Bearer)에서 매장을 정한다. ✅ 옛 `/api/shops/{shopId}/…` 별칭은 2026-12-07에 지웠다(ADR-0009).
 
 ## R2. 동작마다 주소를 만들지 않는다 🟡
 
@@ -55,7 +55,7 @@
   - 항목 `id`, `version`, `nextCursor`처럼 동작에 쓰이는 값은 지우지 않는다.
 - 옛 모양과 옛 주소는 **따로** 지운다. 옛 주소도 공통 응답 `Accept`를 받으므로, 응답 모양을 바꾼 것과 주소를 옮긴 것은 별개다. 🟡
   - 옛 모양(기본값 전환): 그 경로를 부르는 웹·앱 호출이 모두 공통 응답 `Accept`를 보내면 공통 응답을 기본값으로 바꾼다.
-  - 옛 주소 별칭(`/api/shops/{shopId}/…`) 제거: 주소마다 쓰는 곳(웹 화면, 앱, 테스트)이 모두 세션 주소로 옮겼는지 확인한 뒤 지운다. 예: 설정 화면은 세션 주소로 옮겼지만 캘린더는 아직 옛 주소로 영업시간을 읽는다.
+  - 옛 주소 별칭(`/api/shops/{shopId}/…`) 제거: 주소마다 쓰는 곳(웹 화면, 앱, 테스트)이 모두 세션 주소로 옮겼는지 확인한 뒤 지운다. CRM 별칭은 2026-12-07에 모두 지웠다.
 
 ## R5. 오류는 고정 형식, 고정 순서
 
@@ -68,7 +68,7 @@
 |---|---|---|
 | 로그인 안 함 | 401 | `UNAUTHENTICATED` |
 | 형식이 틀림 (멱등 키·커서·limit·깨진 JSON) | 400 | `INVALID_IDEMPOTENCY_KEY`, `INVALID_CURSOR`, `INVALID_LIMIT`, `BAD_REQUEST` |
-| 없거나 다른 매장 것 | 404 | `NOT_FOUND`, 옛 주소의 다른 매장은 `SHOP_NOT_FOUND` |
+| 없거나 다른 매장 것 | 404 | `NOT_FOUND` (일부 리소스는 `APPOINTMENT_NOT_FOUND`·`TEMPLATE_NOT_FOUND`처럼 이름을 붙인다) |
 | 입력 규칙 위반 | 422 | `VALIDATION_FAILED` (`details.fields`) |
 | 같은 멱등 키를 **다른** 요청에 다시 씀 | 422 | `IDEMPOTENCY_KEY_REUSED` |
 | 버전 충돌 | 409 | `VERSION_CONFLICT` (`details.currentVersion`) |
