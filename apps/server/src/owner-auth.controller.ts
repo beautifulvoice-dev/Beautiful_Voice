@@ -1,14 +1,12 @@
 import type { OwnerSessionResponse, OwnerShopResponse } from '@bv/contracts';
 import {
-  Body, Controller, Get, Header, HttpCode, Param, Post, Query, Redirect, Req, Res, UseGuards,
+  Body, Controller, Get, Header, HttpCode, Post, Query, Redirect, Req, Res, UseGuards,
 } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { ApiError } from './common/api-error';
 import { JsonRepresentation } from './common/json-representation';
-import {
-  OwnerSessionGuard, requireOwnerIdentity, requireOwnerShop, shopNotFound, type OwnerSessionRequest,
-} from './common/owner-shop.guard';
+import { OwnerSessionGuard, requireOwnerIdentity, shopNotFound, type OwnerSessionRequest } from './common/owner-shop.guard';
 import { DatabaseService } from './database.service';
 import { authenticateKakaoOwner, KakaoLoginError, kakaoAuthorizationUrl } from './kakao-login';
 import {
@@ -89,29 +87,14 @@ export class OwnerAuthController {
   @UseGuards(OwnerSessionGuard)
   @JsonRepresentation((shop: OwnerShopResponse) => ({ shop }))
   @Header('Cache-Control', 'no-store')
-  currentShop(@Req() request: OwnerSessionRequest): Promise<OwnerShopResponse> {
-    return this.readShop(request.ownerSession.shopId);
-  }
-
-  @Get('shops/:shopId')
-  @Header('Cache-Control', 'no-store')
-  async shop(@Req() request: IncomingMessage, @Param('shopId') requested: string): Promise<OwnerShopResponse> {
-    const shopId = await this.requireShop(request);
-    if (shopId !== requested) throw shopNotFound();
-    return this.readShop(shopId);
-  }
-
-  private async readShop(shopId: string): Promise<OwnerShopResponse> {
+  async currentShop(@Req() request: OwnerSessionRequest): Promise<OwnerShopResponse> {
+    const { shopId } = request.ownerSession;
     const shop = await this.database.withShop(shopId, async (client) => {
       const { rows: [row] } = await client.query<OwnerShopResponse>('SELECT id, name FROM crm.shop WHERE id = $1', [shopId]);
       return row;
     });
     if (!shop) throw shopNotFound();
     return shop;
-  }
-
-  private requireShop(request: IncomingMessage): Promise<string> {
-    return requireOwnerShop(this.database, request);
   }
 }
 
