@@ -45,11 +45,6 @@ export interface Http {
   send<T>(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, options?: RequestOptions): Promise<T>;
 }
 
-/** '/api/shops/{shopId}/…' — 칸마다 인코딩한다. */
-export function shopPath(shopId: string, ...segments: string[]): string {
-  return sessionPath('shops', shopId, ...segments);
-}
-
 /** '/api/…' — 매장은 로그인 세션으로 결정한다. */
 export function sessionPath(...segments: string[]): string {
   return ['/api', ...segments.map((segment) => encodeURIComponent(segment))].join('/');

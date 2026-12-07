@@ -506,3 +506,14 @@ test('운영 trace 사건 칸은 서버 응답 칸과 같고 모두 늘 온다 (
   assert.equal(ref.additionalProperties, false);
   assert.deepEqual(Object.keys(ref.properties).sort(), ['id', 'kind', 'version']);
 });
+
+test('매장 세션 주소 GET /api/shop은 웹과 앱 인증을 받고, 옛 주소와 같은 Shop을 공통 응답 data.shop으로도 준다', () => {
+  const auth = load('auth.openapi.yaml');
+  const op = auth.paths['/api/shop'].get;
+  assert.deepEqual(op.security, [{ ownerSession: [] }, { appBearer: [] }]);
+  assert.equal(op.parameters, undefined);
+  const ok = op.responses['200'].content;
+  assert.deepEqual(ok['application/json'], auth.paths['/api/shops/{shopId}'].get.responses['200'].content['application/json']);
+  assert.deepEqual(ok[ENVELOPE].schema.properties.data.properties.shop, { $ref: '#/components/schemas/Shop' });
+  for (const status of ['401', '403', '404', '503']) assert.deepEqual(op.responses[status], { $ref: '#/components/responses/NegotiatedError' });
+});
