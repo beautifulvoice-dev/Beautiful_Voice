@@ -1,7 +1,7 @@
 // 지갑 쓰기 창(F3 · S4, 설계 13 §3·§4): [+ 내역 추가] 결제·차감, [+ 횟수권] 구매·발급.
 // 값은 양수만 보내고 부호는 서버가 정한다. 같은 내용 재전송은 같은 Idempotency-Key(응답 유실 뒤 두 번 기록되지 않게, 절대 규칙 6).
 // 저장 결과를 모르면(연결 끊김·5xx) 키를 그대로 두고, 서버가 거절하면 키를 비운다.
-import type { Menu } from '@bv/contracts';
+import type { DeductCancelWarning, Menu } from '@bv/contracts';
 import { ActionButton, Icon, ResponsiveDialog, SegmentedControl, SegmentedControlItemHiddenInput, Select, Switch } from '@seed-design/react';
 import { Check, ChevronDown, X } from 'lucide-react';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
@@ -9,7 +9,7 @@ import { createPortal } from 'react-dom';
 import { UnsavedChangesDialog } from '@/components/UnsavedChangesDialog';
 import { useSettingsApi } from '@/features/settings/api';
 import { toWalletProblem, useWalletApi } from '@/features/wallet/api';
-import { formatValue, itemKey, type WalletItem, type WalletSummary } from '@/features/wallet/model';
+import { formatValue, itemKey, type WalletEntry, type WalletItem, type WalletSummary } from '@/features/wallet/model';
 import type { RetryKey } from '@/lib/retryKey';
 import { useEditorNavigation } from '@/lib/useEditorNavigation';
 import { useIsPhone } from '@/lib/useLayout';
@@ -30,6 +30,8 @@ const parseValue = (raw: string) => {
 function useWalletSave(onReload: () => void, retryKey: RetryKey) {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  // 서버가 "다시 읽어야 한다"고 거절했다(이미 취소·24시간 지남·없음·버전 충돌). 창의 값이 낡아 같은 요청은 계속 실패한다.
+  const [stale, setStale] = useState(false);
   const run = async (request: unknown, send: (key: string) => Promise<unknown>) => {
     setSaving(true);
     setMessage(null);
@@ -41,13 +43,14 @@ function useWalletSave(onReload: () => void, retryKey: RetryKey) {
       const problem = toWalletProblem(err);
       if (!problem.resultUnknown) retryKey.settle();
       if (problem.reload || problem.resultUnknown) onReload();
+      if (problem.reload) setStale(true);
       setMessage(problem.message);
       return false;
     } finally {
       setSaving(false);
     }
   };
-  return { saving, message, setMessage, run };
+  return { saving, message, setMessage, run, stale };
 }
 
 export function RecordEntryDialog({ customerId, summary, initial, retryKey, onClose, onReload, onSaved }: {
@@ -158,11 +161,45 @@ export function IssuePassDialog({ customerId, summary, retryKey, onClose, onRelo
   );
 }
 
+/** 완료 카드 차감취소 확인(설계 18). 금액은 원래 줄에서 정해지고 원장은 확인만 한다. 관리 완료는 그대로라는 것을 누르기 전에 알린다. */
+export function CancelDeductDialog({ entry, title, retryKey, onClose, onReload, onSaved }: {
+  entry: WalletEntry; title: string; retryKey: RetryKey; onClose: () => void; onReload: () => void;
+  onSaved: (warnings: DeductCancelWarning[]) => void;
+}) {
+  const api = useWalletApi();
+  const save = useWalletSave(onReload, retryKey);
+  const back = formatValue(entry.unitType, -entry.signedDelta);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (save.stale) return;
+    let warnings: DeductCancelWarning[] = [];
+    const request = { id: entry.id, version: entry.version };
+    const ok = await save.run(request, async (idempotencyKey) => {
+      warnings = (await api.cancelDeduct(request, { idempotencyKey })).warnings;
+    });
+    if (ok) return () => onSaved(warnings);
+  }
+
+  return (
+    <Dialog id="wallet-cancel" title="차감취소" submit="차감취소" saving={save.saving} dirty={false} onClose={onClose} onSubmit={submit}
+      submitDisabled={save.stale}>
+      <p className="text-base text-ink">
+        이 차감을 취소할까요? {title}에 {back}{entry.unitType === 'amount' ? '이' : '가'} 돌아와요.
+      </p>
+      {/* 원거래 크기 그대로 되돌린다 — 그사이 손으로 맞춘 결제·차감을 자동으로 상계하지 않는다(설계 18 권장4). */}
+      <p className="text-sm text-ink-soft">이 차감만 그대로 되돌려요. 따로 기록한 결제·차감은 바뀌지 않아요.</p>
+      <p className="text-sm text-ink-soft">관리 완료와 방문 기록은 그대로예요. 필요하면 캘린더에서 바꿔 주세요. 손님에게는 문자를 보내지 않아요.</p>
+      {save.message && <p role="alert" className="text-sm text-critical-text">{save.message}</p>}
+    </Dialog>
+  );
+}
+
 /** 드롭다운 목록을 창 안에 그린다 — 창 밖(body)에 그리면 모달이 가려서 화면 읽기 프로그램이 항목을 못 읽는다. */
 const DialogBox = createContext<RefObject<HTMLDivElement | null> | undefined>(undefined);
 
-function Dialog({ id, title, submit, saving, dirty, onClose, onSubmit, children }: {
-  id: string; title: string; submit: string; saving: boolean; dirty: boolean;
+function Dialog({ id, title, submit, saving, dirty, submitDisabled = false, onClose, onSubmit, children }: {
+  id: string; title: string; submit: string; saving: boolean; dirty: boolean; submitDisabled?: boolean;
   onClose: () => void; onSubmit: (e: FormEvent) => Promise<void | (() => void)>; children: ReactNode;
 }) {
   // 창 칸이 붙은 뒤에 목록을 만든다 — 붙기 전에 만들면 목록이 다시 body로 간다.
@@ -211,7 +248,7 @@ function Dialog({ id, title, submit, saving, dirty, onClose, onSubmit, children 
             </ResponsiveDialog.Body>
           </form>
           <ResponsiveDialog.Footer>
-            <ActionButton type="submit" form={id} variant="brandSolid" size="large" loading={saving} className="w-full">{submit}</ActionButton>
+            <ActionButton type="submit" form={id} variant="brandSolid" size="large" loading={saving} disabled={submitDisabled} className="w-full">{submit}</ActionButton>
           </ResponsiveDialog.Footer>
           <UnsavedChangesDialog open={asking || blocked} leaving={blocked && !closingWithBack} returnFocus={lastInput} onKeep={keep} onDiscard={discard} />
         </ResponsiveDialog.Content>
