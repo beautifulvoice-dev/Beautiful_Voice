@@ -151,19 +151,21 @@ export class CustomerService {
         WHERE shop_id = $1 AND id = $2 RETURNING ${COLUMNS}`,
       [shopId, customerId, after.name, after.phone, after.memo, after.birthdate ?? null, after.address ?? null,
         after.neighborhood ?? null, active, activeChanged, smsOptOut]).catch(phoneRace);
+    // 수신 거부를 켜면 대기 문자 취소·미승인 문자 카드 무효(설계 D5). 번호 정리보다 먼저 한다 — 같은 요청에 번호도 오면
+    // 대기 문자가 phone_changed로 먼저 취소돼, 나중에 거부를 끄고 번호를 또 바꿀 때 [다시 보내기] 후보로 되살아나기 때문이다(#210 리뷰).
+    // 이렇게 하면 뒤의 번호 정리는 취소할 대기 문자가 없고, 다시 보내기·사전 안내 다시 만들기도 수신 거부를 보고 멈춘다.
+    if (optOutChanged && smsOptOut) {
+      await this.smsSync.cancelPendingSms(client, shopId, customerId, 'sms_opt_out');
+      await this.smsSync.invalidateSmsCards(client, shopId, customerId, 'sms_opt_out');
+    }
     // 번호가 바뀌면 옛 번호로 잡힌 문자·카드를 정리하고 사전 안내를 새 번호로 다시 만든다(명세 §4.1, 설계 D9). 같은 트랜잭션.
     if (after.phone !== before.phone) {
       await this.smsSync.cancelPendingSms(client, shopId, customerId, 'phone_changed');
       await this.smsSync.invalidateSmsCards(client, shopId, customerId, 'phone_changed');
       await this.smsSync.reissueApprovedPostVisit(client, shopId, customerId);
       await this.smsSync.resyncPreVisit(client, shopId, customerId);
-    }
-    // 수신 거부는 번호 정리 뒤에 — 새 번호로 다시 만든 문자도 켠 수신 거부로 정리된다(설계 D5와 같은 함수).
-    // ASSUMPTION: 번호와 수신 거부가 한 요청에 오면 번호 정리 → 수신 거부 정리 순서. 끄기는 번호가 바뀌어 이미 다시 만들었으면 건너뛴다.
-    if (optOutChanged && smsOptOut) {
-      await this.smsSync.cancelPendingSms(client, shopId, customerId, 'sms_opt_out');
-      await this.smsSync.invalidateSmsCards(client, shopId, customerId, 'sms_opt_out');
-    } else if (optOutChanged && after.phone === before.phone) {
+    } else if (optOutChanged && !smsOptOut) {
+      // 수신 거부를 끄면 앞으로 예약의 사전 안내를 다시 만든다. 번호도 바뀌었으면 위에서 이미 다시 만들었다.
       await this.smsSync.resyncPreVisit(client, shopId, customerId);
     }
     return toCustomer(row!);
