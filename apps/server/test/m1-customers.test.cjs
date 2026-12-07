@@ -261,7 +261,9 @@ test('기록 추가: 내용은 앞뒤 공백만 정리, 출처 manual, 고객 ve
   const note = await call('POST', `${C}/${c.id}/notes`, { body: { content: '  민감성 피부\n재방문 희망 ' }, key });
   assert.equal(note.status, 201);
   assert.deepEqual({ ...note.body, id: undefined, createdAt: undefined },
-    { id: undefined, createdAt: undefined, customerId: c.id, content: '민감성 피부\n재방문 희망', createdSource: 'manual' });
+    { id: undefined, createdAt: undefined, customerId: c.id, content: '민감성 피부\n재방문 희망' });
+  const { rows: [saved] } = await admin.query('SELECT created_source FROM crm.customer_notes WHERE id = $1', [note.body.id]);
+  assert.equal(saved.created_source, 'manual', '출처는 DB에만 있고 응답에는 없다(M12-R8)');
   const again = await call('POST', `${C}/${c.id}/notes`, { body: { content: '  민감성 피부\n재방문 희망 ' }, key });
   assert.deepEqual([again.replayed, again.body.id], ['true', note.body.id]);
   assert.equal((await call('GET', `${C}/${c.id}`)).body.version, 1, '기록은 고객 정보 수정이 아니다');
@@ -302,7 +304,9 @@ test('기록: 다른 매장·없는 고객은 404', async () => {
 test('등록 때 firstNote는 같은 저장에서 첫 기록 1건, 비었으면 기록 없음, 같은 번호로 거부되면 기록도 없음', async () => {
   const c = await add({ name: '첫기록 합성', phone: '01000000141', firstNote: ' 첫 방문 ' });
   const notes = (await call('GET', `${C}/${c.id}/notes`)).body.items;
-  assert.deepEqual(notes.map((n) => [n.content, n.createdSource]), [['첫 방문', 'manual']]);
+  assert.deepEqual(notes.map((n) => [n.content, Object.keys(n).sort()]), [['첫 방문', ['content', 'createdAt', 'customerId', 'id']]]);
+  const { rows: firstSaved } = await admin.query('SELECT created_source FROM crm.customer_notes WHERE customer_id = $1', [c.id]);
+  assert.deepEqual(firstSaved, [{ created_source: 'manual' }]);
   const none = await add({ name: '첫기록 없음', firstNote: '   ' });
   assert.deepEqual((await call('GET', `${C}/${none.id}/notes`)).body.items, []);
   const refused = await call('POST', C, { body: { name: '첫기록 중복', phone: '01000000141', firstNote: '남으면 안 됨' } });

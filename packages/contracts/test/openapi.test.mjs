@@ -224,6 +224,13 @@ test('응답 스키마는 모든 칸을 보낸다(값이 없으면 null) — crm
   }
 });
 
+test('기록 응답 칸 = 계약 칸 — 출처(createdSource)는 응답에 없다(M12-R8)', () => {
+  const note = crm.components.schemas.CustomerNote;
+  const fields = ['id', 'customerId', 'content', 'createdAt'];
+  assert.deepEqual(note.required, fields);
+  assert.deepEqual(Object.keys(note.properties), fields);
+});
+
 test('매장 안내 정보(shop_settings)는 5칸을 모두 주고받고, 링크는 http·https만 받는다', () => {
   const info = crm.components.schemas.ShopInfo;
   const fields = ['refundPolicy', 'naverPlaceUrl', 'instagramUrl', 'landingUrl', 'locationText'];
