@@ -47,7 +47,7 @@ type StoredEntry = WalletEntry & { customerId: string };
 
 export interface MemoryWalletSeed {
   passes: (Omit<PassSummary, 'remainingSessions'> & { customerId: string })[];
-  entries: Omit<StoredEntry, 'id' | 'appointmentId' | 'cycleSeq' | 'version' | 'updatedAt'>[];
+  entries: Omit<StoredEntry, 'id' | 'appointmentId' | 'cycleSeq' | 'reversesEntryId' | 'cancellableUntil' | 'version' | 'updatedAt'>[];
 }
 
 const PAGE = 20;
@@ -58,7 +58,7 @@ const isValue = (v: number) => Number.isInteger(v) && v >= 1 && v <= 2_147_483_6
 export function createMemoryWalletApi(seed: MemoryWalletSeed = seedWallet()): WalletApi {
   const passes = seed.passes.map((p) => ({ ...p }));
   let n = 0;
-  const entries: StoredEntry[] = seed.entries.map((e) => ({ ...e, id: `w${++n}`, appointmentId: null, cycleSeq: null, version: 1, updatedAt: e.createdAt }));
+  const entries: StoredEntry[] = seed.entries.map((e) => ({ ...e, id: `w${++n}`, appointmentId: null, cycleSeq: null, reversesEntryId: null, cancellableUntil: null, version: 1, updatedAt: e.createdAt }));
   const done = new Map<string, unknown>();
   const once = async <T,>(key: string, write: () => T): Promise<T> => {
     if (!done.has(key)) done.set(key, write());
@@ -66,9 +66,9 @@ export function createMemoryWalletApi(seed: MemoryWalletSeed = seedWallet()): Wa
   };
   const sum = (customerId: string, passId: string | null) =>
     entries.filter((e) => e.customerId === customerId && e.passId === passId).reduce((t, e) => t + e.signedDelta, 0);
-  const add = (e: Omit<StoredEntry, 'id' | 'appointmentId' | 'cycleSeq' | 'version' | 'createdAt' | 'updatedAt'>) => {
+  const add = (e: Omit<StoredEntry, 'id' | 'appointmentId' | 'cycleSeq' | 'reversesEntryId' | 'cancellableUntil' | 'version' | 'createdAt' | 'updatedAt'>) => {
     const at = new Date().toISOString();
-    const row: StoredEntry = { ...e, id: `w${++n}`, appointmentId: null, cycleSeq: null, version: 1, createdAt: at, updatedAt: at };
+    const row: StoredEntry = { ...e, id: `w${++n}`, appointmentId: null, cycleSeq: null, reversesEntryId: null, cancellableUntil: null, version: 1, createdAt: at, updatedAt: at };
     entries.push(row);
     return row;
   };
