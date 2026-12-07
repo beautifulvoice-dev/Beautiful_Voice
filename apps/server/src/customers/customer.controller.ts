@@ -2,7 +2,8 @@ import type { Customer, CustomerNote, Page, SameNameCheckResponse } from '@bv/co
 import { Body, Controller, Get, Header, HttpCode, Param, Patch, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
 import { JsonRepresentation, pageData } from '../common/json-representation';
-import { OwnerShopAliasGuard, OwnerShopId } from '../common/owner-shop.guard';
+import { ManualSource, OwnerShopAliasGuard, OwnerShopId } from '../common/owner-shop.guard';
+import type { SourceChannel } from '../common/source-channel';
 import { DatabaseService } from '../database.service';
 import { CustomerNoteService } from './customer-notes.service';
 import { CustomerService } from './customer.service';
@@ -32,10 +33,11 @@ export class CustomerController {
   @JsonRepresentation(customerData)
   @Post()
   create(
-    @OwnerShopId() shopId: string, @Body() body: unknown,
+    @OwnerShopId() shopId: string, @Body() body: unknown, @ManualSource() source: SourceChannel,
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
   ): Promise<Customer> {
-    return idempotentWrite(this.database, shopId, request, response, 201, (client) => this.customers.create(client, shopId, body));
+    return idempotentWrite(this.database, shopId, request, response, 201,
+      (client) => this.customers.create(client, shopId, body, source));
   }
 
   // 저장하지 않는 조회라 POST지만 Idempotency-Key가 없다(계약 #42).
@@ -100,10 +102,11 @@ export class CustomerController {
   @Post(':customerId/notes')
   addNote(
     @OwnerShopId() shopId: string, @Param('customerId') customerId: string, @Body() body: unknown,
+    @ManualSource() source: SourceChannel,
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
   ): Promise<CustomerNote> {
     return idempotentWrite(this.database, shopId, request, response, 201,
-      (client) => this.notes.add(client, shopId, customerId, body));
+      (client) => this.notes.add(client, shopId, customerId, body, source));
   }
 }
 

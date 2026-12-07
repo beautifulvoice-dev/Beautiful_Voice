@@ -447,3 +447,11 @@ test('고치기 오류: 오래된 version 409, 제거 404, 합친 기간·대상
   assert.deepEqual([gone.status, gone.body.code], [404, 'NOT_FOUND']);
   assert.equal((await call('PATCH', `/api/shops/${shopB}/calendar-blocks/${all.body.id}`, { cookie: ownerB, body: { version: 1, memo: 'x' } })).status, 404);
 });
+
+// M12-F3 출처(설계 22 D8): 차단 등록은 옛 주소(쿠키만)라 web_manual. 세션 주소 Bearer(app_manual)는 #175 뒤에 더한다.
+test('출처: 쿠키로 등록한 차단은 web_manual', async () => {
+  const made = await block({ startAt: at('26', '12:00'), endAt: at('26', '13:00'), allStaff: true, staffIds: [] });
+  assert.equal(made.status, 201);
+  const { rows: [row] } = await admin.query('SELECT created_source FROM crm.calendar_block WHERE shop_id = $1 AND id = $2', [shopA, made.body.id]);
+  assert.equal(row.created_source, 'web_manual');
+});

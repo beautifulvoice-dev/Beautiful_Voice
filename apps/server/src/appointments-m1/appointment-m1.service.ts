@@ -11,6 +11,7 @@ import { ApiError } from '../common/api-error';
 import { readCalendarRange } from '../common/calendar-range';
 import { decodeTimestampCursor, parseLimit, toPage, type CursorPosition } from '../common/pagination';
 import { lockShopWrites } from '../common/shop-lock';
+import type { SourceChannel } from '../common/source-channel';
 import { cancelPreVisit } from '../sms/cancel-pre-visit';
 import { syncPreVisit } from '../sms/pre-visit-sync';
 import { dismissPendingCompletion, lockPendingCompletion, revertCompletedCycle } from '../completion/appointment-card';
@@ -92,7 +93,10 @@ export class AppointmentM1Service {
     return saved(await this.find(client, shopId, id), warnings);
   }
 
-  async create(client: PoolClient, shopId: string, input: unknown, aiAppliedAt: Date | null = null): Promise<AppointmentSaved> {
+  /** source는 서버가 정한 출처(M12-R8, 설계 22 D8). 만든 뒤에는 바꾸지 않는다(D3). */
+  async create(
+    client: PoolClient, shopId: string, input: unknown, source: SourceChannel, aiAppliedAt: Date | null = null,
+  ): Promise<AppointmentSaved> {
     const { values } = readInput(input, 'create');
     // 업무 조회 전에 매장 쓰기 잠금 — 차단 등록과 순서를 맞춘다(Q3). 이후 조회는 먼저 커밋된 예약·차단을 본다.
     await lockShopWrites(client, shopId);
@@ -100,10 +104,10 @@ export class AppointmentM1Service {
     // 메뉴 이름은 저장 시점의 이름을 남긴다(menu_name_snapshot, 015) — 메뉴 이름이 나중에 바뀌어도 예약 쪽은 그대로.
     const { rows: [row] } = await client.query<{ id: string }>(
       `INSERT INTO crm.appointment_m1
-         (shop_id, customer_id, menu_id, staff_id, start_at, duration_min, cleanup_min, memo, menu_name_snapshot)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (SELECT m.name FROM crm.menu m WHERE m.shop_id = $1 AND m.id = $3))
+         (shop_id, customer_id, menu_id, staff_id, start_at, duration_min, cleanup_min, memo, menu_name_snapshot, created_source)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (SELECT m.name FROM crm.menu m WHERE m.shop_id = $1 AND m.id = $3), $9)
        RETURNING id`,
-      [shopId, next.customerId, next.menuId, next.staffId, next.start, next.durationMin, next.cleanupMin, next.memo]);
+      [shopId, next.customerId, next.menuId, next.staffId, next.start, next.durationMin, next.cleanupMin, next.memo, source]);
     await syncPreVisit(client, shopId, row!.id, aiAppliedAt);
     return saved(await this.find(client, shopId, row!.id), warnings);
   }

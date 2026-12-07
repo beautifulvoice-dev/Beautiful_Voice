@@ -315,3 +315,33 @@ test('등록 때 firstNote는 같은 저장에서 첫 기록 1건, 비었으면 
   assert.equal(rows[0].n, 0, '등록이 거부되면 첫 기록도 남지 않는다');
   assert.equal((await call('POST', C, { body: { name: '첫기록 타입', firstNote: 3 } })).status, 422);
 });
+
+// M12-F3 출처(설계 22 D8): 손 입력 출처는 서버가 인증 종류로 정한다(쿠키 = web_manual, 앱 Bearer = app_manual).
+// 고객·기록은 모르는 칸을 무시하므로 본문의 source는 저장되지 않는다.
+const sourcesOf = async (customerId) => {
+  const { rows: [customer] } = await admin.query('SELECT created_source FROM crm.customer WHERE shop_id = $1 AND id = $2', [shopA, customerId]);
+  const { rows: notes } = await admin.query(
+    'SELECT created_source FROM crm.customer_notes WHERE shop_id = $1 AND customer_id = $2 ORDER BY created_at, id', [shopA, customerId]);
+  return [customer.created_source, ...notes.map((n) => n.created_source)];
+};
+
+test('출처: 고객 등록과 첫 기록은 같은 출처 — 쿠키 web_manual, Bearer app_manual, 옛 주소 web_manual, 본문 source는 무시', async () => {
+  const bearer = signCookie(Buffer.from(SECRET, 'hex'), APP_SESSION_PURPOSE, `${userA}:${shopA}`, 600);
+  const web = await call('POST', '/api/customers', { body: { name: '출처 웹 합성', firstNote: '합성 첫 기록', source: 'sms' } });
+  const viaApp = await call('POST', '/api/customers', { body: { name: '출처 앱 합성', firstNote: '합성 첫 기록' }, bearer, cookie: '' });
+  const legacy = await call('POST', C, { body: { name: '출처 옛 주소 합성', firstNote: '합성 첫 기록' } });
+  assert.deepEqual([web.status, viaApp.status, legacy.status], [201, 201, 201]);
+  assert.deepEqual(await sourcesOf(web.body.id), ['web_manual', 'web_manual']);
+  assert.deepEqual(await sourcesOf(viaApp.body.id), ['app_manual', 'app_manual']);
+  assert.deepEqual(await sourcesOf(legacy.body.id), ['web_manual', 'web_manual']);
+});
+
+test('출처: 기록 추가 — 쿠키 web_manual, Bearer app_manual, 옛 주소 web_manual', async () => {
+  const bearer = signCookie(Buffer.from(SECRET, 'hex'), APP_SESSION_PURPOSE, `${userA}:${shopA}`, 600);
+  const { id } = await add({ name: '출처 기록 합성' });
+  const notes = `/api/customers/${id}/notes`;
+  assert.equal((await call('POST', notes, { body: { content: '합성 웹 기록', source: 'sms' } })).status, 201);
+  assert.equal((await call('POST', notes, { body: { content: '합성 앱 기록' }, bearer, cookie: '' })).status, 201);
+  assert.equal((await call('POST', `${C}/${id}/notes`, { body: { content: '합성 옛 주소 기록' } })).status, 201);
+  assert.deepEqual(await sourcesOf(id), ['web_manual', 'web_manual', 'app_manual', 'web_manual']);
+});

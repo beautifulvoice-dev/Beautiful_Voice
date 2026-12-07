@@ -473,3 +473,26 @@ test('세션 주소의 깨진 JSON은 공통 Accept면 공통 오류 표현, 아
   }
   assert.equal((await (await malformed(S, 'application/json')).json()).code, 'BAD_REQUEST');
 });
+
+// M12-F3 출처(설계 22 D8): 손 입력 출처는 서버가 인증 종류로 정한다. 본문의 출처 칸은 받지 않는다.
+const appointmentSource = async (id) =>
+  (await admin.query('SELECT created_source FROM crm.appointment_m1 WHERE shop_id = $1 AND id = $2', [shopA, id])).rows[0]?.created_source;
+
+test('출처: 세션 주소 쿠키 = web_manual, 앱 Bearer = app_manual, 옛 주소 = web_manual', async () => {
+  const body = { customerId: customerA, staffId: staff1, startAt: at('28', '10:00'), durationMin: 30 };
+  const web = await call('POST', S, { body });
+  const viaApp = await call('POST', S, { cookie: null, bearer: appToken(userA, shopA), body });
+  const legacy = await call('POST', A, { body });
+  assert.deepEqual([web.status, viaApp.status, legacy.status], [201, 201, 201]);
+  assert.deepEqual(
+    [await appointmentSource(web.body.id), await appointmentSource(viaApp.body.id), await appointmentSource(legacy.body.id)],
+    ['web_manual', 'app_manual', 'web_manual']);
+});
+
+test('출처: 본문에 source를 보내면 422 UNKNOWN_FIELD이고 예약은 생기지 않는다', async () => {
+  const before = await countA();
+  const res = await call('POST', S, { body: { customerId: customerA, staffId: staff1, startAt: at('28', '12:00'), durationMin: 30, source: 'sms' } });
+  assert.equal(res.status, 422);
+  assert.deepEqual(res.body.details.fields, [{ field: 'source', code: 'UNKNOWN_FIELD' }]);
+  assert.equal(await countA(), before);
+});

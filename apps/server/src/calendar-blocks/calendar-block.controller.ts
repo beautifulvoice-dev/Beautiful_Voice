@@ -2,7 +2,8 @@ import type { CalendarBlock, Page } from '@bv/contracts';
 import { Body, Controller, Delete, Get, Header, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { readCalendarRange } from '../common/calendar-range';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
-import { OwnerShopGuard } from '../common/owner-shop.guard';
+import { ManualSource, OwnerShopGuard } from '../common/owner-shop.guard';
+import type { SourceChannel } from '../common/source-channel';
 import { DatabaseService } from '../database.service';
 import { listActiveBlocks } from './block-queries';
 import { CalendarBlockService } from './calendar-block.service';
@@ -25,10 +26,11 @@ export class CalendarBlockController {
 
   @Post()
   create(
-    @Param('shopId') shopId: string, @Body() body: unknown,
+    @Param('shopId') shopId: string, @Body() body: unknown, @ManualSource() source: SourceChannel,
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
   ): Promise<CalendarBlock> {
-    return idempotentWrite(this.database, shopId, request, response, 201, (client) => this.blocks.create(client, shopId, body));
+    return idempotentWrite(this.database, shopId, request, response, 201,
+      (client) => this.blocks.create(client, shopId, body, source));
   }
 
   @Patch(':blockId')
