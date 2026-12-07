@@ -2,10 +2,13 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { createMockActions } from '@/features/actions/mockApi';
+import type { HomePage } from '@/features/cards/api';
 import { HttpError } from '@/lib/http';
 import { CompletionHomePreview } from '@/pages/home/CompletionHomePreview';
 import { setTestWidth } from './setup';
 
+// 홈 목록에는 예약·문의 카드(F01)도 섞인다 — 완료·보완 카드만 이름 칸이 있다.
+const nameOf = (item: HomePage['items'][number]) => ('customerName' in item ? item.customerName : undefined);
 const button = () => screen.getByRole('button', { name: '전부 허가' });
 async function open(name: string, user = userEvent.setup()) {
   await user.click(await screen.findByRole('button', { name: new RegExp(name) }));
@@ -43,7 +46,7 @@ it('폰에서 상세를 연 뒤 목록으로 돌아오면 골랐던 카드에 �
 it('다음 쪽이 실패하면 기존 목록을 유지하고 같은 커서로 이어 본 뒤 자동 갱신에도 새 쪽을 유지한다', async () => {
   const api = createMockActions();
   const initial = await api.list();
-  const items = ['고객A', '고객B', '고객C'].map((name) => initial.items.find((item) => item.customerName === name)!);
+  const items = ['고객A', '고객B', '고객C'].map((name) => initial.items.find((item) => nameOf(item) === name)!);
   let failNext = true;
   const list = vi.spyOn(api, 'list').mockImplementation(async (cursor) => {
     if (!cursor) return { items: items.slice(0, 2), nextCursor: 'next-page' };
@@ -68,7 +71,7 @@ it('다음 쪽이 실패하면 기존 목록을 유지하고 같은 커서로 �
 it('자동 갱신의 두 번째 쪽이 실패해도 열어 둔 카드와 이전 목록을 유지한다', async () => {
   const api = createMockActions();
   const { items } = await api.list();
-  const [first, second] = ['고객A', '고객B'].map((name) => items.find((item) => item.customerName === name)!);
+  const [first, second] = ['고객A', '고객B'].map((name) => items.find((item) => nameOf(item) === name)!);
   let failNext = false;
   vi.spyOn(api, 'list').mockImplementation(async (cursor) => {
     if (!cursor) return { items: [first], nextCursor: 'second' };
@@ -379,7 +382,7 @@ describe('S6-12 보완 카드·홈 표시(QA#9·10·15·17·18)', () => {
     expect(input).toHaveValue(typed);
 
     const page = await api.list();
-    list.mockResolvedValueOnce({ ...page, items: page.items.map((item) => item.customerName === name
+    list.mockResolvedValueOnce({ ...page, items: page.items.map((item) => nameOf(item) === name
       ? { ...item, customerName: '서버 새 이름', customerVersion: 2 } : item) });
     await focus();
     expect(await screen.findByRole('button', { name: /서버 새 이름/, expanded: true })).toBeInTheDocument();
@@ -417,7 +420,7 @@ describe('S6-12 보완 카드·홈 표시(QA#9·10·15·17·18)', () => {
     try {
       const api = createMockActions();
       const first = await api.list();
-      const slower = { ...first, items: first.items.filter(({ customerName }) => customerName !== '고객B') };
+      const slower = { ...first, items: first.items.filter((item) => nameOf(item) !== '고객B') };
       const list = vi.spyOn(api, 'list')
         .mockResolvedValueOnce(first)
         .mockImplementation(() => new Promise((done) => setTimeout(() => done(slower), 15_000)));
@@ -447,7 +450,7 @@ describe('S6-12 보완 카드·홈 표시(QA#9·10·15·17·18)', () => {
       const first = await api.list();
       render(<CompletionHomePreview api={api} />);
       await open('고객A');
-      vi.spyOn(api, 'list').mockResolvedValue({ ...first, items: first.items.filter(({ customerName }) => customerName !== '고객A') });
+      vi.spyOn(api, 'list').mockResolvedValue({ ...first, items: first.items.filter((item) => nameOf(item) !== '고객A') });
       await act(async () => { vi.advanceTimersByTime(10_000); });
       expect(await screen.findByText('다른 곳에서 처리된 카드예요.')).toBeInTheDocument();
       expect(screen.queryByRole('complementary', { name: /카드 상세/ })).not.toBeInTheDocument();
