@@ -211,3 +211,119 @@ export function TimeField({
     </Select.Root>
   );
 }
+
+/** 예약 시각의 목록 보기와 실제 폼 값은 각각 관리한다. */
+export function AppointmentTimeField({
+  id,
+  value,
+  options,
+  inside,
+  onChange,
+  phone,
+  popoverContainer,
+}: {
+  id: string;
+  value: string;
+  options: readonly string[];
+  inside: ReadonlySet<string>;
+  onChange: (time: string) => void;
+  phone: boolean;
+  popoverContainer?: RefObject<HTMLDivElement | null>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [showOutside, setShowOutside] = useState(false);
+  const [focusedTime, setFocusedTime] = useState<string | null>(null);
+  const regular = options.filter((time) => inside.has(time));
+  const outside = options.filter((time) => !inside.has(time));
+  const list = showOutside ? outside : regular;
+  const focusTime = (focusedTime && list.includes(focusedTime) ? focusedTime : null)
+    ?? (list.includes(value) ? value : list[0]);
+  const Icon = phone ? Clock : ChevronDown;
+
+  const switchList = (outsideHours: boolean) => {
+    setShowOutside(outsideHours);
+    setFocusedTime(null);
+  };
+  return (
+    <Popover.Root
+      open={open}
+      onOpenChange={(next) => {
+        if (next) switchList(regular.length === 0 && outside.length > 0);
+        setOpen(next);
+      }}
+      placement="bottom-end"
+    >
+      <Popover.Trigger asChild>
+        <button id={id} type="button" className={fieldButton} aria-label={value ? `시작 ${value} · 시각 고르기` : '시작 · 시각 고르기'}>
+          <span className={cn(!value && 'text-ink-soft')}>{value || '시각 고르기'}</span>
+          <Icon aria-hidden size={20} className="shrink-0 text-ink-soft" />
+        </button>
+      </Popover.Trigger>
+      {open && (
+        <Popover.Positioner container={popoverContainer}>
+          <Popover.Content
+            aria-label="시작 시각 고르기"
+            className="flex max-h-[min(320px,var(--seed-popover-available-height))] w-[236px] max-w-[calc(100vw-32px)] flex-col gap-2 overflow-hidden p-2"
+          >
+            {outside.length > 0 && (
+              <div role="group" aria-label="시각 범위" className="grid shrink-0 grid-cols-2 gap-1 rounded-lg bg-cal-closed p-1">
+                {([false, true] as const).map((outsideHours) => (
+                  <button
+                    key={String(outsideHours)}
+                    type="button"
+                    aria-pressed={showOutside === outsideHours}
+                    className="min-h-10 rounded-md px-1 text-sm font-semibold whitespace-nowrap text-ink-soft aria-pressed:bg-surface aria-pressed:text-ink aria-pressed:shadow-sm"
+                    onClick={() => switchList(outsideHours)}
+                  >
+                    {outsideHours ? '영업시간 외' : '영업시간'}
+                  </button>
+                ))}
+              </div>
+            )}
+            {list.length === 0 ? (
+              <p role="status" className="px-2 py-2 text-sm text-ink-soft">영업시간에 선택할 수 있는 시각이 없어요.</p>
+            ) : (
+              <div
+                key={showOutside ? 'outside' : 'regular'}
+                role="listbox"
+                aria-label={showOutside ? '영업시간 외 시작 시각' : '시작 시각'}
+                className="min-h-0 overflow-y-auto overscroll-contain touch-pan-y"
+                onKeyDown={(event) => {
+                  const index = Array.from(event.currentTarget.children).indexOf(event.target as HTMLElement);
+                  const next = {
+                    ArrowDown: Math.min(index + 1, list.length - 1),
+                    ArrowUp: Math.max(index - 1, 0),
+                    Home: 0,
+                    End: list.length - 1,
+                  }[event.key];
+                  if (next === undefined) return;
+                  event.preventDefault();
+                  (event.currentTarget.children[next] as HTMLElement | undefined)?.focus();
+                }}
+              >
+                {list.map((time) => (
+                  <button
+                    key={time}
+                    type="button"
+                    role="option"
+                    aria-selected={time === value}
+                    tabIndex={time === focusTime ? 0 : -1}
+                    className="flex min-h-11 w-full items-center justify-between rounded-lg px-3 text-left tabular-nums hover:bg-cal-closed focus-visible:bg-cal-closed aria-selected:bg-cal-appt aria-selected:text-cal-appt-text"
+                    onFocus={() => setFocusedTime(time)}
+                    onClick={() => {
+                      onChange(time);
+                      setOpen(false);
+                    }}
+                  >
+                    {time}
+                    {time === value && <Check aria-hidden size={16} />}
+                  </button>
+                ))}
+              </div>
+            )}
+          </Popover.Content>
+        </Popover.Positioner>
+      )}
+    </Popover.Root>
+  );
+}

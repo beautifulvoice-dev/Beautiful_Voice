@@ -45,7 +45,7 @@ import { useRetryKey } from '@/lib/retryKey';
 import { useIsPhone } from '@/lib/useLayout';
 import { useLoad } from '@/lib/useLoad';
 import { cn } from '@/lib/utils';
-import { DateField, TimeField } from '@/components/DateTimeFields';
+import { AppointmentTimeField, DateField, TimeField } from '@/components/DateTimeFields';
 import { CalendarConfirmTitle, CalendarSheet, calendarIconButtonClass, sheetBodyClass, sheetFootClass, sheetHeadClass, titleClass } from './Sheet';
 
 export interface EntryStart {
@@ -292,7 +292,7 @@ function AppointmentForm({
   const api = useCalendarApi();
   const customers = useCustomerApi();
   const phone = useIsPhone();
-  const datePopoverContainer = useRef<HTMLDivElement>(null);
+  const popoverContainer = useRef<HTMLDivElement>(null);
   // 새 예약에는 사용 중인 담당자만(설계 04 D3·06 ⑤). 1명이면 자동, 0명이면 저장할 수 없다.
   // 바꾸기에서는 이 예약의 기존 담당자가 숨김이어도 그대로 둘 수 있다(06 ⑤).
   const [base, setBase] = useState<CalendarAppointment | null>(null);
@@ -780,15 +780,15 @@ function AppointmentForm({
             </div>
           </div>
         )}
-        {/* 날짜·시작은 누르기만(11/22 옵마): 달력 팝업 / 하루 전체 15분 목록, 영업시간 밖은 표시(QA#20, 12/02 옵마) */}
-        <div className="flex gap-2.5">
-          <div className="grid min-w-0 flex-1 gap-1.5">
+        {/* 날짜는 달력에서, 시작 시각은 영업시간 안과 밖을 나눠 고른다. */}
+        <div className="grid grid-cols-2 gap-2.5">
+          <div className="grid min-w-0 gap-1.5">
             <label htmlFor="entry-date" className="text-sm font-bold text-ink">
               날짜
             </label>
             <DateField
               id="entry-date"
-              popoverContainer={phone ? datePopoverContainer : undefined}
+              popoverContainer={popoverContainer}
               value={date}
               onChange={(d) => {
                 touched(setDate)(d);
@@ -797,15 +797,16 @@ function AppointmentForm({
               }}
             />
           </div>
-          <div className="grid w-[45%] gap-1.5">
+          <div className="grid min-w-0 gap-1.5">
             <label htmlFor="entry-time" className="text-sm font-bold text-ink">
               시작
             </label>
-            <TimeField
+            <AppointmentTimeField
               id="entry-time"
               value={time}
               options={appointmentStarts.all}
               inside={appointmentStarts.inside}
+              popoverContainer={popoverContainer}
               onChange={(t) => {
                 touched(setTime)(t);
                 mark('startAt');
@@ -953,8 +954,8 @@ function AppointmentForm({
           저장
         </ActionButton>
       </ResponsiveSidePanel.Footer>
-      {/* 폰에서는 팝업을 모달 안에 두되 스크롤 영역 밖에 렌더링한다. */}
-      {phone && <div ref={datePopoverContainer} />}
+      {/* 팝업은 시트 안에 두고 폼 스크롤 영역 밖에 렌더링한다. */}
+      <div ref={popoverContainer} />
     </>
   );
 }
