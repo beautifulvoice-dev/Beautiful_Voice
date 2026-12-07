@@ -17,7 +17,7 @@ test('지갑 주소는 세션 기준이다 — 경로·쿼리에 shopId가 없�
 
 test('쓰기는 Idempotency-Key를 받고, 모든 동작에 공통 오류 응답이 있다', () => {
   for (const { method, path, op } of ops) {
-    const error = path.startsWith('/api/customers/') ? 'WalletReadError' : method === 'post' ? 'NegotiatedError' : 'Error';
+    const error = path.startsWith('/api/customers/') ? 'WalletReadError' : 'NegotiatedError';
     assert.equal(op.responses.default?.$ref, `#/components/responses/${error}`, `${method} ${path}`);
     if (method === 'post') assert.ok(op.parameters.some((p) => p.$ref === '#/components/parameters/IdempotencyKey'), path);
   }
@@ -33,7 +33,7 @@ test('웹 기록 본문은 payment·deduct와 양수 value만 — signedDelta·�
 });
 
 test('응답 스키마는 모든 칸을 보낸다(값이 없으면 null)', () => {
-  for (const name of ['PassSummary', 'WalletSummary', 'WalletEntry', 'CustomerWalletEntry']) {
+  for (const name of ['PassSummary', 'CustomerWalletSummary', 'WalletEntry', 'CustomerWalletEntry']) {
     const schema = doc.components.schemas[name];
     assert.deepEqual(Object.keys(schema.properties).filter((k) => !schema.required.includes(k)), [], name);
   }
@@ -54,6 +54,14 @@ test('고객 하위 지갑 조회는 공통 응답과 경로의 고객 ID를 사
     assert.ok(!('customerId' in doc.components.schemas[name].properties), name);
   }
   assert.deepEqual(history.responses['200'].content['application/json'].schema.properties.data.required, ['walletEntries', 'nextCursor']);
+});
+
+test('옛 지갑 조회 2개는 없다 — 조회는 고객 아래 주소로만(쓰기 주소는 멱등 지문 때문에 그대로)', () => {
+  assert.ok(!('/api/wallets/{customerId}' in doc.paths));
+  assert.deepEqual(Object.keys(doc.paths['/api/wallet-entries']), ['post']);
+  assert.deepEqual(ops.filter(({ method }) => method === 'get').map(({ path }) => path),
+    ['/api/customers/{customerId}/wallet', '/api/customers/{customerId}/wallet/entries']);
+  assert.ok(!('WalletSummary' in doc.components.schemas));
 });
 
 test('쓰기 2개는 주소를 그대로 두고 두 표현을 함께 적는다 — data 안은 walletEntry·pass', () => {

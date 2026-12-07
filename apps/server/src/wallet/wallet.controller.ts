@@ -1,5 +1,5 @@
 import type {
-  CustomerPass, CustomerWalletEntries, CustomerWalletSummary, DeductCancelled, Page, WalletEntry, WalletEntryRecorded, WalletReadResponse, WalletSummary,
+  CustomerPass, CustomerWalletEntries, CustomerWalletSummary, DeductCancelled, WalletEntryRecorded, WalletReadResponse,
 } from '@bv/contracts';
 import { Body, Catch, Controller, Get, Header, Param, Post, Query, Req, Res, UseFilters, UseGuards } from '@nestjs/common';
 import { ApiExceptionFilter, type ErrorContext } from '../common/api-exception.filter';
@@ -25,29 +25,16 @@ class WalletReadExceptionFilter extends ApiExceptionFilter {
 export class WalletController {
   constructor(private readonly database: DatabaseService, private readonly wallet: WalletService) {}
 
-  @Get('wallets/:customerId')
-  @Header('Cache-Control', 'no-store')
-  summary(@Req() session: OwnerSessionRequest, @Param('customerId') customerId: string): Promise<WalletSummary> {
-    const { shopId } = session.ownerSession;
-    // 고객 확인·선불 합계·횟수권 목록을 한 시점에서 읽는다(REPEATABLE READ READ ONLY).
-    return this.database.withShopSnapshot(shopId, (client) => walletSummary(client, shopId, customerId));
-  }
-
-  @Get('wallet-entries')
-  @Header('Cache-Control', 'no-store')
-  entries(@Req() session: OwnerSessionRequest, @Query() query: Record<string, string | string[] | undefined>): Promise<Page<WalletEntry>> {
-    const { shopId } = session.ownerSession;
-    return this.database.withShop(shopId, (client) => walletEntries(client, shopId, query));
-  }
-
   @Get('customers/:customerId/wallet')
   @Header('Cache-Control', 'no-store')
   @UseFilters(WalletReadExceptionFilter)
   async customerSummary(
     @Req() session: OwnerSessionRequest, @Param('customerId') id: string,
   ): Promise<WalletReadResponse<CustomerWalletSummary>> {
-    const { prepaidBalance, passes } = await this.summary(session, id);
-    return { success: true, data: { prepaidBalance, passes }, error: null };
+    const { shopId } = session.ownerSession;
+    // 고객 확인·선불 합계·횟수권 목록을 한 시점에서 읽는다(REPEATABLE READ READ ONLY).
+    const data = await this.database.withShopSnapshot(shopId, (client) => walletSummary(client, shopId, id));
+    return { success: true, data, error: null };
   }
 
   @Get('customers/:customerId/wallet/entries')

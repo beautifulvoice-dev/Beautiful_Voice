@@ -50,39 +50,7 @@ paths:
         '404': {$ref: '#/components/responses/WalletReadError'} # 고객 또는 해당 고객의 횟수권 없음
         '422': {$ref: '#/components/responses/WalletReadError'} # VALIDATION_FAILED — 항목 필터·허용하지 않는 쿼리
         default: {$ref: '#/components/responses/WalletReadError'}
-  /api/wallets/{customerId}:
-    parameters: [{$ref: '#/components/parameters/CustomerId'}]
-    get:
-      summary: 고객 지갑 요약 — 선불 잔액 + 보이는 횟수권(숨긴 횟수권 제외)
-      responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/WalletSummary'}}}}
-        '404': {$ref: '#/components/responses/Error'} # NOT_FOUND — 세션 매장에 없는 고객
-        default: {$ref: '#/components/responses/Error'}
   /api/wallet-entries:
-    get:
-      summary: 항목별 거래 내역(최신순) — 선불금이면 unitType=amount, 횟수권이면 unitType=sessions + passId
-      description: 삭제 표시된 거래는 빠진다. 커서는 (발생 시각, id).
-      parameters:
-        - {in: query, name: customerId, required: true, schema: {type: string, format: uuid}}
-        - {in: query, name: unitType, required: true, schema: {$ref: '#/components/schemas/UnitType'}}
-        - {in: query, name: passId, schema: {type: string, format: uuid}, description: 'unitType=sessions일 때 필수, amount면 보내지 않는다'}
-        - {in: query, name: cursor, schema: {type: string}}
-        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [items, nextCursor]
-                properties:
-                  items: {type: array, items: {$ref: '#/components/schemas/WalletEntry'}}
-                  nextCursor: {type: [string, 'null']}
-        '400': {$ref: '#/components/responses/Error'} # INVALID_CURSOR · INVALID_LIMIT
-        '404': {$ref: '#/components/responses/Error'} # NOT_FOUND — 세션 매장에 없는 고객, 또는 그 고객의 횟수권이 아님
-        '422': {$ref: '#/components/responses/Error'} # VALIDATION_FAILED — customerId·unitType·passId 형식
-        default: {$ref: '#/components/responses/Error'}
     post:
       summary: 결제·차감 기록. 응답에 적용 직후 잔액(선불) 또는 잔여 횟수(횟수권)
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
@@ -152,9 +120,6 @@ components:
               success: {const: false}
               data: {type: 'null'}
               error: {$ref: '#/components/schemas/Error'}
-    Error:
-      description: '{code, message, details}. message·details에 개인정보를 넣지 않는다'
-      content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
     NegotiatedError:
       description: 'Accept가 application/vnd.beautifulvoice.envelope+json이면 {success:false, data:null, error}, 아니면 {code, message, details}. HTTP 상태는 같다'
       content:
@@ -201,13 +166,6 @@ components:
       type: object
       required: [prepaidBalance, passes]
       properties:
-        prepaidBalance: {type: integer, description: '원. 음수 가능'}
-        passes: {type: array, items: {$ref: '#/components/schemas/PassSummary'}, description: '대표 먼저, 그다음 발급순'}
-    WalletSummary:
-      type: object
-      required: [customerId, prepaidBalance, passes]
-      properties:
-        customerId: {type: string, format: uuid}
         prepaidBalance: {type: integer, description: '원. 음수 가능'}
         passes: {type: array, items: {$ref: '#/components/schemas/PassSummary'}, description: '대표 먼저, 그다음 발급순'}
     CustomerPass:

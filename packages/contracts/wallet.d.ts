@@ -16,9 +16,8 @@ export interface PassSummary {
   version: number;
 }
 
-/** GET /api/wallets/{customerId} */
-export interface WalletSummary {
-  customerId: string;
+/** GET /api/customers/{customerId}/wallet 의 data */
+export interface CustomerWalletSummary {
   prepaidBalance: number;
   /** 보이는 횟수권만. 대표 먼저, 그다음 발급순 */
   passes: PassSummary[];
@@ -49,7 +48,7 @@ export interface WalletEntryInput {
   memo?: string | null;
 }
 
-/** GET /api/wallet-entries 항목 */
+/** 지갑 거래 한 줄. 고객 아래 조회는 customerId를 뺀 CustomerWalletEntry로 준다 */
 export interface WalletEntry {
   id: string;
   customerId: string;
@@ -95,7 +94,6 @@ export interface DeductCancelled extends WalletEntryRecorded {
 
 export type DeductCancelErrorCode = 'DEDUCT_NOT_CANCELLABLE' | 'DEDUCT_ALREADY_CANCELLED' | 'DEDUCT_CANCEL_EXPIRED' | 'VERSION_CONFLICT';
 
-export type CustomerWalletSummary = Omit<WalletSummary, 'customerId'>;
 export type CustomerWalletEntry = Omit<WalletEntry, 'customerId'>;
 export interface WalletReadResponse<T> {
   success: true;
