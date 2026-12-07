@@ -69,17 +69,15 @@ async function call(method, path, { cookie = ownerA, body, key = randomUUID() } 
   const text = await res.text();
   return { status: res.status, body: text ? JSON.parse(text) : null, replayed: res.headers.get('idempotent-replayed') };
 }
-const A = `/api/shops/${shopA}`;
-
-const C = `${A}/customers`;
+const C = '/api/customers';
 
 test('비활성화해도 예약은 예정 그대로, 고객 조회·예약 기록은 남고, 재활성화가 된다', async () => {
   const customer = (await call('POST', C, { body: { name: '비활성 합성', phone: '01000000077' } })).body;
   const staffId = randomUUID();
   await admin.query("INSERT INTO crm.staff (id, shop_id, name) VALUES ($1, $2, '원장')", [staffId, shopA]);
   const { rows: [appointment] } = await admin.query(
-    `INSERT INTO crm.appointment_m1 (shop_id, customer_id, staff_id, start_at, duration_min)
-     VALUES ($1, $2, $3, '2026-12-10T14:00:00+09:00', 60) RETURNING id`, [shopA, customer.id, staffId]);
+    `INSERT INTO crm.appointment_m1 (shop_id, customer_id, staff_id, start_at, duration_min, created_source)
+     VALUES ($1, $2, $3, '2026-12-10T14:00:00+09:00', 60, 'web_manual') RETURNING id`, [shopA, customer.id, staffId]);
 
   const off = await call('PUT', `${C}/${customer.id}/active`, { body: { version: 1, active: false } });
   assert.equal(off.status, 200);
@@ -115,7 +113,7 @@ test('이미 그 상태면 409 NO_CHANGE, 옛 version은 409 VERSION_CONFLICT, �
 
 test('다른 매장 원장은 비활성화할 수 없고, 같은 키 재전송은 한 번만 적용된다', async () => {
   const customer = (await call('POST', C, { body: { name: '격리 비활성 합성' } })).body;
-  assert.equal((await call('PUT', `/api/shops/${shopB}/customers/${customer.id}/active`, { cookie: ownerB, body: { version: 1, active: false } })).status, 404);
+  assert.equal((await call('PUT', `${C}/${customer.id}/active`, { cookie: ownerB, body: { version: 1, active: false } })).status, 404);
   const key = randomUUID();
   const first = await call('PUT', `${C}/${customer.id}/active`, { body: { version: 1, active: false }, key });
   const again = await call('PUT', `${C}/${customer.id}/active`, { body: { version: 1, active: false }, key });

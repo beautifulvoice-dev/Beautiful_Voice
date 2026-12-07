@@ -14,7 +14,7 @@ before(async () => {
   assert.ok(process.env.DATABASE_URL && process.env.DATABASE_MIGRATION_URL);
   await admin.connect();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic A'), ($2, 'Synthetic B')", [shopA, shopB]);
-  await admin.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, 'A', 'manual'), ($3, $4, 'B', 'manual')",
+  await admin.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, 'A', 'web_manual'), ($3, $4, 'B', 'web_manual')",
     [customerA, shopA, customerB, shopB]);
   await admin.query("INSERT INTO crm.menu (id, shop_id, name) VALUES ($1, $2, 'A'), ($3, $4, 'B')",
     [menuA, shopA, menuB, shopB]);
@@ -40,8 +40,8 @@ function add({ start, staff = staffA, customer = customerA, menu = menuA, cleanu
   return db.withShop(shopA, async (client) => {
     const { rows: [row] } = await client.query(
       `INSERT INTO crm.appointment_m1
-         (shop_id, customer_id, menu_id, staff_id, start_at, duration_min, cleanup_min, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         (shop_id, customer_id, menu_id, staff_id, start_at, duration_min, cleanup_min, status, created_source)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'web_manual')
        RETURNING id, version, lower(occupied) AS starts, upper(occupied) AS ends`,
       [shopA, customer, menu, staff, start, duration, cleanup, status],
     );
@@ -100,8 +100,8 @@ test('the app role can write the new columns: menu price, menu name snapshot, st
       'UPDATE crm.menu SET default_price = 50000, default_cleanup_min = 10 WHERE shop_id = $1 AND id = $2 RETURNING default_price', [shopA, menuA]);
     assert.equal(menu.default_price, 50000);
     const { rows: [appointment] } = await client.query(
-      `INSERT INTO crm.appointment_m1 (shop_id, customer_id, menu_id, staff_id, start_at, duration_min, menu_name_snapshot)
-       VALUES ($1, $2, $3, $4, '2026-12-05T01:00:00Z', 60, 'A') RETURNING id`, [shopA, customerA, menuA, staffA]);
+      `INSERT INTO crm.appointment_m1 (shop_id, customer_id, menu_id, staff_id, start_at, duration_min, menu_name_snapshot, created_source)
+       VALUES ($1, $2, $3, $4, '2026-12-05T01:00:00Z', 60, 'A', 'web_manual') RETURNING id`, [shopA, customerA, menuA, staffA]);
     await client.query('UPDATE crm.appointment_m1 SET menu_name_snapshot = NULL WHERE shop_id = $1 AND id = $2', [shopA, appointment.id]);
     const { rows: [settings] } = await client.query(
       'UPDATE crm.shop_settings SET require_staff_selection = true WHERE shop_id = $1 RETURNING require_staff_selection', [shopA]);

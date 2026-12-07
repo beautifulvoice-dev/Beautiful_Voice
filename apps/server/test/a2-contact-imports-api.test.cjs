@@ -115,7 +115,7 @@ test('같은 키·같은 본문 재전송은 처음 결과 그대로, 새 키로
 });
 
 test('숨김 고객의 번호도 건너뛰고 덮어쓰지 않는다 (AC-1-1-1)', async () => {
-  await admin.query("INSERT INTO crm.customer (shop_id, name, phone, active, deactivated_at, created_source) VALUES ($1, '숨긴 손님', '01000003001', false, now(), 'manual')", [shopA]);
+  await admin.query("INSERT INTO crm.customer (shop_id, name, phone, active, deactivated_at, created_source) VALUES ($1, '숨긴 손님', '01000003001', false, now(), 'web_manual')", [shopA]);
   const res = await send({ contacts: [{ name: '새 이름', phone: '010-0000-3001' }] });
   assert.equal(res.body.data.contactImport.rows[0].issue.code, 'PHONE_EXISTS');
   const { rows: [row] } = await admin.query("SELECT name, active FROM crm.customer WHERE shop_id = $1 AND phone = '01000003001'", [shopA]);

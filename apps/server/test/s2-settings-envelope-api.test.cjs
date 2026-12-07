@@ -1,5 +1,5 @@
-// 설정 6개(영업시간·매장 안내 정보·예약 규칙 GET·PUT)와 휴무 3개의 세션 주소와 공통 응답(success·data·error) — 실제 PostgreSQL + Nest 앱.
-// 설계: 해나 12/06 설정 PR 설계(D1~D4)·휴무 PR 설계(D1~D5). 합성 데이터만 쓴다(절대 규칙 8).
+// 설정 6개(영업시간·매장 안내 정보·예약 규칙 GET·PUT), 휴무 3개, 메뉴·담당자 6개의 세션 주소와 공통 응답(success·data·error) — 실제 PostgreSQL + Nest 앱.
+// 설계: 해나 12/06 설정 PR 설계(D1~D4)·휴무 PR 설계(D1~D5)·메뉴·담당자 PR 설계(D1~D5). 합성 데이터만 쓴다(절대 규칙 8).
 require('reflect-metadata');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
@@ -11,7 +11,10 @@ const { DatabaseService } = require('../dist/database.service.js');
 const { ApiExceptionFilter } = require('../dist/common/api-exception.filter.js');
 const { SettingsController } = require('../dist/settings/settings.controller.js');
 const { SettingsService } = require('../dist/settings/settings.service.js');
+const { CatalogController } = require('../dist/settings/catalog.controller.js');
+const { CatalogService } = require('../dist/settings/catalog.service.js');
 const { APP_SESSION_PURPOSE, signCookie } = require('../dist/owner-session.js');
+const { requestFingerprint } = require('../dist/common/idempotency.js');
 
 const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
 const SECRET = 'd2'.repeat(32);
@@ -28,7 +31,7 @@ before(async () => {
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic Settings A'), ($2, 'Synthetic Settings B')", [shopA, shopB]);
   await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
   class TestModule {}
-  Module({ controllers: [SettingsController], providers: [DatabaseService, SettingsService] })(TestModule);
+  Module({ controllers: [SettingsController, CatalogController], providers: [DatabaseService, SettingsService, CatalogService] })(TestModule);
   app = await NestFactory.create(TestModule, { logger: false });
   app.useGlobalFilters(new ApiExceptionFilter());
   await app.listen(0, '127.0.0.1');
@@ -38,7 +41,7 @@ before(async () => {
 after(async () => {
   await app?.close();
   try {
-    for (const table of ['idempotency_key', 'shop_closure', 'shop_settings', 'user_membership']) {
+    for (const table of ['idempotency_key', 'shop_closure', 'shop_settings', 'menu', 'staff', 'user_membership']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
@@ -65,7 +68,6 @@ async function call(method, path, { cookie = ownerA, bearer, body, raw, key = ra
   return { status: res.status, body: text ? JSON.parse(text) : null, type: header('content-type')?.split(';')[0], vary: header('vary'), replayed: header('idempotent-replayed') };
 }
 const S = '/api/settings';
-const LEGACY = `/api/shops/${shopA}/settings`;
 const HOURS = { 1: [{ open: '10:00', close: '19:00' }] };
 const INFO = { refundPolicy: '합성 환불 안내', naverPlaceUrl: 'https://example.com/place/9', instagramUrl: null, landingUrl: null, locationText: '합성시 1층' };
 
@@ -96,27 +98,26 @@ test('E1: 설정 6개는 세션 주소에서 공통 표현을 고르면 200을 �
   assert.deepEqual(assertEnvelope(await call('GET', `${S}/appointment-rules`), 200, ['requireStaffSelection']), { requireStaffSelection: true });
 });
 
-test('E2: Accept가 application/json이면 지금 모양 그대로이고, 옛 주소·앱 Bearer도 같은 값이다', async () => {
+test('E2: Accept가 application/json이면 지금 모양 그대로이고, 앱 Bearer도 같은 값이다', async () => {
   const plain = await call('GET', `${S}/shop-info`, { envelope: false });
   assert.deepEqual([plain.status, plain.type, plain.body.success], [200, 'application/json', undefined]);
-  const legacy = await call('GET', `${LEGACY}/shop-info`, { envelope: false });
-  assert.deepEqual(legacy.body, plain.body);
-  assert.deepEqual(assertEnvelope(await call('GET', `${LEGACY}/shop-info`), 200, ['shopInfo']).shopInfo, plain.body);
+  assert.deepEqual(assertEnvelope(await call('GET', `${S}/shop-info`), 200, ['shopInfo']).shopInfo, plain.body);
 
   const bearer = signCookie(Buffer.from(SECRET, 'hex'), APP_SESSION_PURPOSE, `${userA}:${shopA}`, 600);
   const viaApp = assertEnvelope(await call('GET', `${S}/business-hours`, { cookie: '', bearer }), 200, ['businessHours', 'businessHoursByDay']);
-  assert.deepEqual(viaApp, (await call('GET', `${LEGACY}/business-hours`, { envelope: false })).body);
+  assert.deepEqual(viaApp, (await call('GET', `${S}/business-hours`, { envelope: false })).body);
 });
 
-test('E3: 미로그인은 401, 옛 주소로 다른 매장 설정은 404 — 공통 오류이고 아무것도 바꾸지 않는다', async () => {
+test('E3: 미로그인은 401 공통 오류, 다른 매장 세션은 자기 매장 설정만 보고 바꾼다', async () => {
   assertFailure(await call('GET', `${S}/shop-info`, { cookie: '' }), 401, 'UNAUTHENTICATED');
   const before = (await call('GET', `${S}/shop-info`, { envelope: false })).body;
-  assertFailure(await call('GET', `${LEGACY}/shop-info`, { cookie: ownerB }), 404, 'SHOP_NOT_FOUND');
-  assertFailure(await call('PUT', `${LEGACY}/shop-info`, { cookie: ownerB, body: { ...INFO, refundPolicy: '다른 매장 합성' } }), 404, 'SHOP_NOT_FOUND');
-  assert.deepEqual((await call('GET', `${S}/shop-info`, { envelope: false })).body, before);
   // 세션 주소는 로그인한 매장만 본다 — B의 세션으로는 B의 빈 설정이다.
   const other = assertEnvelope(await call('GET', `${S}/shop-info`, { cookie: ownerB }), 200, ['shopInfo']);
   assert.equal(other.shopInfo.refundPolicy, null);
+  // B의 저장은 B에만 쓰인다 — A의 설정은 그대로다.
+  const savedB = assertEnvelope(await call('PUT', `${S}/shop-info`, { cookie: ownerB, body: { ...INFO, refundPolicy: '다른 매장 합성' } }), 200, ['shopInfo']);
+  assert.equal(savedB.shopInfo.refundPolicy, '다른 매장 합성');
+  assert.deepEqual((await call('GET', `${S}/shop-info`, { envelope: false })).body, before);
 });
 
 test('E4: 설정 오류 422는 공통 오류에 details를 그대로 싣는다', async () => {
@@ -127,11 +128,16 @@ test('E4: 설정 오류 422는 공통 오류에 details를 그대로 싣는다',
   assertFailure(await call('PUT', `${S}/appointment-rules`, { body: { requireStaffSelection: 'yes' } }), 422, 'VALIDATION_FAILED');
 });
 
-test('E5: 옛 주소·옛 표현으로 저장한 쓰기를 세션 주소·공통 표현으로 재시도하면 재생한다', async () => {
+test('E5: 전환 전 옛 주소·옛 표현으로 저장된 키를 세션 주소·공통 표현으로 재시도하면 재생한다', async () => {
+  // 옛 주소(/api/shops/{shopId}/settings/shop-info) 쓰기가 남긴 그대로 — 저장된 설정 + 옛 주소 지문의 키(키는 만료되지 않는다, ShopSessionGuard).
   const key = randomUUID();
   const body = { ...INFO, locationText: '재시도 합성 2층' };
-  const legacy = await call('PUT', `${LEGACY}/shop-info`, { body, key, envelope: false });
+  const legacy = await call('PUT', `${S}/shop-info`, { body, envelope: false });
   assert.equal(legacy.status, 200);
+  await admin.query(
+    'INSERT INTO crm.idempotency_key (shop_id, key, request_hash, response_status, response_body) VALUES ($1, $2, $3, 200, $4)',
+    [shopA, key, requestFingerprint('PUT', `/api/shops/${shopA}/settings/shop-info`, body), JSON.stringify(legacy.body)],
+  );
   const retried = await call('PUT', `${S}/shop-info`, { body, key });
   assert.equal(retried.replayed, 'true');
   assert.deepEqual(assertEnvelope(retried, 200, ['shopInfo']).shopInfo, legacy.body, '저장된 본문을 공통 표현으로만 감싼다');
@@ -139,7 +145,7 @@ test('E5: 옛 주소·옛 표현으로 저장한 쓰기를 세션 주소·공통
 });
 
 test('E6: 깨진 JSON은 설정 PUT에서 공통 400이고, 공통 응답 대상이 아닌 경로의 413은 일반 JSON이다', async () => {
-  for (const path of [`${S}/business-hours`, `${S}/shop-info`, `${S}/appointment-rules`, `${LEGACY}/shop-info`]) {
+  for (const path of [`${S}/business-hours`, `${S}/shop-info`, `${S}/appointment-rules`]) {
     const wrapped = assertFailure(await call('PUT', path, { raw: '{"businessHours":' }), 400, 'BAD_REQUEST');
     assert.doesNotMatch(wrapped.message, /JSON|Unexpected/, `${path}: 파서 내부 문구 대신 안내 문구`);
     const plain = await call('PUT', path, { raw: '{"businessHours":', envelope: false });
@@ -147,13 +153,13 @@ test('E6: 깨진 JSON은 설정 PUT에서 공통 400이고, 공통 응답 대상
   }
   const big = JSON.stringify({ refundPolicy: '합'.repeat(60_000) });
   assertFailure(await call('PUT', `${S}/shop-info`, { raw: big }), 413, 'PAYLOAD_TOO_LARGE');
-  // 공통 응답 대상이 아닌 경로(메뉴 추가)는 Accept로 공통 표현을 골라도 413 일반 JSON(#169 리뷰).
-  const notTarget = await call('POST', `/api/shops/${shopA}/menus`, { raw: JSON.stringify({ name: '합'.repeat(60_000) }) });
+  // 공통 응답 대상이 아닌 경로는 Accept로 공통 표현을 골라도 413 일반 JSON(#169 리뷰). 본문 파서는 라우팅 전이라, 다른 리소스를 옮겨도
+  // 뜻이 바뀌지 않게 어디에도 없는 경로로 본다(#194 리뷰 🟡1).
+  const notTarget = await call('POST', '/api/not-a-negotiated-route', { raw: JSON.stringify({ body: '합'.repeat(60_000) }) });
   assert.deepEqual([notTarget.status, notTarget.type, notTarget.body.code, notTarget.body.success], [413, 'application/json', 'PAYLOAD_TOO_LARGE', undefined]);
 });
 
 const CLOSURES = '/api/closures';
-const LEGACY_CLOSURES = `/api/shops/${shopA}/closures`;
 const clearClosures = () => admin.query('DELETE FROM crm.shop_closure WHERE shop_id IN ($1, $2)', [shopA, shopB]);
 
 test('C1: 휴무 3개는 세션 주소에서 공통 표현을 고르면 목록 closures·추가 closure로 감싸고, 삭제는 204 본문 없음이다', async () => {
@@ -166,15 +172,14 @@ test('C1: 휴무 3개는 세션 주소에서 공통 표현을 고르면 목록 c
   assert.deepEqual(assertEnvelope(await call('GET', CLOSURES), 200, ['closures']).closures, []);
 });
 
-test('C2: Accept가 application/json이면 지금 모양({ items }·Closure) 그대로이고, 옛 주소·앱 Bearer도 같은 값이다', async () => {
+test('C2: Accept가 application/json이면 지금 모양({ items }·Closure) 그대로이고, 앱 Bearer도 같은 값이다', async () => {
   await clearClosures();
-  const plain = await call('POST', LEGACY_CLOSURES, { body: { kind: 'holiday', startDate: '2026-12-25', endDate: '2026-12-25' }, envelope: false });
+  const plain = await call('POST', CLOSURES, { body: { kind: 'holiday', startDate: '2026-12-25', endDate: '2026-12-25' }, envelope: false });
   assert.deepEqual([plain.status, plain.type, plain.body.kind, plain.body.success], [201, 'application/json', 'holiday', undefined]);
   const list = await call('GET', CLOSURES, { envelope: false });
   assert.deepEqual([list.type, list.body], ['application/json', { items: [plain.body] }]);
   const bearer = signCookie(Buffer.from(SECRET, 'hex'), APP_SESSION_PURPOSE, `${userA}:${shopA}`, 600);
   assert.deepEqual(assertEnvelope(await call('GET', CLOSURES, { cookie: '', bearer }), 200, ['closures']).closures, [plain.body]);
-  assert.deepEqual(assertEnvelope(await call('GET', LEGACY_CLOSURES), 200, ['closures']).closures, [plain.body]);
 });
 
 test('C3: 다른 매장·없는 휴무는 404, 잘못된 휴무는 422 — 공통 오류이고 아무것도 바꾸지 않는다', async () => {
@@ -183,22 +188,74 @@ test('C3: 다른 매장·없는 휴무는 404, 잘못된 휴무는 422 — 공�
   assert.deepEqual(assertEnvelope(await call('GET', CLOSURES, { cookie: ownerB }), 200, ['closures']).closures, []);
   assertFailure(await call('DELETE', `${CLOSURES}/${mine.id}`, { cookie: ownerB }), 404, 'NOT_FOUND');
   assertFailure(await call('DELETE', `${CLOSURES}/not-a-uuid`), 404, 'NOT_FOUND');
-  assertFailure(await call('GET', LEGACY_CLOSURES, { cookie: ownerB }), 404, 'SHOP_NOT_FOUND');
-  assertFailure(await call('POST', LEGACY_CLOSURES, { cookie: ownerB, body: { kind: 'weekly', weekday: 2 } }), 404, 'SHOP_NOT_FOUND');
+  // B의 추가는 B에만 쓰인다 — 아래에서 A의 목록이 그대로인지 본다.
+  assert.equal((await call('POST', CLOSURES, { cookie: ownerB, body: { kind: 'weekly', weekday: 2 } })).status, 201);
   const bad = assertFailure(await call('POST', CLOSURES, { body: { kind: 'holiday', startDate: '2026-12-05', endDate: '2026-12-01' } }), 422, 'SETTINGS_INVALID');
   assert.deepEqual(bad.details, { reason: 'START_AFTER_END' });
   assert.deepEqual((await call('GET', CLOSURES, { envelope: false })).body.items, [mine]);
 });
 
-test('C4: 옛 표현으로 추가한 휴무를 세션 주소·공통 표현으로 재시도하면 재생하고, 깨진 JSON·413은 공통 오류다', async () => {
+test('C4: 옛 표현으로 추가한 휴무를 공통 표현으로 재시도하면 재생하고, 깨진 JSON·413은 공통 오류다', async () => {
   await clearClosures();
   const key = randomUUID();
   const body = { kind: 'vacation', startDate: '2026-12-30', endDate: '2027-01-02' };
-  const legacy = await call('POST', LEGACY_CLOSURES, { body, key, envelope: false });
+  const plain = await call('POST', CLOSURES, { body, key, envelope: false });
   const retried = await call('POST', CLOSURES, { body, key });
   assert.equal(retried.replayed, 'true');
-  assert.deepEqual(assertEnvelope(retried, 201, ['closure']).closure, legacy.body, '저장된 본문을 공통 표현으로만 감싼다');
+  assert.deepEqual(assertEnvelope(retried, 201, ['closure']).closure, plain.body, '저장된 본문을 공통 표현으로만 감싼다');
   assert.equal((await call('GET', CLOSURES, { envelope: false })).body.items.length, 1, '한 번만 저장');
   assertFailure(await call('POST', CLOSURES, { raw: '{"kind":' }), 400, 'BAD_REQUEST');
-  assertFailure(await call('POST', LEGACY_CLOSURES, { raw: JSON.stringify({ note: '합'.repeat(60_000) }) }), 413, 'PAYLOAD_TOO_LARGE');
+  assertFailure(await call('POST', CLOSURES, { raw: JSON.stringify({ note: '합'.repeat(60_000) }) }), 413, 'PAYLOAD_TOO_LARGE');
+});
+
+test('M1: 메뉴·담당자 6개는 세션 주소에서 공통 표현을 고르면 목록 menus·staff, 하나는 menu·staffMember로 감싼다', async () => {
+  const menu = assertEnvelope(await call('POST', '/api/menus', { body: { name: '합성 페이셜', defaultDurationMin: 60 } }), 201, ['menu']).menu;
+  assert.deepEqual([menu.name, menu.defaultDurationMin, menu.version], ['합성 페이셜', 60, 1]);
+  const hidden = assertEnvelope(await call('PATCH', `/api/menus/${menu.id}`, { body: { version: 1, active: false } }), 200, ['menu']).menu;
+  assert.deepEqual([hidden.active, hidden.version], [false, 2]);
+  assert.deepEqual(assertEnvelope(await call('GET', '/api/menus'), 200, ['menus']).menus, []);
+  assert.deepEqual(assertEnvelope(await call('GET', '/api/menus?includeInactive=true'), 200, ['menus']).menus, [hidden]);
+
+  const member = assertEnvelope(await call('POST', '/api/staff', { body: { name: '합성 담당' } }), 201, ['staffMember']).staffMember;
+  const renamed = assertEnvelope(await call('PATCH', `/api/staff/${member.id}`, { body: { version: 1, name: '합성 담당2' } }), 200, ['staffMember']).staffMember;
+  assert.deepEqual([renamed.name, renamed.version], ['합성 담당2', 2]);
+  assert.deepEqual(assertEnvelope(await call('GET', '/api/staff'), 200, ['staff']).staff, [renamed]);
+});
+
+test('M2: Accept가 application/json이면 지금 모양({ items }·Menu·Staff) 그대로이고, 앱 Bearer도 같은 값이다', async () => {
+  const plain = await call('POST', '/api/staff', { body: { name: '합성 옛 표현' }, envelope: false });
+  assert.deepEqual([plain.status, plain.type, plain.body.name, plain.body.success], [201, 'application/json', '합성 옛 표현', undefined]);
+  const list = await call('GET', '/api/staff', { envelope: false });
+  assert.deepEqual([list.type, list.body.items.at(-1)], ['application/json', plain.body]);
+  const bearer = signCookie(Buffer.from(SECRET, 'hex'), APP_SESSION_PURPOSE, `${userA}:${shopA}`, 600);
+  assert.deepEqual(assertEnvelope(await call('GET', '/api/staff', { cookie: '', bearer }), 200, ['staff']).staff, list.body.items);
+  const menus = (await call('GET', '/api/menus', { envelope: false })).body.items;
+  assert.deepEqual(assertEnvelope(await call('GET', '/api/menus'), 200, ['menus']).menus, menus);
+});
+
+test('M3: 다른 매장·없는 메뉴는 404, 잘못된 값 422·옛 version 409 — 공통 오류이고 아무것도 바꾸지 않는다', async () => {
+  const menu = (await call('POST', '/api/menus', { body: { name: '합성 상담' }, envelope: false })).body;
+  assertFailure(await call('PATCH', `/api/menus/${menu.id}`, { cookie: ownerB, body: { version: 1, name: '남의 매장' } }), 404, 'NOT_FOUND');
+  assertFailure(await call('PATCH', `/api/staff/${randomUUID()}`, { body: { version: 1, name: '없음' } }), 404, 'NOT_FOUND');
+  const bad = assertFailure(await call('POST', '/api/menus', { body: { name: ' ' } }), 422, 'VALIDATION_FAILED');
+  assert.deepEqual(bad.details.fields, [{ field: 'name', code: 'NAME_REQUIRED' }]);
+  const stale = assertFailure(await call('PATCH', `/api/menus/${menu.id}`, { body: { version: 9, name: '옛 버전' } }), 409, 'VERSION_CONFLICT');
+  assert.equal(stale.details.currentVersion, 1);
+  assert.equal(assertEnvelope(await call('GET', '/api/menus', { cookie: ownerB }), 200, ['menus']).menus.length, 0);
+  assert.equal((await call('GET', '/api/menus', { envelope: false })).body.items.find((m) => m.id === menu.id).name, '합성 상담');
+});
+
+test('M4: 옛 표현으로 추가한 메뉴를 공통 표현으로 재시도하면 재생하고, 깨진 JSON·413은 공통 오류다', async () => {
+  const key = randomUUID();
+  const body = { name: '합성 재시도 메뉴' };
+  const plain = await call('POST', '/api/menus', { body, key, envelope: false });
+  const retried = await call('POST', '/api/menus', { body, key });
+  assert.equal(retried.replayed, 'true');
+  assert.deepEqual(assertEnvelope(retried, 201, ['menu']).menu, plain.body, '저장된 본문을 공통 표현으로만 감싼다');
+  const all = (await call('GET', '/api/menus?includeInactive=true', { envelope: false })).body.items;
+  assert.equal(all.filter((m) => m.name === body.name).length, 1, '한 번만 저장');
+  for (const [method, path] of [['POST', '/api/menus'], ['PATCH', `/api/menus/${plain.body.id}`], ['POST', '/api/staff'], ['PATCH', `/api/staff/${randomUUID()}`]]) {
+    assertFailure(await call(method, path, { raw: '{"name":' }), 400, 'BAD_REQUEST');
+  }
+  assertFailure(await call('POST', '/api/staff', { raw: JSON.stringify({ name: '합'.repeat(60_000) }) }), 413, 'PAYLOAD_TOO_LARGE');
 });

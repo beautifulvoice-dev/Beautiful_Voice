@@ -174,6 +174,12 @@ export interface DismissedCompletion
 
 export type DismissedCompletionPage = Page<DismissedCompletion>;
 
+// 공통 표현(Accept: application/vnd.beautifulvoice.envelope+json)의 목록 data. 미리 보기·쓰기는 일반 JSON 본문 그대로가 data다.
+export interface ActionListData<T = ActionCard | DismissedCompletion> {
+  actions: T[];
+  nextCursor: string | null;
+}
+
 export type CardActionConflict =
   | (ErrorResponse<'VERSION_CONFLICT'> & { details: { currentVersion?: number } })
   | ErrorResponse<'UNDO_EXPIRED'>

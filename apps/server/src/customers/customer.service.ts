@@ -10,6 +10,7 @@ import type { PoolClient } from 'pg';
 import { ApiError } from '../common/api-error';
 import { decodeCursor, parseLimit, toPage } from '../common/pagination';
 import { lockShopWrites } from '../common/shop-lock';
+import type { SourceChannel } from '../common/source-channel';
 import { contentOf, insertNote } from './customer-notes.service';
 import { CustomerSmsSync } from './customer-sms-sync';
 
@@ -61,7 +62,7 @@ export class CustomerService {
   }
 
   /** 이름만 있어도 등록된다. 동명이인은 막지 않는다 — 화면이 먼저 sameNameCheck로 묻는다. 같은 번호는 409(rev.3.1 AC-MS-09). */
-  async create(client: PoolClient, shopId: string, input: unknown): Promise<Customer> {
+  async create(client: PoolClient, shopId: string, input: unknown, source: SourceChannel): Promise<Customer> {
     const body = objectOf(input);
     const typeErrors: FieldError[] = [];
     const checked = validateNewCustomer({
@@ -76,10 +77,10 @@ export class CustomerService {
     if (typeErrors.length > 0 || !checked.ok) throw invalid([...typeErrors, ...(checked.ok ? [] : checked.errors)]);
     const v = checked.value;
     if (v.phone !== null) await this.refuseTakenPhone(client, shopId, v.phone, null);
-    // created_source는 서버가 정한다: 원장 웹 등록 = manual(계약 #42).
-    const row = await insertCustomer(client, shopId, v, 'manual');
+    // 출처는 서버가 정한다(M12-R8, 설계 22 D8): 손 입력은 인증 종류로 web_manual/app_manual. 첫 기록도 같은 출처.
+    const row = await insertCustomer(client, shopId, v, source);
     // 같은 트랜잭션: 등록이 거부되면 첫 기록도 남지 않는다.
-    if (firstNote !== null) await insertNote(client, shopId, row.id, firstNote);
+    if (firstNote !== null) await insertNote(client, shopId, row.id, firstNote, source);
     return toCustomer(row);
   }
 
@@ -220,7 +221,7 @@ export class CustomerService {
  * 같은 번호 검사·매장 쓰기 잠금은 부르는 쪽이 먼저 한다. 잠금을 우회한 쓰기와 부딪히면 DB UNIQUE가 409로 막는다.
  */
 export async function insertCustomer(
-  client: PoolClient, shopId: string, v: CustomerValues, source: 'manual' | 'csv_import' | 'onboarding',
+  client: PoolClient, shopId: string, v: CustomerValues, source: SourceChannel,
 ): Promise<CustomerRow> {
   const { rows: [row] } = await client.query<CustomerRow>(
     `INSERT INTO crm.customer (shop_id, name, phone, notes, birthdate, address, neighborhood, created_source)

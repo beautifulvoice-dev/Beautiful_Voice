@@ -79,6 +79,9 @@ export class CustomerSmsSync {
         AND m.status = 'cancelled' AND m.cancel_reason = 'phone_changed'
         AND root.kind = 'completion_cycle' AND root.status = 'resolved' AND root.customer_id = m.customer_id
         AND a.status = 'completed' AND a.customer_id = m.customer_id AND a.cycle_seq = root.cycle_seq
+        -- 그 회차 차감을 취소했으면(F02-a) 취소된 차감 값을 안내하는 문자라 다시 만들지 않는다.
+        AND NOT EXISTS (SELECT 1 FROM crm.wallet_entry w WHERE w.shop_id = m.shop_id AND w.appointment_id = m.appointment_id
+          AND w.cycle_seq = root.cycle_seq AND w.label = 'deduct_cancel')
         AND NOT EXISTS (SELECT 1 FROM crm.action_cards r WHERE r.shop_id = m.shop_id AND r.source_sms_id = m.id
           AND (r.status IN ('pending', 'resolved') OR r.dismiss_reason IN ('user', 'sms_opt_out')))
       ORDER BY m.created_at, m.id

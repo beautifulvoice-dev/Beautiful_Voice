@@ -38,8 +38,9 @@ paths:
                 anyOf:
                   - { $ref: '#/components/schemas/CompletionActionPage' }
                   - { $ref: '#/components/schemas/DismissedCompletionPage' }
-        '400': { $ref: '#/components/responses/Error' }
-        default: { $ref: '#/components/responses/Error' }
+            application/vnd.beautifulvoice.envelope+json: { schema: { allOf: [{ $ref: '#/components/schemas/JsonSuccess' }, { properties: { data: { $ref: '#/components/schemas/ActionListData' } } }] } }
+        '400': { $ref: '#/components/responses/NegotiatedError' }
+        default: { $ref: '#/components/responses/NegotiatedError' }
   /api/actions/{id}/dismiss:
     parameters: [{ $ref: '#/components/parameters/ActionId' }]
     post:
@@ -61,8 +62,9 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/DismissingResult' }
+            application/vnd.beautifulvoice.envelope+json: { schema: { allOf: [{ $ref: '#/components/schemas/JsonSuccess' }, { properties: { data: { $ref: '#/components/schemas/DismissingResult' } } }] } }
         '409': { $ref: '#/components/responses/CardConflict' }
-        default: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/NegotiatedError' }
   /api/actions/{id}/undismiss:
     parameters: [{ $ref: '#/components/parameters/ActionId' }]
     post:
@@ -85,8 +87,9 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/UndismissResult' }
+            application/vnd.beautifulvoice.envelope+json: { schema: { allOf: [{ $ref: '#/components/schemas/JsonSuccess' }, { properties: { data: { $ref: '#/components/schemas/UndismissResult' } } }] } }
         '409': { $ref: '#/components/responses/CardConflict' }
-        default: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/NegotiatedError' }
   /api/actions/{id}/reopen:
     parameters: [{ $ref: '#/components/parameters/ActionId' }]
     post:
@@ -109,8 +112,9 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CompletionAction' }
+            application/vnd.beautifulvoice.envelope+json: { schema: { allOf: [{ $ref: '#/components/schemas/JsonSuccess' }, { properties: { data: { $ref: '#/components/schemas/CompletionAction' } } }] } }
         '409': { $ref: '#/components/responses/CardConflict' }
-        default: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/NegotiatedError' }
   /api/actions/resolve-batch:
     post:
       operationId: resolveCompletionActionsBatch
@@ -134,12 +138,15 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ResolveBatchResult' }
+            application/vnd.beautifulvoice.envelope+json: { schema: { allOf: [{ $ref: '#/components/schemas/JsonSuccess' }, { properties: { data: { $ref: '#/components/schemas/ResolveBatchResult' } } }] } }
         '409':
           description: 같은 멱등키의 일괄 승인이 아직 진행 중(BATCH_IN_PROGRESS). 잠시 뒤 같은 키로 다시 보냅니다.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
-        default: { $ref: '#/components/responses/Error' }
+            application/vnd.beautifulvoice.envelope+json:
+              schema: { $ref: '#/components/schemas/JsonFailure' }
+        default: { $ref: '#/components/responses/NegotiatedError' }
   /api/undo/{id}:
     parameters:
       - { in: path, name: id, required: true, schema: { $ref: '#/components/schemas/Id' }, description: Tier 1 자동 반영 원복 기록 ID(undoId) }
@@ -179,7 +186,8 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CompletionPreview' }
-        default: { $ref: '#/components/responses/Error' }
+            application/vnd.beautifulvoice.envelope+json: { schema: { allOf: [{ $ref: '#/components/schemas/JsonSuccess' }, { properties: { data: { $ref: '#/components/schemas/CompletionPreview' } } }] } }
+        default: { $ref: '#/components/responses/NegotiatedError' }
   /api/actions/{id}/resolve:
     parameters: [{ $ref: '#/components/parameters/ActionId' }]
     post:
@@ -216,6 +224,7 @@ paths:
                     failed: '#/components/schemas/TargetChanged'
                     needs_input: '#/components/schemas/NeedsInput'
                     follow_up: '#/components/schemas/FollowUpSettled'
+            application/vnd.beautifulvoice.envelope+json: { schema: { allOf: [{ $ref: '#/components/schemas/JsonSuccess' }, { properties: { data: { oneOf: [{ $ref: '#/components/schemas/Resolved' }, { $ref: '#/components/schemas/TargetChanged' }, { $ref: '#/components/schemas/NeedsInput' }, { $ref: '#/components/schemas/FollowUpSettled' }] } } }] } }
         '409':
           description: 카드 상태는 유지됩니다. COMPLETION_PREVIEW_REQUIRED이면 /preview를 다시 호출해 새 차감안을 확인합니다.
           content:
@@ -224,7 +233,8 @@ paths:
                 anyOf:
                   - { $ref: '#/components/schemas/PreviewRequired' }
                   - { $ref: '#/components/schemas/ActionConflict' }
-        default: { $ref: '#/components/responses/Error' }
+            application/vnd.beautifulvoice.envelope+json: { schema: { allOf: [{ $ref: '#/components/schemas/JsonFailure' }, { properties: { error: { anyOf: [{ $ref: '#/components/schemas/PreviewRequired' }, { $ref: '#/components/schemas/ActionConflict' }] } } }] } }
+        default: { $ref: '#/components/responses/NegotiatedError' }
 components:
   securitySchemes:
     SessionCookie: { type: apiKey, in: cookie, name: bv_session }
@@ -238,11 +248,18 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
+    NegotiatedError:
+      description: 'Accept가 application/vnd.beautifulvoice.envelope+json이면 {success:false, data:null, error}, 아니면 {code, message, details}. HTTP 상태는 같습니다'
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/Error' } }
+        application/vnd.beautifulvoice.envelope+json: { schema: { $ref: '#/components/schemas/JsonFailure' } }
     CardConflict:
-      description: 카드 상태는 바뀌지 않습니다. 목록을 다시 불러옵니다.
+      description: 카드 상태는 바뀌지 않습니다. 목록을 다시 불러옵니다. 공통 표현이면 error에 같은 본문이 담깁니다.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/CardActionConflict' }
+        application/vnd.beautifulvoice.envelope+json:
+          schema: { allOf: [{ $ref: '#/components/schemas/JsonFailure' }, { properties: { error: { $ref: '#/components/schemas/CardActionConflict' } } }] }
   headers:
     IdempotentReplayed: { schema: { type: boolean }, description: 저장된 결과를 재생할 때 true }
   schemas:
@@ -255,6 +272,35 @@ components:
         code: { type: string }
         message: { type: string }
         details: { type: object, additionalProperties: true }
+    JsonSuccess:
+      description: |
+        Accept에 application/vnd.beautifulvoice.envelope+json을 지정하면 받는 성공 표현. 목록은 data.actions·nextCursor,
+        나머지는 일반 JSON 본문이 그대로 data입니다. Accept가 application/json이면(앱·기존 소비자) 지금 모양 그대로입니다.
+      type: object
+      required: [success, data, error]
+      properties:
+        success: { type: boolean, enum: [true] }
+        error: { nullable: true, enum: [null] }
+    JsonFailure:
+      type: object
+      required: [success, data, error]
+      properties:
+        success: { type: boolean, enum: [false] }
+        data: { nullable: true, enum: [null] }
+        error: { $ref: '#/components/schemas/Error' }
+    ActionListData:
+      type: object
+      description: 공통 표현의 목록 data. actions는 요청한 status의 페이지 items와 같습니다.
+      required: [actions, nextCursor]
+      properties:
+        actions:
+          type: array
+          items:
+            anyOf:
+              - { $ref: '#/components/schemas/CompletionAction' }
+              - { $ref: '#/components/schemas/FollowUpAction' }
+              - { $ref: '#/components/schemas/DismissedCompletion' }
+        nextCursor: { type: string, nullable: true }
     WalletOverride:
       oneOf:
         - type: object
