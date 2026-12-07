@@ -473,3 +473,16 @@ test('운영 trace 조회는 전용 Bearer와 매장·추적 ID를 요구한다'
     [['tool', true], ['shop_id', true], ['trace_id', true]]);
   assert.deepEqual(get.parameters[0].schema.enum, ['trace']);
 });
+
+test('운영 trace 사건 칸은 서버 응답 칸과 같고 모두 늘 온다 (B8, #185 리뷰)', () => {
+  // apps/server/test/b8-action-log-db.test.cjs의 TRACE_EVENT_FIELDS와 같은 목록. 한쪽을 바꾸면 둘 다 바꾼다.
+  const fields = ['event_id', 'causation_id', 'event_type', 'result_code', 'recorded_at', 'actor', 'channel',
+    'target_kind', 'target_id', 'contact_id', 'before_ref', 'after_ref', 'reason_code', 'rule_version', 'elapsed_ms'];
+  const doc = load('ops-logs.openapi.yaml');
+  const item = doc.paths['/api/ops/logs'].get.responses['200'].content['application/json'].schema.properties.events.items;
+  assert.deepEqual(Object.keys(item.properties).sort(), [...fields].sort());
+  assert.deepEqual([...item.required].sort(), [...fields].sort());
+  const ref = doc.components.schemas.Ref;
+  assert.equal(ref.additionalProperties, false);
+  assert.deepEqual(Object.keys(ref.properties).sort(), ['id', 'kind', 'version']);
+});
