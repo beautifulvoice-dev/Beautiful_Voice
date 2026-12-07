@@ -179,13 +179,13 @@ test('P2: PATCH로 이미 그 값이면 200 지금 행(version 그대로, 함수
   assert.deepEqual(calls, []);
 });
 
-test('P3: 번호와 수신 거부를 한 PATCH로 바꾸면 UPDATE 한 번(version +1), 번호 정리 뒤 수신 거부 정리', async () => {
+test('P3: 번호와 수신 거부를 한 PATCH로 바꾸면 UPDATE 한 번(version +1), 수신 거부 정리가 번호 정리보다 먼저', async () => {
   const c = await add({ name: '패치둘 합성', phone: '01000000212' });
   calls.length = 0;
   const both = await patch(c.id, { version: 1, phone: '01000000213', smsOptOut: true });
   assert.deepEqual([both.status, both.body.phone, both.body.smsOptOut, both.body.version], [200, '01000000213', true, 2]);
-  assert.deepEqual(names(), ['cancelPendingSms', 'invalidateSmsCards', 'reissueApprovedPostVisit', 'resyncPreVisit', 'cancelPendingSms', 'invalidateSmsCards']);
-  assert.deepEqual(calls.slice(4).map((x) => x.reason), ['sms_opt_out', 'sms_opt_out']);
+  assert.deepEqual(names(), ['cancelPendingSms', 'invalidateSmsCards', 'cancelPendingSms', 'invalidateSmsCards', 'reissueApprovedPostVisit', 'resyncPreVisit']);
+  assert.deepEqual(calls.slice(0, 4).map((x) => x.reason), ['sms_opt_out', 'sms_opt_out', 'phone_changed', 'phone_changed']);
 });
 
 test('P4: PATCH 수신 거부의 문자 쪽 함수가 실패하면 함께 보낸 칸까지 전부 되돌린다', async () => {
