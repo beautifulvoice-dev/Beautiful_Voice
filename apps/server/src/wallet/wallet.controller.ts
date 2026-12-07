@@ -1,11 +1,13 @@
 import type {
-  CustomerPass, CustomerWalletEntries, CustomerWalletSummary, Page, WalletEntry, WalletEntryRecorded, WalletReadResponse, WalletSummary,
+  CustomerPass, CustomerWalletEntries, CustomerWalletSummary, DeductCancelled, Page, WalletEntry, WalletEntryRecorded, WalletReadResponse, WalletSummary,
 } from '@bv/contracts';
 import { Body, Catch, Controller, Get, Header, Param, Post, Query, Req, Res, UseFilters, UseGuards } from '@nestjs/common';
 import { ApiExceptionFilter, type ErrorContext } from '../common/api-exception.filter';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
+import { JsonRepresentation } from '../common/json-representation';
 import { OwnerSessionGuard, type OwnerSessionRequest } from '../common/owner-shop.guard';
 import { DatabaseService } from '../database.service';
+import { cancelPostVisitForCycle } from './deduct-cancel-sms';
 import { walletEntries, walletSummary } from './wallet-queries';
 import { WalletService, type CustomerPassRecord, type WalletEntryRecord } from './wallet.service';
 
@@ -64,6 +66,9 @@ export class WalletController {
     return { success: true, data: { walletEntries: history, nextCursor }, error: null };
   }
 
+  // 쓰기 주소는 그대로 둔다: 멱등 지문이 메서드·경로·쿼리·본문이라, 주소를 바꾸면 결과를 모르는 재시도가 거절되거나 중복 거래가 된다.
+  // Accept가 공통 미디어 타입일 때만 { success, data: { walletEntry | pass }, error }로 감싼다(저장·재생 본문은 그대로).
+  @JsonRepresentation((walletEntry: WalletEntryRecorded) => ({ walletEntry }))
   @Post('wallet-entries')
   async record(
     @Req() session: OwnerSessionRequest, @Body() body: unknown,
@@ -74,6 +79,7 @@ export class WalletController {
       async (client) => toRecorded(await this.wallet.recordManual(client, shopId, body)));
   }
 
+  @JsonRepresentation((pass: CustomerPass) => ({ pass }))
   @Post('passes')
   async issue(
     @Req() session: OwnerSessionRequest, @Body() body: unknown,
@@ -82,6 +88,21 @@ export class WalletController {
     const { shopId } = session.ownerSession;
     return idempotentWrite(this.database, shopId, request, response, 201,
       async (client) => toPass(await this.wallet.issuePassFromWeb(client, shopId, body)));
+  }
+
+  // 차감취소(설계 18): 지갑 반대 거래와 사후 문자 정리는 함께 성공·실패해야 한다(돈과 손님 문자) — 한 트랜잭션, 안쪽은 함수 둘.
+  @JsonRepresentation(({ warnings, ...walletEntry }: DeductCancelled) => ({ walletEntry, warnings }))
+  @Post('wallet-entries/:entryId/cancellations')
+  async cancelDeduct(
+    @Req() session: OwnerSessionRequest, @Param('entryId') entryId: string, @Body() body: unknown,
+    @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
+  ): Promise<DeductCancelled> {
+    const { shopId } = session.ownerSession;
+    return idempotentWrite(this.database, shopId, request, response, 201, async (client) => {
+      const entry = await this.wallet.cancelDeduction(client, shopId, entryId, body);
+      const warnings = await cancelPostVisitForCycle(client, shopId, entry.appointmentId!, entry.cycleSeq!);
+      return { ...toRecorded(entry), warnings };
+    });
   }
 }
 

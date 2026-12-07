@@ -207,16 +207,41 @@ describe('지갑 — 긴 드롭다운', () => {
 });
 
 describe('지갑 실제 API — 쓰기', () => {
-  it('세션 경로로 POST하고 Idempotency-Key를 붙인다', async () => {
-    const sent: { url: string; key: string | undefined; body: unknown }[] = [];
+  const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
+  const recorded = { id: 'e1', customerId: 'c1', unitType: 'sessions', passId: 'p1', label: 'deduct', signedDelta: -1, appointmentId: null,
+    cycleSeq: null, memo: null, version: 1, createdAt: '2026-12-06T00:00:00Z', updatedAt: '2026-12-06T00:00:00Z', prepaidBalance: null, remainingSessions: 4 };
+  const pass = { id: 'p2', customerId: 'c1', name: '합성 5회권', menuId: 'm1', menuName: '합성 메뉴', remainingSessions: 5, isPrimary: false, version: 1 };
+
+  it('세션 경로로 공통 응답을 요청하고 Idempotency-Key를 붙여, data.walletEntry·data.pass를 돌려준다', async () => {
+    const sent: { url: string; headers: Record<string, string>; body: unknown }[] = [];
     const http = createHttp(async (url, init) => {
-      sent.push({ url, key: (init.headers as Record<string, string>)['Idempotency-Key'], body: JSON.parse(init.body as string) });
-      return new Response('{}', { status: 201 });
+      sent.push({ url, headers: init.headers as Record<string, string>, body: JSON.parse(init.body as string) });
+      const data = url.endsWith('/passes') ? { pass } : { walletEntry: recorded };
+      return new Response(JSON.stringify({ success: true, data, error: null }), { status: 201, headers: { 'Content-Type': ENVELOPE } });
     });
     const api = createHttpWalletApi(http);
-    await api.record({ customerId: 'c1', unitType: 'sessions', passId: 'p1', label: 'deduct', value: 1 }, { idempotencyKey: 'k1' });
-    await api.issuePass({ customerId: 'c1', name: '합성 5회권', menuId: 'm1', sessions: 5 }, { idempotencyKey: 'k2' });
-    expect(sent.map(({ url, key }) => [url, key])).toEqual([['/api/wallet-entries', 'k1'], ['/api/passes', 'k2']]);
+    expect(await api.record({ customerId: 'c1', unitType: 'sessions', passId: 'p1', label: 'deduct', value: 1 }, { idempotencyKey: 'k1' })).toEqual(recorded);
+    expect(await api.issuePass({ customerId: 'c1', name: '합성 5회권', menuId: 'm1', sessions: 5 }, { idempotencyKey: 'k2' })).toEqual(pass);
+    expect(sent.map(({ url, headers }) => [url, headers['Idempotency-Key'], headers.Accept])).toEqual([
+      ['/api/wallet-entries', 'k1', `${ENVELOPE}, application/json;q=0.9`],
+      ['/api/passes', 'k2', `${ENVELOPE}, application/json;q=0.9`],
+    ]);
     expect(sent[0]!.body).toEqual({ customerId: 'c1', unitType: 'sessions', passId: 'p1', label: 'deduct', value: 1 });
+  });
+
+  it('공통 응답 오류는 error.code로 읽는다', async () => {
+    const http = createHttp(async () => new Response(
+      JSON.stringify({ success: false, data: null, error: { code: 'IDEMPOTENCY_KEY_REUSED', message: '합성', details: {} } }),
+      { status: 422, headers: { 'Content-Type': ENVELOPE } },
+    ));
+    await expect(createHttpWalletApi(http).record({ customerId: 'c1', unitType: 'amount', label: 'payment', value: 1 }, { idempotencyKey: 'k1' }))
+      .rejects.toMatchObject({ status: 422, code: 'IDEMPOTENCY_KEY_REUSED' });
+  });
+
+  it('감싼 성공인데 data.pass가 없으면 결과 모름(NetworkError)으로 본다', async () => {
+    const http = createHttp(async () => new Response(JSON.stringify({ success: true, data: {}, error: null }),
+      { status: 201, headers: { 'Content-Type': ENVELOPE } }));
+    await expect(createHttpWalletApi(http).issuePass({ customerId: 'c1', name: '합성', menuId: 'm1', sessions: 1 }, { idempotencyKey: 'k1' }))
+      .rejects.toBeInstanceOf(NetworkError);
   });
 });

@@ -10,14 +10,20 @@ export const KIND_CLASS = {
   closed: 'bg-cal-closed',
 } as const;
 
+export function cleanupClass(status: AppointmentStatus): string {
+  return status === 'completed'
+    ? 'bg-[repeating-linear-gradient(135deg,var(--cal-done)_0_4px,color-mix(in_srgb,var(--cal-done-text)_18%,var(--cal-done))_4px_6px)] text-cal-done-text'
+    : KIND_CLASS.cleanup + ' text-cal-appt-text';
+}
+
 /** 상태별 예약 칸(설계서 W1·캡처): 완료는 옅게, 노쇼는 빨강. 예정은 기본 관리 색. */
 export const STATUS_CLASS: Partial<Record<AppointmentStatus, string>> = {
   completed: 'bg-cal-done text-cal-done-text [&_b]:text-cal-done-text',
   no_show: 'bg-cal-noshow text-cal-noshow-text',
 };
 
-/** 관리 불가 또는 다른 예약과 겹친 예약(결정 R50, rev.3.1 §4.2): 흰 바탕 + 빨강 2px 안쪽 테두리. */
-export const OVERLAP_CLASS = 'z-[2] bg-paper shadow-[inset_0_0_0_2px_var(--cal-overlap)]';
+/** 겹침 배지와 함께 쓰는 옅은 붉은 음영. 카드 안쪽에만 적용한다. */
+export const OVERLAP_CLASS = 'bg-paper shadow-[inset_0_0_10px_color-mix(in_srgb,var(--cal-overlap)_20%,transparent)]';
 
 /** 상태 배지 톤(설계서 §7·§9.3: positive = 됐다 → 완료, critical = 노쇼). 캡처의 회색과 다르면 설계서를 따른다(11/21 옵마). 칸 바탕의 옅은 완료 색은 캡처대로. */
 export const STATUS_TONE: Partial<Record<AppointmentStatus, 'positive' | 'critical'>> = {

@@ -5,151 +5,160 @@ info:
   description: |
     M1 "손으로 쓰는 CRM" 계약. 명세 3 기능 2A-1(설정)·2A-2(고객)·2A-3(캘린더·예약).
     규약(F-05): 오류 {code,message,details} · 쓰기는 Idempotency-Key(같은 요청 = 메서드·경로·쿼리·본문) · 시각은 ISO-8601+offset(UTC 저장)
-    · 목록은 cursor · 모든 리소스는 경로의 shopId 범위이고, 로그인한 원장이 그 매장 소속이 아니면 404.
+    · 목록은 cursor · 모든 리소스는 로그인 세션(웹 쿠키·앱 Bearer)의 매장 범위다. 다른 매장의 리소스 id는 404(ADR-0009).
     동시 수정: 고칠 수 있는 행은 version을 돌려주고, 수정 요청에 받은 version을 실어 보낸다. 다르면 409 VERSION_CONFLICT.
     설정은 사람만 바꾼다(결정 R0). 이 경로들은 원장 세션 전용이고 AI 실행기는 쓰지 않는다.
     DB(#43, 스키마 crm): 예약은 appointment_m1. 메뉴·담당자·고객·예약의 version·updatedAt은 수정 때 DB 트리거가 올린다. 매장 설정 행은 매장을 만들 때 DB가 만든다.
     고객 created_source는 서버가 채운다(웹 등록 = manual) — 계약에는 없다.
 paths:
   # ── 설정 (BEA-166·167, 2A-1) ───────────────────────────
-  /api/shops/{shopId}/settings/business-hours:
-    parameters: [{$ref: '#/components/parameters/ShopId'}]
+  /api/settings/business-hours:
     get:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 영업시간 읽기 (null = 아직 넣지 않음 → 예약 저장 때 영업시간 검사 안 함)
-      responses: &settings_business_hours_get_responses
+      responses:
         '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/BusinessHoursResponse'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {$ref: '#/components/schemas/BusinessHoursResponse'}}}]}}}}
         default: {$ref: '#/components/responses/NegotiatedError'}
     put:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 영업시간 통째로 바꾸기. 이미 있는 예약은 그대로 둔다(파생 S2)
       parameters: &settings_put_parameters [{$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody: &settings_business_hours_put_requestBody {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/BusinessHoursBody'}}}}
-      responses: &settings_business_hours_put_responses
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/BusinessHoursBody'}}}}
+      responses:
         '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/BusinessHoursBody'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {$ref: '#/components/schemas/BusinessHoursBody'}}}]}}}}
         '422': {$ref: '#/components/responses/NegotiatedError'} # SETTINGS_INVALID, details {reason, at}
         default: {$ref: '#/components/responses/NegotiatedError'}
-  /api/shops/{shopId}/settings/shop-info:
-    parameters: [{$ref: '#/components/parameters/ShopId'}]
+  /api/settings/shop-info:
     # shop_settings의 환불 정책·매장 링크·위치(BEA-166). 영업시간처럼 매장당 한 행이라 통째로 바꾸고 version은 없다(마지막 저장이 남음).
     get:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 매장 안내 정보 읽기 (넣지 않은 칸은 null)
-      responses: &settings_shop_info_get_responses
+      responses:
         '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/ShopInfo'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [shopInfo], properties: {shopInfo: {$ref: '#/components/schemas/ShopInfo'}}}}}]}}}}
         default: {$ref: '#/components/responses/NegotiatedError'}
     put:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 매장 안내 정보 통째로 바꾸기 (null = 비우기)
       parameters: *settings_put_parameters
-      requestBody: &settings_shop_info_put_requestBody {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ShopInfo'}}}}
-      responses: &settings_shop_info_put_responses
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ShopInfo'}}}}
+      responses:
         '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/ShopInfo'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [shopInfo], properties: {shopInfo: {$ref: '#/components/schemas/ShopInfo'}}}}}]}}}}
         '422': {$ref: '#/components/responses/NegotiatedError'} # VALIDATION_FAILED, details.fields [{field, code}]
         default: {$ref: '#/components/responses/NegotiatedError'}
-  /api/shops/{shopId}/settings/appointment-rules:
-    parameters: [{$ref: '#/components/parameters/ShopId'}]
+  /api/settings/appointment-rules:
     # S3 rev.3.1 §3.2 담당자 필수 설정(shop_settings.require_staff_selection). 매장당 한 행.
     # ASSUMPTION: shop-info처럼 version 없이 통째로 바꾼다(마지막 저장이 남음). 설정 버전 저장 방식은 리더 확인 뒤 더한다(추가 필드라 호환).
     get:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 예약 규칙 읽기
-      responses: &settings_appointment_rules_get_responses
+      responses:
         '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentRules'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {$ref: '#/components/schemas/AppointmentRules'}}}]}}}}
         default: {$ref: '#/components/responses/NegotiatedError'}
     put:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 예약 규칙 바꾸기. 켜면 새 예약·시간·담당자 변경에서 담당자를 요구한다(기존 미지정 예약의 메모 수정은 허용)
       parameters: *settings_put_parameters
-      requestBody: &settings_appointment_rules_put_requestBody {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentRules'}}}}
-      responses: &settings_appointment_rules_put_responses
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentRules'}}}}
+      responses:
         '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentRules'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {$ref: '#/components/schemas/AppointmentRules'}}}]}}}}
         '422': {$ref: '#/components/responses/NegotiatedError'} # VALIDATION_FAILED, details.fields [{field, code}]
         default: {$ref: '#/components/responses/NegotiatedError'}
-  /api/shops/{shopId}/closures:
-    parameters: [{$ref: '#/components/parameters/ShopId'}]
+  /api/closures:
     get:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 휴무 목록(매주 요일 휴무·공휴일·휴가)
       responses:
-        '200': {description: OK, content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Closure'}}}}}}}
-        default: {$ref: '#/components/responses/Error'}
+        '200': {description: OK, content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Closure'}}}}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [closures], properties: {closures: {type: array, items: {$ref: '#/components/schemas/Closure'}}}}}}]}}}}
+        default: {$ref: '#/components/responses/NegotiatedError'}
     post:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 휴무 추가
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ClosureInput'}}}}
       responses:
-        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/Closure'}}}}
-        '422': {$ref: '#/components/responses/Error'} # SETTINGS_INVALID
-        default: {$ref: '#/components/responses/Error'}
-  /api/shops/{shopId}/closures/{closureId}:
-    parameters: [{$ref: '#/components/parameters/ShopId'}, {in: path, name: closureId, required: true, schema: {type: string, format: uuid}}]
+        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/Closure'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [closure], properties: {closure: {$ref: '#/components/schemas/Closure'}}}}}]}}}}
+        '422': {$ref: '#/components/responses/NegotiatedError'} # SETTINGS_INVALID
+        default: {$ref: '#/components/responses/NegotiatedError'}
+  /api/closures/{closureId}:
+    parameters: [{in: path, name: closureId, required: true, schema: {type: string, format: uuid}}]
     delete:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 휴무 지우기
-      description: shop_closure에는 version이 없다 — 행을 고치지 않고 추가·삭제만 하므로 동시 수정 충돌이 없다(삭제가 겹치면 두 번째는 404)
+      description: shop_closure에는 version이 없다 — 행을 고치지 않고 추가·삭제만 하므로 동시 수정 충돌이 없다(삭제가 겹치면 두 번째는 404). 204는 Accept와 상관없이 본문이 없다
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       responses:
         '204': {description: Deleted}
-        default: {$ref: '#/components/responses/Error'}
-  /api/shops/{shopId}/menus:
-    parameters: [{$ref: '#/components/parameters/ShopId'}]
+        default: {$ref: '#/components/responses/NegotiatedError'}
+  /api/menus:
     get:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 메뉴 목록. 기본은 사용 중(active)만
-      parameters: [{$ref: '#/components/parameters/IncludeInactive'}]
+      parameters: &catalog_list_parameters [{$ref: '#/components/parameters/IncludeInactive'}]
       responses:
-        '200': {description: OK, content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Menu'}}}}}}}
-        default: {$ref: '#/components/responses/Error'}
+        '200': {description: OK, content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Menu'}}}}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [menus], properties: {menus: {type: array, items: {$ref: '#/components/schemas/Menu'}}}}}}]}}}}
+        default: {$ref: '#/components/responses/NegotiatedError'}
     post:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 메뉴 추가
-      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      parameters: &catalog_write_parameters [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/MenuInput'}}}}
       responses:
-        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/Menu'}}}}
-        '422': {$ref: '#/components/responses/Error'} # VALIDATION_FAILED, details.fields
-        default: {$ref: '#/components/responses/Error'}
-  /api/shops/{shopId}/menus/{menuId}:
-    parameters: [{$ref: '#/components/parameters/ShopId'}, {in: path, name: menuId, required: true, schema: {type: string, format: uuid}}]
+        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/Menu'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [menu], properties: {menu: {$ref: '#/components/schemas/Menu'}}}}}]}}}}
+        '422': {$ref: '#/components/responses/NegotiatedError'} # VALIDATION_FAILED, details.fields
+        default: {$ref: '#/components/responses/NegotiatedError'}
+  /api/menus/{menuId}:
+    parameters: [{$ref: '#/components/parameters/MenuId'}]
     patch:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 메뉴 고치기·쓰지 않음(active=false). 지우지 않는다 — 지난 예약이 메뉴를 가리킨다
-      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      parameters: *catalog_write_parameters
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/MenuPatch'}}}}
       responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Menu'}}}}
-        '409': {$ref: '#/components/responses/Error'} # VERSION_CONFLICT
-        '422': {$ref: '#/components/responses/Error'}
-        default: {$ref: '#/components/responses/Error'}
-  /api/shops/{shopId}/staff:
-    parameters: [{$ref: '#/components/parameters/ShopId'}]
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Menu'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [menu], properties: {menu: {$ref: '#/components/schemas/Menu'}}}}}]}}}}
+        '409': {$ref: '#/components/responses/NegotiatedError'} # VERSION_CONFLICT
+        '422': {$ref: '#/components/responses/NegotiatedError'}
+        default: {$ref: '#/components/responses/NegotiatedError'}
+  /api/staff:
     get:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 담당자 목록(로그인하지 않는 예약 자원). 기본은 active만
-      parameters: [{$ref: '#/components/parameters/IncludeInactive'}]
+      parameters: *catalog_list_parameters
       responses:
-        '200': {description: OK, content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Staff'}}}}}}}
-        default: {$ref: '#/components/responses/Error'}
+        '200': {description: OK, content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Staff'}}}}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [staff], properties: {staff: {type: array, items: {$ref: '#/components/schemas/Staff'}}}}}}]}}}}
+        default: {$ref: '#/components/responses/NegotiatedError'}
     post:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 담당자 추가
-      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      parameters: *catalog_write_parameters
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [name], properties: {name: {type: string}}}}}}
       responses:
-        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/Staff'}}}}
-        '422': {$ref: '#/components/responses/Error'}
-        default: {$ref: '#/components/responses/Error'}
-  /api/shops/{shopId}/staff/{staffId}:
-    parameters: [{$ref: '#/components/parameters/ShopId'}, {$ref: '#/components/parameters/StaffId'}]
+        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/Staff'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [staffMember], properties: {staffMember: {$ref: '#/components/schemas/Staff'}}}}}]}}}}
+        '422': {$ref: '#/components/responses/NegotiatedError'}
+        default: {$ref: '#/components/responses/NegotiatedError'}
+  /api/staff/{staffId}:
+    parameters: [{$ref: '#/components/parameters/StaffId'}]
     patch:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 담당자 이름 고치기·쓰지 않음. 기존 예약은 그대로 둔다
-      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      parameters: *catalog_write_parameters
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [version], properties: {version: {type: integer}, name: {type: string}, active: {type: boolean}}}}}}
       responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Staff'}}}}
-        '409': {$ref: '#/components/responses/Error'}
-        '422': {$ref: '#/components/responses/Error'}
-        default: {$ref: '#/components/responses/Error'}
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Staff'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [staffMember], properties: {staffMember: {$ref: '#/components/schemas/Staff'}}}}}]}}}}
+        '409': {$ref: '#/components/responses/NegotiatedError'}
+        '422': {$ref: '#/components/responses/NegotiatedError'}
+        default: {$ref: '#/components/responses/NegotiatedError'}
 
   # ── 고객 (BEA-172·173, 2A-2) ───────────────────────────
-  /api/shops/{shopId}/customers:
-    parameters: [{$ref: '#/components/parameters/ShopId'}]
+  /api/customers:
     get:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 고객 목록·검색. q는 이름(띄어쓰기 무시) 또는 전화번호 숫자 3자리 이상. 이름순
-      parameters: &customers_get_parameters
+      parameters:
         - {in: query, name: q, schema: {type: string}}
         - {$ref: '#/components/parameters/IncludeInactive'}
         - {in: query, name: cursor, schema: {type: string}}
         - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
-      responses: &customers_get_responses
+      responses:
         '200':
           description: OK
           content:
@@ -157,10 +166,11 @@ paths:
             application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [customers, nextCursor], properties: {customers: {type: array, items: {$ref: '#/components/schemas/Customer'}}, nextCursor: {type: [string, 'null']}}}}}]}}
         default: {$ref: '#/components/responses/NegotiatedError'}
     post:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 고객 등록. 이름만 있어도 된다(편한 입력). 동명이인은 막지 않는다 — 먼저 same-name-check로 묻는다. 같은 매장에 같은 번호 고객(숨김 포함)이 있으면 409 PHONE_IN_USE
-      parameters: &customers_post_parameters [{$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody: &customers_post_requestBody {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CustomerInput'}}}}
-      responses: &customers_post_responses
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CustomerInput'}}}}
+      responses:
         '201':
           description: Created
           content:
@@ -169,23 +179,24 @@ paths:
         '409': {$ref: '#/components/responses/NegotiatedError'} # PHONE_IN_USE, details {customerId, active}
         '422': {$ref: '#/components/responses/NegotiatedError'} # VALIDATION_FAILED, details.fields [{field, code}]
         default: {$ref: '#/components/responses/NegotiatedError'}
-  /api/shops/{shopId}/customers/same-name-check:
-    parameters: [{$ref: '#/components/parameters/ShopId'}]
+  /api/customers/same-name-check:
     post:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 같은 이름 고객 후보(저장하지 않는 조회라 Idempotency-Key 없음). 병합은 하지 않는다
-      requestBody: &customers_same_name_check_post_requestBody {required: true, content: {application/json: {schema: {type: object, required: [name], properties: {name: {type: string}, phone: {type: [string, 'null']}, excludeId: {type: string, format: uuid}}}}}}
-      responses: &customers_same_name_check_post_responses
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [name], properties: {name: {type: string}, phone: {type: [string, 'null']}, excludeId: {type: string, format: uuid}}}}}}
+      responses:
         '200':
           description: OK
           content:
             application/json: {schema: {$ref: '#/components/schemas/SameNameCheckResponse'}}
             application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {$ref: '#/components/schemas/SameNameCheckResponse'}}}]}}
         default: {$ref: '#/components/responses/NegotiatedError'}
-  /api/shops/{shopId}/customers/{customerId}:
-    parameters: [{$ref: '#/components/parameters/ShopId'}, {$ref: '#/components/parameters/CustomerId'}]
+  /api/customers/{customerId}:
+    parameters: [{$ref: '#/components/parameters/CustomerId'}]
     get:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 고객 한 명(비활성 고객도 읽힌다 — 예약·지갑 기록은 남는다, 결정 R30)
-      responses: &customers_customerId_get_responses
+      responses:
         '200':
           description: OK
           content:
@@ -193,10 +204,11 @@ paths:
             application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [customer], properties: {customer: {$ref: '#/components/schemas/Customer'}}}}}]}}
         default: {$ref: '#/components/responses/NegotiatedError'}
     patch:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 고객 고치기. 보낸 필드만 바뀐다. null은 비우기. 다른 고객의 번호로 바꾸면 409 PHONE_IN_USE
-      parameters: &customers_customerId_patch_parameters [{$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody: &customers_customerId_patch_requestBody {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CustomerPatch'}}}}
-      responses: &customers_customerId_patch_responses
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CustomerPatch'}}}}
+      responses:
         '200':
           description: OK
           content:
@@ -205,13 +217,14 @@ paths:
         '409': {$ref: '#/components/responses/NegotiatedError'} # VERSION_CONFLICT · PHONE_IN_USE {customerId, active}
         '422': {$ref: '#/components/responses/NegotiatedError'}
         default: {$ref: '#/components/responses/NegotiatedError'}
-  /api/shops/{shopId}/customers/{customerId}/active:
-    parameters: [{$ref: '#/components/parameters/ShopId'}, {$ref: '#/components/parameters/CustomerId'}]
+  /api/customers/{customerId}/active:
+    parameters: [{$ref: '#/components/parameters/CustomerId'}]
     put:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 비활성화(삭제 대신)·재활성화. 예약은 자동 취소하지 않는다(결정 R30·S4)
-      parameters: &customers_customerId_active_put_parameters [{$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody: &customers_customerId_active_put_requestBody {required: true, content: {application/json: {schema: {type: object, required: [version, active], properties: {version: {type: integer}, active: {type: boolean}}}}}}
-      responses: &customers_customerId_active_put_responses
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [version, active], properties: {version: {type: integer}, active: {type: boolean}}}}}}
+      responses:
         '200':
           description: OK
           content:
@@ -220,13 +233,14 @@ paths:
         '409': {$ref: '#/components/responses/NegotiatedError'} # VERSION_CONFLICT · NO_CHANGE
         default: {$ref: '#/components/responses/NegotiatedError'}
 
-  /api/shops/{shopId}/customers/{customerId}/sms-opt-out:
-    parameters: [{$ref: '#/components/parameters/ShopId'}, {$ref: '#/components/parameters/CustomerId'}]
+  /api/customers/{customerId}/sms-opt-out:
+    parameters: [{$ref: '#/components/parameters/CustomerId'}]
     put:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 문자 수신 거부 켜기·끄기(rev.3.1 §4.1). 켜면 같은 저장 안에서 그 고객의 대기 문자 취소·미승인 문자 카드 무효, 끄면 앞으로 예약의 사전 안내 다시 만들기(설계 D5)
-      parameters: &customers_customerId_sms_opt_out_put_parameters [{$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody: &customers_customerId_sms_opt_out_put_requestBody {required: true, content: {application/json: {schema: {type: object, required: [version, smsOptOut], properties: {version: {type: integer}, smsOptOut: {type: boolean}}}}}}
-      responses: &customers_customerId_sms_opt_out_put_responses
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [version, smsOptOut], properties: {version: {type: integer}, smsOptOut: {type: boolean}}}}}}
+      responses:
         '200':
           description: OK
           content:
@@ -234,14 +248,15 @@ paths:
             application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [customer], properties: {customer: {$ref: '#/components/schemas/Customer'}}}}}]}}
         '409': {$ref: '#/components/responses/NegotiatedError'} # VERSION_CONFLICT · NO_CHANGE
         default: {$ref: '#/components/responses/NegotiatedError'}
-  /api/shops/{shopId}/customers/{customerId}/notes:
-    parameters: [{$ref: '#/components/parameters/ShopId'}, {$ref: '#/components/parameters/CustomerId'}]
+  /api/customers/{customerId}/notes:
+    parameters: [{$ref: '#/components/parameters/CustomerId'}]
     get:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 고객 누적 기록 목록(최신순). 숨김 고객도 읽힌다
-      parameters: &customers_customerId_notes_get_parameters
+      parameters:
         - {in: query, name: cursor, schema: {type: string}}
         - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
-      responses: &customers_customerId_notes_get_responses
+      responses:
         '200':
           description: OK
           content:
@@ -249,10 +264,11 @@ paths:
             application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [notes, nextCursor], properties: {notes: {type: array, items: {$ref: '#/components/schemas/CustomerNote'}}, nextCursor: {type: [string, 'null']}}}}}]}}
         default: {$ref: '#/components/responses/NegotiatedError'}
     post:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 기록 추가(rev.3.1 §4.1). 덮어쓰지 않고 쌓는다. 고객 version은 그대로
-      parameters: &customers_customerId_notes_post_parameters [{$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody: &customers_customerId_notes_post_requestBody {required: true, content: {application/json: {schema: {type: object, required: [content], properties: {content: {type: string}}}}}}
-      responses: &customers_customerId_notes_post_responses
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [content], properties: {content: {type: string}}}}}}
+      responses:
         '201':
           description: Created
           content:
@@ -260,41 +276,18 @@ paths:
             application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [note], properties: {note: {$ref: '#/components/schemas/CustomerNote'}}}}}]}}
         '422': {$ref: '#/components/responses/NegotiatedError'} # VALIDATION_FAILED, fields [{field: content, code: CONTENT_REQUIRED}]
         default: {$ref: '#/components/responses/NegotiatedError'}
-
   # ── 캘린더·예약 (BEA-175·160·177·176·178·179, 2A-3) ─────
-  /api/shops/{shopId}/calendar:
-    parameters: [{$ref: '#/components/parameters/ShopId'}]
+  /api/appointments:
     get:
-      summary: 캘린더 한 화면치(담당자·예약·활성 차단). from~to는 매장 날짜, 마지막 날 포함, 최대 42일
-      description: 점유 [시작, 시작+시술+정리)나 차단이 기간에 걸치면 포함한다. 취소·무효 예약도 오지만 화면은 그리지 않는다. 예약의 overlappingAppointmentIds·blockedBy는 조회 시점에 계산한다(기간 가장자리 밖 예약과의 겹침 포함).
+      security: [{ownerSession: []}, {appBearer: []}]
+      summary: 캘린더 기간과 겹치는 예약 목록
+      description: 매장 날짜 양 끝 포함 최대 42일. 시술·정리 점유가 기간에 걸친 예약을 시작·ID 오름차순으로 반환한다. 취소·무효 및 예약·차단 겹침 정보는 캘린더 집계와 같은 기준이다.
       parameters:
-        - {in: query, name: from, required: true, schema: {type: string, format: date}}
-        - {in: query, name: to, required: true, schema: {type: string, format: date}}
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [staff, appointments, blocks]
-                properties:
-                  staff: {type: array, items: {$ref: '#/components/schemas/Staff'}}
-                  appointments: {type: array, items: {$ref: '#/components/schemas/Appointment'}}
-                  blocks: {type: array, items: {$ref: '#/components/schemas/CalendarBlock'}}
-        '400': {$ref: '#/components/responses/Error'} # INVALID_RANGE
-        default: {$ref: '#/components/responses/Error'}
-  /api/shops/{shopId}/appointments:
-    parameters: [{$ref: '#/components/parameters/ShopId'}]
-    get:
-      summary: &appointments_get_summary 캘린더 기간과 겹치는 예약 목록
-      description: &appointments_get_description 매장 날짜 양 끝 포함 최대 42일. 시술·정리 점유가 기간에 걸친 예약을 시작·ID 오름차순으로 반환한다. 취소·무효 및 예약·차단 겹침 정보는 캘린더 집계와 같은 기준이다.
-      parameters: &appointments_get_parameters
         - {in: query, name: from, required: true, schema: {type: string, format: date}}
         - {in: query, name: to, required: true, schema: {type: string, format: date}}
         - {in: query, name: cursor, schema: {type: string}, description: 같은 기간의 이전 페이지가 돌려준 불투명 커서}
         - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
-      responses: &appointments_get_responses
+      responses:
         '200':
           description: OK
           content:
@@ -313,13 +306,13 @@ paths:
                   error: {type: 'null'}
         '400': {$ref: '#/components/responses/AppointmentListError'} # INVALID_RANGE / INVALID_CURSOR / INVALID_LIMIT
         '401': {$ref: '#/components/responses/AppointmentListError'}
-        '404': {$ref: '#/components/responses/AppointmentListError'}
         default: {$ref: '#/components/responses/AppointmentListError'}
     post:
-      summary: &appointments_post_summary 예약 등록(상태 scheduled). 겹침·차단·영업시간 밖·휴무는 거부하지 않고 warnings와 함께 저장한다(rev.3.1 §4.2)
-      parameters: &appointments_post_parameters [{$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody: &appointments_post_requestBody {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentInput'}}}}
-      responses: &appointments_post_responses
+      security: [{ownerSession: []}, {appBearer: []}]
+      summary: 예약 등록(상태 scheduled). 겹침·차단·영업시간 밖·휴무는 거부하지 않고 warnings와 함께 저장한다(rev.3.1 §4.2)
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentInput'}}}}
+      responses:
         '201':
           description: Created
           content:
@@ -329,16 +322,16 @@ paths:
         # 담당자 필수 설정이 켜졌는데 미지정이면 staffId REQUIRED
         '422': {$ref: '#/components/responses/NegotiatedError'}
         default: {$ref: '#/components/responses/NegotiatedError'}
-  /api/shops/{shopId}/appointments/preview-warnings:
-    parameters: [{$ref: '#/components/parameters/ShopId'}]
+  /api/appointments/preview-warnings:
     post:
-      summary: &appointments_preview_warnings_post_summary 저장 전 경고 미리 보기. 저장과 같은 서버 판정이고 아무것도 쓰지 않는다(Idempotency-Key 없음)
-      description: &appointments_preview_warnings_post_description |
+      security: [{ownerSession: []}, {appBearer: []}]
+      summary: 저장 전 경고 미리 보기. 저장과 같은 서버 판정이고 아무것도 쓰지 않는다(Idempotency-Key 없음)
+      description: |
         새 예약은 등록 본문과 같은 값을 보낸다. 단 customerId는 선택이다(고객을 고르기 전·새 고객 입력 중에도 부를 수 있게 — 판정에 고객은 쓰지 않는다. 보내면 등록처럼 검사).
         기존 예약 수정은 appointmentId·version과 바꿀 필드만 보낸다 — 서버가 현재 값에 합치고 그 예약 자신은 겹침에서 뺀다.
         결과는 저장 시점까지 보장되지 않는다. 저장 응답의 warnings가 최종이다.
-      requestBody: &appointments_preview_warnings_post_requestBody {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentPreviewRequest'}}}}
-      responses: &appointments_preview_warnings_post_responses
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentPreviewRequest'}}}}
+      responses:
         '200':
           description: OK
           content:
@@ -347,11 +340,12 @@ paths:
         '409': {$ref: '#/components/responses/NegotiatedError'} # VERSION_CONFLICT (details.currentVersion)
         '422': {$ref: '#/components/responses/NegotiatedError'} # VALIDATION_FAILED — appointmentId가 이 매장에 없으면 appointmentId NOT_FOUND
         default: {$ref: '#/components/responses/NegotiatedError'}
-  /api/shops/{shopId}/appointments/{appointmentId}:
-    parameters: [{$ref: '#/components/parameters/ShopId'}, {$ref: '#/components/parameters/AppointmentId'}]
+  /api/appointments/{appointmentId}:
+    parameters: [{$ref: '#/components/parameters/AppointmentId'}]
     get:
-      summary: &appointments_appointmentId_get_summary 예약 한 건
-      responses: &appointments_appointmentId_get_responses
+      security: [{ownerSession: []}, {appBearer: []}]
+      summary: 예약 한 건
+      responses:
         '200':
           description: OK
           content:
@@ -359,10 +353,11 @@ paths:
             application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [appointment], properties: {appointment: {$ref: '#/components/schemas/Appointment'}}}}}]}}
         default: {$ref: '#/components/responses/NegotiatedError'}
     patch:
-      summary: &appointments_appointmentId_patch_summary 예약 일반 수정 또는 상태 변경
-      description: &appointments_appointmentId_patch_description 상태 변경은 version과 status만 보낸다. 일반 수정 필드와 섞으면 422다. 기존 예약 경고·상태 전이 규칙을 각각 적용한다.
-      parameters: &appointments_appointmentId_patch_parameters [{$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody: &appointments_appointmentId_patch_requestBody
+      security: [{ownerSession: []}, {appBearer: []}]
+      summary: 예약 일반 수정 또는 상태 변경
+      description: 상태 변경은 version과 status만 보낸다. 일반 수정 필드와 섞으면 422다. 기존 예약 경고·상태 전이 규칙을 각각 적용한다.
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
         required: true
         content:
           application/json:
@@ -370,7 +365,7 @@ paths:
               oneOf:
                 - $ref: '#/components/schemas/AppointmentPatch'
                 - $ref: '#/components/schemas/AppointmentStatusPatch'
-      responses: &appointments_appointmentId_patch_responses
+      responses:
         '200':
           description: OK
           content:
@@ -380,21 +375,10 @@ paths:
         '409': {$ref: '#/components/responses/NegotiatedError'} # VERSION_CONFLICT · NO_CHANGE · INVALID_TRANSITION
         '422': {$ref: '#/components/responses/NegotiatedError'}
         default: {$ref: '#/components/responses/NegotiatedError'}
-  /api/shops/{shopId}/appointments/{appointmentId}/status:
-    parameters: [{$ref: '#/components/parameters/ShopId'}, {$ref: '#/components/parameters/AppointmentId'}]
-    put:
-      deprecated: true
-      summary: 상태 바꾸기·정정(예약·완료·취소·노쇼 사이 자유, 결정 S5). 무효(voided)는 되돌리기 전용이라 여기서 못 고른다
-      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [version, status], properties: {version: {type: integer}, status: {enum: [scheduled, completed, cancelled, no_show]}}}}}}
-      responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/AppointmentSaved'}}}} # 취소를 되살리면 겹침 warnings
-        '409': {$ref: '#/components/responses/Error'} # VERSION_CONFLICT · NO_CHANGE · INVALID_TRANSITION
-        default: {$ref: '#/components/responses/Error'}
   # 차단 API는 calendar_block 테이블이 생기는 BEA-179에서 구현한다(#43 시연 범위 밖). 11/25 시연에는 없다.
-  /api/shops/{shopId}/calendar-blocks:
-    parameters: [{$ref: '#/components/parameters/ShopId'}]
+  /api/calendar-blocks:
     get:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 캘린더 기간과 겹치는 활성 차단 목록
       description: from과 to는 매장 날짜(마지막 날 포함, 최대 42일). 차단 끝이 기간 시작에 닿기만 하면 제외한다. 원래 시작·끝을 유지하고 시작·ID 오름차순으로 반환한다.
       parameters:
@@ -413,152 +397,59 @@ paths:
                 properties:
                   items: {type: array, items: {$ref: '#/components/schemas/CalendarBlock'}}
                   nextCursor: {type: [string, 'null']}
-        '400': {$ref: '#/components/responses/Error'} # INVALID_RANGE / INVALID_CURSOR / INVALID_LIMIT
-        default: {$ref: '#/components/responses/Error'}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [calendarBlocks, nextCursor], properties: {calendarBlocks: {type: array, items: {$ref: '#/components/schemas/CalendarBlock'}}, nextCursor: {type: [string, 'null']}}}}}]}}
+        '400': {$ref: '#/components/responses/NegotiatedError'} # INVALID_RANGE / INVALID_CURSOR / INVALID_LIMIT
+        default: {$ref: '#/components/responses/NegotiatedError'}
     post:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 차단 등록. 기존 예약은 막지 않고 캘린더에서 충돌로 보인다(결정 R50)
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CalendarBlockInput'}}}}
       responses:
-        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/CalendarBlock'}}}}
-        '422': {$ref: '#/components/responses/Error'}
-        default: {$ref: '#/components/responses/Error'}
-  /api/shops/{shopId}/calendar-blocks/{blockId}:
-    parameters: [{$ref: '#/components/parameters/ShopId'}, {in: path, name: blockId, required: true, schema: {type: string, format: uuid}}]
+        '201':
+          description: Created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/CalendarBlock'}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [calendarBlock], properties: {calendarBlock: {$ref: '#/components/schemas/CalendarBlock'}}}}}]}}
+        '422': {$ref: '#/components/responses/NegotiatedError'}
+        default: {$ref: '#/components/responses/NegotiatedError'}
+  /api/calendar-blocks/{blockId}:
+    parameters: [{$ref: '#/components/parameters/BlockId'}]
     patch:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 차단 고치기
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody:
         required: true
         content: {application/json: {schema: {allOf: [{$ref: '#/components/schemas/CalendarBlockPatchable'}, {type: object, required: [version], properties: {version: {type: integer}}}]}}}
       responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/CalendarBlock'}}}}
-        '409': {$ref: '#/components/responses/Error'}
-        '422': {$ref: '#/components/responses/Error'}
-        default: {$ref: '#/components/responses/Error'}
+        '200':
+          description: OK
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/CalendarBlock'}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [calendarBlock], properties: {calendarBlock: {$ref: '#/components/schemas/CalendarBlock'}}}}}]}}
+        '409': {$ref: '#/components/responses/NegotiatedError'}
+        '422': {$ref: '#/components/responses/NegotiatedError'}
+        default: {$ref: '#/components/responses/NegotiatedError'}
     delete:
+      security: [{ownerSession: []}, {appBearer: []}]
       summary: 차단 제거(status=removed로 남긴다)
-      description: "version은 쿼리로 보낸다(DELETE는 본문을 쓰지 않음). 멱등 비교는 메서드·경로·쿼리·본문 전체라, 같은 Idempotency-Key로 version만 바꿔 보내면 이전 응답을 재생하지 않고 422 IDEMPOTENCY_KEY_REUSED."
+      description: "version은 쿼리로 보낸다(DELETE는 본문을 쓰지 않음). 멱등 비교는 메서드·경로·쿼리·본문 전체라, 같은 Idempotency-Key로 version만 바꿔 보내면 이전 응답을 재생하지 않고 422 IDEMPOTENCY_KEY_REUSED. 204는 Accept와 상관없이 빈 본문."
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}, {in: query, name: version, required: true, schema: {type: integer}}]
       responses:
         '204': {description: Removed}
-        '409': {$ref: '#/components/responses/Error'}
-        default: {$ref: '#/components/responses/Error'}
-
-  /api/customers:
-    get:
-      security: [{ownerSession: []}, {appBearer: []}]
-      summary: 고객 목록·검색. q는 이름(띄어쓰기 무시) 또는 전화번호 숫자 3자리 이상. 이름순
-      parameters: *customers_get_parameters
-      responses: *customers_get_responses
-    post:
-      security: [{ownerSession: []}, {appBearer: []}]
-      summary: 고객 등록. 이름만 있어도 된다(편한 입력). 동명이인은 막지 않는다 — 먼저 same-name-check로 묻는다. 같은 매장에 같은 번호 고객(숨김 포함)이 있으면 409 PHONE_IN_USE
-      parameters: *customers_post_parameters
-      requestBody: *customers_post_requestBody
-      responses: *customers_post_responses
-  /api/customers/same-name-check:
-    post:
-      security: [{ownerSession: []}, {appBearer: []}]
-      summary: 같은 이름 고객 후보(저장하지 않는 조회라 Idempotency-Key 없음). 병합은 하지 않는다
-      requestBody: *customers_same_name_check_post_requestBody
-      responses: *customers_same_name_check_post_responses
-  /api/customers/{customerId}:
-    parameters: [{$ref: '#/components/parameters/CustomerId'}]
-    get:
-      security: [{ownerSession: []}, {appBearer: []}]
-      summary: 고객 한 명(비활성 고객도 읽힌다 — 예약·지갑 기록은 남는다, 결정 R30)
-      responses: *customers_customerId_get_responses
-    patch:
-      security: [{ownerSession: []}, {appBearer: []}]
-      summary: 고객 고치기. 보낸 필드만 바뀐다. null은 비우기. 다른 고객의 번호로 바꾸면 409 PHONE_IN_USE
-      parameters: *customers_customerId_patch_parameters
-      requestBody: *customers_customerId_patch_requestBody
-      responses: *customers_customerId_patch_responses
-  /api/customers/{customerId}/active:
-    parameters: [{$ref: '#/components/parameters/CustomerId'}]
-    put:
-      security: [{ownerSession: []}, {appBearer: []}]
-      summary: 비활성화(삭제 대신)·재활성화. 예약은 자동 취소하지 않는다(결정 R30·S4)
-      parameters: *customers_customerId_active_put_parameters
-      requestBody: *customers_customerId_active_put_requestBody
-      responses: *customers_customerId_active_put_responses
-  /api/customers/{customerId}/sms-opt-out:
-    parameters: [{$ref: '#/components/parameters/CustomerId'}]
-    put:
-      security: [{ownerSession: []}, {appBearer: []}]
-      summary: 문자 수신 거부 켜기·끄기(rev.3.1 §4.1). 켜면 같은 저장 안에서 그 고객의 대기 문자 취소·미승인 문자 카드 무효, 끄면 앞으로 예약의 사전 안내 다시 만들기(설계 D5)
-      parameters: *customers_customerId_sms_opt_out_put_parameters
-      requestBody: *customers_customerId_sms_opt_out_put_requestBody
-      responses: *customers_customerId_sms_opt_out_put_responses
-  /api/customers/{customerId}/notes:
-    parameters: [{$ref: '#/components/parameters/CustomerId'}]
-    get:
-      security: [{ownerSession: []}, {appBearer: []}]
-      summary: 고객 누적 기록 목록(최신순). 숨김 고객도 읽힌다
-      parameters: *customers_customerId_notes_get_parameters
-      responses: *customers_customerId_notes_get_responses
-    post:
-      security: [{ownerSession: []}, {appBearer: []}]
-      summary: 기록 추가(rev.3.1 §4.1). 덮어쓰지 않고 쌓는다. 고객 version은 그대로
-      parameters: *customers_customerId_notes_post_parameters
-      requestBody: *customers_customerId_notes_post_requestBody
-      responses: *customers_customerId_notes_post_responses
-  # 예약 세션 주소(ADR-0009 B단계). 상태 PUT·캘린더 집계는 옛 주소에만 있다.
-  /api/appointments:
-    get:
-      security: [{ownerSession: []}, {appBearer: []}]
-      summary: *appointments_get_summary
-      description: *appointments_get_description
-      parameters: *appointments_get_parameters
-      responses: *appointments_get_responses
-    post:
-      security: [{ownerSession: []}, {appBearer: []}]
-      summary: *appointments_post_summary
-      parameters: *appointments_post_parameters
-      requestBody: *appointments_post_requestBody
-      responses: *appointments_post_responses
-  /api/appointments/preview-warnings:
-    post:
-      security: [{ownerSession: []}, {appBearer: []}]
-      summary: *appointments_preview_warnings_post_summary
-      description: *appointments_preview_warnings_post_description
-      requestBody: *appointments_preview_warnings_post_requestBody
-      responses: *appointments_preview_warnings_post_responses
-  /api/appointments/{appointmentId}:
-    parameters: [{$ref: '#/components/parameters/AppointmentId'}]
-    get:
-      security: [{ownerSession: []}, {appBearer: []}]
-      summary: *appointments_appointmentId_get_summary
-      responses: *appointments_appointmentId_get_responses
-    patch:
-      security: [{ownerSession: []}, {appBearer: []}]
-      summary: *appointments_appointmentId_patch_summary
-      description: *appointments_appointmentId_patch_description
-      parameters: *appointments_appointmentId_patch_parameters
-      requestBody: *appointments_appointmentId_patch_requestBody
-      responses: *appointments_appointmentId_patch_responses
-
-  # 세션 주소: 매장은 로그인 세션으로 정한다. 요청·응답은 위 옛 주소와 같다(앵커 공유).
-  /api/settings/business-hours:
-    get: {security: [{ownerSession: []}, {appBearer: []}], summary: '영업시간 읽기', responses: *settings_business_hours_get_responses}
-    put: {security: [{ownerSession: []}, {appBearer: []}], summary: '영업시간 통째로 바꾸기', parameters: *settings_put_parameters, requestBody: *settings_business_hours_put_requestBody, responses: *settings_business_hours_put_responses}
-  /api/settings/shop-info:
-    get: {security: [{ownerSession: []}, {appBearer: []}], summary: '매장 안내 정보 읽기', responses: *settings_shop_info_get_responses}
-    put: {security: [{ownerSession: []}, {appBearer: []}], summary: '매장 안내 정보 통째로 바꾸기', parameters: *settings_put_parameters, requestBody: *settings_shop_info_put_requestBody, responses: *settings_shop_info_put_responses}
-  /api/settings/appointment-rules:
-    get: {security: [{ownerSession: []}, {appBearer: []}], summary: '예약 규칙 읽기', responses: *settings_appointment_rules_get_responses}
-    put: {security: [{ownerSession: []}, {appBearer: []}], summary: '예약 규칙 바꾸기', parameters: *settings_put_parameters, requestBody: *settings_appointment_rules_put_requestBody, responses: *settings_appointment_rules_put_responses}
-
+        '409': {$ref: '#/components/responses/NegotiatedError'}
+        default: {$ref: '#/components/responses/NegotiatedError'}
 components:
   securitySchemes:
     ownerSession: {type: apiKey, in: cookie, name: bv_session}
     appBearer: {type: http, scheme: bearer}
   parameters:
-    ShopId: {in: path, name: shopId, required: true, schema: {type: string, format: uuid}}
     StaffId: {in: path, name: staffId, required: true, schema: {type: string, format: uuid}}
+    MenuId: {in: path, name: menuId, required: true, schema: {type: string, format: uuid}}
     CustomerId: {in: path, name: customerId, required: true, schema: {type: string, format: uuid}}
     AppointmentId: {in: path, name: appointmentId, required: true, schema: {type: string, format: uuid}}
+    BlockId: {in: path, name: blockId, required: true, schema: {type: string, format: uuid}}
     IdempotencyKey: {in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 1, maxLength: 255}}
     IncludeInactive: {in: query, name: includeInactive, schema: {type: boolean, default: false}}
   responses:
@@ -573,9 +464,6 @@ components:
               success: {const: false}
               data: {type: 'null'}
               error: {$ref: '#/components/schemas/Error'}
-    Error:
-      description: '{code, message, details}. message·details에 개인정보를 넣지 않는다'
-      content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
     NegotiatedError:
       description: 'Accept가 application/vnd.beautifulvoice.envelope+json이면 {success:false, data:null, error}, 아니면 {code, message, details}. HTTP 상태는 같다'
       content:

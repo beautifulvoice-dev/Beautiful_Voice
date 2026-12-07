@@ -1,11 +1,14 @@
 import type { OwnerSessionResponse, OwnerShopResponse } from '@bv/contracts';
 import {
-  Body, Controller, Get, Header, HttpCode, Param, Post, Query, Redirect, Req, Res,
+  Body, Controller, Get, Header, HttpCode, Param, Post, Query, Redirect, Req, Res, UseGuards,
 } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { ApiError } from './common/api-error';
-import { requireOwnerIdentity, requireOwnerShop, shopNotFound } from './common/owner-shop.guard';
+import { JsonRepresentation } from './common/json-representation';
+import {
+  OwnerSessionGuard, requireOwnerIdentity, requireOwnerShop, shopNotFound, type OwnerSessionRequest,
+} from './common/owner-shop.guard';
 import { DatabaseService } from './database.service';
 import { authenticateKakaoOwner, KakaoLoginError, kakaoAuthorizationUrl } from './kakao-login';
 import {
@@ -81,11 +84,24 @@ export class OwnerAuthController {
     await this.database.recordOwnerConsent(userId, consent);
   }
 
+  // 세션 주소: 매장은 세션(웹 쿠키·앱 Bearer)으로 정한다(ADR-0009).
+  @Get('shop')
+  @UseGuards(OwnerSessionGuard)
+  @JsonRepresentation((shop: OwnerShopResponse) => ({ shop }))
+  @Header('Cache-Control', 'no-store')
+  currentShop(@Req() request: OwnerSessionRequest): Promise<OwnerShopResponse> {
+    return this.readShop(request.ownerSession.shopId);
+  }
+
   @Get('shops/:shopId')
   @Header('Cache-Control', 'no-store')
   async shop(@Req() request: IncomingMessage, @Param('shopId') requested: string): Promise<OwnerShopResponse> {
     const shopId = await this.requireShop(request);
     if (shopId !== requested) throw shopNotFound();
+    return this.readShop(shopId);
+  }
+
+  private async readShop(shopId: string): Promise<OwnerShopResponse> {
     const shop = await this.database.withShop(shopId, async (client) => {
       const { rows: [row] } = await client.query<OwnerShopResponse>('SELECT id, name FROM crm.shop WHERE id = $1', [shopId]);
       return row;

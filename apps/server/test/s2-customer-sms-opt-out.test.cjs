@@ -86,7 +86,7 @@ async function call(method, path, { cookie = ownerA, body, key = randomUUID() } 
   const text = await res.text();
   return { status: res.status, body: text ? JSON.parse(text) : null };
 }
-const C = `/api/shops/${shopA}/customers`;
+const C = '/api/customers';
 const add = async (body) => (await call('POST', C, { body })).body;
 const optOut = (id, body, opts) => call('PUT', `${C}/${id}/sms-opt-out`, { body, ...opts });
 const names = () => calls.map((c) => c.name);
@@ -148,7 +148,7 @@ test('번호를 바꾸면 취소 → 카드 무효 → 승인했지만 못 보�
 test('다른 매장·없는 고객은 404', async () => {
   const c = await add({ name: '격리거부 합성' });
   calls.length = 0;
-  assert.equal((await call('PUT', `/api/shops/${shopB}/customers/${c.id}/sms-opt-out`, { cookie: ownerB, body: { version: 1, smsOptOut: true } })).status, 404);
+  assert.equal((await call('PUT', `${C}/${c.id}/sms-opt-out`, { cookie: ownerB, body: { version: 1, smsOptOut: true } })).status, 404);
   assert.equal((await optOut(randomUUID(), { version: 1, smsOptOut: true })).status, 404);
   assert.deepEqual(calls, []);
 });
