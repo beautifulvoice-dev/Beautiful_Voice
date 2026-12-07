@@ -382,7 +382,7 @@ test('문자 양식 계약은 세션 기준이고, 고치기만 version·멱등�
   const patch = sms.paths['/api/sms-templates/{templateId}'].patch;
   assert.deepEqual(patch.parameters, [{ $ref: '#/components/parameters/IdempotencyKey' }]);
   assert.equal(sms.components.parameters.IdempotencyKey.required, true);
-  for (const { op } of ops(sms)) assert.equal(op.responses.default.$ref, '#/components/responses/Error');
+  for (const { op } of ops(sms)) assert.equal(op.responses.default.$ref, '#/components/responses/NegotiatedError');
   const { schemas } = sms.components;
   assert.deepEqual(schemas.SmsTemplatePatch.required, ['body', 'version']);
   assert.equal(schemas.SmsTemplatePatch.additionalProperties, false, '본문 말고는 못 고친다(종류·이름 고정)');
@@ -403,6 +403,25 @@ test('문자 양식 오류: 본문 위반은 @bv/sms 코드와 위치, 동시 �
   assert.equal(conflict.details.properties.current.$ref, '#/components/schemas/SmsTemplate');
   const patch = sms.paths['/api/sms-templates/{templateId}'].patch;
   assert.equal(patch.responses['409'].content['application/json'].schema.$ref, '#/components/schemas/TemplateConflict');
+});
+
+test('문자 양식 2개는 공통 응답을 함께 적는다 — 목록 smsTemplates·고치기 smsTemplate, 409·422 오류도 같은 갈래를 감싼다', () => {
+  const sms = load('sms.openapi.yaml');
+  const list = sms.paths['/api/sms-templates'].get.responses;
+  const patch = sms.paths['/api/sms-templates/{templateId}'].patch.responses;
+  for (const [content, name] of [[list['200'].content, 'smsTemplates'], [patch['200'].content, 'smsTemplate']]) {
+    assert.ok(content['application/json'], `${name}: 옛 표현 유지`);
+    const [success, data] = content[ENVELOPE].schema.allOf;
+    assert.equal(success.$ref, '#/components/schemas/JsonSuccess');
+    assert.deepEqual(data.properties.data.required, [name]);
+  }
+  for (const r of [list['401'], patch['404']]) assert.equal(r.$ref, '#/components/responses/NegotiatedError');
+  const [failure, conflict] = patch['409'].content[ENVELOPE].schema.allOf;
+  assert.equal(failure.$ref, '#/components/schemas/JsonFailure');
+  assert.equal(conflict.properties.error.$ref, '#/components/schemas/TemplateConflict');
+  const invalid = patch['422'].content[ENVELOPE].schema.allOf[1].properties.error.oneOf;
+  assert.deepEqual(invalid, patch['422'].content['application/json'].schema.oneOf, '422 갈래는 두 표현이 같다');
+  assert.deepEqual(sms.components.schemas.JsonFailure.required, ['success', 'data', 'error']);
 });
 
 test('장부 가져오기 계약: 세션 기준, 미리 보기는 저장 안 해 멱등키 없음, 가져오기는 멱등키 필수', () => {
@@ -473,4 +492,17 @@ test('운영 trace 조회는 전용 Bearer와 매장·추적 ID를 요구한다'
   assert.deepEqual(get.parameters.map(({ name, required }) => [name, required]),
     [['tool', true], ['shop_id', true], ['trace_id', true]]);
   assert.deepEqual(get.parameters[0].schema.enum, ['trace']);
+});
+
+test('운영 trace 사건 칸은 서버 응답 칸과 같고 모두 늘 온다 (B8, #185 리뷰)', () => {
+  // apps/server/test/b8-action-log-db.test.cjs의 TRACE_EVENT_FIELDS와 같은 목록. 한쪽을 바꾸면 둘 다 바꾼다.
+  const fields = ['event_id', 'causation_id', 'event_type', 'result_code', 'recorded_at', 'actor', 'channel',
+    'target_kind', 'target_id', 'contact_id', 'before_ref', 'after_ref', 'reason_code', 'rule_version', 'elapsed_ms'];
+  const doc = load('ops-logs.openapi.yaml');
+  const item = doc.paths['/api/ops/logs'].get.responses['200'].content['application/json'].schema.properties.events.items;
+  assert.deepEqual(Object.keys(item.properties).sort(), [...fields].sort());
+  assert.deepEqual([...item.required].sort(), [...fields].sort());
+  const ref = doc.components.schemas.Ref;
+  assert.equal(ref.additionalProperties, false);
+  assert.deepEqual(Object.keys(ref.properties).sort(), ['id', 'kind', 'version']);
 });

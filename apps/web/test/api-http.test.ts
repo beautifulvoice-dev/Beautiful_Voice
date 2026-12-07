@@ -441,4 +441,19 @@ describe('문자 양식 실제 API(계약 #116, 서버 #118)', () => {
     const missing = await api.update('tpl-1', 'x', { version: 2 }).catch((e: unknown) => e);
     expect([missing instanceof HttpError, (missing as HttpError).status]).toEqual([true, 404]);
   });
+  const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
+  const ok = (data: unknown) => new Response(JSON.stringify({ success: true, data, error: null }), { status: 200, headers: { 'Content-Type': ENVELOPE } });
+
+  it('공통 표현을 요청해 smsTemplates·smsTemplate를 풀고, 공통 오류 409도 최신 양식 충돌로 바꾼다, 모양이 다르면 연결 실패', async () => {
+    const conflict = new Response(JSON.stringify({ success: false, data: null, error: { code: 'VERSION_CONFLICT', message: '서버 문구', details: { current: { ...row, version: 5 } } } }),
+      { status: 409, headers: { 'Content-Type': ENVELOPE } });
+    const { fetcher, sent } = fakeFetch(ok({ smsTemplates: [row] }), ok({ smsTemplate: { ...row, version: 3 } }), conflict, ok({ items: [row] }));
+    const api = createHttpSmsTemplateApi(createHttp(fetcher));
+    expect(await api.list()).toEqual([{ id: 'tpl-1', key: 'pre_visit', body: '{고객 이름}님 안내', version: 2 }]);
+    expect((await api.update('tpl-1', '{고객 이름}님 안내', { version: 2 })).version).toBe(3);
+    const stale = await api.update('tpl-1', 'x', { version: 2 }).catch((e: unknown) => e);
+    expect((stale as SmsTemplateConflictError).current?.version).toBe(5);
+    expect(await api.list().catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+    for (const s of sent) expect(s.headers.Accept).toBe(`${ENVELOPE}, application/json;q=0.9`);
+  });
 });
