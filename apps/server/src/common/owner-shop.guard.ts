@@ -28,7 +28,7 @@ export type OwnerSessionRequest = IncomingMessage & { ownerSession: OwnerIdentit
 type ShopAliasRequest = OwnerSessionRequest & {
   params?: { shopId?: string };
   ownerShopId?: string;
-  hasLegacyShopAlias?: boolean;
+  fingerprintAsLegacy?: boolean;
 };
 
 export const OwnerShopId = createParamDecorator((_data: unknown, context: ExecutionContext): string => {
@@ -100,7 +100,7 @@ export class OwnerShopAliasGuard extends OwnerSessionGuard {
     if (request.params?.shopId === undefined) {
       await super.canActivate(context);
       request.ownerShopId = request.ownerSession.shopId;
-      request.hasLegacyShopAlias = true;
+      request.fingerprintAsLegacy = true;
     } else {
       const shopId = await requireOwnerShop(this.database, request);
       if (request.params.shopId !== shopId) throw shopNotFound();

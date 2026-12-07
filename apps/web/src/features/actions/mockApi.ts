@@ -1,4 +1,5 @@
 import type { CompletionAction, CompletionPlan, CompletionPreviewRequest, CompletionResolveResult, FollowUpAction } from '@bv/contracts';
+import type { HomeCard } from '@/features/cards/api';
 import { HttpError } from '@/lib/http';
 import { deductionText, expectedDeduction, type ActionsApi } from './api';
 
@@ -36,7 +37,8 @@ const followUps: FollowUpAction[] = [
 // 고객D는 번호가 없는 고객(합성 데이터).
 const phoneOf = (cardId: string) => cardId === id(4) ? null : '010-0000-0000';
 
-export function createMockActions(): ActionsApi {
+/** homeCards: 가짜 예약·문의 카드(설계 20) — 목록 맨 앞에 붙인다. */
+export function createMockActions(homeCards: () => HomeCard[] = () => []): ActionsApi {
   const pending = new Map(cards.map((card) => [card.id, card]));
   const pendingFollowUps = new Map(followUps.map((card) => [card.id, card]));
   const replays = new Map<string, CompletionResolveResult>();
@@ -70,8 +72,8 @@ export function createMockActions(): ActionsApi {
       cardVersion: card.cardVersion, customerVersion: card.customerVersion };
   };
   return {
-    list: async () => ({ items: [...pending.values(), ...pendingFollowUps.values()].sort((a, b) => b.priorityRank - a.priorityRank
-      || a.appointmentStartAt.localeCompare(b.appointmentStartAt) || a.id.localeCompare(b.id)), nextCursor: null }),
+    list: async () => ({ items: [...homeCards(), ...[...pending.values(), ...pendingFollowUps.values()].sort((a, b) => b.priorityRank - a.priorityRank
+      || a.appointmentStartAt.localeCompare(b.appointmentStartAt) || a.id.localeCompare(b.id))], nextCursor: null }),
     preview,
     async fillIn(cardId, request, key) {
       const replay = replays.get(key);
