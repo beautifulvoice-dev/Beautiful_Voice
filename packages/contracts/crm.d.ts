@@ -229,13 +229,6 @@ export interface AppointmentListResponse {
   error: null;
 }
 
-export interface CalendarResponse {
-  staff: Staff[];
-  appointments: Appointment[];
-  /** 차단 테이블(BEA-179) 전까지는 항상 빈 배열 */
-  blocks: CalendarBlock[];
-}
-
 /** CRM 쓰기 오류 코드(공통 코드에 더해). details에 개인정보를 넣지 않는다. */
 export type CrmErrorCode =
   | 'VALIDATION_FAILED' // 422, details.fields: [{field, code}]

@@ -71,17 +71,16 @@ async function call(method, path, { cookie = ownerA, bearer, body, key = randomU
   const text = await res.text();
   return { status: res.status, body: text ? JSON.parse(text) : null, replayed: res.headers.get('idempotent-replayed') };
 }
-const A = `/api/shops/${shopA}`;
-const C = `${A}/customers`;
+const C = '/api/customers';
 const add = async (body) => (await call('POST', C, { body })).body;
 
-test('고객 세션 주소는 쿠키·Bearer로 매장을 확인하고 기존 주소의 쓰기를 재생한다', async () => {
+test('고객 주소는 쿠키·Bearer로 매장을 확인하고, 웹 쿠키로 쓴 키를 같은 매장의 앱 Bearer로 재생한다', async () => {
   const bearer = signCookie(Buffer.from(SECRET, 'hex'), APP_SESSION_PURPOSE, `${userA}:${shopA}`, 600);
   const body = { name: '세션 주소 합성 고객' };
   const key = randomUUID();
   const original = await call('POST', C, { body, key });
   assert.equal(original.status, 201);
-  const replay = await call('POST', '/api/customers', { body, key, bearer, cookie: '' });
+  const replay = await call('POST', C, { body, key, bearer, cookie: '' });
   assert.equal(replay.replayed, 'true');
   assert.deepEqual(replay.body, original.body);
   const path = `/api/customers/${original.body.id}`;
@@ -180,8 +179,7 @@ test('수정: 보낸 칸만, 두 곳에서 같은 version으로 고치면 뒤의
 test('다른 매장 원장은 404, 같은 키 재전송은 한 번만 등록', async () => {
   const c = await add({ name: '격리 합성' });
   assert.equal((await call('GET', `${C}/${c.id}`, { cookie: ownerB })).status, 404);
-  assert.equal((await call('GET', `/api/shops/${shopB}/customers/${c.id}`, { cookie: ownerB })).status, 404);
-  assert.deepEqual((await call('GET', `/api/shops/${shopB}/customers?q=${encodeURIComponent('격리')}`, { cookie: ownerB })).body.items, []);
+  assert.deepEqual((await call('GET', `${C}?q=${encodeURIComponent('격리')}`, { cookie: ownerB })).body.items, [], 'B 원장의 목록에는 A 고객이 없다');
 
   const key = randomUUID();
   const first = await call('POST', C, { body: { name: '재전송 합성' }, key });
@@ -216,7 +214,7 @@ test('같은 매장에 같은 번호(하이픈만 달라도)면 409 PHONE_IN_USE
   const again = await call('POST', C, { body: { name: '새 합성', phone: '01000000102' } });
   assert.deepEqual([again.status, again.body.details], [409, { customerId: hidden.id, active: false }]);
 
-  assert.equal((await call('POST', `/api/shops/${shopB}/customers`, { cookie: ownerB, body: { name: '타 매장', phone: '01000000101' } })).status, 201, '다른 매장은 상관없음');
+  assert.equal((await call('POST', C, { cookie: ownerB, body: { name: '타 매장', phone: '01000000101' } })).status, 201, '다른 매장은 상관없음');
   assert.equal((await call('POST', C, { body: { name: '번호 없음 1' } })).status, 201);
   assert.equal((await call('POST', C, { body: { name: '번호 없음 2' } })).status, 201, '번호 없는 고객은 여러 명');
 });
@@ -294,7 +292,7 @@ test('기록 목록: 최신순, 커서로 넘겨도 빠짐·중복 없음, 숨�
 test('기록: 다른 매장·없는 고객은 404', async () => {
   const c = await add({ name: '격리기록 합성' });
   await call('POST', `${C}/${c.id}/notes`, { body: { content: '내 매장 기록' } });
-  const B = `/api/shops/${shopB}/customers/${c.id}/notes`;
+  const B = `${C}/${c.id}/notes`;
   assert.equal((await call('GET', B, { cookie: ownerB })).status, 404);
   assert.equal((await call('POST', B, { cookie: ownerB, body: { content: '남의 고객' } })).status, 404);
   assert.equal((await call('GET', `${C}/${randomUUID()}/notes`)).status, 404);

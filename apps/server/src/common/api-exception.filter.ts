@@ -30,17 +30,16 @@ interface HttpRequest {
 const PARSER_REJECTIONS = [400, 413, 415];
 
 // 공통 응답(@JsonRepresentation)으로 옮긴 JSON 본문 쓰기 경로. 메서드마다 실제 등록된 경로만 적는다(#169 리뷰).
-// 옛 주소(/api/shops/{shopId}/…)와 세션 주소를 함께 받고, 경로 변수는 한 칸만 허용한다(ID 검사는 컨트롤러 몫).
-// 새 리소스를 옮기면 같은 메서드 줄에 경로를 더한다.
+// 세션 주소만 받고, 경로 변수는 한 칸만 허용한다(ID 검사는 컨트롤러 몫). 새 리소스를 옮기면 같은 메서드 줄에 경로를 더한다.
 const ID = '[^/]+';
-const routes = (...paths: string[]) => new RegExp(`^/api/(?:shops/${ID}/)?(?:${paths.join('|')})/?$`, 'i');
+const routes = (...paths: string[]) => new RegExp(`^/api/(?:${paths.join('|')})/?$`, 'i');
 const NEGOTIATED_JSON_INPUTS: readonly { method: string; path: RegExp }[] = [
-  // 고객 등록·동명이인 확인·기록 추가, 예약 등록·겹침 미리 보기(옛 PUT …/status는 공통 응답이 아니다), 휴무·메뉴·담당자 추가
-  { method: 'POST', path: routes('customers', 'customers/same-name-check', `customers/${ID}/notes`, 'appointments', 'appointments/preview-warnings', 'closures', 'menus', 'staff') },
+  // 고객 등록·동명이인 확인·기록 추가, 예약 등록·겹침 미리 보기(옛 PUT …/status는 공통 응답이 아니다), 휴무·메뉴·담당자 추가, 관리 불가 시간 등록
+  { method: 'POST', path: routes('customers', 'customers/same-name-check', `customers/${ID}/notes`, 'appointments', 'appointments/preview-warnings', 'closures', 'menus', 'staff', 'calendar-blocks') },
   // 지갑: 거래 기록·횟수권 발급(세션 주소만 있다)
   { method: 'POST', path: /^\/api\/(?:wallet-entries|passes)\/?$/i },
-  // 고객 고치기, 예약 고치기(상태 변경 포함), 메뉴·담당자 고치기
-  { method: 'PATCH', path: routes(`customers/${ID}`, `appointments/${ID}`, `menus/${ID}`, `staff/${ID}`) },
+  // 고객 고치기, 예약 고치기(상태 변경 포함), 메뉴·담당자 고치기, 관리 불가 시간 고치기
+  { method: 'PATCH', path: routes(`customers/${ID}`, `appointments/${ID}`, `menus/${ID}`, `staff/${ID}`, `calendar-blocks/${ID}`) },
   // 문자 양식 고치기(세션 주소만 있다)
   { method: 'PATCH', path: /^\/api\/sms-templates\/[^/]+\/?$/i },
   // 고객 비활성·수신 거부, 설정 3개(영업시간·매장 안내 정보·예약 규칙)

@@ -104,7 +104,7 @@ async function approve({ cardId }, extra = {}, key = randomUUID(), ownerShop = s
 
 async function setStatus(appointmentId, status) {
   const { rows: [{ version }] } = await admin.query('SELECT version FROM crm.appointment_m1 WHERE id = $1', [appointmentId]);
-  const response = await fetch(`${base}/api/shops/${shop}/appointments/${appointmentId}`, {
+  const response = await fetch(`${base}/api/appointments/${appointmentId}`, {
     method: 'PATCH',
     headers: { Cookie: cookie, 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
     body: JSON.stringify({ version, status }),

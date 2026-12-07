@@ -26,12 +26,11 @@ interface OwnerIdentity {
 
 export type OwnerSessionRequest = IncomingMessage & { ownerSession: OwnerIdentity };
 
-/** 인증 종류(설계 22 D8): 웹 쿠키 = web, 앱 Bearer = app. 세 가드가 모두 요청에 남긴다. */
+/** 인증 종류(설계 22 D8): 웹 쿠키 = web, 앱 Bearer = app. 가드가 요청에 남긴다. */
 export type OwnerSurface = 'web' | 'app';
 type SurfaceRequest = IncomingMessage & { ownerSurface?: OwnerSurface };
 
-type ShopAliasRequest = OwnerSessionRequest & SurfaceRequest & {
-  params?: { shopId?: string };
+type ShopSessionRequest = OwnerSessionRequest & SurfaceRequest & {
   ownerShopId?: string;
   fingerprintAsLegacy?: boolean;
 };
@@ -96,37 +95,15 @@ function unauthorized(): ApiError<'UNAUTHENTICATED'> {
   return new ApiError(401, 'UNAUTHENTICATED', '다시 로그인해 주세요.');
 }
 
-// `/api/shops/:shopId/…` 경로 전용. 경로의 shopId가 로그인한 원장의 매장이 아니면 404 —
-// 403이면 "그 매장이 있다"는 사실이 새므로 존재 여부까지 숨긴다(#42 계약).
-// 이 가드를 통과한 뒤에는 컨트롤러가 경로의 shopId를 그대로 써도 된다.
+// 옛 주소(/api/shops/{shopId}/…)에서 세션 주소로 옮긴 리소스의 가드. 매장은 세션(웹 쿠키·앱 Bearer)으로 정한다(ADR-0009).
+// 멱등 지문은 옛 주소 모양으로 계산한다 — 저장된 키는 만료되지 않아, 전환 전에 옛 주소로 저장한 쓰기도 계속 재생해야 한다.
 @Injectable()
-export class OwnerShopGuard implements CanActivate {
-  constructor(private readonly database: DatabaseService) {}
-
-  async canActivate(context: ExecutionContext): Promise<boolean> {
-    const request = context.switchToHttp().getRequest<SurfaceRequest & { params?: Record<string, string> }>();
-    const shopId = await requireOwnerShop(this.database, request);
-    if (request.params?.shopId !== shopId) throw shopNotFound();
-    request.ownerSurface = 'web'; // 옛 주소는 쿠키만 받는다.
-    return true;
-  }
-}
-
-// 기존 경로는 여전히 쿠키 인증과 경로 매장 일치가 필요하다.
-@Injectable()
-export class OwnerShopAliasGuard extends OwnerSessionGuard {
+export class ShopSessionGuard extends OwnerSessionGuard {
   override async canActivate(context: ExecutionContext): Promise<boolean> {
-    const request = context.switchToHttp().getRequest<ShopAliasRequest>();
-    if (request.params?.shopId === undefined) {
-      await super.canActivate(context);
-      request.ownerShopId = request.ownerSession.shopId;
-      request.fingerprintAsLegacy = true;
-    } else {
-      const shopId = await requireOwnerShop(this.database, request);
-      if (request.params.shopId !== shopId) throw shopNotFound();
-      request.ownerShopId = shopId;
-      request.ownerSurface = 'web'; // 옛 주소는 쿠키만 받는다.
-    }
+    await super.canActivate(context);
+    const request = context.switchToHttp().getRequest<ShopSessionRequest>();
+    request.ownerShopId = request.ownerSession.shopId;
+    request.fingerprintAsLegacy = true;
     return true;
   }
 }
