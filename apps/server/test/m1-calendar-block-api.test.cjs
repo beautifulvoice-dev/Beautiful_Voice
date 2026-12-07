@@ -14,7 +14,7 @@ const { AppointmentM1Controller, CalendarM1Controller } = require('../dist/appoi
 const { AppointmentM1Service } = require('../dist/appointments-m1/appointment-m1.service.js');
 const { CalendarBlockController } = require('../dist/calendar-blocks/calendar-block.controller.js');
 const { CalendarBlockService } = require('../dist/calendar-blocks/calendar-block.service.js');
-const { signCookie } = require('../dist/owner-session.js');
+const { APP_SESSION_PURPOSE, signCookie } = require('../dist/owner-session.js');
 
 const SECRET = 'ab'.repeat(32);
 const env = {
@@ -78,13 +78,18 @@ const ownerA = cookieOf(userA, shopA);
 const ownerB = cookieOf(userB, shopB);
 const A = `/api/shops/${shopA}`;
 
-async function call(method, path, { cookie = ownerA, body, key = randomUUID() } = {}) {
-  const headers = { Cookie: cookie };
+async function call(method, path, { cookie = ownerA, bearer, accept, body, key = randomUUID() } = {}) {
+  const headers = cookie ? { Cookie: cookie } : {};
+  if (bearer) headers.Authorization = `Bearer ${bearer}`;
+  if (accept) headers.Accept = accept;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (key && method !== 'GET') headers['Idempotency-Key'] = key;
   const res = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await res.text();
-  return { status: res.status, body: text ? JSON.parse(text) : null, replayed: res.headers.get('idempotent-replayed') };
+  return {
+    status: res.status, body: text ? JSON.parse(text) : null, replayed: res.headers.get('idempotent-replayed'),
+    type: res.headers.get('content-type')?.split(';')[0],
+  };
 }
 // 서울 시각. 2027-02-01은 월요일.
 const at = (day, hhmm) => `2027-02-${day}T${hhmm}:00+09:00`;
@@ -446,4 +451,79 @@ test('고치기 오류: 오래된 version 409, 제거 404, 합친 기간·대상
   const gone = await patchBlock(b.body.id, { version: 4, memo: 'x' });
   assert.deepEqual([gone.status, gone.body.code], [404, 'NOT_FOUND']);
   assert.equal((await call('PATCH', `/api/shops/${shopB}/calendar-blocks/${all.body.id}`, { cookie: ownerB, body: { version: 1, memo: 'x' } })).status, 404);
+});
+
+// ADR-0009 B단계: 세션 주소(/api/calendar-blocks) + 옛 주소 별칭. 다른 매장은 현행대로 404.
+const S = '/api/calendar-blocks';
+const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
+const appToken = (user, shop) => signCookie(Buffer.from(SECRET, 'hex'), APP_SESSION_PURPOSE, `${user}:${shop}`, 600);
+const blockCount = async () => (await admin.query('SELECT count(*)::int AS n FROM crm.calendar_block WHERE shop_id = $1', [shopA])).rows[0].n;
+
+test('세션 주소: 쿠키·앱 Bearer 200, Accept: application/json은 지금 모양, 공통 Accept는 success·data·error, DELETE 204 빈 본문', async () => {
+  const body = { startAt: at('22', '10:00'), endAt: at('22', '11:00'), allStaff: false, staffIds: [staffA], memo: null };
+  const made = await call('POST', S, { body, accept: 'application/json' });
+  assert.deepEqual([made.status, made.type, made.body.success, made.body.version], [201, 'application/json', undefined, 1]);
+  const range = `${S}?from=2027-02-22&to=2027-02-22`;
+  const viaApp = await call('GET', range, { cookie: null, bearer: appToken(userA, shopA) });
+  assert.deepEqual([viaApp.status, viaApp.body], [200, { items: [made.body], nextCursor: null }]);
+
+  const wrapped = await call('POST', S, { body: { ...body, startAt: at('22', '12:00'), endAt: at('22', '13:00') }, accept: ENVELOPE });
+  assert.deepEqual([wrapped.status, wrapped.type, wrapped.body.success, wrapped.body.error], [201, ENVELOPE, true, null]);
+  assert.deepEqual(Object.keys(wrapped.body.data), ['calendarBlock']);
+  const page = await call('GET', range + '&limit=1', { accept: ENVELOPE });
+  assert.deepEqual(page.body.data.calendarBlocks, [made.body]);
+  const next = await call('GET', `${range}&limit=1&cursor=${page.body.data.nextCursor}`, { accept: ENVELOPE });
+  assert.deepEqual(next.body.data, { calendarBlocks: [wrapped.body.data.calendarBlock], nextCursor: null });
+  const edited = await call('PATCH', `${S}/${made.body.id}`, { body: { version: 1, memo: '합성 세션 수정' }, accept: ENVELOPE });
+  assert.deepEqual([edited.status, edited.body.data.calendarBlock.version], [200, 2]);
+  const stale = await call('PATCH', `${S}/${made.body.id}`, { body: { version: 1, memo: '늦은 수정' }, accept: ENVELOPE });
+  assert.deepEqual([stale.status, stale.type, stale.body.success, stale.body.data, stale.body.error.code], [409, ENVELOPE, false, null, 'VERSION_CONFLICT']);
+  const removed = await call('DELETE', `${S}/${made.body.id}?version=2`, { accept: ENVELOPE });
+  assert.deepEqual([removed.status, removed.body], [204, null]);
+  const gone = await call('DELETE', `${S}/${made.body.id}?version=3`, { accept: ENVELOPE });
+  assert.deepEqual([gone.status, gone.body.success, gone.body.error.code], [404, false, 'NOT_FOUND']);
+});
+
+test('세션 주소: 미로그인 401, 옛 주소로 다른 매장은 404이고 아무것도 바뀌지 않는다', async () => {
+  const unauth = await call('GET', `${S}?from=2027-02-23&to=2027-02-23`, { cookie: null, accept: ENVELOPE });
+  assert.deepEqual([unauth.status, unauth.body.success, unauth.body.error.code], [401, false, 'UNAUTHENTICATED']);
+  assert.equal((await call('POST', S, { cookie: null, body: {} })).status, 401);
+  const mine = await block({ startAt: at('23', '10:00'), endAt: at('23', '11:00') });
+  const before = await blockCount();
+  const body = { startAt: at('23', '12:00'), endAt: at('23', '13:00'), allStaff: true, staffIds: [] };
+  assert.equal((await call('POST', `${A}/calendar-blocks`, { cookie: ownerB, body })).status, 404);
+  assert.equal((await call('PATCH', `${A}/calendar-blocks/${mine.body.id}`, { cookie: ownerB, body: { version: 1, memo: '남의 수정' } })).status, 404);
+  assert.equal((await call('DELETE', `${A}/calendar-blocks/${mine.body.id}?version=1`, { cookie: ownerB })).status, 404);
+  assert.equal((await call('PATCH', `${S}/${mine.body.id}`, { cookie: ownerB, body: { version: 1, memo: '남의 수정' } })).status, 404);
+  assert.equal((await call('DELETE', `${S}/${mine.body.id}?version=1`, { cookie: ownerB })).status, 404);
+  assert.equal(await blockCount(), before);
+  const { rows: [row] } = await admin.query('SELECT status, version, memo FROM crm.calendar_block WHERE id = $1', [mine.body.id]);
+  assert.deepEqual(row, { status: 'active', version: 1, memo: null });
+});
+
+test('옛 주소로 저장한 요청을 새 주소·같은 키로 재시도하면 재생, 같은 키·다른 본문은 422 — DELETE도 같다', async () => {
+  const key = randomUUID();
+  const body = { startAt: at('24', '10:00'), endAt: at('24', '11:00'), allStaff: true, staffIds: [], memo: null };
+  const original = await call('POST', `${A}/calendar-blocks`, { body, key });
+  const before = await blockCount();
+  const replay = await call('POST', S, { cookie: null, bearer: appToken(userA, shopA), body, key });
+  assert.deepEqual([replay.status, replay.replayed, replay.body], [201, 'true', original.body]);
+  assert.equal(await blockCount(), before, '중복 생성 없음');
+  const reused = await call('POST', S, { body: { ...body, memo: '다른 본문' }, key });
+  assert.deepEqual([reused.status, reused.body.code], [422, 'IDEMPOTENCY_KEY_REUSED']);
+  const removeKey = randomUUID();
+  assert.equal((await removeBlock(original.body.id, 1, { key: removeKey })).status, 204);
+  const again = await call('DELETE', `${S}/${original.body.id}?version=1`, { key: removeKey });
+  assert.deepEqual([again.status, again.replayed], [204, 'true']);
+});
+
+test('세션 주소의 깨진 JSON은 공통 Accept면 공통 오류 표현 — 파서 문구는 내보내지 않는다', async () => {
+  for (const [method, path] of [['POST', S], ['PATCH', `${S}/${randomUUID()}`], ['POST', `${A}/calendar-blocks`]]) {
+    const res = await fetch(base + path, {
+      method, headers: { Cookie: ownerA, Accept: ENVELOPE, 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() }, body: '합성 입력',
+    });
+    const error = await res.json();
+    assert.deepEqual([res.status, error.success, error.data, error.error.code], [400, false, null, 'BAD_REQUEST'], path);
+    assert.ok(!error.error.message.includes('합성 입력'));
+  }
 });
