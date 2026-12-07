@@ -253,16 +253,22 @@ test('기록 응답 칸 = 계약 칸 — 출처(createdSource)는 응답에 없�
   assert.deepEqual(Object.keys(note.properties), fields);
 });
 
-test('매장 안내 정보(shop_settings)는 5칸을 모두 주고받고, 링크는 http·https만 받는다', () => {
+test('매장 안내 정보(shop_settings)는 5칸 + 원장 연락 번호를 주고, 링크는 http·https만, PUT은 원장 번호를 빼도 된다', () => {
   const info = crm.components.schemas.ShopInfo;
   const fields = ['refundPolicy', 'naverPlaceUrl', 'instagramUrl', 'landingUrl', 'locationText'];
-  assert.deepEqual([...info.required].sort(), [...fields].sort());
-  assert.deepEqual(Object.keys(info.properties).sort(), [...fields].sort());
+  assert.deepEqual([...info.required].sort(), [...fields, 'ownerContactPhone'].sort());
+  assert.deepEqual(Object.keys(info.properties).sort(), [...fields, 'ownerContactPhone'].sort());
   const link = new RegExp(crm.components.schemas.WebLink.pattern);
   assert.ok(link.test('https://example.com/shop'));
   assert.ok(!link.test('javascript:alert(1)'));
+  // 응답 번호는 숫자만 — DB CHECK(034)와 같은 모양.
+  const digits = new RegExp(info.properties.ownerContactPhone.pattern);
+  assert.ok(digits.test('01000000000') && digits.test('0200000000') && !digits.test('010-0000-0000'));
   const put = crm.paths['/api/settings/shop-info'].put;
-  assert.equal(put.requestBody.content['application/json'].schema.$ref, '#/components/schemas/ShopInfo');
+  assert.equal(put.requestBody.content['application/json'].schema.$ref, '#/components/schemas/ShopInfoInput');
+  const input = crm.components.schemas.ShopInfoInput;
+  assert.deepEqual([...input.required].sort(), [...fields].sort());
+  assert.ok('ownerContactPhone' in input.properties);
 });
 
 test('동명이인 후보는 비활성 고객도 active로 구분해 보낸다', () => {

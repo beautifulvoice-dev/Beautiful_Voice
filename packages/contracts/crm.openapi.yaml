@@ -40,7 +40,7 @@ paths:
       security: [{ownerSession: []}, {appBearer: []}]
       summary: 매장 안내 정보 통째로 바꾸기 (null = 비우기)
       parameters: *settings_put_parameters
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ShopInfo'}}}}
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ShopInfoInput'}}}}
       responses:
         '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/ShopInfo'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [shopInfo], properties: {shopInfo: {$ref: '#/components/schemas/ShopInfo'}}}}}]}}}}
         '422': {$ref: '#/components/responses/NegotiatedError'} # VALIDATION_FAILED, details.fields [{field, code}]
@@ -545,13 +545,25 @@ components:
     ShopInfo:
       type: object
       description: "ASSUMPTION: 링크는 http·https 주소만 받는다(고객에게 보여 줄 링크라서). 길이 제한은 명세에 없어 정하지 않았다."
-      required: [refundPolicy, naverPlaceUrl, instagramUrl, landingUrl, locationText]
+      required: [refundPolicy, naverPlaceUrl, instagramUrl, landingUrl, locationText, ownerContactPhone]
       properties:
         refundPolicy: {type: [string, 'null'], description: '환불 정책 (shop_settings.refund_policy)'}
         naverPlaceUrl: {$ref: '#/components/schemas/WebLink'}
         instagramUrl: {$ref: '#/components/schemas/WebLink'}
         landingUrl: {$ref: '#/components/schemas/WebLink'}
         locationText: {type: [string, 'null'], description: '위치 안내 글 (shop_settings.location_text)'}
+        ownerContactPhone: {type: [string, 'null'], pattern: '^0[0-9]{8,10}$', description: '원장 연락 번호, 숫자만 (shop_settings.owner_contact_phone, 정본 M6-R22). 모든 문자 꼬리말에 쓰고 null이면 문자를 보내지 않는다(D-38·D-73)'}
+    ShopInfoInput:
+      type: object
+      description: "PUT 본문. ownerContactPhone을 빼면 지금 값 유지(옛 웹 호환), null·빈 글이면 비운다. 번호는 휴대폰·유선(하이픈·공백·+82 허용)을 받아 숫자만 저장한다. 틀리면 422 fields[].code = PHONE_INVALID_CHARACTERS / PHONE_INVALID_FORMAT."
+      required: [refundPolicy, naverPlaceUrl, instagramUrl, landingUrl, locationText]
+      properties:
+        refundPolicy: {type: [string, 'null']}
+        naverPlaceUrl: {$ref: '#/components/schemas/WebLink'}
+        instagramUrl: {$ref: '#/components/schemas/WebLink'}
+        landingUrl: {$ref: '#/components/schemas/WebLink'}
+        locationText: {type: [string, 'null']}
+        ownerContactPhone: {type: [string, 'null']}
     WebLink: {type: [string, 'null'], format: uri, pattern: '^https?://'}
     ClosureInput:
       oneOf:

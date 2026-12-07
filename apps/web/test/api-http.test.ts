@@ -339,7 +339,7 @@ describe('설정 실제 어댑터 — 세션 주소·공통 응답(success·data
   const ok = (data: unknown) =>
     new Response(JSON.stringify({ success: true, data, error: null }), { status: 200, headers: { 'Content-Type': ENVELOPE } });
   const hours = { '1': [{ open: '10:00', close: '19:00' }] };
-  const info = { refundPolicy: '합성 환불', naverPlaceUrl: null, instagramUrl: null, landingUrl: null, locationText: null };
+  const info = { refundPolicy: '합성 환불', naverPlaceUrl: null, instagramUrl: null, landingUrl: null, locationText: null, ownerContactPhone: '01000000000' };
 
   it('SW1: 설정 6개는 세션 주소로 공통 표현을 요청하고, data를 풀어 지금과 같은 값을 돌려준다', async () => {
     const { fetcher, sent } = fakeFetch(

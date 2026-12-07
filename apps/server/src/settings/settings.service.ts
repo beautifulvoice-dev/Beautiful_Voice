@@ -1,5 +1,6 @@
 import type { AppointmentRules, BusinessHours, BusinessHoursBody, BusinessHoursResponse, Closure, ShopInfo } from '@bv/contracts';
 import { fromDayList, toDayList, validateBusinessHours, validateClosure, validateShopInfo } from '@bv/scheduling/shop-settings';
+import { normalizePhone } from '@bv/customers';
 import { Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { ApiError } from '../common/api-error';
@@ -43,14 +44,17 @@ export class SettingsService {
 
   async saveShopInfo(client: PoolClient, shopId: string, input: unknown): Promise<ShopInfo> {
     const checked = validateShopInfo(input);
-    if (!checked.ok) throw new ApiError(422, 'VALIDATION_FAILED', '입력값을 확인해 주세요.', { fields: checked.errors });
+    const fields: { field: string; code: string }[] = checked.ok ? [] : [...checked.errors];
+    const phone = ownerContactPhoneOf(input, fields);
+    if (!checked.ok || fields.length > 0) throw new ApiError(422, 'VALIDATION_FAILED', '입력값을 확인해 주세요.', { fields });
     const v = checked.value;
     const { rows: [row] } = await client.query<ShopInfo>(
       `UPDATE crm.shop_settings
-          SET refund_policy = $2, naver_place_url = $3, instagram_url = $4, landing_url = $5, location_text = $6, updated_at = now()
+          SET refund_policy = $2, naver_place_url = $3, instagram_url = $4, landing_url = $5, location_text = $6,
+              owner_contact_phone = CASE WHEN $7::boolean THEN owner_contact_phone ELSE $8 END, updated_at = now()
         WHERE shop_id = $1
         RETURNING ${SHOP_INFO_COLUMNS}`,
-      [shopId, v.refundPolicy, v.naverPlaceUrl, v.instagramUrl, v.landingUrl, v.locationText]);
+      [shopId, v.refundPolicy, v.naverPlaceUrl, v.instagramUrl, v.landingUrl, v.locationText, phone === KEEP, phone === KEEP ? null : phone]);
     if (!row) throw shopNotFound();
     return row;
   }
@@ -110,7 +114,7 @@ export class SettingsService {
 }
 
 const SHOP_INFO_COLUMNS = `refund_policy AS "refundPolicy", naver_place_url AS "naverPlaceUrl", instagram_url AS "instagramUrl",
-  landing_url AS "landingUrl", location_text AS "locationText"`;
+  landing_url AS "landingUrl", location_text AS "locationText", owner_contact_phone AS "ownerContactPhone"`;
 // date는 ::text로 꺼낸다 — pg가 JS Date(서버 시간대)로 바꾸면 하루가 밀릴 수 있다.
 const CLOSURE_COLUMNS = 'id, kind, weekday, start_date::text AS start_date, end_date::text AS end_date, note';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -136,6 +140,25 @@ function noteOf(input: unknown): string | null {
   if (typeof note !== 'string') throw settingsInvalid('INVALID_SHAPE', 'note');
   const text = note.trim();
   return text === '' ? null : text;
+}
+
+const KEEP = Symbol('keep');
+
+/**
+ * 원장 연락 번호(정본 M6-R22). 칸이 빠지면 지금 값 유지(옛 웹 호환), null·빈 글이면 비움(→ 문자 안 나감, D-73).
+ * 고객 번호와 같은 검사(휴대폰·유선)로 숫자만 저장한다. ASSUMPTION: 손님이 전화를 걸 번호라 유선(매장 전화)도 받는다.
+ */
+function ownerContactPhoneOf(input: unknown, fields: { field: string; code: string }[]): string | null | typeof KEEP {
+  const raw = typeof input === 'object' && input !== null ? (input as { ownerContactPhone?: unknown }).ownerContactPhone : undefined;
+  if (raw === undefined) return KEEP;
+  if (raw === null || (typeof raw === 'string' && raw.trim() === '')) return null;
+  if (typeof raw !== 'string') {
+    fields.push({ field: 'ownerContactPhone', code: 'INVALID_TEXT' });
+    return KEEP;
+  }
+  const phone = normalizePhone(raw);
+  if (!phone.ok) fields.push({ field: 'ownerContactPhone', code: phone.code });
+  return phone.ok ? phone.phone : KEEP;
 }
 
 function settingsInvalid(reason: string, at?: string): ApiError<'SETTINGS_INVALID'> {
