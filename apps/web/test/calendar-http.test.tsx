@@ -326,7 +326,8 @@ describe('캘린더 화면의 독립 조회', () => {
     if (resource !== 'calendar-blocks') expect(await screen.findByRole('button', { name: /합성 차단/ })).toBeInTheDocument();
     if (resource === 'staff') {
       const [first, second] = await Promise.all([screen.findByRole('button', { name: /합성 고객/ }), screen.findByRole('button', { name: /두 번째 고객/ })]);
-      expect(first.style.left).not.toBe(second.style.left);
+      // 위치는 카드를 감싸는 칸이 가진다(#171).
+      expect(first.parentElement!.style.left).not.toBe(second.parentElement!.style.left);
     }
     expect(document.querySelector('[data-kind="empty"]')).toBeNull();
     await userEvent.click(within(error as HTMLElement).getByRole('button', { name: '다시 불러오기' }));

@@ -3,17 +3,23 @@ import type { CompletionPlan } from '@bv/contracts';
 import { ActionButton, AlertDialog, Badge, Field, Select, TextField } from '@seed-design/react';
 import { Check, ChevronDown, ChevronLeft } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router';
 import { EmptyState, ErrorState } from '@/components/states/DataState';
 import { deductionText, expectedDeduction, followUpTitle, type ActionsApi } from '@/features/actions/api';
 import { formatPhone } from '@/features/customers/model';
 import { useActionsApi } from '@/features/actions/useActionsApi';
-import { isHomeCard, type HomePage } from '@/features/cards/api';
+import { customerText, isHomeCard, type BookingAcceptRequest, type CardsApi, type HomeCard, type HomePage } from '@/features/cards/api';
+import { useCardPreview, useCardsApi } from '@/features/cards/useCardsApi';
+import { shopDate } from '@/features/calendar/model';
+import { randomKey } from '@/features/settings/useSaveAction';
 import { HttpError } from '@/lib/http';
 import { useRetryKey } from '@/lib/retryKey';
 import { useIsPhone } from '@/lib/useLayout';
 import { useLoad } from '@/lib/useLoad';
 import { cn } from '@/lib/utils';
+import { BookingInspector, HomeCardRow, type PendingAccept, type PreviewWarnings } from './BookingInspector';
 import { FollowUpInspector } from './FollowUpInspector';
+import { InquiryInspector } from './InquiryInspector';
 import { ConfirmTitle } from '@/components/ConfirmTitle';
 
 const date = new Intl.DateTimeFormat('ko-KR', {
@@ -24,23 +30,32 @@ const date = new Intl.DateTimeFormat('ko-KR', {
  * ASSUMPTION: SSE가 아직 없어(주드 S10) 10초 주기 조회 + 화면으로 돌아올 때 조회로 대신한다.
  */
 const REFRESH_MS = 10_000;
+const UNDO_MS = 3_000;
 const versionMessage = '그사이 다른 곳에서 내용이 바뀌었어요. 최신 상태를 다시 확인해 주세요.';
+/** 열어 둔 예약·문의 카드의 버전이 올라 상세를 새로 그렸다 — 입력하던 값이 말없이 사라지지 않게 알린다. */
+const cardChangedMessage = '새 연락으로 카드가 바뀌었어요. 바뀐 내용을 확인해 주세요. 입력하던 내용은 다시 채워 주세요.';
 const warningText: Record<string, string> = {
   MENU_MISMATCH: '메뉴 불일치', INSUFFICIENT_BALANCE: '잔액 부족', INVALID_OVERRIDE: '차감 방법을 다시 골라 주세요',
   missing_phone: '전화번호를 채워 주세요', missing_template: '사후 문자 문구가 없어요',
   // 완료를 되돌린 뒤 다시 연 회차: 앞 회차 차감이 남아 있다(rev.3.1 §5.3-4).
   DUPLICATE_DEDUCTION: '중복 차감 주의 · 앞 회차 차감이 남아 있어요',
 };
-type Notice = { text: string; alert?: boolean };
+/** calendarDate: 예약을 넣었으면 [캘린더에서 보기]로 그 날짜를 연다. */
+type Notice = { text: string; alert?: boolean; calendarDate?: string };
 // 차감 수단 드롭다운·수량 칸(8px 컨트롤 곡률).
 const fieldButton = 'flex h-11 w-full items-center justify-between gap-2 rounded-lg border border-control-line bg-surface px-3 text-left text-sm tabular-nums';
 /** 드롭다운 값: 'pass:<횟수권 id>' | 'prepaid' | 'skipped'. 차감 방법을 정해야 하는 카드는 추천이 없다. */
 const sourceOf = (plan: CompletionPlan) => plan.needsChoice ? undefined
   : plan.instrument === 'pass' ? (plan.passId ? `pass:${plan.passId}` : undefined) : plan.instrument;
 
-export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
+export function CompletionHomePreview({ api: supplied, cards: suppliedCards, preview: suppliedPreview }: {
+  api?: ActionsApi; cards?: CardsApi | null; preview?: PreviewWarnings | null;
+}) {
   // 실제·가짜는 다른 창구처럼 apiMode로 고른다. 테스트는 api를 주입한다.
   const api = useActionsApi(supplied);
+  // 예약·문의 카드 수락 창구. 실제 구현 전(null)에는 그 카드를 보이지 않는다(설계 20 D13).
+  const cardsApi = useCardsApi(suppliedCards);
+  const preview = useCardPreview(suppliedPreview);
   const phone = useIsPhone();
   const chunks = useRef(1);
   const more = useRef<HomePage | null>(null);
@@ -76,8 +91,22 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
   };
   const [selected, select] = useState<string>();
   const [notice, notify] = useState<Notice>();
+  // [치우기] 3초 실행 취소(S3-R3): 화면에서만 먼저 빼고 3초가 지나야 서버에 보낸다 — 취소하면 아무것도 바뀌지 않는다.
+  // 카드마다 따로 센다: 다른 카드를 치워도 앞 카드의 3초와 [실행 취소]는 그대로다.
+  const [hidden, setHidden] = useState<string[]>([]);
+  const [undoables, setUndoables] = useState<{ id: string; label: string }[]>([]);
+  const pendingDismiss = useRef(new Map<string, { timer: ReturnType<typeof setTimeout>; send: () => void }>());
+  useEffect(() => {
+    const waiting = pendingDismiss.current;
+    return () => { for (const { send } of [...waiting.values()]) send(); }; // 3초 안에 화면을 떠나면 남은 치우기는 바로 보낸다
+  }, []);
+  // 결과를 모르는(5xx·네트워크) 완료·치우기는 같은 키로 다시 보낸다 — 서버가 처리했다면 처음 결과를 돌려준다(수락과 같은 방식).
+  const unsettled = useRef(new Map<string, string>());
   const resultNotice = notice && (
-    <p role={notice.alert ? 'alert' : 'status'} className="border-b border-line px-4 py-3 text-sm">{notice.text}</p>
+    <p role={notice.alert ? 'alert' : 'status'} className="border-b border-line px-4 py-3 text-sm">
+      {notice.text}
+      {notice.calendarDate && <Link to={`/calendar?date=${notice.calendarDate}`} className="ml-2 font-semibold text-brand-text underline">캘린더에서 보기</Link>}
+    </p>
   );
   const queueHeading = useRef<HTMLHeadingElement>(null);
   const showMobileDetail = phone && selected !== undefined;
@@ -86,20 +115,126 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
     select(undefined);
     requestAnimationFrame(() => (document.getElementById(rowId) ?? queueHeading.current)?.focus());
   };
-  // 완료 카드 + S6-12 보완 카드([빈칸 채우기]·[다시 보내기]·병합 선택). 모르는 종류는 건너뛴다.
-  // 예약·문의 카드(F01)는 상세 화면이 붙는 다음 PR까지 목록에서 뺀다.
+  // 완료 카드 + S6-12 보완 카드([빈칸 채우기]·[다시 보내기]·병합 선택) + 예약·문의 카드(F01). 모르는 종류는 건너뛴다.
   const cards = state.status === 'ok'
-    ? state.data.items.filter((item) => !isHomeCard(item))
-      .filter((item) => item.kind === 'completion_cycle' || item.kind === 'sms_follow_up' || item.kind === 'choice') : [];
+    ? state.data.items.filter((item) => isHomeCard(item) ? !!cardsApi && !hidden.includes(item.id)
+      : item.kind === 'completion_cycle' || item.kind === 'sms_follow_up' || item.kind === 'choice') : [];
   const card = cards.find(({ id }) => id === selected);
   // 열어 둔 카드가 다른 기기에서 처리돼 새 목록에서 빠졌다 — 상세가 말없이 사라지지 않게 안내한다(입력값은 버린다).
   const gone = selected !== undefined && state.status === 'ok' && !card;
+  // 예약·문의 카드는 목록에서 빠졌다고 "처리됨"이라 하지 않는다 — 대체·만료·내 수락일 수 있다(설계 20 §4-1 5번).
+  const selectedHome = useRef(false);
+  const homeId = card && isHomeCard(card) ? card.id : undefined;
+  const homeVersion = card && isHomeCard(card) ? card.cardVersion : undefined;
+  const seen = useRef<{ id?: string; version?: number }>({});
+  useEffect(() => {
+    if (homeId && seen.current.id === homeId && seen.current.version !== homeVersion) notify({ alert: true, text: cardChangedMessage });
+    seen.current = { id: homeId, version: homeVersion };
+  }, [homeId, homeVersion]);
+  // 결과를 모르는 수락: 상세가 닫히거나 카드가 목록에서 빠져도 최초 본문·키 그대로 다시 보낸다(설계 20 D14).
+  // shortcut: 메모리 보관이라 새로고침하면 사라진다 — 본문에 이름·번호가 있어 브라우저 저장소에는 두지 않는다.
+  const [pendingAccepts, setPendingAccepts] = useState<Record<string, PendingAccept>>({});
+  const orphans = Object.values(pendingAccepts).filter((entry) => entry.unknown && !cards.some(({ id }) => id === entry.cardId));
+  const refreshList = () => { if (isLoading() || more.current) refreshAfter.current = true; else reload(); };
+  async function sendAccept(entry: PendingAccept) {
+    if (!cardsApi || entry.sending) return;
+    const put = (next?: PendingAccept) => setPendingAccepts((all) => {
+      const rest = { ...all };
+      delete rest[entry.cardId];
+      return next ? { ...rest, [entry.cardId]: next } : rest;
+    });
+    const close = () => select((id) => id === entry.cardId ? undefined : id);
+    put({ ...entry, sending: true });
+    try {
+      const result = await cardsApi.accept(entry.cardId, entry.body, entry.key);
+      put();
+      // 웹 수동 저장처럼 겹쳐도 넣고 알린다(rev.3.1 §4.2) — 원장이 수락한 것이므로 확인 카드로 되돌리지 않는다.
+      const overlap = result.warnings.length ? ` 겹치는 일정·시간 경고 ${result.warnings.length}건이 있어요.` : '';
+      notify({ text: `${entry.label} 예약을 넣었어요.${overlap}`, calendarDate: shopDate(Date.parse(result.startAt)) });
+      close();
+    } catch (error) {
+      if (!(error instanceof HttpError) || error.status >= 500) {
+        put({ ...entry, sending: false, unknown: true });
+        notify({ alert: true, text: '수락 결과를 확인하지 못했어요. [다시 확인]을 눌러 주세요.' });
+        return;
+      }
+      put();
+      if (error.code === 'VERSION_CONFLICT') {
+        // 같은 카드를 열어 둔 채 다시 불러온다 — 상세는 카드 버전이 바뀌면 새로 열린다.
+        notify({ alert: true, text: cardChangedMessage });
+      } else if (error.status === 422) {
+        notify({ alert: true, text: error.code === 'TIME_CHECK_REQUIRED' ? '날짜·시각을 골라 주세요.' : '날짜·시각과 이름이나 번호를 확인해 주세요.' });
+        return;
+      } else {
+        notify({ alert: true, text: '이미 처리됐거나 바뀐 카드예요.' });
+        close();
+      }
+    }
+    refreshList();
+  }
+  const acceptCard = (target: HomeCard, body: BookingAcceptRequest) =>
+    void sendAccept({ cardId: target.id, body, key: randomKey(), label: `${customerText(target.customer)}님` });
+  function sendCard(cardsApi: CardsApi, action: 'complete' | 'dismiss', target: HomeCard): Promise<void> {
+    const slot = `${action}:${target.id}:${target.cardVersion}`;
+    const key = unsettled.current.get(slot) ?? randomKey();
+    unsettled.current.set(slot, key);
+    const sent = action === 'complete' ? cardsApi.complete(target.id, target.cardVersion, key) : cardsApi.dismiss(target.id, target.cardVersion, key);
+    return sent.then(() => { unsettled.current.delete(slot); }, (error: unknown) => {
+      if (error instanceof HttpError && error.status < 500) unsettled.current.delete(slot);
+      throw error;
+    });
+  }
+  // 문의 [문자 앱 열기] → 완료로 내림(D-117). 실패해도 문자 앱은 이미 열렸다 — 목록을 다시 읽어 맞춘다.
+  function completeInquiry(target: HomeCard) {
+    if (!cardsApi) return;
+    select((id) => id === target.id ? undefined : id);
+    notify({ text: `${customerText(target.customer)}님 문의를 완료로 내렸어요.` });
+    sendCard(cardsApi, 'complete', target)
+      .catch(() => notify({ alert: true, text: '문의 완료를 확인하지 못했어요. 목록을 다시 불러왔어요.' }))
+      .finally(refreshList);
+  }
+  const unhide = (id: string) => setHidden((ids) => ids.filter((other) => other !== id));
+  const dropUndo = (id: string) => {
+    // [실행 취소]에 있던 포커스가 버튼과 함께 사라지지 않게 목록 제목으로 옮긴다.
+    if (document.activeElement?.id === undoId(id)) queueHeading.current?.focus();
+    setUndoables((list) => list.filter((undo) => undo.id !== id));
+  };
+  function dismissCard(target: HomeCard) {
+    if (!cardsApi || pendingDismiss.current.has(target.id)) return;
+    const api = cardsApi;
+    const send = () => {
+      clearTimeout(timer);
+      pendingDismiss.current.delete(target.id);
+      dropUndo(target.id);
+      sendCard(api, 'dismiss', target)
+        .catch((error: unknown) => {
+          unhide(target.id);
+          notify({ alert: true, text: error instanceof HttpError && error.status < 500 ? '그사이 바뀐 카드예요. 목록을 다시 불러왔어요.' : '치우지 못했어요. 다시 눌러 주세요.' });
+        })
+        .finally(refreshList);
+    };
+    const timer = setTimeout(send, UNDO_MS);
+    pendingDismiss.current.set(target.id, { timer, send });
+    setHidden((ids) => [...ids, target.id]);
+    setUndoables((list) => [...list, { id: target.id, label: `${customerText(target.customer)}님 ${target.kind === 'inquiry' ? '문의' : '예약 카드'}` }]);
+    select((id) => id === target.id ? undefined : id);
+    // 누른 [치우기]가 사라진다 — 키보드·화면 읽기 사용자가 3초 안에 닿게 [실행 취소](없으면 목록 제목)로 옮긴다.
+    requestAnimationFrame(() => (document.getElementById(undoId(target.id)) ?? queueHeading.current)?.focus());
+  }
+  function undoDismiss(id: string) {
+    const waiting = pendingDismiss.current.get(id);
+    if (!waiting) return;
+    clearTimeout(waiting.timer);
+    pendingDismiss.current.delete(id);
+    unhide(id);
+    setUndoables((list) => list.filter((undo) => undo.id !== id));
+    requestAnimationFrame(() => (document.getElementById(`completion-card-${id}`) ?? queueHeading.current)?.focus());
+  }
   function report(result: Notice, close?: boolean) {
     notify(result);
     if (!close || !card) return;
     select((id) => id === card.id ? undefined : id);
-    if (isLoading() || more.current) refreshAfter.current = true;
-    else reload();
+    refreshList();
   }
   useEffect(() => {
     // 앞 요청이 아직 안 끝났으면 건너뛴다 — 다시 부르면 그 응답을 버려 느린 서버에서는 목록이 영영 안 바뀐다.
@@ -129,6 +264,19 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
             내가 허가할 일 <span className="ml-2 tabular-nums text-brand-text">{cards.length}</span>
           </h1>
           {!showMobileDetail && resultNotice}
+          {undoables.map((undo) => (
+            <p key={undo.id} role="status" className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3 text-sm">
+              {undo.label}를 치웠어요.
+              <ActionButton id={undoId(undo.id)} aria-label={`${undo.label} 치우기 실행 취소`} variant="neutralWeak" size="small"
+                onClick={() => undoDismiss(undo.id)}>실행 취소</ActionButton>
+            </p>
+          ))}
+          {orphans.map((entry) => (
+            <p key={entry.cardId} role="status" className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3 text-sm">
+              {entry.label} 수락 결과를 확인하지 못했어요.
+              <ActionButton variant="neutralWeak" size="small" loading={entry.sending} onClick={() => void sendAccept(entry)}>다시 확인</ActionButton>
+            </p>
+          ))}
           {state.status === 'loading' && <p role="status" className="p-4 text-sm">불러오는 중이에요.</p>}
           {state.status === 'error' && <ErrorState onRetry={reload} />}
           {!showMobileDetail && state.status === 'ok' && state.refreshFailed && (
@@ -138,8 +286,9 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
             <ul className="divide-y divide-line">
               {cards.map((item) => (
                 <li key={item.id}>
-                  <button type="button" id={`completion-card-${item.id}`} aria-expanded={item.id === selected} onClick={() => { select(item.id); notify(undefined); }}
+                  <button type="button" id={`completion-card-${item.id}`} aria-expanded={item.id === selected} onClick={() => { select(item.id); selectedHome.current = isHomeCard(item); notify(undefined); }}
                     className={`block min-h-20 w-full px-4 py-3 text-left ${item.id === selected ? 'bg-brand-weak ring-1 ring-inset ring-brand-line' : 'hover:bg-neutral-weak'}`}>
+                    {isHomeCard(item) ? <HomeCardRow card={item} /> : <>
                     <span className="flex flex-wrap items-center gap-x-2 text-sm">
                       <strong className="text-base">{item.customerName}</strong> {item.menuName}
                       <time dateTime={item.appointmentStartAt} className="tabular-nums text-ink-soft">{date.format(new Date(item.appointmentStartAt))}</time>
@@ -149,6 +298,7 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
                       {item.kind !== 'completion_cycle' ? followUpTitle[item.category]
                         : item.deduction.needsChoice ? '차감 방법을 골라 주세요' : deductionText(item.deduction)}
                     </span>
+                    </>}
                   </button>
                 </li>
               ))}
@@ -172,12 +322,16 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
             )}
           </div>
         )}
-        {card && (card.kind === 'completion_cycle'
-            ? <Inspector key={card.id} api={api} card={card} report={report} />
+        {card && (card.kind === 'booking_registration'
+            ? <BookingInspector key={`${card.id}:${card.cardVersion}`} card={card} pending={pendingAccepts[card.id]} preview={preview}
+              onAccept={(body) => acceptCard(card, body)} onRetry={() => { const entry = pendingAccepts[card.id]; if (entry) void sendAccept(entry); }} onDismiss={() => dismissCard(card)} />
+            : card.kind === 'inquiry' ? <InquiryInspector key={`${card.id}:${card.cardVersion}`} card={card} onOpened={() => completeInquiry(card)} onDismiss={() => dismissCard(card)} />
+            : card.kind === 'completion_cycle' ? <Inspector key={card.id} api={api} card={card} report={report} />
             : <FollowUpInspector key={card.id} api={api} card={card} report={report} />)}
         {gone && (
           <p role="status" className="border-t border-line p-4 text-sm text-ink-soft md:border-t-0 md:border-l">
-            {nextCursor ? '현재 목록에서 이 카드를 찾을 수 없어요.' : '다른 곳에서 처리된 카드예요.'}
+            {selectedHome.current ? '현재 목록에서 이 카드를 볼 수 없어요. 처리됐거나 바뀌었을 수 있어요.'
+              : nextCursor ? '현재 목록에서 이 카드를 찾을 수 없어요.' : '다른 곳에서 처리된 카드예요.'}
           </p>
         )}
         {!card && !gone && cards.length > 0 && (
@@ -187,6 +341,8 @@ export function CompletionHomePreview({ api: supplied }: { api?: ActionsApi }) {
     </div>
   );
 }
+
+const undoId = (cardId: string) => `undo-dismiss-${cardId}`;
 
 function appendPage(first: HomePage, next: HomePage): HomePage {
   const seen = new Set(first.items.map(({ id }) => id));

@@ -67,15 +67,11 @@ async function call(method, path, { cookie = ownerA, body, key = randomUUID() } 
   const text = await res.text();
   return { status: res.status, body: text ? JSON.parse(text) : null, replayed: res.headers.get('idempotent-replayed') };
 }
-const A = `/api/shops/${shopA}`;
+const A = '/api';
 
-test('로그인 없으면 401, 다른 매장 경로는 404(존재 여부를 숨김)', async () => {
+test('로그인 없으면 401(매장은 세션으로 정한다 — 다른 매장 격리는 아래 각 설정 테스트에서 본다)', async () => {
   assert.equal((await call('GET', `${A}/settings/business-hours`, { cookie: '' })).status, 401);
-  const other = await call('GET', `${A}/settings/business-hours`, { cookie: ownerB });
-  assert.equal(other.status, 404);
-  assert.equal(other.body.code, 'SHOP_NOT_FOUND');
-  const write = await call('PUT', `${A}/settings/shop-info`, { cookie: ownerB, body: { refundPolicy: 'x' } });
-  assert.equal(write.status, 404);
+  assert.equal((await call('PUT', `${A}/settings/shop-info`, { cookie: '', body: { refundPolicy: 'x' } })).status, 401);
 });
 
 test('영업시간: 처음엔 null(미입력), 저장하면 다시 읽어도 그대로, 잘못된 값은 422', async () => {
@@ -98,7 +94,7 @@ test('영업시간: 처음엔 null(미입력), 저장하면 다시 읽어도 그
   const { rows: [after] } = await admin.query('SELECT updated_at FROM crm.shop_settings WHERE shop_id = $1', [shopA]);
   assert.ok(after.updated_at > before.updated_at, '영업시간 저장도 updated_at을 갱신한다(shop_settings에는 트리거 없음)');
   // 다른 매장 설정은 그대로
-  assert.deepEqual((await call('GET', `/api/shops/${shopB}/settings/business-hours`, { cookie: ownerB })).body,
+  assert.deepEqual((await call('GET', `${A}/settings/business-hours`, { cookie: ownerB })).body,
     { businessHours: null, businessHoursByDay: null });
   await call('PUT', `${A}/settings/business-hours`, { body: { businessHours: {} } });
   assert.deepEqual((await call('GET', `${A}/settings/business-hours`)).body, { businessHours: {}, businessHoursByDay: [] });
@@ -145,8 +141,8 @@ test('휴무: 요일 휴무와 날짜 구간 휴가 추가·목록·삭제', asy
   assert.equal(bad.status, 422);
   assert.deepEqual(bad.body.details, { reason: 'START_AFTER_END' });
 
-  // 다른 매장 원장은 자기 매장 경로로도 A의 휴무를 지울 수 없다(RLS + shop_id 조건)
-  assert.equal((await call('DELETE', `/api/shops/${shopB}/closures/${weekly.body.id}`, { cookie: ownerB })).status, 404);
+  // 다른 매장 원장은 A의 휴무를 지울 수 없다(세션 매장 + RLS + shop_id 조건)
+  assert.equal((await call('DELETE', `${A}/closures/${weekly.body.id}`, { cookie: ownerB })).status, 404);
   assert.equal((await call('DELETE', `${A}/closures/not-a-uuid`)).status, 404);
   const removed = await call('DELETE', `${A}/closures/${weekly.body.id}`);
   assert.equal(removed.status, 204);
@@ -201,7 +197,7 @@ test('예약 규칙(S3): 담당자 필수는 처음 꺼짐, 저장하면 그대�
   assert.deepEqual([bad.status, bad.body.details.fields], [422, [
     { field: 'version', code: 'UNKNOWN_FIELD' }, { field: 'requireStaffSelection', code: 'INVALID_BOOLEAN' }]]);
   assert.equal((await call('PUT', rules, { body: {} })).body.details.fields[0].code, 'REQUIRED');
-  assert.equal((await call('GET', rules, { cookie: ownerB })).status, 404);
+  assert.deepEqual((await call('GET', rules, { cookie: ownerB })).body, { requireStaffSelection: false }, '다른 매장 규칙은 그대로');
   assert.equal((await call('PUT', rules, { body: { requireStaffSelection: false }, key: null })).status, 400, 'Idempotency-Key 필수');
   assert.equal((await call('PUT', rules, { body: { requireStaffSelection: false } })).body.requireStaffSelection, false);
 });

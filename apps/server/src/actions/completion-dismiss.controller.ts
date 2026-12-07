@@ -1,5 +1,6 @@
 import { Controller, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
 import type { WriteRequest, WriteResponse } from '../common/idempotent-write';
+import { JsonRepresentation } from '../common/json-representation';
 import { OwnerSessionGuard, type OwnerSessionRequest } from '../common/owner-shop.guard';
 import { DatabaseService } from '../database.service';
 import { dismiss, reopen, undismiss } from './completion-dismiss.service';
@@ -8,6 +9,7 @@ type Request = OwnerSessionRequest & WriteRequest;
 
 @Controller('api/actions')
 @UseGuards(OwnerSessionGuard)
+@JsonRepresentation()
 export class CompletionDismissController {
   constructor(private readonly database: DatabaseService) {}
 

@@ -7,7 +7,8 @@ type ActionEvent =
   | { eventType: 'post_visit_queue'; resultCode: 'queued' | 'already_queued' | 'needs_input' | 'skipped' }
   | { eventType: 'completion_approval'; resultCode: 'approved' | 'target_changed' }
   | { eventType: 'completion_revert'; resultCode: 'reverted' }
-  | { eventType: 'post_visit_cancel'; resultCode: 'phone_changed' | 'sms_opt_out' | 'appointment_reverted' }
+  | { eventType: 'deduct_cancel'; resultCode: 'cancelled' }
+  | { eventType: 'post_visit_cancel'; resultCode: 'phone_changed' | 'sms_opt_out' | 'appointment_reverted' | 'deduction_cancelled' }
   | { eventType: 'follow_up_card'; resultCode: 'created' | 'dismissed' };
 
 /** Use the caller's shop-scoped transaction so the event rolls back with its action. */

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { MAX_VALUE, signedDeltaFor, validateManualEntry, validatePassIssue } from "../src/wallet.ts";
+import {
+  deductCancelDeadline, MAX_VALUE, signedDeltaFor, validateDeductCancel, validateManualEntry, validatePassIssue,
+} from "../src/wallet.ts";
 
 // 합성 ID만 쓴다.
 const CUSTOMER = "11111111-1111-4111-8111-111111111111";
@@ -85,5 +87,28 @@ describe("validatePassIssue — 웹 횟수권 구매·발급", () => {
 
   it("모르는 필드는 거부", () => {
     assert.deepEqual(validatePassIssue({ ...base, price: 300000 }), { ok: false, errors: [{ field: "price", code: "UNKNOWN_FIELD" }] });
+  });
+});
+
+describe("차감취소 마감 시각(화면 표시용, 판정은 서버가 DB 시각으로)", () => {
+  const createdAt = new Date("2026-12-10T09:00:00.000Z");
+
+  it("마감은 createdAt + 24시간(밀리초 정확)", () => {
+    assert.equal(deductCancelDeadline(createdAt).toISOString(), "2026-12-11T09:00:00.000Z");
+  });
+});
+
+describe("validateDeductCancel — 본문은 원래 거래의 version만", () => {
+  it("양의 정수 version을 받는다", () => {
+    assert.deepEqual(validateDeductCancel({ version: 1 }), { ok: true, value: { version: 1 } });
+  });
+
+  it("없음·0·소수·문자·모르는 칸·객체 아님은 거부", () => {
+    assert.deepEqual(validateDeductCancel({}), { ok: false, errors: [{ field: "version", code: "REQUIRED" }] });
+    for (const version of [0, 1.5, "1", -1]) {
+      assert.deepEqual(validateDeductCancel({ version }), { ok: false, errors: [{ field: "version", code: "INVALID_VALUE" }] });
+    }
+    assert.deepEqual(validateDeductCancel({ version: 1, value: 3 }), { ok: false, errors: [{ field: "value", code: "UNKNOWN_FIELD" }] });
+    assert.deepEqual(validateDeductCancel([]), { ok: false, errors: [{ field: "", code: "INVALID_SHAPE" }] });
   });
 });

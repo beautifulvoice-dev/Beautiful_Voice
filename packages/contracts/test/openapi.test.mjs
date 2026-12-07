@@ -29,28 +29,24 @@ test('모든 $ref가 풀린다', () => {
   }
 });
 
-test('고객·설정·휴무·메뉴·담당자 세션 주소는 웹과 앱 인증을 명시하고 기존 주소와 요청·응답 계약을 공유한다', () => {
-  const sessionOps = ops(crm).filter(({ path }) => ['/api/customers', '/api/settings/', '/api/closures', '/api/menus', '/api/staff'].some((prefix) => path.startsWith(prefix)));
-  assert.equal(sessionOps.length, 24);
-  for (const { path, method, op } of sessionOps) {
-    const legacy = crm.paths[path.replace('/api/', '/api/shops/{shopId}/')][method];
+test('CRM 주소는 모두 세션 주소다 — 웹과 앱 인증을 명시하고, 옛 /api/shops/{shopId} 주소·캘린더 묶음·상태 PUT은 없다(ADR-0009)', () => {
+  const all = ops(crm);
+  assert.equal(all.length, 33, '고객 9·예약 5·차단 4·설정 6·휴무 3·메뉴 3·담당자 3');
+  for (const { path, method, op } of all) {
+    assert.ok(!path.startsWith('/api/shops/'), path);
     assert.deepEqual(op.security, [{ ownerSession: [] }, { appBearer: [] }], `${method} ${path}`);
-    for (const part of ['responses', 'parameters', 'requestBody']) assert.deepEqual(op[part], legacy[part], `${method} ${path} ${part}`);
+    assert.ok(!(op.parameters ?? []).concat(crm.paths[path].parameters ?? []).some((p) => p.name === 'shopId' || p.$ref?.endsWith('/ShopId')), `${method} ${path}`);
   }
+  assert.equal(crm.components.parameters.ShopId, undefined);
+  assert.equal(crm.paths['/api/calendar'], undefined);
+  assert.equal(crm.paths['/api/appointments/{appointmentId}/status'], undefined);
 });
 
-test('예약 세션 주소는 웹과 앱 인증을 명시하고 옛 주소와 계약을 공유한다 — 상태 PUT·캘린더 집계는 옛 주소만', () => {
-  const sessionOps = ops(crm).filter(({ path }) => path.startsWith('/api/appointments'));
-  assert.deepEqual(sessionOps.map(({ method, path }) => `${method} ${path}`), [
+test('예약 세션 주소 5개는 공통 응답을 함께 적는다', () => {
+  assert.deepEqual(ops(crm).filter(({ path }) => path.startsWith('/api/appointments')).map(({ method, path }) => `${method} ${path}`), [
     'get /api/appointments', 'post /api/appointments', 'post /api/appointments/preview-warnings',
     'get /api/appointments/{appointmentId}', 'patch /api/appointments/{appointmentId}',
   ]);
-  for (const { path, method, op } of sessionOps) {
-    assert.deepEqual(op.security, [{ ownerSession: [] }, { appBearer: [] }]);
-    const legacy = crm.paths[path.replace('/api/', '/api/shops/{shopId}/')][method];
-    assert.deepEqual([op.parameters, op.requestBody, op.responses], [legacy.parameters, legacy.requestBody, legacy.responses]);
-  }
-  assert.equal(crm.paths['/api/calendar'], undefined);
   const expected = {
     'post /api/appointments': ['201', ['appointment', 'warnings']],
     'post /api/appointments/preview-warnings': ['200', ['warnings']],
@@ -70,15 +66,12 @@ test('예약 세션 주소는 웹과 앱 인증을 명시하고 옛 주소와 �
   }
 });
 
-test('관리 불가 시간 세션 주소는 웹과 앱 인증을 명시하고 옛 주소와 계약을 공유한다', () => {
+test('관리 불가 시간 세션 주소 4개는 공통 응답을 함께 적는다', () => {
   const sessionOps = ops(crm).filter(({ path }) => path.startsWith('/api/calendar-blocks'));
   assert.deepEqual(sessionOps.map(({ method, path }) => `${method} ${path}`), [
     'get /api/calendar-blocks', 'post /api/calendar-blocks', 'patch /api/calendar-blocks/{blockId}', 'delete /api/calendar-blocks/{blockId}',
   ]);
   for (const { path, method, op } of sessionOps) {
-    assert.deepEqual(op.security, [{ ownerSession: [] }, { appBearer: [] }]);
-    const legacy = crm.paths[path.replace('/api/', '/api/shops/{shopId}/')][method];
-    assert.deepEqual([op.parameters, op.requestBody, op.responses], [legacy.parameters, legacy.requestBody, legacy.responses]);
     for (const response of Object.values(op.responses).filter((r) => r.$ref)) {
       assert.equal(response.$ref, '#/components/responses/NegotiatedError', `${method} ${path}: 오류도 두 표현`);
     }
@@ -91,7 +84,7 @@ test('관리 불가 시간 세션 주소는 웹과 앱 인증을 명시하고 �
 });
 
 test('차단 목록은 날짜 범위로 조회하고 다음 페이지 커서를 반환한다', () => {
-  const list = crm.paths['/api/shops/{shopId}/calendar-blocks'].get;
+  const list = crm.paths['/api/calendar-blocks'].get;
   assert.deepEqual(list.parameters.map(({ name, required }) => [name, required === true]),
     [['from', true], ['to', true], ['cursor', false], ['limit', false]]);
   const page = list.responses['200'].content['application/json'].schema;
@@ -100,7 +93,7 @@ test('차단 목록은 날짜 범위로 조회하고 다음 페이지 커서를 
 });
 
 test('예약 목록은 날짜·커서로 조회하고 공통 JSON으로 성공·오류를 돌려준다', () => {
-  const list = crm.paths['/api/shops/{shopId}/appointments'].get;
+  const list = crm.paths['/api/appointments'].get;
   assert.deepEqual(list.parameters.map(({ name, required }) => [name, required === true]),
     [['from', true], ['to', true], ['cursor', false], ['limit', false]]);
   const schema = list.responses['200'].content['application/json'].schema;
@@ -113,7 +106,7 @@ test('예약 목록은 날짜·커서로 조회하고 공통 JSON으로 성공·
 });
 
 test('영업시간 요일 배열은 GET 응답에만 추가한다', () => {
-  const hours = crm.paths['/api/shops/{shopId}/settings/business-hours'];
+  const hours = crm.paths['/api/settings/business-hours'];
   const readRef = hours.get.responses['200'].content['application/json'].schema.$ref;
   assert.equal(readRef, '#/components/schemas/BusinessHoursResponse');
   const [legacy, byDay] = resolve(crm, readRef).allOf;
@@ -133,10 +126,8 @@ test('쓰기(POST·PUT·PATCH·DELETE)는 Idempotency-Key를 받는다 — 저�
 });
 
 test('모든 동작에 공통 오류 응답이 있다 — 공통 응답으로 옮긴 동작은 두 표현을 함께 적는다', () => {
-  const errorRefs = ['#/components/responses/Error', '#/components/responses/NegotiatedError'];
-  const missing = ops(crm).filter(({ path, method, op }) => !(
-    ['/api/shops/{shopId}/appointments', '/api/appointments'].includes(path) && method === 'get' ? ['#/components/responses/AppointmentListError'] : errorRefs
-  ).includes(op.responses.default?.$ref));
+  const missing = ops(crm).filter(({ path, method, op }) => op.responses.default?.$ref !== (
+    path === '/api/appointments' && method === 'get' ? '#/components/responses/AppointmentListError' : '#/components/responses/NegotiatedError'));
   assert.deepEqual(missing.map(({ method, path }) => `${method} ${path}`), []);
   assert.deepEqual(crm.components.schemas.Error.required, ['code', 'message', 'details']);
   const negotiated = crm.components.responses.NegotiatedError.content;
@@ -217,14 +208,13 @@ test('수정 요청은 version이 필수다(동시 수정 거부)', () => {
   }
 });
 
-test('예약 상태 값은 명세 5종, 상태 바꾸기는 voided를 고를 수 없다', () => {
+test('예약 상태 값은 명세 5종, 상태 바꾸기(PATCH)는 voided를 고를 수 없다', () => {
   assert.deepEqual(crm.components.schemas.AppointmentStatus.enum, ['scheduled', 'completed', 'cancelled', 'no_show', 'voided']);
-  const body = crm.paths['/api/shops/{shopId}/appointments/{appointmentId}/status'].put.requestBody.content['application/json'].schema;
-  assert.ok(!body.properties.status.enum.includes('voided'));
+  assert.ok(!crm.components.schemas.AppointmentStatusPatch.properties.status.enum.includes('voided'));
 });
 
 test('예약 상세 PATCH는 일반 수정과 상태 전용 요청을 분리하고 기존 응답을 유지한다', () => {
-  const operation = crm.paths['/api/shops/{shopId}/appointments/{appointmentId}'].patch;
+  const operation = crm.paths['/api/appointments/{appointmentId}'].patch;
   const [edit, change] = operation.requestBody.content['application/json'].schema.oneOf.map(({ $ref }) => resolve(crm, $ref));
   assert.deepEqual(edit.not.required, ['status']);
   assert.equal(change.additionalProperties, false);
@@ -252,12 +242,12 @@ test('매장 안내 정보(shop_settings)는 5칸을 모두 주고받고, 링크
   const link = new RegExp(crm.components.schemas.WebLink.pattern);
   assert.ok(link.test('https://example.com/shop'));
   assert.ok(!link.test('javascript:alert(1)'));
-  const put = crm.paths['/api/shops/{shopId}/settings/shop-info'].put;
+  const put = crm.paths['/api/settings/shop-info'].put;
   assert.equal(put.requestBody.content['application/json'].schema.$ref, '#/components/schemas/ShopInfo');
 });
 
 test('동명이인 후보는 비활성 고객도 active로 구분해 보낸다', () => {
-  const res = resolve(crm, crm.paths['/api/shops/{shopId}/customers/same-name-check'].post.responses['200'].content['application/json'].schema.$ref);
+  const res = resolve(crm, crm.paths['/api/customers/same-name-check'].post.responses['200'].content['application/json'].schema.$ref);
   const candidate = res.properties.candidates.items;
   assert.ok(candidate.required.includes('active'));
   assert.equal(candidate.properties.active.type, 'boolean');
@@ -275,10 +265,9 @@ test('S3 rev.3.1: 예약 쓰기 응답은 warnings를 싣고, 시간 범위는 �
   assert.deepEqual(s.BookingWarning.properties.code.enum, ['OVERLAP_APPOINTMENT', 'OVERLAP_BLOCK', 'OUTSIDE_BUSINESS_HOURS', 'CLOSED_DAY',
     'PRE_VISIT_ALREADY_SENT', 'LINKED_DEDUCTION_REMAINS', 'POST_VISIT_ALREADY_SENT']);
   const schemaOf = (path, method, status) => crm.paths[path][method].responses[status].content['application/json'].schema.$ref;
-  const base = '/api/shops/{shopId}/appointments';
+  const base = '/api/appointments';
   assert.equal(schemaOf(base, 'post', '201'), '#/components/schemas/AppointmentSaved');
   assert.equal(schemaOf(`${base}/{appointmentId}`, 'patch', '200'), '#/components/schemas/AppointmentSaved');
-  assert.equal(schemaOf(`${base}/{appointmentId}/status`, 'put', '200'), '#/components/schemas/AppointmentSaved');
   assert.ok(!s.AppointmentInput.allOf[1].required.includes('staffId'), '담당자 미지정 허용');
 });
 
@@ -338,7 +327,7 @@ test('S10 카드 동작: 보류 목록·치우기·실행 취소·다시 열기�
   for (const path of writes) {
     const op = actions.paths[path].post;
     assert.deepEqual(op.parameters, [{ $ref: '#/components/parameters/IdempotencyKey' }], path);
-    assert.equal(op.responses.default.$ref, '#/components/responses/Error', path);
+    assert.equal(op.responses.default.$ref, path === '/api/undo/{id}' ? '#/components/responses/Error' : '#/components/responses/NegotiatedError', path);
     assert.ok(op.responses['200'].headers['Idempotent-Replayed'], path);
   }
   assert.deepEqual(schemas.DismissRequest.required, ['mode', 'cardVersion']);
@@ -354,6 +343,40 @@ test('S10 카드 동작: 보류 목록·치우기·실행 취소·다시 열기�
   assert.deepEqual(schemas.ResolveBatchRequest.properties.dateScope.enum, ['today', 'any']);
   assert.deepEqual(Object.keys(schemas.ResolveBatchResult.properties.skippedCounts.properties), schemas.BatchSkipReason.enum);
   assert.deepEqual(schemas.UndoBlocked.allOf[1].properties.code.enum, ['UNDO_BLOCKED']);
+});
+
+test('완료 카드 7개 경로는 공통 응답을 함께 적는다 — 목록은 data.actions, 나머지는 본문 그대로 data, 오류는 두 표현', () => {
+  const actions = load('actions.openapi.yaml');
+  const { schemas, responses } = actions.components;
+  const expected = {
+    '/api/actions': ['get', '#/components/schemas/ActionListData'],
+    '/api/actions/{id}/preview': ['post', '#/components/schemas/CompletionPreview'],
+    '/api/actions/{id}/resolve': ['post', null],
+    '/api/actions/resolve-batch': ['post', '#/components/schemas/ResolveBatchResult'],
+    '/api/actions/{id}/dismiss': ['post', '#/components/schemas/DismissingResult'],
+    '/api/actions/{id}/undismiss': ['post', '#/components/schemas/UndismissResult'],
+    '/api/actions/{id}/reopen': ['post', '#/components/schemas/CompletionAction'],
+  };
+  for (const [path, [method, dataRef]] of Object.entries(expected)) {
+    const op = actions.paths[path][method];
+    const content = op.responses['200'].content;
+    assert.ok(content['application/json'], `${path}: 옛 표현 유지`);
+    const [success, data] = content[ENVELOPE].schema.allOf;
+    assert.equal(success.$ref, '#/components/schemas/JsonSuccess', path);
+    if (dataRef) assert.equal(data.properties.data.$ref, dataRef, path);
+    else assert.deepEqual(data.properties.data.oneOf, content['application/json'].schema.oneOf, path);
+    assert.equal(op.responses.default.$ref, '#/components/responses/NegotiatedError', path);
+    for (const [status, response] of Object.entries(op.responses)) {
+      const body = response.$ref ? resolve(actions, response.$ref) : response;
+      assert.ok(body.content[ENVELOPE], `${path} ${status}: 두 표현`);
+    }
+  }
+  assert.deepEqual(schemas.ActionListData.required, ['actions', 'nextCursor']);
+  assert.deepEqual(schemas.JsonSuccess.required, ['success', 'data', 'error']);
+  assert.deepEqual(schemas.JsonFailure.required, ['success', 'data', 'error']);
+  assert.equal(responses.NegotiatedError.content[ENVELOPE].schema.$ref, '#/components/schemas/JsonFailure');
+  assert.equal(responses.CardConflict.content[ENVELOPE].schema.allOf[1].properties.error.$ref, '#/components/schemas/CardActionConflict');
+  assert.equal(actions.paths['/api/undo/{id}'].post.responses['200'].content[ENVELOPE], undefined, '서버 라우트 없음 — 그대로');
 });
 
 test('대기 목록은 [빈칸 채우기]·병합 선택 카드도 kind로 구분해 내려 준다(S6-12)', () => {

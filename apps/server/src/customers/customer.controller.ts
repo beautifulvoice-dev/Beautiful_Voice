@@ -2,7 +2,7 @@ import type { Customer, CustomerNote, Page, SameNameCheckResponse } from '@bv/co
 import { Body, Controller, Get, Header, HttpCode, Param, Patch, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
 import { JsonRepresentation, pageData } from '../common/json-representation';
-import { OwnerShopAliasGuard, OwnerShopId } from '../common/owner-shop.guard';
+import { ShopSessionGuard, OwnerShopId } from '../common/owner-shop.guard';
 import { DatabaseService } from '../database.service';
 import { CustomerNoteService } from './customer-notes.service';
 import { CustomerService } from './customer.service';
@@ -10,8 +10,8 @@ import { CustomerService } from './customer.service';
 // 계약 #42 "고객" 묶음: BEA-172(등록·검색·수정·동명이인) + BEA-173(비활성화·재활성화).
 // 검색어 q에 전화번호가 들어갈 수 있다 — 이 경로의 URL을 로그에 남기지 않는다(절대 규칙 8, 설계 D4).
 // Accept가 공통 미디어 타입이면 { success, data, error }로 감싼다(data 안은 리소스 이름). 아니면 지금 모양 그대로.
-@Controller(['api/shops/:shopId/customers', 'api/customers'])
-@UseGuards(OwnerShopAliasGuard)
+@Controller('api/customers')
+@UseGuards(ShopSessionGuard)
 export class CustomerController {
   constructor(
     private readonly database: DatabaseService,

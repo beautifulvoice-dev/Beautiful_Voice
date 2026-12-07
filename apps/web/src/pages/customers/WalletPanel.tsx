@@ -1,16 +1,18 @@
 // 고객 상세의 지갑(F3 · S4, rev.3.1 §4.3 D-4, 설계 13 D5): 요약만 먼저 — 횟수권(대표 먼저)과 선불금 잔액 카드.
 // 카드를 누르면 바로 아래에 그 항목의 거래 내역이 펼쳐진다(최신순, 더 보기). 음수는 실패가 아니라 빨간 경고로 보인다(§4.3-4).
 // [+ 내역 추가](결제·차감)·[+ 횟수권](구매·발급)으로 쓰고, 저장하면 요약과 그 항목 내역을 다시 읽는다(설계 13 §3).
-// 거래 고치기·지우기는 Sprint 2(설계 13 D2)라 이 화면에 없다.
+// 거래 고치기·지우기는 없다(설계 13 D2). 완료 카드 차감만 24시간 안에 [차감취소]로 반대 거래를 건다(설계 18).
 import { Badge } from '@seed-design/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatNoteTime } from '@/features/customers/model';
 import { useWalletApi } from '@/features/wallet/api';
-import { formatDelta, formatValue, itemKey, LABEL_TEXT, type WalletEntry, type WalletItem, type WalletSummary } from '@/features/wallet/model';
+import {
+  cancelNotice, canCancel, formatDelta, formatValue, itemKey, LABEL_TEXT, type WalletEntry, type WalletItem, type WalletSummary,
+} from '@/features/wallet/model';
 import { useRetryKey } from '@/lib/retryKey';
 import { useLoad } from '@/lib/useLoad';
 import { cn } from '@/lib/utils';
-import { IssuePassDialog, RecordEntryDialog } from './WalletDialogs';
+import { CancelDeductDialog, IssuePassDialog, RecordEntryDialog } from './WalletDialogs';
 import { DetailSection } from './DetailSection';
 
 export function WalletPanel({ customerId }: { customerId: string }) {
@@ -22,10 +24,14 @@ export function WalletPanel({ customerId }: { customerId: string }) {
   // 창보다 오래 사는 저장 키(결과 모름 → 창을 닫고 다시 보내도 같은 키). 결제·차감과 발급은 따로.
   const entryKey = useRetryKey();
   const passKey = useRetryKey();
+  const cancelKey = useRetryKey();
+  const [cancelling, setCancelling] = useState<{ entry: WalletEntry; title: string } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   // 저장 뒤 열린 내역을 새로 읽게 key를 바꾼다.
   const [saved, setSaved] = useState(0);
   const after = (item: WalletItem | null) => {
     setWriting(null);
+    setCancelling(null);
     if (item) setOpen(item);
     setSaved((n) => n + 1);
     reload();
@@ -44,6 +50,7 @@ export function WalletPanel({ customerId }: { customerId: string }) {
       )}
     >
       <p className="mb-3 text-sm text-ink-soft">항목을 누르면 내역이 열려요</p>
+      {notice && <p role="status" className="mb-3 text-sm text-ink">{notice}</p>}
       {state.status === 'loading' && <p className="text-sm text-ink-soft">불러오는 중…</p>}
       {(state.status === 'error' || (state.status === 'ok' && state.refreshFailed)) && (
         <p role="status" className="text-sm text-ink-soft">
@@ -55,7 +62,8 @@ export function WalletPanel({ customerId }: { customerId: string }) {
       )}
       {summary && (
         <WalletCards customerId={customerId} summary={summary} open={open} saved={saved}
-          onToggle={(item) => setOpen((o) => (o && itemKey(o) === itemKey(item) ? null : item))} />
+          onToggle={(item) => setOpen((o) => (o && itemKey(o) === itemKey(item) ? null : item))}
+          onCancel={(entry, title) => { setNotice(null); setCancelling({ entry, title }); }} />
       )}
       {summary && writing === 'entry' && (
         <RecordEntryDialog customerId={customerId} summary={summary} initial={open} retryKey={entryKey} onClose={() => setWriting(null)} onReload={reload} onSaved={after} />
@@ -63,12 +71,18 @@ export function WalletPanel({ customerId }: { customerId: string }) {
       {summary && writing === 'pass' && (
         <IssuePassDialog customerId={customerId} summary={summary} retryKey={passKey} onClose={() => setWriting(null)} onReload={reload} onSaved={() => after(null)} />
       )}
+      {cancelling && (
+        <CancelDeductDialog entry={cancelling.entry} title={cancelling.title} retryKey={cancelKey} onClose={() => setCancelling(null)}
+          onReload={() => { reload(); setSaved((n) => n + 1); }}
+          onSaved={(warnings) => { setNotice(cancelNotice(warnings)); after(open); }} />
+      )}
     </DetailSection>
   );
 }
 
-function WalletCards({ customerId, summary, open, saved, onToggle }: {
+function WalletCards({ customerId, summary, open, saved, onToggle, onCancel }: {
   customerId: string; summary: WalletSummary; open: WalletItem | null; saved: number; onToggle: (item: WalletItem) => void;
+  onCancel: (entry: WalletEntry, title: string) => void;
 }) {
   const cards = [
     ...summary.passes.map((p) => ({
@@ -123,13 +137,16 @@ function WalletCards({ customerId, summary, open, saved, onToggle }: {
         })}
       </ul>
       {open && openCard && (
-        <History key={`${openKey}:${saved}`} customerId={customerId} item={open} title={openCard.name ?? openCard.kind} />
+        <History key={`${openKey}:${saved}`} customerId={customerId} item={open} title={openCard.name ?? openCard.kind}
+          onCancel={(entry) => onCancel(entry, openCard.name ?? '선불금')} />
       )}
     </div>
   );
 }
 
-function History({ customerId, item, title }: { customerId: string; item: WalletItem; title: string }) {
+function History({ customerId, item, title, onCancel }: {
+  customerId: string; item: WalletItem; title: string; onCancel: (entry: WalletEntry) => void;
+}) {
   const api = useWalletApi();
   const passId = item.unitType === 'sessions' ? item.passId : null;
   const [items, setItems] = useState<WalletEntry[] | null>(null);
@@ -180,6 +197,14 @@ function History({ customerId, item, title }: { customerId: string; item: Wallet
               <span className="text-ink">{LABEL_TEXT[e.label]}</span>
               <strong className={cn('tabular-nums', e.signedDelta < 0 ? 'text-ink' : 'text-brand-text')}>{formatDelta(e.unitType, e.signedDelta)}</strong>
               {e.memo && <span className="text-ink-soft">{e.memo}</span>}
+              {/* 취소 줄은 원래 줄보다 늘 최신이라, 원래 줄이 보이면 그 취소 줄도 이미 불러와져 있다. */}
+              {items.some((c) => c.reversesEntryId === e.id) && <span className="text-ink-soft">취소됨</span>}
+              {canCancel(e) && (
+                <button type="button" className="ml-auto min-h-11 text-sm font-semibold text-brand-text underline sm:min-h-0"
+                  aria-label={`${formatNoteTime(e.createdAt)} 차감 ${formatDelta(e.unitType, e.signedDelta)} 취소`} onClick={() => onCancel(e)}>
+                  차감취소
+                </button>
+              )}
             </li>
           ))}
         </ul>

@@ -1,5 +1,7 @@
 // 고객 지갑(S4, 설계 13 · rev.3.1 §4.3 D-4) 화면 모양. 계약 타입을 그대로 쓰고, 화면 글자만 여기서 정한다.
-import type { CustomerWalletEntry as WalletEntry, CustomerWalletSummary as WalletSummary, PassSummary, WalletEntryLabel } from '@bv/contracts';
+import type {
+  CustomerWalletEntry as WalletEntry, CustomerWalletSummary as WalletSummary, DeductCancelWarning, PassSummary, WalletEntryLabel,
+} from '@bv/contracts';
 
 export type { PassSummary, WalletEntry, WalletSummary };
 
@@ -28,6 +30,27 @@ export function formatValue(unitType: 'amount' | 'sessions', value: number): str
 /** 거래 한 줄의 부호 있는 값: "+10회", "-30,000원". */
 export function formatDelta(unitType: 'amount' | 'sessions', delta: number): string {
   return `${delta > 0 ? '+' : ''}${formatValue(unitType, delta)}`;
+}
+
+/** 가짜 저장소용 — 서버는 @bv/wallet의 같은 값을 쓴다. */
+export const DEDUCT_CANCEL_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/** [차감취소]를 보일까: 서버가 준 마감 전인 줄만. 최종 판정은 서버가 한다. */
+export function canCancel(entry: WalletEntry, now = Date.now()): boolean {
+  return entry.cancellableUntil !== null && now < Date.parse(entry.cancellableUntil);
+}
+
+/** 차감취소 뒤 원장에게만 보이는 안내(손님에게는 아무것도 보내지 않는다, 카본 12/06 결정 10). */
+export function cancelNotice(warnings: DeductCancelWarning[]): string {
+  const has = (code: DeductCancelWarning['code']) => warnings.some((w) => w.code === code);
+  const lines = ['차감을 취소했어요. 관리 완료는 그대로예요.'];
+  if (has('POST_VISIT_CANCELLED')) lines.push('보내기 전이던 사후 문자도 취소했어요.');
+  // 보완 카드는 아직 문자가 없던 회차다(번호·양식이 없거나 번호가 바뀜). 문자를 취소했다고 하면 사실과 다르다.
+  if (has('POST_VISIT_FOLLOW_UP_DISMISSED')) lines.push('아직 못 보낸 사후 문자의 보완 카드(연락처 채우기 등)도 치웠어요.');
+  // sent는 통신사가 받았다는 뜻이지 손님이 받았다는 확인은 아니다.
+  if (has('POST_VISIT_ALREADY_SENT')) lines.push('차감 안내 문자는 이미 발송 요청이 접수됐어요. 필요하면 손님에게 직접 알려 주세요.');
+  if (has('POST_VISIT_SEND_UNCONFIRMED')) lines.push('차감 안내 문자의 발송 여부를 확인할 수 없어요. 필요하면 손님에게 직접 알려 주세요.');
+  return lines.join(' ');
 }
 
 /** 서버 오류 → 원장이 알아들을 문구. 결과를 모르면(연결 끊김·5xx) 같은 키로 다시 보내게 한다. */
