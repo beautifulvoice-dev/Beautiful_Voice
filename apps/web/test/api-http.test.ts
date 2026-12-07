@@ -114,13 +114,13 @@ describe('설정 실제 어댑터', () => {
   it('영업시간은 {businessHours}로 주고받고, 숨긴 것까지는 includeInactive=true', async () => {
     const hours = { '1': [{ open: '10:00', close: '20:00' }] };
     const { fetcher, sent } = fakeFetch(json(200, { businessHours: hours }), json(200, { businessHours: null }), json(200, { items: [] }));
-    const api = createHttpSettingsApi(createHttp(fetcher), 'shop-1');
+    const api = createHttpSettingsApi(createHttp(fetcher));
     expect(await api.getBusinessHours()).toEqual(hours);
     expect(await api.putBusinessHours(null, { idempotencyKey: 'k' })).toBeNull();
-    expect(sent[1]).toMatchObject({ method: 'PUT', url: '/api/shops/shop-1/settings/business-hours', body: { businessHours: null } });
+    expect(sent[1]).toMatchObject({ method: 'PUT', url: '/api/settings/business-hours', body: { businessHours: null } });
     expect(sent[1]!.headers['Idempotency-Key']).toBe('k');
     await api.listStaff({ includeInactive: true });
-    expect(sent[2]!.url).toBe('/api/shops/shop-1/staff?includeInactive=true');
+    expect(sent[2]!.url).toBe('/api/staff?includeInactive=true');
   });
 
   it('서버 거절을 화면이 아는 오류로 옮긴다', async () => {
@@ -130,7 +130,7 @@ describe('설정 실제 어댑터', () => {
       fail(409, 'VERSION_CONFLICT', { currentVersion: 4 }),
       fail(404, 'NOT_FOUND'),
     );
-    const api = createHttpSettingsApi(createHttp(fetcher), 'shop-1');
+    const api = createHttpSettingsApi(createHttp(fetcher));
     const e1 = await api.putBusinessHours({}).catch((e: unknown) => e);
     expect(e1).toBeInstanceOf(SettingsInvalidError);
     expect((e1 as SettingsInvalidError).error).toEqual({ code: 'OPEN_NOT_BEFORE_CLOSE', at: '3[0]' });
@@ -247,6 +247,170 @@ describe('고객 실제 어댑터', () => {
   });
 });
 
+describe('고객 실제 어댑터 — 공통 응답(success·data·error)', () => {
+  const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
+  const ok = (status: number, data: unknown) =>
+    new Response(JSON.stringify({ success: true, data, error: null }), { status, headers: { 'Content-Type': ENVELOPE } });
+  const bad = (status: number, code: string, details: unknown = {}) =>
+    new Response(JSON.stringify({ success: false, data: null, error: { code, message: '서버 문구', details } }), { status, headers: { 'Content-Type': ENVELOPE } });
+  const note = { id: 'n-1', customerId: 'c-1', content: '합성 기록', createdSource: 'manual', createdAt: '2026-11-29T01:00:00Z' };
+
+  it('W1·W2: 9개 호출 모두 공통 표현을 요청하고, data 안 리소스 이름을 풀어 지금과 같은 값을 돌려준다', async () => {
+    const candidate = { customerId: 'c-9', name: '합성 고객', phone: null, hint: 'phone_missing', active: true };
+    const { fetcher, sent } = fakeFetch(
+      ok(200, { customers: [row()], nextCursor: null }),
+      ok(200, { customer: row() }),
+      ok(200, { needsReview: true, candidates: [candidate] }),
+      ok(200, { notes: [note], nextCursor: 'nx' }),
+      ok(201, { customer: row({ id: 'c-2', version: 1 }) }),
+      ok(200, { customer: row({ version: 3, memo: '새 메모' }) }),
+      ok(200, { customer: row({ version: 4, active: false }) }),
+      ok(200, { customer: row({ version: 5, smsOptOut: true }) }),
+      ok(201, { note }),
+    );
+    const api = createHttpCustomerApi(createHttp(fetcher));
+    expect((await api.list('')).map((c) => c.id)).toEqual(['c-1']);
+    expect(await api.get('c-1')).toMatchObject({ id: 'c-1', visits: null });
+    expect(await api.checkSameName({ name: '합성 고객', phone: null })).toEqual({ needsReview: true, candidates: [candidate] });
+    expect(await api.listNotes('c-1')).toEqual({ items: [{ id: 'n-1', content: '합성 기록', createdSource: 'manual', createdAt: '2026-11-29T01:00:00Z' }], nextCursor: 'nx' });
+    expect(await api.create({ name: '합성 고객' })).toMatchObject({ id: 'c-2', version: 1 });
+    expect(await api.update('c-1', { memo: '새 메모' }, { version: 2 })).toMatchObject({ memo: '새 메모', version: 3 });
+    expect(await api.setActive('c-1', false, { version: 3 })).toMatchObject({ active: false, version: 4 });
+    expect(await api.setSmsOptOut('c-1', true, { version: 4 })).toMatchObject({ smsOptOut: true, version: 5 });
+    expect(await api.addNote('c-1', '합성 기록')).toMatchObject({ id: 'n-1', content: '합성 기록' });
+
+    expect(sent.map((s) => `${s.method} ${s.url.split('?')[0]}`)).toEqual([
+      'GET /api/customers', 'GET /api/customers/c-1', 'POST /api/customers/same-name-check', 'GET /api/customers/c-1/notes',
+      'POST /api/customers', 'PATCH /api/customers/c-1', 'PUT /api/customers/c-1/active', 'PUT /api/customers/c-1/sms-opt-out',
+      'POST /api/customers/c-1/notes',
+    ]);
+    for (const s of sent) expect(s.headers.Accept).toBe(`${ENVELOPE}, application/json;q=0.9`);
+  });
+
+  it('W3-쓰기: 공통 오류도 지금 오류 클래스로 옮긴다(409 같은 번호·버전 충돌, 422 칸 오류, 409 NO_CHANGE 재조회)', async () => {
+    const { fetcher } = fakeFetch(
+      bad(409, 'PHONE_IN_USE', { customerId: 'c-7', active: true }),
+      bad(409, 'VERSION_CONFLICT', { currentVersion: 5 }),
+      bad(422, 'VALIDATION_FAILED', { fields: [{ field: 'name', code: 'NAME_REQUIRED' }] }),
+      bad(409, 'NO_CHANGE'),
+      ok(200, { customer: row({ version: 6, active: false }) }),
+    );
+    const api = createHttpCustomerApi(createHttp(fetcher));
+    expect(await api.create({ name: '합성', phone: '01000000001' }).catch((e: unknown) => e)).toMatchObject({ customerId: 'c-7', active: true });
+    expect(await api.update('c-1', { memo: 'x' }, { version: 2 }).catch((e: unknown) => e)).toBeInstanceOf(CustomerConflictError);
+    const invalid = await api.create({ name: ' ' }).catch((e: unknown) => e);
+    expect(invalid).toBeInstanceOf(CustomerValidationError);
+    expect((invalid as CustomerValidationError).errors).toEqual([{ field: 'name', code: 'NAME_REQUIRED' }]);
+    expect(await api.setActive('c-1', false, { version: 5 })).toMatchObject({ version: 6, active: false });
+  });
+
+  it('W3: 공통 오류도 지금처럼 읽는다(상세 404는 null, 그 밖은 code를 가진 HttpError)', async () => {
+    const { fetcher } = fakeFetch(bad(404, 'NOT_FOUND'), bad(401, 'UNAUTHENTICATED'));
+    const api = createHttpCustomerApi(createHttp(fetcher));
+    expect(await api.get('none')).toBeNull();
+    expect(await api.list('').catch((e: unknown) => e)).toMatchObject({ status: 401, code: 'UNAUTHENTICATED' });
+  });
+
+  it('W4: 성공 상태인데 공통 표현이 깨져 있으면(success가 true가 아님) 연결 실패로 본다', async () => {
+    const broken = new Response(JSON.stringify({ success: false, data: { customer: row() }, error: null }), { status: 200, headers: { 'Content-Type': ENVELOPE } });
+    const { fetcher } = fakeFetch(broken);
+    const api = createHttpCustomerApi(createHttp(fetcher));
+    expect(await api.get('c-1').catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+  });
+
+  it('W4: data 안 리소스 이름이 계약과 다르면 TypeError 대신 연결 실패로 본다(#168 리뷰)', async () => {
+    const { fetcher } = fakeFetch(
+      ok(200, { items: [row()], nextCursor: null }),
+      ok(200, { notes: 'x', nextCursor: null }),
+      ok(200, { item: row() }),
+      ok(201, { customer: null }),
+      ok(201, {}),
+    );
+    const api = createHttpCustomerApi(createHttp(fetcher));
+    expect(await api.list('').catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+    expect(await api.listNotes('c-1').catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+    expect(await api.get('c-1').catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+    expect(await api.create({ name: '합성' }).catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+    expect(await api.addNote('c-1', '합성 기록').catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+  });
+});
+
+describe('설정 실제 어댑터 — 세션 주소·공통 응답(success·data·error)', () => {
+  const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
+  const ok = (data: unknown) =>
+    new Response(JSON.stringify({ success: true, data, error: null }), { status: 200, headers: { 'Content-Type': ENVELOPE } });
+  const hours = { '1': [{ open: '10:00', close: '19:00' }] };
+  const info = { refundPolicy: '합성 환불', naverPlaceUrl: null, instagramUrl: null, landingUrl: null, locationText: null };
+
+  it('SW1: 설정 6개는 세션 주소로 공통 표현을 요청하고, data를 풀어 지금과 같은 값을 돌려준다', async () => {
+    const { fetcher, sent } = fakeFetch(
+      ok({ businessHours: hours, businessHoursByDay: [{ weekday: 1, windows: hours['1'] }] }),
+      ok({ businessHours: null }),
+      ok({ shopInfo: info }),
+      ok({ shopInfo: info }),
+      ok({ requireStaffSelection: false }),
+      ok({ requireStaffSelection: true }),
+    );
+    const api = createHttpSettingsApi(createHttp(fetcher));
+    expect(await api.getBusinessHours()).toEqual(hours);
+    expect(await api.putBusinessHours(null, { idempotencyKey: 'k-h' })).toBeNull();
+    expect(await api.getShopInfo()).toEqual(info);
+    expect(await api.putShopInfo(info)).toEqual(info);
+    expect(await api.getAppointmentRules()).toEqual({ requireStaffSelection: false });
+    expect(await api.saveAppointmentRules({ requireStaffSelection: true })).toEqual({ requireStaffSelection: true });
+
+    expect(sent.map((s) => `${s.method} ${s.url}`)).toEqual([
+      'GET /api/settings/business-hours', 'PUT /api/settings/business-hours', 'GET /api/settings/shop-info',
+      'PUT /api/settings/shop-info', 'GET /api/settings/appointment-rules', 'PUT /api/settings/appointment-rules',
+    ]);
+    for (const s of sent) expect(s.headers.Accept).toBe(`${ENVELOPE}, application/json;q=0.9`);
+    expect(sent[1]!.headers['Idempotency-Key']).toBe('k-h');
+  });
+
+  it('SW2: data 모양이 계약과 다르면 TypeError 대신 연결 실패로 본다', async () => {
+    const { fetcher } = fakeFetch(ok({ hours }), ok({ info }), ok({ requireStaffSelection: 'yes' }), ok({ businessHours: [] }));
+    const api = createHttpSettingsApi(createHttp(fetcher));
+    expect(await api.getBusinessHours().catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+    expect(await api.getShopInfo().catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+    expect(await api.getAppointmentRules().catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+    expect(await api.putBusinessHours(null).catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+  });
+
+  it('SW3: 휴무 3개는 세션 주소로 공통 표현을 요청하고, 목록·추가를 풀어 주고, 삭제 404는 SettingsNotFoundError다', async () => {
+    const closure = { id: 'cl-1', kind: 'weekly', weekday: 7, startDate: null, endDate: null, note: '합성 휴무' };
+    const notFound = new Response(JSON.stringify({ success: false, data: null, error: { code: 'NOT_FOUND', message: '서버 문구', details: {} } }),
+      { status: 404, headers: { 'Content-Type': ENVELOPE } });
+    const { fetcher, sent } = fakeFetch(ok({ closures: [closure] }), ok({ closure }), new Response(null, { status: 204 }), notFound, ok({ items: [] }));
+    const api = createHttpSettingsApi(createHttp(fetcher));
+    expect(await api.listClosures()).toEqual([closure]);
+    expect(await api.addClosure({ kind: 'weekly', weekday: 7 }, { idempotencyKey: 'k-c' })).toEqual(closure);
+    expect(await api.removeClosure('cl-1')).toBeUndefined();
+    expect(await api.removeClosure('cl-2').catch((e: unknown) => e)).toBeInstanceOf(SettingsNotFoundError);
+    expect(await api.listClosures().catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+    expect(sent.map((s) => `${s.method} ${s.url}`).slice(0, 3)).toEqual(['GET /api/closures', 'POST /api/closures', 'DELETE /api/closures/cl-1']);
+    for (const s of sent) expect(s.headers.Accept).toBe(`${ENVELOPE}, application/json;q=0.9`);
+    expect(sent[1]!.headers['Idempotency-Key']).toBe('k-c');
+  });
+
+  it('SW4: 메뉴·담당자 6개는 세션 주소로 공통 표현을 요청하고, menus·menu·staff·staffMember를 풀어 지금과 같은 값을 돌려준다', async () => {
+    const menu = { id: 'm-1', name: '합성 메뉴', active: true, version: 1 };
+    const member = { id: 'st-1', name: '합성 담당', active: true, version: 1 };
+    const { fetcher, sent } = fakeFetch(ok({ menus: [menu] }), ok({ menu }), ok({ menu }), ok({ staff: [member] }), ok({ staffMember: member }), ok({ staffMember: member }), ok({ staff: member }));
+    const api = createHttpSettingsApi(createHttp(fetcher));
+    expect(await api.listMenus({ includeInactive: true })).toEqual([menu]);
+    expect(await api.addMenu({ name: '합성 메뉴' }, { idempotencyKey: 'k-m' })).toEqual(menu);
+    expect(await api.updateMenu('m-1', { version: 1, name: '합성 메뉴' })).toEqual(menu);
+    expect(await api.listStaff()).toEqual([member]);
+    expect(await api.addStaff({ name: '합성 담당' })).toEqual(member);
+    expect(await api.updateStaff('st-1', { version: 1, name: '합성 담당' })).toEqual(member);
+    expect(await api.listStaff().catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+    expect(sent.map((s) => `${s.method} ${s.url}`).slice(0, 6)).toEqual([
+      'GET /api/menus?includeInactive=true', 'POST /api/menus', 'PATCH /api/menus/m-1', 'GET /api/staff', 'POST /api/staff', 'PATCH /api/staff/st-1',
+    ]);
+    for (const s of sent) expect(s.headers.Accept).toBe(`${ENVELOPE}, application/json;q=0.9`);
+    expect(sent[1]!.headers['Idempotency-Key']).toBe('k-m');
+  });
+});
 
 describe('문자 양식 실제 API(계약 #116, 서버 #118)', () => {
   const row = { id: 'tpl-1', key: 'pre_visit', body: '{고객 이름}님 안내', byteLength: 18, messageType: 'SMS', version: 2, updatedAt: '2026-11-30T07:00:00.000Z' };
@@ -276,5 +440,20 @@ describe('문자 양식 실제 API(계약 #116, 서버 #118)', () => {
     expect([(invalid as SmsTemplateInvalidError).reason, (invalid as SmsTemplateInvalidError).detail]).toEqual(['DISALLOWED_VARIABLE', { index: 3, variable: '남은 횟수', byteLength: undefined }]);
     const missing = await api.update('tpl-1', 'x', { version: 2 }).catch((e: unknown) => e);
     expect([missing instanceof HttpError, (missing as HttpError).status]).toEqual([true, 404]);
+  });
+  const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
+  const ok = (data: unknown) => new Response(JSON.stringify({ success: true, data, error: null }), { status: 200, headers: { 'Content-Type': ENVELOPE } });
+
+  it('공통 표현을 요청해 smsTemplates·smsTemplate를 풀고, 공통 오류 409도 최신 양식 충돌로 바꾼다, 모양이 다르면 연결 실패', async () => {
+    const conflict = new Response(JSON.stringify({ success: false, data: null, error: { code: 'VERSION_CONFLICT', message: '서버 문구', details: { current: { ...row, version: 5 } } } }),
+      { status: 409, headers: { 'Content-Type': ENVELOPE } });
+    const { fetcher, sent } = fakeFetch(ok({ smsTemplates: [row] }), ok({ smsTemplate: { ...row, version: 3 } }), conflict, ok({ items: [row] }));
+    const api = createHttpSmsTemplateApi(createHttp(fetcher));
+    expect(await api.list()).toEqual([{ id: 'tpl-1', key: 'pre_visit', body: '{고객 이름}님 안내', version: 2 }]);
+    expect((await api.update('tpl-1', '{고객 이름}님 안내', { version: 2 })).version).toBe(3);
+    const stale = await api.update('tpl-1', 'x', { version: 2 }).catch((e: unknown) => e);
+    expect((stale as SmsTemplateConflictError).current?.version).toBe(5);
+    expect(await api.list().catch((e: unknown) => e)).toBeInstanceOf(NetworkError);
+    for (const s of sent) expect(s.headers.Accept).toBe(`${ENVELOPE}, application/json;q=0.9`);
   });
 });

@@ -4,6 +4,7 @@ import type {
 import { Body, Catch, Controller, Get, Header, Param, Post, Query, Req, Res, UseFilters, UseGuards } from '@nestjs/common';
 import { ApiExceptionFilter, type ErrorContext } from '../common/api-exception.filter';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
+import { JsonRepresentation } from '../common/json-representation';
 import { OwnerSessionGuard, type OwnerSessionRequest } from '../common/owner-shop.guard';
 import { DatabaseService } from '../database.service';
 import { walletEntries, walletSummary } from './wallet-queries';
@@ -64,6 +65,9 @@ export class WalletController {
     return { success: true, data: { walletEntries: history, nextCursor }, error: null };
   }
 
+  // 쓰기 주소는 그대로 둔다: 멱등 지문이 메서드·경로·쿼리·본문이라, 주소를 바꾸면 결과를 모르는 재시도가 거절되거나 중복 거래가 된다.
+  // Accept가 공통 미디어 타입일 때만 { success, data: { walletEntry | pass }, error }로 감싼다(저장·재생 본문은 그대로).
+  @JsonRepresentation((walletEntry: WalletEntryRecorded) => ({ walletEntry }))
   @Post('wallet-entries')
   async record(
     @Req() session: OwnerSessionRequest, @Body() body: unknown,
@@ -74,6 +78,7 @@ export class WalletController {
       async (client) => toRecorded(await this.wallet.recordManual(client, shopId, body)));
   }
 
+  @JsonRepresentation((pass: CustomerPass) => ({ pass }))
   @Post('passes')
   async issue(
     @Req() session: OwnerSessionRequest, @Body() body: unknown,

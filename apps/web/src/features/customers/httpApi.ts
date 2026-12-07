@@ -1,7 +1,7 @@
 // 고객 창구의 실제 API 구현(#47·#48 서버, 계약 #42). 화면은 CustomerApi만 안다.
 import type { FieldError } from '@bv/customers';
 import type { Customer as ContractCustomer, CustomerNote as ContractNote, Page, SameNameCheckResponse } from '@bv/contracts';
-import { HttpError, sessionPath, type Http } from '@/lib/http';
+import { HttpError, isRecord, resourceOf, sessionPath, type Http } from '@/lib/http';
 import { randomKey } from '@/features/settings/useSaveAction';
 import { CustomerConflictError, CustomerPhoneInUseError, CustomerValidationError, NoteContentError, type CustomerApi } from './api';
 import type { Customer, CustomerNote } from './model';
@@ -41,6 +41,17 @@ function toCustomerError(err: unknown): unknown {
   return err;
 }
 
+// 공통 응답({ success, data, error })을 고른다. data 안의 리소스 이름을 지금 타입으로 풀어 화면 코드는 바뀌지 않는다.
+// 서버가 옛 JSON으로 답해도(전환 중) 같은 값으로 읽는다(lib/http).
+// 이름이 없거나 모양이 다르면 던진다 — lib/http가 연결 실패(NetworkError)로 바꿔, 화면은 "다시 시도"를 보인다(#168 리뷰 🟡1).
+const pageOf = (name: string) => (data: unknown) => {
+  const items = isRecord(data) ? data[name] : undefined;
+  const nextCursor = isRecord(data) ? data.nextCursor : undefined;
+  if (!Array.isArray(items) || (nextCursor !== null && typeof nextCursor !== 'string')) throw new Error(`공통 응답 data에 ${name} 목록이 없다`);
+  return { items, nextCursor };
+};
+const customerData = resourceOf('customer');
+
 export function createHttpCustomerApi(http: Http): CustomerApi {
   const path = (...s: string[]) => sessionPath('customers', ...s);
   const mapped = <T,>(p: Promise<T>) => p.catch((e: unknown) => Promise.reject(toCustomerError(e)));
@@ -52,6 +63,7 @@ export function createHttpCustomerApi(http: Http): CustomerApi {
       let cursor: string | null = null;
       for (let i = 0; i < MAX_PAGES; i++) {
         const page: { items: ContractCustomer[]; nextCursor: string | null } = await http.get(path(), {
+          envelope: pageOf('customers'),
           query: { q: query.trim(), limit: limit ?? PAGE, cursor, includeInactive: options?.includeInactive ? 'true' : undefined },
         });
         out.push(...page.items.map(toCustomer));
@@ -63,7 +75,7 @@ export function createHttpCustomerApi(http: Http): CustomerApi {
     async get(id) {
       try {
         // ASSUMPTION: M1에는 고객별 방문 이력 API가 없다(#42) — "이력 없음"으로 보이지 않게 null(준비 중)로 둔다.
-        return { ...toCustomer(await http.get<ContractCustomer>(path(id))), visits: null };
+        return { ...toCustomer(await http.get<ContractCustomer>(path(id), { envelope: customerData })), visits: null };
       } catch (err) {
         if (err instanceof HttpError && err.status === 404) return null;
         throw err;
@@ -71,19 +83,21 @@ export function createHttpCustomerApi(http: Http): CustomerApi {
     },
     async checkSameName(subject) {
       const r = await http.send<SameNameCheckResponse>('POST', path('same-name-check'), {
+        envelope: true,
         body: { name: subject.name, phone: subject.phone, ...(subject.id ? { excludeId: subject.id } : {}) },
       });
       // active는 그대로 둔다 — W3가 숨긴 고객을 고를 수 없게 표시한다(04 D3).
       return { needsReview: r.needsReview, candidates: r.candidates.map(({ customerId, name, phone, hint, active }) => ({ customerId, name, phone, hint, active })) };
     },
     async create(input, options) {
-      const created = await mapped(http.send<ContractCustomer>('POST', path(), { body: input, idempotencyKey: options?.idempotencyKey ?? randomKey() }));
+      const created = await mapped(http.send<ContractCustomer>('POST', path(), { envelope: customerData, body: input, idempotencyKey: options?.idempotencyKey ?? randomKey() }));
       return toCustomer(created);
     },
     async update(id, patch, options) {
       if (options?.version === undefined) throw new Error('고객 고치기에는 읽은 version이 필요하다');
       const saved = await mapped(
         http.send<ContractCustomer>('PATCH', path(id), {
+          envelope: customerData,
           body: { ...patch, version: options.version },
           idempotencyKey: options.idempotencyKey ?? randomKey(),
         }),
@@ -94,23 +108,24 @@ export function createHttpCustomerApi(http: Http): CustomerApi {
       if (options?.version === undefined) throw new Error('활성 바꾸기에는 읽은 version이 필요하다');
       try {
         const saved = await http.send<ContractCustomer>('PUT', path(id, 'active'), {
+          envelope: customerData,
           body: { version: options.version, active },
           idempotencyKey: options.idempotencyKey ?? randomKey(),
         });
         return toCustomer(saved);
       } catch (err) {
         // 이미 그 상태(다른 기기에서 먼저 바꿈) — 실패로 보지 않고 최신 행을 돌려준다.
-        if (err instanceof HttpError && err.code === 'NO_CHANGE') return toCustomer(await http.get<ContractCustomer>(path(id)));
+        if (err instanceof HttpError && err.code === 'NO_CHANGE') return toCustomer(await http.get<ContractCustomer>(path(id), { envelope: customerData }));
         throw toCustomerError(err);
       }
     },
     async listNotes(customerId, cursor) {
-      const page = await http.get<Page<ContractNote>>(path(customerId, 'notes'), { query: { limit: 20, cursor: cursor ?? null } });
+      const page = await http.get<Page<ContractNote>>(path(customerId, 'notes'), { envelope: pageOf('notes'), query: { limit: 20, cursor: cursor ?? null } });
       return { items: page.items.map(toNote), nextCursor: page.nextCursor };
     },
     async addNote(customerId, content, options) {
       const saved = await mapped(
-        http.send<ContractNote>('POST', path(customerId, 'notes'), { body: { content }, idempotencyKey: options?.idempotencyKey ?? randomKey() }),
+        http.send<ContractNote>('POST', path(customerId, 'notes'), { envelope: resourceOf('note'), body: { content }, idempotencyKey: options?.idempotencyKey ?? randomKey() }),
       );
       return toNote(saved);
     },
@@ -118,12 +133,13 @@ export function createHttpCustomerApi(http: Http): CustomerApi {
       if (options?.version === undefined) throw new Error('수신 거부 바꾸기에는 읽은 version이 필요하다');
       try {
         const saved = await http.send<ContractCustomer>('PUT', path(id, 'sms-opt-out'), {
+          envelope: customerData,
           body: { version: options.version, smsOptOut },
           idempotencyKey: options.idempotencyKey ?? randomKey(),
         });
         return toCustomer(saved);
       } catch (err) {
-        if (err instanceof HttpError && err.code === 'NO_CHANGE') return toCustomer(await http.get<ContractCustomer>(path(id)));
+        if (err instanceof HttpError && err.code === 'NO_CHANGE') return toCustomer(await http.get<ContractCustomer>(path(id), { envelope: customerData }));
         throw toCustomerError(err);
       }
     },

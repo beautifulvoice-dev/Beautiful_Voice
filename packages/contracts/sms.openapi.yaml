@@ -6,6 +6,7 @@ info:
     문자 양식(BEA-169, rev.3.1 §7.1·§7.2). 매장은 로그인 세션으로 정한다(ADR-0009 A단계) — 주소에 shopId가 없다.
     기본 4종(pre_visit·post_session·post_amount·post_general)은 매장을 만들 때 생기고 지울 수 없다. 앱은 본문만 고친다.
     본문 검사는 화면과 서버가 같은 함수(@bv/sms validateSmsTemplate)를 쓴다. 서버 검사가 최종이다.
+    Accept에 application/vnd.beautifulvoice.envelope+json을 넣으면 성공·오류를 {success, data, error}로 감싼다(HTTP 상태는 같다). 아니면 지금 모양 그대로다.
 security:
   - SessionCookie: []
   - AppBearer: []
@@ -25,8 +26,13 @@ paths:
                 required: [items]
                 properties:
                   items: { type: array, items: { $ref: '#/components/schemas/SmsTemplate' } }
-        '401': { $ref: '#/components/responses/Error' }
-        default: { $ref: '#/components/responses/Error' }
+            application/vnd.beautifulvoice.envelope+json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/JsonSuccess' }
+                  - properties: { data: { type: object, required: [smsTemplates], properties: { smsTemplates: { type: array, items: { $ref: '#/components/schemas/SmsTemplate' } } } } }
+        '401': { $ref: '#/components/responses/NegotiatedError' }
+        default: { $ref: '#/components/responses/NegotiatedError' }
   /api/sms-templates/{templateId}:
     parameters: [{ $ref: '#/components/parameters/TemplateId' }]
     patch:
@@ -48,12 +54,22 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/SmsTemplate' }
-        '404': { $ref: '#/components/responses/Error' }
+            application/vnd.beautifulvoice.envelope+json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/JsonSuccess' }
+                  - properties: { data: { type: object, required: [smsTemplate], properties: { smsTemplate: { $ref: '#/components/schemas/SmsTemplate' } } } }
+        '404': { $ref: '#/components/responses/NegotiatedError' }
         '409':
           description: VERSION_CONFLICT — 다른 곳에서 먼저 고쳤다
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TemplateConflict' }
+            application/vnd.beautifulvoice.envelope+json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/JsonFailure' }
+                  - properties: { error: { $ref: '#/components/schemas/TemplateConflict' } }
         '422':
           description: TEMPLATE_INVALID(본문 규칙 위반) · VALIDATION_FAILED(요청 형식) · IDEMPOTENCY_KEY_REUSED
           content:
@@ -63,7 +79,12 @@ paths:
                 oneOf:
                   - { $ref: '#/components/schemas/TemplateInvalid' }
                   - { $ref: '#/components/schemas/RequestInvalid' }
-        default: { $ref: '#/components/responses/Error' }
+            application/vnd.beautifulvoice.envelope+json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/JsonFailure' }
+                  - properties: { error: { oneOf: [{ $ref: '#/components/schemas/TemplateInvalid' }, { $ref: '#/components/schemas/RequestInvalid' }] } }
+        default: { $ref: '#/components/responses/NegotiatedError' }
 components:
   securitySchemes:
     SessionCookie: { type: apiKey, in: cookie, name: bv_session }
@@ -77,6 +98,11 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
+    NegotiatedError:
+      description: Accept가 application/vnd.beautifulvoice.envelope+json이면 {success:false, data:null, error}, 아니면 {code, message, details}. HTTP 상태는 같다
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/Error' } }
+        application/vnd.beautifulvoice.envelope+json: { schema: { $ref: '#/components/schemas/JsonFailure' } }
   schemas:
     Id: { type: string, format: uuid }
     Version: { type: integer, minimum: 1 }
@@ -87,6 +113,15 @@ components:
         code: { type: string }
         message: { type: string }
         details: { type: object, additionalProperties: true }
+    JsonSuccess:
+      description: Accept에 application/vnd.beautifulvoice.envelope+json을 지정하면 받는 성공 표현. data 안은 리소스 이름
+      type: object
+      required: [success, data, error]
+      properties: { success: { const: true }, error: { type: 'null' } }
+    JsonFailure:
+      type: object
+      required: [success, data, error]
+      properties: { success: { const: false }, data: { type: 'null' }, error: { $ref: '#/components/schemas/Error' } }
     SmsTemplateKey:
       type: string
       enum: [pre_visit, post_session, post_amount, post_general]

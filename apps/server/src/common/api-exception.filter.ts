@@ -20,6 +20,37 @@ export function wantsEnvelope(request: { headers: { accept?: string } }): boolea
   }) ?? false;
 }
 
+interface HttpRequest {
+  headers: { accept?: string };
+  method: string;
+  path: string;
+  route?: unknown;
+}
+
+const PARSER_REJECTIONS = [400, 413, 415];
+
+// 공통 응답(@JsonRepresentation)으로 옮긴 JSON 본문 쓰기 경로. 메서드마다 실제 등록된 경로만 적는다(#169 리뷰).
+// 옛 주소(/api/shops/{shopId}/…)와 세션 주소를 함께 받고, 경로 변수는 한 칸만 허용한다(ID 검사는 컨트롤러 몫).
+// 새 리소스를 옮기면 같은 메서드 줄에 경로를 더한다.
+const ID = '[^/]+';
+const routes = (...paths: string[]) => new RegExp(`^/api/(?:shops/${ID}/)?(?:${paths.join('|')})/?$`, 'i');
+const NEGOTIATED_JSON_INPUTS: readonly { method: string; path: RegExp }[] = [
+  // 고객 등록·동명이인 확인·기록 추가, 예약 등록·겹침 미리 보기(옛 PUT …/status는 공통 응답이 아니다), 휴무·메뉴·담당자 추가
+  { method: 'POST', path: routes('customers', 'customers/same-name-check', `customers/${ID}/notes`, 'appointments', 'appointments/preview-warnings', 'closures', 'menus', 'staff') },
+  // 지갑: 거래 기록·횟수권 발급(세션 주소만 있다)
+  { method: 'POST', path: /^\/api\/(?:wallet-entries|passes)\/?$/i },
+  // 고객 고치기, 예약 고치기(상태 변경 포함), 메뉴·담당자 고치기
+  { method: 'PATCH', path: routes(`customers/${ID}`, `appointments/${ID}`, `menus/${ID}`, `staff/${ID}`) },
+  // 문자 양식 고치기(세션 주소만 있다)
+  { method: 'PATCH', path: /^\/api\/sms-templates\/[^/]+\/?$/i },
+  // 고객 비활성·수신 거부, 설정 3개(영업시간·매장 안내 정보·예약 규칙)
+  { method: 'PUT', path: routes(`customers/${ID}/(?:active|sms-opt-out)`, 'settings/(?:business-hours|shop-info|appointment-rules)') },
+];
+
+function hasNegotiatedJsonInput({ method, path }: HttpRequest): boolean {
+  return NEGOTIATED_JSON_INPUTS.some((input) => input.method === method && input.path.test(path));
+}
+
 export interface ErrorContext {
   body: ErrorResponse<string>;
   status: number;
@@ -42,6 +73,19 @@ export class ApiExceptionFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost): void {
     const response = host.switchToHttp().getResponse<HttpResponse>();
     const { status, body } = this.toErrorResponse(exception);
+    const request = host.switchToHttp().getRequest<HttpRequest>();
+    // 본문 파서가 라우팅 전에 거절한 요청(깨진 JSON·너무 큼)은 컨트롤러의 필터를 거치지 않는다.
+    // 공통 응답으로 옮긴 쓰기 경로라면 여기서 같은 표현을 고른다.
+    if (PARSER_REJECTIONS.includes(status) && !request.route && hasNegotiatedJsonInput(request)) {
+      response.vary('Accept');
+      if (wantsEnvelope(request)) {
+        response.setHeader('Content-Type', ENVELOPE_MEDIA_TYPE);
+        // 깨진 JSON 400은 파서 문구를 담은 HttpException으로 올 수 있어, 안내 문구로 바꾼다.
+        const message = status === 413 ? '요청 내용이 너무 커요.' : '요청을 읽을 수 없어요. 입력값이나 형식을 확인해 주세요.';
+        response.status(status).json(failure({ ...body, message, details: {} }, status));
+        return;
+      }
+    }
     response.status(status).json(this.format({ body, status, host }));
   }
 
@@ -52,6 +96,19 @@ export class ApiExceptionFilter implements ExceptionFilter {
   private toErrorResponse(exception: unknown): { status: number; body: ErrorResponse<string> } {
     if (exception instanceof ApiError) {
       return { status: exception.status, body: exception.toResponse() };
+    }
+    const parser = parserRejection(exception);
+    if (parser !== null) {
+      // 파서 내부 문구(입력 일부가 섞일 수 있음) 대신 고정 안내 문구를 쓴다.
+      const tooLarge = parser === 413;
+      return {
+        status: parser,
+        body: {
+          code: tooLarge ? 'PAYLOAD_TOO_LARGE' : CODE_BY_STATUS[parser] ?? 'BAD_REQUEST',
+          message: tooLarge ? '요청 내용이 너무 커요.' : '요청을 읽을 수 없어요. 입력값이나 형식을 확인해 주세요.',
+          details: {},
+        },
+      };
     }
     if (exception instanceof HttpException) {
       const status = exception.getStatus();
@@ -101,6 +158,14 @@ function failure(error: ErrorResponse<string>, status: number): JsonFailure<stri
     data: null,
     error: status < 500 ? error : { code: error.code, message: '요청을 처리하지 못했어요. 잠시 뒤 다시 시도해 주세요.', details: {} },
   };
+}
+
+// 본문 파서(body-parser)가 라우팅 전에 던진 4xx 오류(크기 초과 413 등)는 HttpException이 아니다.
+// http-errors 모양({ status, type })을 보고 그 상태 코드를 그대로 쓴다. 아니면 500으로 잘못 나간다(#169 리뷰).
+function parserRejection(exception: unknown): number | null {
+  if (exception instanceof HttpException || typeof exception !== 'object' || exception === null) return null;
+  const { status, type } = exception as { status?: unknown; type?: unknown };
+  return typeof type === 'string' && typeof status === 'number' && status >= 400 && status < 500 ? status : null;
 }
 
 function messageOf(exception: HttpException): string {

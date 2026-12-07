@@ -1,26 +1,35 @@
 import type { AppointmentRules, BusinessHoursBody, BusinessHoursResponse, Closure, ShopInfo } from '@bv/contracts';
 import { Body, Controller, Delete, Get, Header, Param, Post, Put, Req, Res, UseGuards } from '@nestjs/common';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
-import { OwnerShopGuard } from '../common/owner-shop.guard';
+import { JsonRepresentation } from '../common/json-representation';
+import { OwnerShopAliasGuard, OwnerShopId } from '../common/owner-shop.guard';
 import { DatabaseService } from '../database.service';
 import { SettingsService } from './settings.service';
 
+const shopInfoData = (shopInfo: ShopInfo) => ({ shopInfo });
+const closuresData = ({ items }: { items: Closure[] }) => ({ closures: items });
+const closureData = (closure: Closure) => ({ closure });
+
 // 계약 #42 "설정" 묶음 중 BEA-166(영업시간·매장 안내 정보·휴무). 메뉴·담당자(BEA-167)는 별도 컨트롤러.
-// OwnerShopGuard가 경로의 shopId = 로그인한 원장의 매장임을 확인한 뒤에만 들어온다.
-@Controller('api/shops/:shopId')
-@UseGuards(OwnerShopGuard)
+// 세션 주소(/api/settings/…, /api/closures)와 옛 주소(/api/shops/{shopId}/…)를 함께 받는다(옵마 54c7247과 같은 방식).
+// 옛 주소는 경로의 shopId가 로그인한 원장의 매장인지 OwnerShopAliasGuard가 확인한다.
+// 공통 응답(@JsonRepresentation)은 Accept로 고른다. 옛 표현(Accept: application/json)은 그대로다.
+@Controller(['api/shops/:shopId', 'api'])
+@UseGuards(OwnerShopAliasGuard)
 export class SettingsController {
   constructor(private readonly database: DatabaseService, private readonly settings: SettingsService) {}
 
   @Get('settings/business-hours')
+  @JsonRepresentation()
   @Header('Cache-Control', 'no-store')
-  businessHours(@Param('shopId') shopId: string): Promise<BusinessHoursResponse> {
+  businessHours(@OwnerShopId() shopId: string): Promise<BusinessHoursResponse> {
     return this.database.withShop(shopId, (client) => this.settings.businessHours(client, shopId));
   }
 
   @Put('settings/business-hours')
+  @JsonRepresentation()
   saveBusinessHours(
-    @Param('shopId') shopId: string, @Body() body: { businessHours?: unknown } | undefined,
+    @OwnerShopId() shopId: string, @Body() body: { businessHours?: unknown } | undefined,
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
   ): Promise<BusinessHoursBody> {
     return idempotentWrite(this.database, shopId, request, response, 200,
@@ -28,14 +37,16 @@ export class SettingsController {
   }
 
   @Get('settings/shop-info')
+  @JsonRepresentation(shopInfoData)
   @Header('Cache-Control', 'no-store')
-  shopInfo(@Param('shopId') shopId: string): Promise<ShopInfo> {
+  shopInfo(@OwnerShopId() shopId: string): Promise<ShopInfo> {
     return this.database.withShop(shopId, (client) => this.settings.shopInfo(client, shopId));
   }
 
   @Put('settings/shop-info')
+  @JsonRepresentation(shopInfoData)
   saveShopInfo(
-    @Param('shopId') shopId: string, @Body() body: unknown,
+    @OwnerShopId() shopId: string, @Body() body: unknown,
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
   ): Promise<ShopInfo> {
     return idempotentWrite(this.database, shopId, request, response, 200,
@@ -43,29 +54,33 @@ export class SettingsController {
   }
 
   @Get('settings/appointment-rules')
+  @JsonRepresentation()
   @Header('Cache-Control', 'no-store')
-  appointmentRules(@Param('shopId') shopId: string): Promise<AppointmentRules> {
+  appointmentRules(@OwnerShopId() shopId: string): Promise<AppointmentRules> {
     return this.database.withShop(shopId, (client) => this.settings.appointmentRules(client, shopId));
   }
 
   @Put('settings/appointment-rules')
+  @JsonRepresentation()
   saveAppointmentRules(
-    @Param('shopId') shopId: string, @Body() body: unknown,
+    @OwnerShopId() shopId: string, @Body() body: unknown,
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
   ): Promise<AppointmentRules> {
     return idempotentWrite(this.database, shopId, request, response, 200,
       (client) => this.settings.saveAppointmentRules(client, shopId, body));
   }
 
-    @Get('closures')
+  @Get('closures')
+  @JsonRepresentation(closuresData)
   @Header('Cache-Control', 'no-store')
-  closures(@Param('shopId') shopId: string): Promise<{ items: Closure[] }> {
+  closures(@OwnerShopId() shopId: string): Promise<{ items: Closure[] }> {
     return this.database.withShop(shopId, (client) => this.settings.closures(client, shopId));
   }
 
   @Post('closures')
+  @JsonRepresentation(closureData)
   addClosure(
-    @Param('shopId') shopId: string, @Body() body: unknown,
+    @OwnerShopId() shopId: string, @Body() body: unknown,
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
   ): Promise<Closure> {
     return idempotentWrite(this.database, shopId, request, response, 201,
@@ -73,8 +88,9 @@ export class SettingsController {
   }
 
   @Delete('closures/:closureId')
+  @JsonRepresentation()
   async removeClosure(
-    @Param('shopId') shopId: string, @Param('closureId') closureId: string,
+    @OwnerShopId() shopId: string, @Param('closureId') closureId: string,
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
   ): Promise<void> {
     await idempotentWrite(this.database, shopId, request, response, 204,
