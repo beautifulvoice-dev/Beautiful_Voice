@@ -27,12 +27,17 @@ export class CustomerService {
    * 이름(띄어쓰기·대소문자 무시) 또는 전화번호 숫자 3자리 이상, 부분 일치. 이름순 + keyset 커서(설계 D1·D2).
    * 전화는 전체 번호면 등록과 같은 normalizePhone으로 맞춘다("+82 10-…"로 등록·검색해도 찾음).
    * 인덱스 없이 매장 고객을 훑는다 — 1인 매장 규모(수백~수천 명)에서 충분. 커지면 name_key + pg_trgm(스키마 변경).
+   * active=true|false면 그 상태만 돌려준다(비활성 보기가 쪽마다 비지 않게). 없으면 includeInactive를 따른다.
    */
   async list(
     client: PoolClient, shopId: string,
-    query: { q?: string; includeInactive?: string; cursor?: string; limit?: string },
+    query: { q?: string; includeInactive?: string; active?: string; cursor?: string; limit?: string },
   ): Promise<Page<Customer>> {
     const limit = parseLimit(query.limit);
+    if (query.active !== undefined && query.active !== 'true' && query.active !== 'false') {
+      throw new ApiError(400, 'INVALID_ACTIVE', 'active must be true or false');
+    }
+    const active = query.active === undefined ? null : query.active === 'true';
     const cursor = decodeCursor(query.cursor);
     if (cursor && (typeof cursor.v !== 'string' || !UUID.test(cursor.id))) throw new ApiError(400, 'INVALID_CURSOR', 'cursor is invalid');
     const q = typeof query.q === 'string' ? query.q.trim() : '';
@@ -44,12 +49,12 @@ export class CustomerService {
     const { rows } = await client.query<CustomerRow>(
       `SELECT ${COLUMNS} FROM crm.customer
         WHERE shop_id = $1
-          AND (active OR $2)
+          AND (CASE WHEN $8::boolean IS NULL THEN active OR $2 ELSE active = $8 END)
           AND ($3::text IS NULL OR ${NAME_KEY_SQL} LIKE $3 ESCAPE '\\' OR ($4::text IS NOT NULL AND phone LIKE $4))
           AND ($5::text IS NULL OR (name COLLATE "C", id) > ($5::text COLLATE "C", $6::uuid))
         ORDER BY name COLLATE "C", id
         LIMIT $7`,
-      [shopId, query.includeInactive === 'true', key, phone, cursor?.v ?? null, cursor?.id ?? null, limit + 1]);
+      [shopId, query.includeInactive === 'true', key, phone, cursor?.v ?? null, cursor?.id ?? null, limit + 1, active]);
     return toPage(rows.map(toCustomer), limit, (c) => ({ v: c.name, id: c.id }));
   }
 

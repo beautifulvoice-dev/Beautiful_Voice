@@ -142,6 +142,18 @@ test('검색: 이름은 띄어쓰기·대소문자 무시 부분 일치, 전화�
   assert.deepEqual(await names('searchlee', '&includeInactive=true'), [lee.id]);
 });
 
+test('active 거르기: false면 비활성만, true면 활성만(includeInactive보다 앞선다), 다른 값은 400, 다른 매장 고객은 없다', async () => {
+  const on = await add({ name: '상태거르기 활성' });
+  const off = await add({ name: '상태거르기 비활성' });
+  await admin.query('UPDATE crm.customer SET active = false, deactivated_at = now() WHERE id = $1', [off.id]);
+  const ids = async (extra, cookie) => (await call('GET', `${C}?q=${encodeURIComponent('상태거르기')}&limit=100${extra}`, { cookie })).body.items.map((c) => c.id);
+  assert.deepEqual(await ids('&active=false'), [off.id]);
+  assert.deepEqual(await ids('&active=true&includeInactive=true'), [on.id]);
+  assert.deepEqual(await ids('&active=false', ownerB), [], 'B 원장의 비활성 목록에는 A 고객이 없다');
+  const bad = await call('GET', `${C}?active=no`);
+  assert.deepEqual([bad.status, bad.body.code], [400, 'INVALID_ACTIVE']);
+});
+
 test('목록은 이름순, 커서로 넘겨도 빠짐·중복 없음, 잘못된 커서·limit은 400', async () => {
   const all = (await call('GET', `${C}?limit=100`)).body.items;
   const seen = [];
