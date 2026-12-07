@@ -18,9 +18,9 @@ import type {
   Page,
 } from '@bv/contracts';
 import { pageOf } from '@/features/customers/httpApi';
-import { hoursData, listOf, rulesData } from '@/features/settings/httpApi';
+import { hoursData, rulesData } from '@/features/settings/httpApi';
 import { randomKey } from '@/features/settings/useSaveAction';
-import { HttpError, isRecord, NetworkError, resourceOf, sessionPath, type Http } from '@/lib/http';
+import { HttpError, isRecord, listOf, NetworkError, resourceOf, sessionPath, type Http } from '@/lib/http';
 import type { CalendarApi, CalendarReads, SavedAppointment, SaveReject, SaveResult } from './api';
 import { visibleStaff, type CalendarAppointment, type CalendarBlock, type Menu, type Staff } from './model';
 
