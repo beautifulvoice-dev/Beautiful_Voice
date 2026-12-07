@@ -1,13 +1,12 @@
 // M12-F3(설계 22 D8): 가드가 인증 종류(ownerSurface)를 남기고, @ManualSource()가 손 입력 출처로 바꾼다. DB 없이 가짜 DB로 본다.
-// 쿠키 = web_manual, 앱 Bearer = app_manual, 옛 주소(쿠키만) = web_manual, 가드가 값을 안 남겼으면 오류(조용히 web_manual 금지).
+// 쿠키 = web_manual, 앱 Bearer = app_manual, 가드가 값을 안 남겼으면 오류(조용히 web_manual 금지).
+// 세션 주소 가드는 OwnerSessionGuard를 이어받으므로 이 가드만 본다(옛 주소 가드는 #201에서 지워진다).
 require('reflect-metadata');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { test } = require('node:test');
 const { ROUTE_ARGS_METADATA } = require('@nestjs/common/constants');
-const {
-  ManualSource, manualSourceOf, OwnerSessionGuard, OwnerShopAliasGuard, OwnerShopGuard,
-} = require('../dist/common/owner-shop.guard.js');
+const { ManualSource, manualSourceOf, OwnerSessionGuard } = require('../dist/common/owner-shop.guard.js');
 const { APP_SESSION_PURPOSE, signCookie } = require('../dist/owner-session.js');
 
 const SECRET = 'cd'.repeat(32);
@@ -41,10 +40,6 @@ test('가드가 남긴 인증 종류로 손 입력 출처가 정해진다', asyn
 
   assert.equal(await surfaceOf(OwnerSessionGuard, cookie()), 'web_manual');
   assert.equal(await surfaceOf(OwnerSessionGuard, bearer()), 'app_manual');
-  assert.equal(await surfaceOf(OwnerShopAliasGuard, cookie(), {}), 'web_manual', '세션 주소 쿠키');
-  assert.equal(await surfaceOf(OwnerShopAliasGuard, bearer(), {}), 'app_manual', '세션 주소 Bearer');
-  assert.equal(await surfaceOf(OwnerShopAliasGuard, cookie(), { shopId }), 'web_manual', '옛 주소');
-  assert.equal(await surfaceOf(OwnerShopGuard, cookie(), { shopId }), 'web_manual', '옛 주소 전용 가드');
 });
 
 test('가드가 인증 종류를 남기지 않았으면 @ManualSource()는 web_manual을 고르지 않고 오류를 던진다', () => {
