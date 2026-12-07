@@ -36,18 +36,14 @@ export function useImportBodyLimit(app: INestApplication): void {
     parse(request, response, (error) => {
       const type = (error as { type?: string } | undefined)?.type;
       if (type === 'entity.too.large') {
-        response.status(413).json(failure('PAYLOAD_TOO_LARGE', '요청 내용이 너무 커요.'));
+        response.status(413).json(failure({ code: 'PAYLOAD_TOO_LARGE', message: '요청 내용이 너무 커요.', details: {} }, 413));
         return;
       }
       if (type === 'entity.parse.failed') {
-        response.status(400).json(failure('BAD_REQUEST', '요청을 읽을 수 없어요. 입력값이나 형식을 확인해 주세요.'));
+        response.status(400).json(failure({ code: 'BAD_REQUEST', message: '요청을 읽을 수 없어요. 입력값이나 형식을 확인해 주세요.', details: {} }, 400));
         return;
       }
       next(error);
     });
   });
-}
-
-function failure(code: string, message: string) {
-  return { success: false, data: null, error: { code, message, details: {} } };
 }
