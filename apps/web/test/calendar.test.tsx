@@ -333,6 +333,28 @@ describe('캘린더 화면', () => {
     expect(a.parentElement!.style.left).not.toBe(b.parentElement!.style.left);
   });
 
+  it('같은 담당자 겹침: 뒤 예약의 정리 띠는 앞 예약의 시술 영역을 가리지 않는다(#171 리뷰)', async () => {
+    // 14:00 시작 두 예약 — 앞은 시술 60분, 뒤는 시술 30분 + 정리 30분. 14:30~15:00은 앞 예약을 눌러 열 수 있어야 한다.
+    const api = createMemoryCalendarApi({
+      staff: [{ id: 's1', name: '원장' }],
+      appointments: [
+        appt({ id: 'long', customerName: '손님긴', durationMin: 60, cleanupMin: 0 }),
+        appt({ id: 'short', customerName: '손님짧', durationMin: 30, cleanupMin: 30 }),
+      ],
+      blocks: [],
+    });
+    renderAt('/calendar?date=2026-11-18', api);
+    const wed = await screen.findByRole('region', { name: '11월 18일' });
+    const long = within(wed).getByRole('button', { name: /손님긴/ });
+    const strip = wed.querySelector('[data-kind="cleanup"]') as HTMLElement;
+    // 감싸는 칸은 z를 두지 않아 쌓임 맥락을 만들지 않고, 시술 버튼만 z로 올라간다 — 정리 띠(z 없음)가 늘 시술 영역 아래다.
+    expect(strip.className).not.toMatch(/\bz-/);
+    expect(strip.parentElement!.className).not.toMatch(/\bz-/);
+    expect(long.className).toContain('z-[2]');
+    await userEvent.click(long);
+    expect(await screen.findByRole('heading', { name: /손님긴/ })).toBeInTheDocument();
+  });
+
   it('담당자 2명 + 미지정 예약이면 맨 오른쪽에 "미지정" 열, 없으면 열이 없다. 1명이면 구분 없이 전체 너비(옵마 11/27)', async () => {
     const staff = [{ id: 's1', name: '원장' }, { id: 's2', name: '보조' }];
     const withNone = createMemoryCalendarApi({

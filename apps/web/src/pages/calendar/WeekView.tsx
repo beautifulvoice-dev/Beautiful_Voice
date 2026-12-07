@@ -194,7 +194,8 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
     const editing = editingId === a.id;
     const active = editing || openId === a.id;
     const cardClass = cn(
-      'absolute z-[1] overflow-hidden rounded-lg outline outline-1 -outline-offset-1 outline-brand/20',
+      // 감싸는 칸은 z를 두지 않는다 — 정리 띠가 다른 예약의 시술 영역을 가리지 않게, 시술 버튼만 위로 올린다(#171 리뷰).
+      'absolute overflow-hidden rounded-lg outline outline-1 -outline-offset-1 outline-brand/20',
       'motion-safe:transition-shadow hover:shadow-sm hover:outline-brand/60 has-[:focus-visible]:outline-brand',
       active && 'z-[3] outline-2 outline-brand',
     );
@@ -240,7 +241,7 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
     const wide = phone || lanes.length === 1;
     const timeText = phone ? shopTime(start) : `${shopTime(start)}–${shopTime(start + a.durationMin * MIN)}`;
     return (
-      <div key={key} data-editing={editing || undefined} className={cn(cardClass, overlap && !active && 'z-[2]')}
+      <div key={key} data-editing={editing || undefined} className={cardClass}
         style={{ ...pos, height: box.height + (cleanupBox?.height ?? 0) }}>
         <button
           type="button"
@@ -251,7 +252,8 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
           className={cn(
             // 세로로 줄을 쌓고(flex-col), 칸 높이에 다 못 들어가는 줄은 옆 열로 넘겨(flex-wrap + 줄 폭 100%) 칸 밖에서 통째로 숨긴다 —
             // 반쯤 잘린 배지·글자가 보이지 않게. 첫 줄(이름)은 늘 첫 열에 남는다.
-            '@container flex w-full flex-col flex-wrap content-start gap-x-4 gap-y-px overflow-hidden px-[7px] py-1 text-left [&>*]:w-full [&>*]:shrink-0',
+            '@container relative flex w-full flex-col flex-wrap content-start gap-x-4 gap-y-px overflow-hidden px-[7px] py-1 text-left [&>*]:w-full [&>*]:shrink-0',
+            overlap && !active ? 'z-[2]' : 'z-[1]',
             fs,
             STATUS_CLASS[a.status] ?? KIND_CLASS.care,
             overlap && OVERLAP_CLASS,
