@@ -548,3 +548,10 @@ test('매장은 세션 주소 GET /api/shop으로만 읽는다 — 웹과 앱 �
   assert.deepEqual(ok[ENVELOPE].schema.properties.data.properties.shop, { $ref: '#/components/schemas/Shop' });
   for (const status of ['401', '403', '404', '503']) assert.deepEqual(op.responses[status], { $ref: '#/components/responses/NegotiatedError' });
 });
+
+test('고객 숨김·수신 거부는 PATCH 칸이고, 옛 PUT 동작 주소 둘은 deprecated다(api-rules R2)', () => {
+  const extra = crm.components.schemas.CustomerPatch.allOf[1].properties;
+  assert.deepEqual([extra.active.type, extra.smsOptOut.type], ['boolean', 'boolean']);
+  assert.equal(crm.paths['/api/customers/{customerId}/active'].put.deprecated, true);
+  assert.equal(crm.paths['/api/customers/{customerId}/sms-opt-out'].put.deprecated, true);
+});

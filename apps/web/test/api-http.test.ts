@@ -166,18 +166,16 @@ describe('고객 실제 어댑터', () => {
     expect(sent[0]!.url).toBe('/api/customers?limit=100&includeInactive=true');
   });
 
-  it('활성 바꾸기는 PUT …/active에 version·active와 키를 보내고, 409 NO_CHANGE면 최신 행을 다시 읽는다(BEA-173)', async () => {
+  it('활성 바꾸기는 고객 PATCH에 version·active와 키를 보내고, 버전 충돌은 CustomerConflictError다(BEA-173, api-rules R2)', async () => {
     const { fetcher, sent } = fakeFetch(
       json(200, row({ version: 4, active: false })),
-      fail(409, 'NO_CHANGE'),
-      json(200, row({ version: 5, active: true })),
+      fail(409, 'VERSION_CONFLICT', { currentVersion: 5 }),
     );
     const api = createHttpCustomerApi(createHttp(fetcher));
     expect((await api.setActive('c-1', false, { version: 3, idempotencyKey: 'k-1' })).active).toBe(false);
-    expect(sent[0]).toMatchObject({ method: 'PUT', url: '/api/customers/c-1/active', body: { version: 3, active: false } });
+    expect(sent[0]).toMatchObject({ method: 'PATCH', url: '/api/customers/c-1', body: { active: false, version: 3 } });
     expect(sent[0]!.headers['Idempotency-Key']).toBe('k-1');
-    expect((await api.setActive('c-1', true, { version: 4 })).version).toBe(5);
-    expect(sent[2]).toMatchObject({ method: 'GET', url: '/api/customers/c-1' });
+    expect(await api.setActive('c-1', true, { version: 4 }).catch((e: unknown) => e)).toBeInstanceOf(CustomerConflictError);
   });
 
   it('상세 404는 null, 고치기는 읽은 version과 키를 보내고 409·422를 옮긴다', async () => {
@@ -225,14 +223,12 @@ describe('고객 실제 어댑터', () => {
     expect(race).toMatchObject({ customerId: null, active: null });
   });
 
-  it('기록 목록·추가, 수신 거부는 각 경로로 보내고 이미 그 상태면 최신 행을 돌려준다', async () => {
+  it('기록 목록·추가는 기록 경로로, 수신 거부는 고객 PATCH로 보낸다', async () => {
     const note = { id: 'n-1', customerId: 'c-1', content: '합성 기록', createdAt: '2026-11-29T01:00:00Z' };
     const { fetcher, sent } = fakeFetch(
       json(200, { items: [note], nextCursor: 'nx' }),
       json(201, note),
       json(200, row({ smsOptOut: true, version: 3 })),
-      fail(409, 'NO_CHANGE'),
-      json(200, row({ smsOptOut: true, version: 4 })),
     );
     const api = createHttpCustomerApi(createHttp(fetcher));
     expect(await api.listNotes('c-1', 'cur')).toEqual({ items: [{ id: 'n-1', content: '합성 기록', createdAt: '2026-11-29T01:00:00Z' }], nextCursor: 'nx' });
@@ -241,8 +237,7 @@ describe('고객 실제 어댑터', () => {
     expect(sent[1]).toMatchObject({ method: 'POST', url: '/api/customers/c-1/notes', body: { content: '합성 기록' } });
     expect(sent[1]!.headers['Idempotency-Key']).toBe('k-n');
     expect(await api.setSmsOptOut('c-1', true, { version: 2 })).toMatchObject({ smsOptOut: true, version: 3 });
-    expect(sent[2]).toMatchObject({ method: 'PUT', url: '/api/customers/c-1/sms-opt-out', body: { version: 2, smsOptOut: true } });
-    expect(await api.setSmsOptOut('c-1', true, { version: 3 })).toMatchObject({ version: 4 });
+    expect(sent[2]).toMatchObject({ method: 'PATCH', url: '/api/customers/c-1', body: { smsOptOut: true, version: 2 } });
   });
 });
 
@@ -280,19 +275,18 @@ describe('고객 실제 어댑터 — 공통 응답(success·data·error)', () =
 
     expect(sent.map((s) => `${s.method} ${s.url.split('?')[0]}`)).toEqual([
       'GET /api/customers', 'GET /api/customers/c-1', 'POST /api/customers/same-name-check', 'GET /api/customers/c-1/notes',
-      'POST /api/customers', 'PATCH /api/customers/c-1', 'PUT /api/customers/c-1/active', 'PUT /api/customers/c-1/sms-opt-out',
+      'POST /api/customers', 'PATCH /api/customers/c-1', 'PATCH /api/customers/c-1', 'PATCH /api/customers/c-1',
       'POST /api/customers/c-1/notes',
     ]);
     for (const s of sent) expect(s.headers.Accept).toBe(`${ENVELOPE}, application/json;q=0.9`);
   });
 
-  it('W3-쓰기: 공통 오류도 지금 오류 클래스로 옮긴다(409 같은 번호·버전 충돌, 422 칸 오류, 409 NO_CHANGE 재조회)', async () => {
+  it('W3-쓰기: 공통 오류도 지금 오류 클래스로 옮긴다(409 같은 번호·버전 충돌, 422 칸 오류)', async () => {
     const { fetcher } = fakeFetch(
       bad(409, 'PHONE_IN_USE', { customerId: 'c-7', active: true }),
       bad(409, 'VERSION_CONFLICT', { currentVersion: 5 }),
       bad(422, 'VALIDATION_FAILED', { fields: [{ field: 'name', code: 'NAME_REQUIRED' }] }),
-      bad(409, 'NO_CHANGE'),
-      ok(200, { customer: row({ version: 6, active: false }) }),
+      bad(409, 'VERSION_CONFLICT', { currentVersion: 6 }),
     );
     const api = createHttpCustomerApi(createHttp(fetcher));
     expect(await api.create({ name: '합성', phone: '01000000001' }).catch((e: unknown) => e)).toMatchObject({ customerId: 'c-7', active: true });
@@ -300,7 +294,7 @@ describe('고객 실제 어댑터 — 공통 응답(success·data·error)', () =
     const invalid = await api.create({ name: ' ' }).catch((e: unknown) => e);
     expect(invalid).toBeInstanceOf(CustomerValidationError);
     expect((invalid as CustomerValidationError).errors).toEqual([{ field: 'name', code: 'NAME_REQUIRED' }]);
-    expect(await api.setActive('c-1', false, { version: 5 })).toMatchObject({ version: 6, active: false });
+    expect(await api.setActive('c-1', false, { version: 5 }).catch((e: unknown) => e)).toBeInstanceOf(CustomerConflictError);
   });
 
   it('W3: 공통 오류도 지금처럼 읽는다(상세 404는 null, 그 밖은 code를 가진 HttpError)', async () => {
