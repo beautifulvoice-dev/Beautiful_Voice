@@ -121,7 +121,7 @@ test('T1: 조회 4개는 공통 표현을 고르면 data 안 리소스 이름으
 
   const notes = assertEnvelope(await call('GET', `${C}/${id}/notes`), 200, ['notes', 'nextCursor']);
   assert.deepEqual(notes.notes.map((n) => n.content), ['합성 기록']);
-  assert.deepEqual(Object.keys(notes.notes[0]).sort(), ['content', 'createdAt', 'createdSource', 'id'], '부모 고객 id는 주소에 있어 응답에 없다');
+  assert.deepEqual(Object.keys(notes.notes[0]).sort(), ['content', 'createdAt', 'id'], '부모 고객 id는 주소에, 출처는 DB에만 있어 응답에 없다');
 });
 
 test('T2: Accept가 application/json이면 지금 모양 그대로다(기존 소비자 보호)', async () => {
