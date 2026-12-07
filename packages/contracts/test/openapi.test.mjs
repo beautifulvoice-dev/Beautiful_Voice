@@ -625,3 +625,10 @@ test('고객 메모는 주소에 있는 부모 고객 id를 응답에 다시 싣
   assert.deepEqual(note.required, ['id', 'content', 'createdAt']);
   assert.equal('customerId' in note.properties, false);
 });
+
+test('고객 숨김·수신 거부는 PATCH 칸이고, 옛 PUT 동작 주소 둘은 deprecated다(api-rules R2)', () => {
+  const extra = crm.components.schemas.CustomerPatch.allOf[1].properties;
+  assert.deepEqual([extra.active.type, extra.smsOptOut.type], ['boolean', 'boolean']);
+  assert.equal(crm.paths['/api/customers/{customerId}/active'].put.deprecated, true);
+  assert.equal(crm.paths['/api/customers/{customerId}/sms-opt-out'].put.deprecated, true);
+});

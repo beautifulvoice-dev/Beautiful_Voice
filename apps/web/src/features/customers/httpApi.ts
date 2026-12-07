@@ -54,6 +54,10 @@ const customerData = resourceOf('customer');
 export function createHttpCustomerApi(http: Http): CustomerApi {
   const path = (...s: string[]) => sessionPath('customers', ...s);
   const mapped = <T,>(p: Promise<T>) => p.catch((e: unknown) => Promise.reject(toCustomerError(e)));
+  const patchFlag = async (id: string, flag: { active: boolean } | { smsOptOut: boolean }, version: number, idempotencyKey?: string) =>
+    toCustomer(await mapped(http.send<ContractCustomer>('PATCH', path(id), {
+      envelope: customerData, body: { ...flag, version }, idempotencyKey: idempotencyKey ?? randomKey(),
+    })));
   const getPage = async (
     query: string, extra: { limit?: number; cursor?: string | null; includeInactive?: string; active?: boolean },
   ): Promise<{ items: Customer[]; nextCursor: string | null }> => {
@@ -104,20 +108,10 @@ export function createHttpCustomerApi(http: Http): CustomerApi {
       );
       return toCustomer(saved);
     },
+    // 숨김·수신 거부도 고객 PATCH의 칸이다(api-rules R2). 이미 그 값이면 서버가 지금 행을 그대로 돌려준다.
     async setActive(id, active, options) {
       if (options?.version === undefined) throw new Error('활성 바꾸기에는 읽은 version이 필요하다');
-      try {
-        const saved = await http.send<ContractCustomer>('PUT', path(id, 'active'), {
-          envelope: customerData,
-          body: { version: options.version, active },
-          idempotencyKey: options.idempotencyKey ?? randomKey(),
-        });
-        return toCustomer(saved);
-      } catch (err) {
-        // 이미 그 상태(다른 기기에서 먼저 바꿈) — 실패로 보지 않고 최신 행을 돌려준다.
-        if (err instanceof HttpError && err.code === 'NO_CHANGE') return toCustomer(await http.get<ContractCustomer>(path(id), { envelope: customerData }));
-        throw toCustomerError(err);
-      }
+      return patchFlag(id, { active }, options.version, options.idempotencyKey);
     },
     async listNotes(customerId, cursor) {
       const page = await http.get<Page<ContractNote>>(path(customerId, 'notes'), { envelope: pageOf('notes'), query: { limit: 20, cursor: cursor ?? null } });
@@ -131,17 +125,7 @@ export function createHttpCustomerApi(http: Http): CustomerApi {
     },
     async setSmsOptOut(id, smsOptOut, options) {
       if (options?.version === undefined) throw new Error('수신 거부 바꾸기에는 읽은 version이 필요하다');
-      try {
-        const saved = await http.send<ContractCustomer>('PUT', path(id, 'sms-opt-out'), {
-          envelope: customerData,
-          body: { version: options.version, smsOptOut },
-          idempotencyKey: options.idempotencyKey ?? randomKey(),
-        });
-        return toCustomer(saved);
-      } catch (err) {
-        if (err instanceof HttpError && err.code === 'NO_CHANGE') return toCustomer(await http.get<ContractCustomer>(path(id), { envelope: customerData }));
-        throw toCustomerError(err);
-      }
+      return patchFlag(id, { smsOptOut }, options.version, options.idempotencyKey);
     },
   };
 }

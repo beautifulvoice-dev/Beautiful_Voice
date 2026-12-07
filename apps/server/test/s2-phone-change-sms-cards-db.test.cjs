@@ -193,6 +193,21 @@ test('수신 거부를 켜면 그 고객의 미승인 문자 카드가 전부 �
   assert.equal((await cardsOf(card.customerId)).length, 1, '수신 거부로 닫힌 문자는 다시 만들지 않는다');
 });
 
+test('PATCH 한 번에 번호 변경과 수신 거부 켜기가 오면 수신 거부 취소가 먼저다 — 거부를 끄고 번호를 또 바꿔도 [다시 보내기]가 생기지 않는다', async () => {
+  const card = await approvedWithQueuedSms('01000000361');
+  const patch = async (body) => database.withShop(shop, async (tx) =>
+    customers.update(tx, shop, card.customerId, { version: await version(card.customerId), ...body }));
+  const saved = await patch({ phone: '01000000362', smsOptOut: true });
+  assert.deepEqual([saved.phone, saved.smsOptOut], ['01000000362', true]);
+  const { rows } = await admin.query(`SELECT status, cancel_reason FROM crm.sms_messages WHERE appointment_id = $1 ORDER BY created_at`,
+    [card.appointmentId]);
+  assert.deepEqual(rows, [{ status: 'cancelled', cancel_reason: 'sms_opt_out' }]);
+  assert.deepEqual(await cardsOf(card.customerId), []);
+  await patch({ smsOptOut: false });
+  await patch({ phone: '01000000363' });
+  assert.deepEqual(await cardsOf(card.customerId), [], '수신 거부로 닫힌 문자는 다시 만들지 않는다');
+});
+
 test('미접수 재시도 대기 중인 사후 문자도 번호를 바꾸면 취소되고 [다시 보내기] 카드가 한 장만 생긴다', async () => {
   const card = await approvedWithQueuedSms('01000000391');
   await admin.query(`UPDATE crm.sms_messages SET claimed_at = now(), quota_reserved_at = now(), retry_count = 1

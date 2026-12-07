@@ -89,8 +89,8 @@ export interface CustomerApi {
   create(input: NewCustomerInput, options?: CustomerWriteOptions): Promise<Customer>;
   update(id: string, patch: CustomerPatch, options?: CustomerWriteOptions): Promise<Customer>;
   /**
-   * 비활성화(삭제 대신)·재활성화(BEA-173, 서버 #48 PUT …/active). 예약·지갑 기록은 그대로, 예약은 취소되지 않는다(결정 R30·S4).
-   * 이미 그 상태면(409 NO_CHANGE) 최신 행을 돌려준다 — 다른 기기에서 먼저 바꾼 경우.
+   * 비활성화(삭제 대신)·재활성화(BEA-173, 고객 PATCH { active }). 예약·지갑 기록은 그대로, 예약은 취소되지 않는다(결정 R30·S4).
+   * 이미 그 상태면 최신 행을 돌려준다.
    */
   setActive(id: string, active: boolean, options?: CustomerWriteOptions): Promise<Customer>;
   /** 누적 기록, 최신순(서버 #105). nextCursor가 있으면 더 보기. */
@@ -98,8 +98,8 @@ export interface CustomerApi {
   /** 기록 한 줄 추가. 비었으면 NoteContentError. */
   addNote(customerId: string, content: string, options?: CustomerWriteOptions): Promise<CustomerNote>;
   /**
-   * 문자 수신 거부 켜기·끄기(서버 #106). 켜면 서버가 같은 저장 안에서 대기 문자·문자 카드를 정리한다.
-   * 이미 그 상태면(409 NO_CHANGE) 최신 행을 돌려준다.
+   * 문자 수신 거부 켜기·끄기(고객 PATCH { smsOptOut }). 켜면 서버가 같은 저장 안에서 대기 문자·문자 카드를 정리한다.
+   * 이미 그 상태면 최신 행을 돌려준다.
    */
   setSmsOptOut(id: string, smsOptOut: boolean, options?: CustomerWriteOptions): Promise<Customer>;
 }

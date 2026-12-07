@@ -109,7 +109,8 @@ export type CustomerInput = Pick<CustomerFields, 'name'> & Partial<Omit<Customer
   /** 등록 화면 "특이사항" → 같은 저장에서 첫 기록 1건(설계 D8). 비었으면 기록 없음. */
   firstNote?: string | null;
 };
-export type CustomerPatch = PatchOf<CustomerFields>;
+/** active(숨김·되살리기)·smsOptOut(수신 거부)도 PATCH로 바꾼다. 옛 PUT …/active·…/sms-opt-out은 deprecated. */
+export type CustomerPatch = PatchOf<CustomerFields> & { active?: boolean; smsOptOut?: boolean };
 /** 출처(created_source)는 서버가 정하고 응답에 넣지 않는다(M12-R8). */
 export interface Customer extends CustomerFields, RowMeta {
   active: boolean;
