@@ -32,7 +32,7 @@ before(async () => {
   await admin.connect();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic BA'), ($2, 'Synthetic BB')", [shopA, shopB]);
   await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
-  await admin.query(`INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $3, '합성 고객', 'manual'), ($2, $4, '합성 B', 'manual')`,
+  await admin.query(`INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $3, '합성 고객', 'web_manual'), ($2, $4, '합성 B', 'web_manual')`,
     [customerA, customerB, shopA, shopB]);
   await admin.query(`INSERT INTO crm.staff (id, shop_id, name, active, created_at) VALUES
     ($1, $5, 'SA', true, '2026-01-01T00:00:00Z'), ($2, $5, 'SB', true, '2026-01-02T00:00:00Z'),
@@ -292,12 +292,12 @@ test('#85 역할: AI 실행기는 배정 매장 차단만 읽고 쓸 수 없다,
 test('지연 제약: 지정 차단에 담당자가 없거나 전체 차단에 담당자가 있으면 커밋 실패, 제거된 차단은 다시 못 바꾼다', async () => {
   const orphan = randomUUID();
   await admin.query('BEGIN');
-  await admin.query(`INSERT INTO crm.calendar_block (id, shop_id, start_at, end_at, all_staff) VALUES ($1, $2, $3, $4, false)`,
+  await admin.query(`INSERT INTO crm.calendar_block (id, shop_id, start_at, end_at, all_staff, created_source) VALUES ($1, $2, $3, $4, false, 'web_manual')`,
     [orphan, shopA, at('11', '10:00'), at('11', '11:00')]);
   await assert.rejects(admin.query('COMMIT'), (e) => e.constraint === 'calendar_block_targets');
   const everyone = randomUUID();
   await admin.query('BEGIN');
-  await admin.query(`INSERT INTO crm.calendar_block (id, shop_id, start_at, end_at, all_staff) VALUES ($1, $2, $3, $4, true)`,
+  await admin.query(`INSERT INTO crm.calendar_block (id, shop_id, start_at, end_at, all_staff, created_source) VALUES ($1, $2, $3, $4, true, 'web_manual')`,
     [everyone, shopA, at('11', '10:00'), at('11', '11:00')]);
   await admin.query('INSERT INTO crm.calendar_block_staff (shop_id, block_id, staff_id) VALUES ($1, $2, $3)', [shopA, everyone, staffA]);
   await assert.rejects(admin.query('COMMIT'), (e) => e.constraint === 'calendar_block_targets');
@@ -336,7 +336,7 @@ async function waitForLockWait(blockerPid) {
 test('차단이 먼저 커밋되면 기다리던 예약은 그 차단을 보고 OVERLAP_BLOCK 경고와 함께 저장', async () => {
   const held = randomUUID();
   const { race, pid } = await holdLock(shopA, async (c) => {
-    await c.query(`INSERT INTO crm.calendar_block (id, shop_id, start_at, end_at, all_staff) VALUES ($1, $2, $3, $4, true)`,
+    await c.query(`INSERT INTO crm.calendar_block (id, shop_id, start_at, end_at, all_staff, created_source) VALUES ($1, $2, $3, $4, true, 'web_manual')`,
       [held, shopA, at('12', '10:00'), at('12', '12:00')]);
   });
   try {
@@ -354,7 +354,7 @@ test('차단이 먼저 커밋되면 기다리던 예약은 그 차단을 보고 
 test('예약이 먼저 커밋되면 기다리던 차단도 저장되고 예약에 겹침이 표시된다', async () => {
   const held = randomUUID();
   const { race, pid } = await holdLock(shopA, async (c) => {
-    await c.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, staff_id, start_at, duration_min) VALUES ($1, $2, $3, $4, $5, 60)`,
+    await c.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, staff_id, start_at, duration_min, created_source) VALUES ($1, $2, $3, $4, $5, 60, 'web_manual')`,
       [held, shopA, customerA, staffA, at('13', '10:00')]);
   });
   try {

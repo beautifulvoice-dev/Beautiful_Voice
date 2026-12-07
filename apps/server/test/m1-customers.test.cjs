@@ -255,7 +255,7 @@ test('새 칸: 동네 저장·수정, 수신 거부 기본 false, 번호 종류�
 });
 
 // ── rev.3.1 §4.1 누적 기록(BEA-227 ③, 설계 D2·D8) ──
-test('기록 추가: 내용은 앞뒤 공백만 정리, 출처 manual, 고객 version은 그대로, 같은 키 재전송은 한 번만', async () => {
+test('기록 추가: 내용은 앞뒤 공백만 정리, 출처 web_manual, 고객 version은 그대로, 같은 키 재전송은 한 번만', async () => {
   const c = await add({ name: '기록 합성' });
   const key = randomUUID();
   const note = await call('POST', `${C}/${c.id}/notes`, { body: { content: '  민감성 피부\n재방문 희망 ' }, key });
@@ -263,7 +263,7 @@ test('기록 추가: 내용은 앞뒤 공백만 정리, 출처 manual, 고객 ve
   assert.deepEqual({ ...note.body, id: undefined, createdAt: undefined },
     { id: undefined, createdAt: undefined, customerId: c.id, content: '민감성 피부\n재방문 희망' });
   const { rows: [saved] } = await admin.query('SELECT created_source FROM crm.customer_notes WHERE id = $1', [note.body.id]);
-  assert.equal(saved.created_source, 'manual', '출처는 DB에만 있고 응답에는 없다(M12-R8)');
+  assert.equal(saved.created_source, 'web_manual', '출처는 DB에만 있고 응답에는 없다(M12-R8)');
   const again = await call('POST', `${C}/${c.id}/notes`, { body: { content: '  민감성 피부\n재방문 희망 ' }, key });
   assert.deepEqual([again.replayed, again.body.id], ['true', note.body.id]);
   assert.equal((await call('GET', `${C}/${c.id}`)).body.version, 1, '기록은 고객 정보 수정이 아니다');
@@ -306,7 +306,7 @@ test('등록 때 firstNote는 같은 저장에서 첫 기록 1건, 비었으면 
   const notes = (await call('GET', `${C}/${c.id}/notes`)).body.items;
   assert.deepEqual(notes.map((n) => [n.content, Object.keys(n).sort()]), [['첫 방문', ['content', 'createdAt', 'customerId', 'id']]]);
   const { rows: firstSaved } = await admin.query('SELECT created_source FROM crm.customer_notes WHERE customer_id = $1', [c.id]);
-  assert.deepEqual(firstSaved, [{ created_source: 'manual' }]);
+  assert.deepEqual(firstSaved, [{ created_source: 'web_manual' }]);
   const none = await add({ name: '첫기록 없음', firstNote: '   ' });
   assert.deepEqual((await call('GET', `${C}/${none.id}/notes`)).body.items, []);
   const refused = await call('POST', C, { body: { name: '첫기록 중복', phone: '01000000141', firstNote: '남으면 안 됨' } });

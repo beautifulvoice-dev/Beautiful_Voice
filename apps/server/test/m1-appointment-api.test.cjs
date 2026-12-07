@@ -35,7 +35,7 @@ before(async () => {
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic A'), ($2, 'Synthetic B')", [shopA, shopB]);
   await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
   await admin.query(`INSERT INTO crm.customer (id, shop_id, name, created_source, active, deactivated_at) VALUES
-    ($1, $4, '합성 고객', 'manual', true, NULL), ($2, $4, '합성 휴면', 'manual', false, now()), ($3, $5, '합성 B', 'manual', true, NULL)`,
+    ($1, $4, '합성 고객', 'web_manual', true, NULL), ($2, $4, '합성 휴면', 'web_manual', false, now()), ($3, $5, '합성 B', 'web_manual', true, NULL)`,
   [customerA, customerOff, customerB, shopA, shopB]);
   await admin.query(`INSERT INTO crm.staff (id, shop_id, name, active) VALUES
     ($1, $5, 'S1', true), ($2, $5, 'S2', true), ($3, $5, 'S-off', false), ($4, $6, 'SB', true)`,
@@ -360,8 +360,8 @@ test('변경: 자기 자신과는 겹치지 않고 조금 옮길 수 있다, 오
 
 test('변경 재판정 범위(D2): 메모만은 판정 없음, 정리만은 겹침만, 길이가 마감을 넘으면 영업시간 경고', async () => {
   // 영업시간을 줄이기 전에 만들어진 예약 — 일요일 행을 직접 넣는다(파생 S2: 기존 예약은 그대로 남는다).
-  const { rows: [{ id: sunday }] } = await admin.query(`INSERT INTO crm.appointment_m1 (shop_id, customer_id, staff_id, start_at, duration_min)
-    VALUES ($1, $2, $3, '2026-12-13T01:00:00Z', 60) RETURNING id`, [shopA, customerOff, staffOff]);
+  const { rows: [{ id: sunday }] } = await admin.query(`INSERT INTO crm.appointment_m1 (shop_id, customer_id, staff_id, start_at, duration_min, created_source)
+    VALUES ($1, $2, $3, '2026-12-13T01:00:00Z', 60, 'web_manual') RETURNING id`, [shopA, customerOff, staffOff]);
   assert.deepEqual(warn(await patch(sunday, { version: 1, memo: '메모만' })), [], '비활성 고객·담당자의 기존 예약도 메모는 고친다');
   assert.deepEqual(warn(await patch(sunday, { version: 2, cleanupMin: 15 })), [], '정리만 바꾸면 영업시간을 보지 않는다');
   assert.deepEqual(warn(await patch(sunday, { version: 3, durationMin: 90 })), [['CLOSED_DAY']], '종료가 바뀌면 재판정');

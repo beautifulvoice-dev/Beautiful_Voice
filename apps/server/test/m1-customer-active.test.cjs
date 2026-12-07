@@ -78,8 +78,8 @@ test('비활성화해도 예약은 예정 그대로, 고객 조회·예약 기�
   const staffId = randomUUID();
   await admin.query("INSERT INTO crm.staff (id, shop_id, name) VALUES ($1, $2, '원장')", [staffId, shopA]);
   const { rows: [appointment] } = await admin.query(
-    `INSERT INTO crm.appointment_m1 (shop_id, customer_id, staff_id, start_at, duration_min)
-     VALUES ($1, $2, $3, '2026-12-10T14:00:00+09:00', 60) RETURNING id`, [shopA, customer.id, staffId]);
+    `INSERT INTO crm.appointment_m1 (shop_id, customer_id, staff_id, start_at, duration_min, created_source)
+     VALUES ($1, $2, $3, '2026-12-10T14:00:00+09:00', 60, 'web_manual') RETURNING id`, [shopA, customer.id, staffId]);
 
   const off = await call('PUT', `${C}/${customer.id}/active`, { body: { version: 1, active: false } });
   assert.equal(off.status, 200);
