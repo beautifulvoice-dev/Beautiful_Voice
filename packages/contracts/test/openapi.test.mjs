@@ -423,9 +423,27 @@ test('장부 가져오기 계약: 세션 기준, 미리 보기는 저장 안 해
   assert.equal(preview.parameters, undefined);
   assert.deepEqual(run.parameters, [{ $ref: '#/components/parameters/IdempotencyKey' }]);
   assert.equal(imports.components.parameters.IdempotencyKey.required, true);
-  for (const { op } of ops(imports)) assert.equal(op.responses.default.$ref, '#/components/responses/Error');
+  for (const { op } of ops(imports)) assert.equal(op.responses.default.$ref, '#/components/responses/NegotiatedError');
   assert.equal(run.responses['201'].content['application/json'].schema.$ref, '#/components/schemas/ImportJob');
   assert.equal(run.responses['200'].content['application/json'].schema.$ref, '#/components/schemas/ImportJob', '같은 파일 재업로드');
+});
+
+test('장부 가져오기 2개는 공통 응답을 함께 적는다 — 미리 보기 report·가져오기 customerImport, 413·422 오류도 감싼다', () => {
+  const imports = load('imports.openapi.yaml');
+  const preview = imports.paths['/api/customer-imports/preview'].post.responses;
+  const run = imports.paths['/api/customer-imports'].post.responses;
+  for (const [content, name] of [[preview['200'].content, 'report'], [run['201'].content, 'customerImport'], [run['200'].content, 'customerImport']]) {
+    assert.ok(content['application/json'], `${name}: 옛 표현 유지`);
+    const [success, data] = content[ENVELOPE].schema.allOf;
+    assert.equal(success.$ref, '#/components/schemas/JsonSuccess');
+    assert.deepEqual(data.properties.data.required, [name]);
+  }
+  for (const responses of [preview, run]) {
+    assert.equal(responses['413'].$ref, '#/components/responses/NegotiatedError');
+    const [failure, error] = responses['422'].content[ENVELOPE].schema.allOf;
+    assert.equal(failure.$ref, '#/components/schemas/JsonFailure');
+    assert.deepEqual(error.properties.error.oneOf, responses['422'].content['application/json'].schema.oneOf, '422 갈래는 두 표현이 같다');
+  }
 });
 
 test('장부 가져오기 계약: 명세 §9의 지원 칸 8개와 엣지 규칙 코드', () => {
