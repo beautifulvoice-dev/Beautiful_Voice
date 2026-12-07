@@ -2,7 +2,8 @@ import { ApiError } from './api-error';
 
 const MAX_RANGE_DAYS = 42;
 const DAY_MS = 86_400_000;
-// 캘린더 매장 날짜는 현재 서울 기준이다.
+// ASSUMPTION: 매장 시간대 설정이 아직 없어 캘린더 매장 날짜를 서울(+9, 서머타임 없음)로 고정한다.
+// shortcut: 매장마다 시간대가 생기면(절대 규칙 7) 매장 설정에서 오프셋을 받도록 바꾼다.
 const SHOP_OFFSET_MS = 9 * 60 * 60_000;
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
