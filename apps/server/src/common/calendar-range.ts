@@ -2,8 +2,8 @@ import { ApiError } from './api-error';
 
 const MAX_RANGE_DAYS = 42;
 const DAY_MS = 86_400_000;
-// ASSUMPTION: 매장 시간대 설정이 아직 없어 캘린더 매장 날짜를 서울(+9, 서머타임 없음)로 고정한다.
-// shortcut: 매장마다 시간대가 생기면(절대 규칙 7) 매장 설정에서 오프셋을 받도록 바꾼다.
+// ASSUMPTION: 캘린더는 매장 시간대(crm.shop.timezone, 기본 Asia/Seoul)를 읽지 않고 서울(+9, 서머타임 없음)로 고정해 계산한다.
+// shortcut: 서울이 아닌 매장이 생기면(절대 규칙 7) 기간 계산이 crm.shop.timezone을 읽도록 연결한다.
 const SHOP_OFFSET_MS = 9 * 60 * 60_000;
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
