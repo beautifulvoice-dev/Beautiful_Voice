@@ -1,4 +1,4 @@
-import type { Appointment, AppointmentListResponse, AppointmentSaved, BookingWarning } from '@bv/contracts';
+import type { Appointment, AppointmentListResponse, AppointmentSaved, BookingWarning, RevertibleAppointmentListResponse } from '@bv/contracts';
 import { Body, Controller, Get, Header, HttpCode, Param, Patch, Post, Query, Req, Res, UseFilters, UseGuards } from '@nestjs/common';
 import { AppointmentListExceptionFilter } from '../common/api-exception.filter';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
@@ -22,9 +22,9 @@ export class AppointmentM1Controller {
   @UseFilters(AppointmentListExceptionFilter)
   list(
     @OwnerShopId() shopId: string, @Query('from') from: unknown, @Query('to') to: unknown,
-    @Query('cursor') cursor?: string | string[], @Query('limit') limit?: string | string[],
-  ): Promise<AppointmentListResponse> {
-    return this.database.withShopSnapshot(shopId, (client) => this.appointments.list(client, shopId, { from, to, cursor, limit }));
+    @Query('cursor') cursor?: string | string[], @Query('limit') limit?: string | string[], @Query('revertible') revertible?: unknown,
+  ): Promise<AppointmentListResponse | RevertibleAppointmentListResponse> {
+    return this.database.withShopSnapshot(shopId, (client) => this.appointments.list(client, shopId, { from, to, revertible, cursor, limit }));
   }
 
   @JsonRepresentation(savedData)
@@ -60,6 +60,8 @@ export class AppointmentM1Controller {
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
   ): Promise<AppointmentSaved> {
     const changesStatus = body !== null && typeof body === 'object' && Object.hasOwn(body, 'status');
+    // status voided(24시간 되돌리기)는 아직 닫혀 있다(422). 확정 문자 취소(settleSms)와 발송 워커의 예약 상태 확인이
+    // main에 들어올 때 { allowRevert: true, settleSms }로 연다(설계 24 §7 J6). 그 전에 열면 되돌린 예약으로 확정 문자가 나간다.
     return idempotentWrite(this.database, shopId, request, response, 200, (client) =>
       changesStatus ? this.appointments.setStatus(client, shopId, id, body) : this.appointments.update(client, shopId, id, body));
   }
