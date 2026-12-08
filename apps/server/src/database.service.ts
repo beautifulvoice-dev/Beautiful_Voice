@@ -1,6 +1,23 @@
 import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { Pool, type PoolClient } from 'pg';
+import {
+  APP_SESSION_SECONDS, hashSessionToken, isSessionToken, newSessionToken, SESSION_SECONDS, SESSION_TOUCH_SECONDS, type SessionSurface,
+} from './owner-session';
 import { hashInviteToken, isInviteToken, type OwnerInviteResult } from './provisioning/open-shop';
+
+export interface OwnerSessionCreated {
+  token: string;
+  sessionId: string;
+  expiresAt: Date;
+}
+
+export interface OwnerSessionResolved {
+  sessionId: string;
+  userId: string;
+  shopId: string;
+  surface: SessionSurface;
+  expiresAt: Date;
+}
 
 const roleUrls = {
   bv_app: 'DATABASE_URL',
@@ -132,6 +149,81 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         return { status: 'linked', owner: { userId: row.owner_user_id, shopId: row.owner_shop_id } };
       }
       return { status: row?.result === 'expired' || row?.result === 'kakao_in_use' ? row.result : 'invalid' };
+    });
+  }
+
+  /**
+   * S03 로그인 세션 하나를 만든다(M2-R8). 원장·매장은 카카오·초대·앱 로그인으로 확인한 값만 넘긴다.
+   * 돌려준 token 원문은 클라이언트에만 주고, DB에는 해시만 남는다.
+   */
+  async createOwnerSession(owner: { userId: string; shopId: string }, surface: SessionSurface): Promise<OwnerSessionCreated> {
+    const token = newSessionToken();
+    const seconds = surface === 'app' ? APP_SESSION_SECONDS : SESSION_SECONDS;
+    return this.withShop(owner.shopId, async (client) => {
+      const { rows: [row] } = await client.query<{ id: string; expires_at: Date }>(`
+        INSERT INTO crm.owner_session (shop_id, user_id, surface, token_hash, expires_at)
+        VALUES ($1, $2, $3, $4, clock_timestamp() + make_interval(secs => $5))
+        RETURNING id, expires_at`, [owner.shopId, owner.userId, surface, hashSessionToken(token), seconds]);
+      return { token, sessionId: row!.id, expiresAt: row!.expires_at };
+    });
+  }
+
+  /**
+   * 토큰으로 살아 있는 세션을 찾는다. 폐기·만료됐거나 그 원장이 더는 그 매장 소속이 아니면 null(→ 401).
+   * 앱 세션은 마지막 사용 뒤 90일로 만료를 늘린다(D-134·D-141). 쓰기는 하루 한 번만 한다.
+   */
+  async resolveOwnerSession(token: string): Promise<OwnerSessionResolved | null> {
+    if (!isSessionToken(token)) return null;
+    return this.inTransaction(async (client) => {
+      await client.query("SELECT set_config('app.session_token_hash', $1, true)", [hashSessionToken(token).toString('hex')]);
+      const { rows: [session] } = await client.query<{
+        id: string; shop_id: string; user_id: string; surface: SessionSurface; expires_at: Date; stale: boolean;
+      }>(`
+        SELECT id, shop_id, user_id, surface, expires_at,
+               last_used_at <= clock_timestamp() - make_interval(secs => $1) AS stale
+          FROM crm.owner_session
+         WHERE revoked_at IS NULL AND expires_at > clock_timestamp()`, [SESSION_TOUCH_SECONDS]);
+      await client.query("SELECT set_config('app.session_token_hash', '', true)");
+      if (!session) return null;
+
+      await client.query("SELECT set_config('app.authenticated_user_id', $1::uuid::text, true)", [session.user_id]);
+      const { rows: memberships } = await client.query<{ shop_id: string }>(
+        'SELECT shop_id FROM crm.user_membership WHERE user_id = $1 LIMIT 2', [session.user_id]);
+      if (memberships.length !== 1 || memberships[0]!.shop_id !== session.shop_id) return null;
+
+      let expiresAt = session.expires_at;
+      if (session.stale) {
+        await client.query("SELECT set_config('app.shop_id', $1::uuid::text, true)", [session.shop_id]);
+        const { rows: [touched] } = await client.query<{ expires_at: Date }>(`
+          UPDATE crm.owner_session
+             SET last_used_at = clock_timestamp(),
+                 expires_at = CASE WHEN surface = 'app' THEN clock_timestamp() + make_interval(secs => $3) ELSE expires_at END
+           WHERE shop_id = $1 AND id = $2 AND revoked_at IS NULL
+           RETURNING expires_at`, [session.shop_id, session.id, APP_SESSION_SECONDS]);
+        if (!touched) return null;
+        expiresAt = touched.expires_at;
+      }
+      return { sessionId: session.id, userId: session.user_id, shopId: session.shop_id, surface: session.surface, expiresAt };
+    });
+  }
+
+  /** 이 기기만 로그아웃. 이미 끊긴 세션이면 false. */
+  async revokeOwnerSession(shopId: string, sessionId: string): Promise<boolean> {
+    return this.withShop(shopId, async (client) => {
+      const { rowCount } = await client.query(`
+        UPDATE crm.owner_session SET revoked_at = clock_timestamp(), revoke_reason = 'logout'
+         WHERE shop_id = $1 AND id = $2 AND revoked_at IS NULL`, [shopId, sessionId]);
+      return rowCount === 1;
+    });
+  }
+
+  /** 모든 기기 로그아웃(ST-M2-34): 그 매장의 살아 있는 웹·앱 세션을 모두 끊는다. 끊은 수를 돌려준다. */
+  async revokeShopOwnerSessions(shopId: string): Promise<number> {
+    return this.withShop(shopId, async (client) => {
+      const { rowCount } = await client.query(`
+        UPDATE crm.owner_session SET revoked_at = clock_timestamp(), revoke_reason = 'logout_all'
+         WHERE shop_id = $1 AND revoked_at IS NULL`, [shopId]);
+      return rowCount ?? 0;
     });
   }
 
