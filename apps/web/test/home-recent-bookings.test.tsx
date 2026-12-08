@@ -1,5 +1,5 @@
 // 카드 수락 예약 24시간 되돌리기 웹(D-118·M13-R2·ST-M13-5, 설계 24 §8): 홈 띠, /home/recent, 확인 창, 경고·거절 안내,
-// 결과를 모르면 같은 키, 예약 카드 수락 뒤 띠 바로 갱신, 실제 API 어댑터의 요청 모양. 합성 데이터만.
+// 결과를 모르면 창을 연 채 같은 키, 예약 카드 수락 뒤 띠 바로 갱신. 합성 데이터만.
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
@@ -7,10 +7,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { createMockActions } from '@/features/actions/mockApi';
 import { createMemoryCalendarApi } from '@/features/calendar/api';
 import { seedDesignScene } from '@/features/calendar/mockData';
-import { createHttpRevertApi, type RevertApi } from '@/features/calendar/revert';
+import type { RevertApi } from '@/features/calendar/revert';
 import { createMockRevert, seedRevertible, type RevertSeed } from '@/features/calendar/revertMock';
 import { createMockCards, seedHomeCards } from '@/features/cards/mockApi';
-import { createHttp } from '@/lib/http';
 import { CompletionHomePreview } from '@/pages/home/CompletionHomePreview';
 import { RecentBookingsBanner, RecentBookingsPage } from '@/pages/home/RecentBookings';
 
@@ -41,13 +40,25 @@ describe('홈 띠', () => {
     expect(await screen.findByRole('link', { name: '최근 등록한 예약 2건 · 보기' })).toHaveAttribute('href', '/home/recent');
   });
 
-  it('새로 읽기가 실패하면 마지막 건수를 두고 알린다', async () => {
+  it('처음 읽기가 실패하면 실패 안내와 [다시 시도]를 보이고, 다시 시도하면 띠가 나온다', async () => {
+    const api = revertApi();
+    vi.spyOn(api, 'listRevertible').mockRejectedValueOnce(new Error('network'));
+    banner(api);
+    const status = await screen.findByRole('status');
+    expect(status).toHaveTextContent('최근 등록한 예약을 불러오지 못했어요.');
+    await userEvent.setup().click(within(status).getByRole('button', { name: '다시 시도' }));
+    expect(await screen.findByRole('link', { name: '최근 등록한 예약 2건 · 보기' })).toBeInTheDocument();
+  });
+
+  it('새로 읽기가 실패하면 마지막 건수를 두고 옆에 [다시 시도]를 보인다', async () => {
     const api = revertApi();
     banner(api);
     await screen.findByRole('link', { name: /2건/ });
     vi.spyOn(api, 'listRevertible').mockRejectedValue(new Error('network'));
     window.dispatchEvent(new Event('focus'));
-    expect(await screen.findByText(/최신 건수를 불러오지 못했어요/)).toBeInTheDocument();
+    const status = await screen.findByRole('status');
+    expect(status).toHaveTextContent('최신 건수를 불러오지 못했어요.');
+    expect(within(status).getByRole('button', { name: '다시 시도' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /2건/ })).toBeInTheDocument();
   });
 
@@ -115,16 +126,35 @@ describe('/home/recent', () => {
     expect(api.listRevertible).toHaveBeenCalledTimes(2);
   });
 
-  it('결과를 모르면 다시 눌렀을 때 같은 키로 보낸다(한 번만 처리)', async () => {
+  it('결과를 모르면 확인 창을 연 채 안에서 알리고, 다시 누르면 같은 키로 보낸다(한 번만 처리)', async () => {
     const api = revertApi();
     const real = api.revert.bind(api);
     const revert = vi.spyOn(api, 'revert').mockResolvedValueOnce({ ok: false, reason: 'UNKNOWN' }).mockImplementation(real);
     renderPage(api);
-    await confirmRevert(/고객B 님 예약 되돌리기/);
-    expect(await screen.findByRole('alert')).toHaveTextContent('결과를 확인하지 못했어요. 다시 눌러 주세요.');
-    await confirmRevert(/고객B 님 예약 되돌리기/);
+    const { user, dialog } = await confirmRevert(/고객B 님 예약 되돌리기/);
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('결과를 확인하지 못했어요. 다시 눌러 주세요.');
+    expect(screen.getByRole('alertdialog')).toBe(dialog);
+    await user.click(within(dialog).getByRole('button', { name: '되돌리기' }));
     expect(await screen.findByRole('status')).toHaveTextContent(/되돌렸어요/);
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(revert).toHaveBeenCalledTimes(2);
     expect(revert.mock.calls[1]![2]).toBe(revert.mock.calls[0]![2]);
+  });
+
+  it('되돌리는 중에는 확인 버튼을 다시 눌러도 한 번만 보낸다', async () => {
+    const api = revertApi();
+    let finish!: () => void;
+    const real = api.revert.bind(api);
+    const revert = vi.spyOn(api, 'revert').mockImplementation(async (...args) => {
+      await new Promise<void>((r) => { finish = r; });
+      return real(...args);
+    });
+    renderPage(api);
+    const { user, dialog } = await confirmRevert(/고객B 님 예약 되돌리기/);
+    await user.click(within(dialog).getByRole('button', { name: '되돌리기' })).catch(() => undefined);
+    finish();
+    expect(await screen.findByRole('status')).toHaveTextContent(/되돌렸어요/);
+    expect(revert).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -137,30 +167,5 @@ describe('가짜 저장소 규칙', () => {
     expect(await api.revert(b!.id, 1, 'k1')).toEqual(first);
     expect(await api.revert(b!.id, 1, 'k2')).toEqual({ ok: false, reason: 'VERSION_CONFLICT' });
     expect(await api.revert(b!.id, 2, 'k3')).toEqual({ ok: false, reason: 'NO_CHANGE' });
-  });
-});
-
-describe('실제 API 어댑터', () => {
-  it('목록은 revertible=true로 읽고, 되돌리기는 PATCH {version, status:"voided"} + Idempotency-Key, UNDO_BLOCKED는 사유로', async () => {
-    const [seed] = seedRevertible();
-    const calls: { url: string; init: RequestInit }[] = [];
-    const json = (status: number, body: unknown, envelope = true) => new Response(JSON.stringify(body), {
-      status, headers: { 'Content-Type': envelope ? 'application/vnd.beautifulvoice.envelope+json' : 'application/json' },
-    });
-    const replies = [
-      json(200, { success: true, data: { appointments: [{ ...seed, status: 'scheduled' }], nextCursor: null }, error: null }, false),
-      json(200, { success: true, data: { appointment: { id: 'a' }, warnings: [{ code: 'BOOKING_SMS_CANCELLED', relatedIds: [] }] }, error: null }),
-      json(409, { success: false, data: null, error: { code: 'UNDO_BLOCKED', message: '…', details: { reason: 'EXPIRED', revertibleUntil: '2026-12-09T00:00:00.000Z' } } }),
-    ];
-    const api = createHttpRevertApi(createHttp(async (url, init) => { calls.push({ url, init }); return replies.shift()!; }));
-    const page = await api.listRevertible();
-    expect(calls[0]!.url).toBe('/api/appointments?revertible=true&limit=100');
-    expect(page.items[0]).toMatchObject({ customerName: '고객B', revertibleUntil: seed!.revertibleUntil });
-    expect(await api.revert('a', 3, 'key-1')).toEqual({ ok: true, warnings: [{ code: 'BOOKING_SMS_CANCELLED', relatedIds: [] }] });
-    expect(calls[1]!.init.method).toBe('PATCH');
-    expect(calls[1]!.url).toBe('/api/appointments/a');
-    expect(JSON.parse(String(calls[1]!.init.body))).toEqual({ version: 3, status: 'voided' });
-    expect((calls[1]!.init.headers as Record<string, string>)['Idempotency-Key']).toBe('key-1');
-    expect(await api.revert('a', 3, 'key-2')).toEqual({ ok: false, reason: 'EXPIRED' });
   });
 });

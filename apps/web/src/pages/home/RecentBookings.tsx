@@ -22,7 +22,8 @@ function until(iso: string, now: number): string {
 }
 const label = (b: RevertibleBooking) => `${when(b.startAt)} ${b.customerName} 님`;
 
-/** 홈 맨 위 띠. 미연결·0건이면 없다. refresh가 바뀌면(예약 카드 수락 성공) 바로 다시 읽는다(설계 24 §8-1). */
+/** 홈 맨 위 띠. 미연결·0건이면 없다. 실패하면 마지막 건수를 두고 [다시 시도](읽지 못한 연락 띠와 같다).
+ * refresh가 바뀌면(예약 카드 수락 성공) 바로 다시 읽는다(설계 24 §8-1). */
 export function RecentBookingsBanner({ api: supplied, refresh = 0 }: { api?: RevertApi | null; refresh?: number }) {
   const api = useRevertApi(supplied);
   return api ? <Banner api={api} refresh={refresh} /> : null;
@@ -32,15 +33,19 @@ function Banner({ api, refresh }: { api: RevertApi; refresh: number }) {
   const { state, reload, isLoading } = useLoad(useCallback(() => api.listRevertible(), [api]), true);
   useAutoRefresh(reload, isLoading);
   useEffect(() => { if (refresh > 0) reload(); }, [refresh, reload]);
-  if (state.status !== 'ok') return null;
+  const retry = <ActionButton variant="ghost" size="small" onClick={reload}>다시 시도</ActionButton>;
+  if (state.status === 'loading') return null;
+  if (state.status === 'error') {
+    return <p role="status" className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-line px-4 py-2 text-sm">최근 등록한 예약을 불러오지 못했어요. {retry}</p>;
+  }
   const count = state.data.items.length;
-  if (count === 0) return null;
+  if (count === 0 && !state.refreshFailed) return null;
   return (
     <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-neutral-weak px-4 py-2 text-sm">
       <Link to="/home/recent" className="min-h-11 content-center font-semibold">
         최근 등록한 예약 <span className="tabular-nums text-brand-text">{count}{state.data.nextCursor ? '+' : ''}건</span> · 보기
       </Link>
-      {state.refreshFailed && <span role="status" className="text-ink-soft">최신 건수를 불러오지 못했어요.</span>}
+      {state.refreshFailed && <span role="status" className="flex items-center gap-1 text-ink-soft">최신 건수를 불러오지 못했어요. {retry}</span>}
     </div>
   );
 }
@@ -68,22 +73,30 @@ function RecentScreen({ api }: { api: RevertApi }) {
   const [confirming, setConfirming] = useState<RevertibleBooking>();
   const [busy, setBusy] = useState(false);
   const [notice, notify] = useState<Notice>();
+  /** 결과를 모를 때(UNKNOWN) 확인 창 안에 두는 안내 — 창을 닫지 않고 같은 키로 다시 누르게 한다. */
+  const [dialogError, setDialogError] = useState<string>();
   // 예약·버전마다 키 하나 — 결과를 모르면(UNKNOWN) 다시 눌러도 같은 키라 한 번만 처리된다. 결과가 확정되면 버린다.
   const keys = useRef(new Map<string, string>());
   const now = Date.now();
 
+  const open = (booking: RevertibleBooking) => { notify(undefined); setDialogError(undefined); setConfirming(booking); };
+
   async function revert(booking: RevertibleBooking) {
+    if (busy) return;
     const slot = `${booking.id}:${booking.version}`;
     const key = keys.current.get(slot) ?? randomKey();
     keys.current.set(slot, key);
     setBusy(true);
+    setDialogError(undefined);
     try {
       const result = await api.revert(booking.id, booking.version, key);
+      // 결과를 모르면 창을 연 채로 둔다(지갑 창과 같다). 결과가 확정됐을 때만 닫는다.
       if (!result.ok && result.reason === 'UNKNOWN') {
-        notify({ alert: true, text: REVERT_REJECT_TEXT.UNKNOWN });
+        setDialogError(REVERT_REJECT_TEXT.UNKNOWN);
         return;
       }
       keys.current.delete(slot);
+      setConfirming(undefined);
       if (result.ok) {
         const lines = result.warnings.map((w) => REVERT_WARNING_TEXT[w.code]).filter((t) => t !== undefined);
         notify({ text: [`${label(booking)} 예약을 되돌렸어요.`, ...lines].join(' ') });
@@ -93,7 +106,6 @@ function RecentScreen({ api }: { api: RevertApi }) {
       reload();
     } finally {
       setBusy(false);
-      setConfirming(undefined);
     }
   }
 
@@ -126,7 +138,7 @@ function RecentScreen({ api }: { api: RevertApi }) {
                 </span>
                 {/* 기한이 지난 줄은 버튼을 숨기고 다음 조회 때 빠진다. 판정은 서버가 한다. */}
                 {Date.parse(b.revertibleUntil) > now && (
-                  <ActionButton variant="neutralWeak" size="medium" aria-label={`${label(b)} 예약 되돌리기`} onClick={() => { notify(undefined); setConfirming(b); }}>되돌리기</ActionButton>
+                  <ActionButton variant="neutralWeak" size="medium" aria-label={`${label(b)} 예약 되돌리기`} onClick={() => open(b)}>되돌리기</ActionButton>
                 )}
               </li>
             ))}
@@ -147,12 +159,13 @@ function RecentScreen({ api }: { api: RevertApi }) {
               <AlertDialog.Description>
                 캘린더에서 빠지고, 보내기 전인 안내 문자는 취소돼요. 손님이 확정 문자를 이미 받았으면 취소 문자를 보낼지 따로 물어볼게요.
               </AlertDialog.Description>
+              {dialogError && <p role="alert" className="text-sm text-critical-text">{dialogError}</p>}
             </AlertDialog.Header>
             <AlertDialog.Footer className="gap-[5px]">
               <AlertDialog.Action asChild>
                 <ActionButton variant="neutralWeak" size="large" flexGrow={1} disabled={busy}>닫기</ActionButton>
               </AlertDialog.Action>
-              <ActionButton variant="brandSolid" size="large" flexGrow={1} loading={busy} onClick={() => { if (confirming) void revert(confirming); }}>되돌리기</ActionButton>
+              <ActionButton variant="brandSolid" size="large" flexGrow={1} loading={busy} disabled={busy} onClick={() => { if (confirming) void revert(confirming); }}>되돌리기</ActionButton>
             </AlertDialog.Footer>
           </AlertDialog.Content>
         </AlertDialog.Positioner>
