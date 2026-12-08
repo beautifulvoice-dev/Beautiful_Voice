@@ -111,6 +111,15 @@ test('3초 실행 취소한 치움은 결과에서 지워지고, 다른 결과�
   assert.equal((await outcomeRow(expired)).outcome, 'expired');
 });
 
+test('1분 지난 치움은 실행 취소로도 지워지지 않는다 — 치움 숫자를 DB가 지킨다', async () => {
+  const old = randomUUID();
+  await database.withShop(shop, (tx) =>
+    recordCardOutcome(tx, shop, { outcome: 'dismissed', cardId: old, cardKind: 'booking', actor: 'owner' }));
+  await admin.query("UPDATE crm.card_outcomes SET decided_at = clock_timestamp() - interval '2 minutes' WHERE shop_id = $1 AND card_id = $2", [shop, old]);
+  assert.equal(await database.withShop(shop, (tx) => undoCardDismissal(tx, shop, old)), false);
+  assert.equal((await outcomeRow(old)).outcome, 'dismissed');
+});
+
 test('결과는 카드마다 하나이고 고칠 수 없다', async () => {
   const input = accepted();
   await database.withShop(shop, (tx) => recordCardOutcome(tx, shop, input));

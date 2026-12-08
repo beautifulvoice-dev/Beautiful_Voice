@@ -70,8 +70,9 @@ CREATE POLICY shop_scope ON crm.card_outcomes
   USING (shop_id = nullif(current_setting('app.shop_id', true), '')::uuid)
   WITH CHECK (shop_id = nullif(current_setting('app.shop_id', true), '')::uuid);
 -- 3초 안에 실행 취소한 치움만 결과에서 지운다(ST-M12-8). 다른 결과는 지우지 않는다 — 24시간 되돌리기도 결과는 그대로(ST-M12-11).
+-- 3초는 앱이 지키고, DB는 1분 지난 치움을 지우지 못하게 막아 치움 숫자가 나중에 실수로 사라지지 않게 한다.
 CREATE POLICY app_delete_undone_dismissal ON crm.card_outcomes AS RESTRICTIVE FOR DELETE TO bv_app
-  USING (outcome = 'dismissed');
+  USING (outcome = 'dismissed' AND decided_at > clock_timestamp() - interval '1 minute');
 
 -- 원장 수락·치움은 앱(bv_app), 만료·대체는 1분 작업자(bv_system)가 남긴다. 결과는 고치지 않는다(UPDATE 권한 없음).
 GRANT SELECT, INSERT ON crm.card_outcomes TO bv_app, bv_system;
