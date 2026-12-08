@@ -2,9 +2,10 @@
 // 수용 기준: D-118·M6-R25·ST-M6-43·ST-M6-44·AC-M6-8.
 // - 등록(revertible)이면 DB 시각 + 24시간 기한, 손 입력은 대상 아님
 // - 24시간 안 + scheduled + 손님·시작·시술·정리·담당자가 등록 때와 같으면 voided. 메뉴·메모만 고친 것은 막지 않음(D3-B)
+// - 상태를 한 번이라도 바꿨다면(완료→예정, 취소→예정) 지금 scheduled여도 TARGET_CHANGED
 // - 판정 순서: VERSION_CONFLICT → NO_CHANGE → UNDO_BLOCKED(NOT_REVERTIBLE → TARGET_CHANGED → EXPIRED)
 // - 문자 정리(settleSms)는 같은 트랜잭션: 실패하면 예약도 그대로
-// - voided는 allowRevert인 호출만. 지금 PATCH는 닫혀 있다(422)
+// - voided는 revert 옵션(settleSms)을 넘긴 호출만. 지금 PATCH는 닫혀 있다(422)
 // - 되돌리기 목록(GET ?revertible=true): 판정이 같고, 기한 내림차순·커서, 매장 격리
 // - bv_app은 revertible_until을 UPDATE할 수 없다
 require('reflect-metadata');
@@ -94,8 +95,9 @@ async function book({ revertible = true, shop = shopA, customerId = customer1, s
   return saved;
 }
 
-const revert = (id, version, options = {}, shop = shopA) => database.withShop(shop, (tx) =>
-  service.setStatus(tx, shop, id, { version, status: 'voided' }, { allowRevert: true, ...options }));
+const noWarnings = async () => [];
+const revert = (id, version, settleSms = noWarnings, shop = shopA) => database.withShop(shop, (tx) =>
+  service.setStatus(tx, shop, id, { version, status: 'voided' }, { revert: { settleSms } }));
 const update = (id, version, fields) => database.withShop(shopA, (tx) => service.update(tx, shopA, id, { version, ...fields }));
 const statusOf = async (id) => (await admin.query('SELECT status, version FROM crm.appointment_m1 WHERE id = $1', [id])).rows[0];
 /** 관리자 연결로 기한을 지금 + interval로 옮긴다(UPDATE라 version이 1 오른다 — 다섯 칸은 그대로). */
@@ -133,15 +135,28 @@ test('AC-M6-8: 23시간 뒤(기한 1시간 남음) 되돌리면 voided, 문자 �
     calls.push([shopId, appointmentId, row.status]);
     return [{ code: 'BOOKING_SMS_CANCELLED', relatedIds: [randomUUID()] }];
   };
-  const result = await revert(a.id, version, { settleSms });
+  // 대기 중인 사전 안내와 대기 완료 카드 — 되돌리면 사전 안내는 cancelled, 카드는 dismissed(status_changed)로 닫힌다.
+  const { rows: [sms] } = await admin.query(`INSERT INTO crm.sms_messages (shop_id, customer_id, appointment_id, operation_key, kind,
+      status, scheduled_at, appointment_start_at, recipient_phone, rendered_body, byte_length, message_type, claimed_at, quota_reserved_at)
+    VALUES ($1, $2, $3, $4, 'pre_visit_auto', 'scheduled', $5, $5, '01000001234', 'Synthetic SMS', 13, 'SMS', null, null) RETURNING id`,
+  [shopA, customer1, a.id, `synthetic-pre-visit-${a.id}`, a.startAt]);
+  const cardId = randomUUID();
+  await admin.query(`INSERT INTO crm.action_cards (id, shop_id, customer_id, appointment_id, appointment_version, available_at,
+      appointment_start_at, appointment_duration_min) VALUES ($1, $2, $3, $4, $5, now(), $6, 60)`,
+  [cardId, shopA, customer1, a.id, version, a.startAt]);
+  const result = await revert(a.id, version, settleSms);
   assert.equal(result.status, 'voided');
   assert.equal(result.version, version + 1);
   assert.deepEqual(calls, [[shopA, a.id, 'voided']]);
   assert.deepEqual(result.warnings.map((w) => w.code), ['BOOKING_SMS_CANCELLED']);
   assert.deepEqual(await statusOf(a.id), { status: 'voided', version: version + 1 });
+  const { rows: [smsAfter] } = await admin.query('SELECT status FROM crm.sms_messages WHERE id = $1', [sms.id]);
+  assert.equal(smsAfter.status, 'cancelled');
+  const { rows: [cardAfter] } = await admin.query('SELECT status, dismiss_reason FROM crm.action_cards WHERE id = $1', [cardId]);
+  assert.deepEqual(cardAfter, { status: 'dismissed', dismiss_reason: 'status_changed' });
 });
 
-test('기한 경계: 1초 남으면 되고, 지났으면 409 UNDO_BLOCKED EXPIRED + revertibleUntil, 아무것도 안 바뀜', async () => {
+test('기한 경계: 1초 남으면 되고, 지났으면 409 UNDO_BLOCKED EXPIRED(details는 reason만), 아무것도 안 바뀜', async () => {
   const ok = await book();
   const okMoved = await moveDeadline(ok.id, '1 second');
   assert.equal((await revert(ok.id, okMoved.version)).status, 'voided');
@@ -151,7 +166,7 @@ test('기한 경계: 1초 남으면 되고, 지났으면 409 UNDO_BLOCKED EXPIRE
   await assert.rejects(revert(late.id, moved.version), (error) => {
     assert.equal(error.status, 409);
     assert.equal(error.code, 'UNDO_BLOCKED');
-    assert.deepEqual(error.details, { reason: 'EXPIRED', revertibleUntil: moved.revertible_until.toISOString() });
+    assert.deepEqual(error.details, { reason: 'EXPIRED' });
     return true;
   });
   assert.deepEqual(await statusOf(late.id), { status: 'scheduled', version: moved.version });
@@ -179,6 +194,18 @@ test('ST-M6-44(D3-B): 손님·시작·시술·정리·담당자 중 하나라도
   }
 });
 
+test('완료→예정→되돌리기 = 409 TARGET_CHANGED (취소→예정도 같이 막는다)', async () => {
+  for (const status of ['completed', 'cancelled']) {
+    const a = await book();
+    const closed = await database.withShop(shopA, (tx) => service.setStatus(tx, shopA, a.id, { version: a.version, status }));
+    const back = await database.withShop(shopA, (tx) => service.setStatus(tx, shopA, a.id, { version: closed.version, status: 'scheduled' }));
+    assert.equal(back.status, 'scheduled');
+    await rejects(revert(a.id, back.version), 409, 'UNDO_BLOCKED', 'TARGET_CHANGED');
+    const listed = await call('GET', '/api/appointments?revertible=true&limit=100');
+    assert.ok(!listed.body.data.appointments.some((x) => x.id === a.id), `${status}→scheduled는 목록에서도 빠진다`);
+  }
+});
+
 test('D3-B: 빈 메뉴 채우기·메모는 막지 않는다 — 목록에 남고 되돌릴 수 있다', async () => {
   const a = await book();
   const edited = await update(a.id, a.version, { menuId: menu1, memo: '합성 메모' });
@@ -202,11 +229,11 @@ test('한 번만: 낡은 version은 VERSION_CONFLICT, 다시 읽은 version은 N
 test('문자 정리가 실패하면 예약도 scheduled 그대로(한 트랜잭션)', async () => {
   const a = await book();
   const settleSms = async () => { throw new Error('synthetic settle failure'); };
-  await assert.rejects(revert(a.id, a.version, { settleSms }), /synthetic settle failure/);
+  await assert.rejects(revert(a.id, a.version, settleSms), /synthetic settle failure/);
   assert.deepEqual(await statusOf(a.id), { status: 'scheduled', version: a.version });
 });
 
-test('voided는 allowRevert인 호출만: 기본 호출과 지금 PATCH는 422 status INVALID_STATUS', async () => {
+test('voided는 revert 옵션을 넘긴 호출만: 기본 호출과 지금 PATCH는 422 status INVALID_STATUS', async () => {
   const a = await book();
   await assert.rejects(database.withShop(shopA, (tx) => service.setStatus(tx, shopA, a.id, { version: a.version, status: 'voided' })),
     (error) => error.status === 422 && error.details.fields.some((f) => f.field === 'status' && f.code === 'INVALID_STATUS'));

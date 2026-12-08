@@ -3,7 +3,7 @@
 --   등록 트랜잭션이 INSERT 때 clock_timestamp() + 24시간을 쓴다. 판정은 서버가 매장 쓰기 잠금 안에서 SQL 시계로 한다.
 -- bv_app에는 INSERT만 준다. UPDATE가 없어 앱 코드가 기한을 늘리거나 대상으로 바꿀 수 없다.
 -- ADD COLUMN(기본값 없음)은 DDL이라 행 트리거(version·이력)를 부르지 않는다. 지금 있는 예약은 모두 NULL(대상 아님)이다.
--- 034·035는 열린 PR이 쓰고 있어 036을 쓴다.
+-- 034·035·036은 열린 PR(#214·#217·#226)이 쓰고 있어 037을 쓴다. 머지 직전에 다시 확인한다.
 ALTER TABLE crm.appointment_m1 ADD COLUMN revertible_until timestamptz;
 GRANT INSERT (revertible_until) ON crm.appointment_m1 TO bv_app;
 

@@ -81,17 +81,18 @@ export class AppointmentM1Service {
    * 취소를 되살리면 예약·차단 겹침을 warnings로 알리고 저장한다(설계 12 §3). 영업시간·휴무는 보지 않는다(Q2).
    * 예정 예약을 닫으면 같은 트랜잭션에서 미승인 완료 카드를 해제한다.
    *
-   * 24시간 되돌리기(status voided, 설계 24 D5): allowRevert인 호출만 받는다(아니면 422 status INVALID_STATUS).
+   * 24시간 되돌리기(status voided, 설계 24 D5): options.revert를 넘긴 호출만 받는다(아니면 422 status INVALID_STATUS).
    * 잠금 안에서 version → 이미 voided(NO_CHANGE) → UNDO_BLOCKED(NOT_REVERTIBLE → TARGET_CHANGED → EXPIRED) 순서로 본다.
-   * 확정 문자 정리는 settleSms(주드 S05·S06 몫)가 같은 트랜잭션에서 하고 경고를 돌려준다. 사전 안내는 기존 syncPreVisit가 취소한다.
-   * PATCH는 settleSms와 발송 워커의 예약 상태 확인이 들어올 때까지 allowRevert를 켜지 않는다(설계 24 §7 J6).
+   * 확정 문자 정리는 revert.settleSms(주드 S05·S06 몫)가 같은 트랜잭션에서 하고 경고를 돌려준다. 열려면 이 함수를 꼭 넘긴다.
+   * 사전 안내는 기존 syncPreVisit가 취소한다.
+   * PATCH는 settleSms와 발송 워커의 예약 상태 확인이 들어올 때까지 revert를 넘기지 않는다(설계 24 §7 J6).
    */
   async setStatus(
     client: PoolClient, shopId: string, id: string, input: unknown,
-    options: { allowRevert?: boolean; settleSms?: SettleRevertSms } = {},
+    options: { revert?: { settleSms: SettleRevertSms } } = {},
   ): Promise<AppointmentSaved> {
     if (!UUID.test(id)) throw appointmentNotFound();
-    const { version, status } = readStatusInput(input, options.allowRevert === true);
+    const { version, status } = readStatusInput(input, options.revert !== undefined);
     await lockShopWrites(client, shopId);
     const cardId = status !== 'scheduled' ? await lockPendingCompletion(client, shopId, id) : undefined;
     const current = await loadCurrent(client, shopId, id, true);
@@ -112,7 +113,7 @@ export class AppointmentM1Service {
     // 관리 완료에서 벗어나면 승인 카드·회차·대기 사후 문자를 정산하고, 남은 차감·이미 나간 문자를 경고로 알린다(§5.3).
     if (current.status === 'completed') warnings.push(...await revertCompletedCycle(client, shopId, id));
     // 되돌리기: 안 나간 확정·사전 안내 취소와 나간 확정 문자의 취소 문자 카드는 syncPreVisit보다 먼저(사유·id를 경고에 담게).
-    if (revert && options.settleSms) warnings.push(...await options.settleSms(client, shopId, id));
+    if (revert && options.revert) warnings.push(...await options.revert.settleSms(client, shopId, id));
     // 사전 안내는 완료면 취소, 그 밖(되돌리기 포함)이면 지금 상태로 다시 맞춘다(#135, §5.3-3).
     if (status !== 'completed') await syncPreVisit(client, shopId, id);
     else await cancelPreVisit(client, shopId, id);
@@ -405,7 +406,7 @@ function readStatusInput(input: unknown, allowRevert: boolean): AppointmentStatu
   if (!(typeof version === 'number' && Number.isInteger(version) && version >= 1)) {
     errors.push({ field: 'version', code: version === undefined ? 'REQUIRED' : 'INVALID_VERSION' });
   }
-  // 무효(voided)는 24시간 되돌리기 전용이라 allowRevert인 호출(PATCH)만 고를 수 있다(설계 24 D5).
+  // 무효(voided)는 24시간 되돌리기 전용이라 options.revert를 넘긴 호출만 고를 수 있다(설계 24 D5).
   const next = [...SETTABLE, ...(allowRevert ? ['voided' as const] : [])].find((candidate) => candidate === status);
   if (!next) {
     errors.push({ field: 'status', code: status === undefined ? 'REQUIRED' : 'INVALID_STATUS' });
@@ -421,6 +422,10 @@ export type SettleRevertSms = (client: PoolClient, shopId: string, appointmentId
 // 등록 스냅샷 = 이력 표(013)의 version 1 after_change(그 행의 칸 이름을 키로 쓰는 jsonb).
 // 손님·시작·시술 시간·정리 시간·담당자 다섯 칸과 상태만 본다. 메뉴·메모는 막지 않는다(D3-B).
 // ASSUMPTION: 메뉴·메모만 고친 예약은 되돌릴 수 있다(PM 질문 BVphaseweb #76 답 전, A 권장안).
+// 상태가 한 번이라도 바뀌었으면(이력 status_changed) 지금 scheduled여도 막는다 — 완료 → 예정으로 바로잡은 예약은
+// 차감이 남아 있을 수 있어(revertCompletedCycle은 차감을 지우지 않음) 되돌리면 예약만 사라지고 차감은 남는다.
+// ASSUMPTION: 취소했다가 되살린 예약도 같이 막는다(PM 정책 확인 전).
+
 const REVERT_JOIN = `LEFT JOIN crm.appointment_m1_event first_event
   ON first_event.shop_id = a.shop_id AND first_event.appointment_id = a.id AND first_event.version = 1`;
 const REVERT_COLUMNS = `, a.revertible_until,
@@ -432,7 +437,9 @@ const REVERT_COLUMNS = `, a.revertible_until,
       OR (first_event.after_change->>'start_at')::timestamptz IS DISTINCT FROM a.start_at
       OR (first_event.after_change->>'duration_min')::integer IS DISTINCT FROM a.duration_min
       OR (first_event.after_change->>'cleanup_min')::integer IS DISTINCT FROM a.cleanup_min
-      OR (first_event.after_change->>'staff_id')::uuid IS DISTINCT FROM a.staff_id THEN 'TARGET_CHANGED'
+      OR (first_event.after_change->>'staff_id')::uuid IS DISTINCT FROM a.staff_id
+      OR EXISTS (SELECT 1 FROM crm.appointment_m1_event e
+                  WHERE e.shop_id = a.shop_id AND e.appointment_id = a.id AND e.event_type = 'status_changed') THEN 'TARGET_CHANGED'
     WHEN clock_timestamp() >= a.revertible_until THEN 'EXPIRED'
     ELSE 'ok'
   END AS state`;
@@ -443,14 +450,13 @@ const UNDO_MESSAGE: Record<UndoBlockedDetails['reason'], string> = {
   EXPIRED: '등록 후 24시간이 지나 되돌릴 수 없어요. 캘린더에서 직접 고쳐 주세요.',
 };
 
-/** 잠금 안에서 부른다. 되돌릴 수 없으면 409 UNDO_BLOCKED(details.reason, EXPIRED면 revertibleUntil). */
+/** 잠금 안에서 부른다. 되돌릴 수 없으면 409 UNDO_BLOCKED(details.reason). */
 async function assertRevertible(client: PoolClient, shopId: string, id: string): Promise<void> {
-  const { rows: [row] } = await client.query<{ state: UndoBlockedDetails['reason'] | 'ok'; revertible_until: Date | null }>(
+  const { rows: [row] } = await client.query<{ state: UndoBlockedDetails['reason'] | 'ok' }>(
     `SELECT a.id ${REVERT_COLUMNS} FROM crm.appointment_m1 a ${REVERT_JOIN} WHERE a.shop_id = $1 AND a.id = $2`, [shopId, id]);
   if (!row) throw appointmentNotFound();
   if (row.state === 'ok') return;
-  const details: UndoBlockedDetails = row.state === 'EXPIRED'
-    ? { reason: row.state, revertibleUntil: row.revertible_until!.toISOString() } : { reason: row.state };
+  const details: UndoBlockedDetails = { reason: row.state };
   throw new ApiError(409, 'UNDO_BLOCKED', UNDO_MESSAGE[row.state], { ...details });
 }
 

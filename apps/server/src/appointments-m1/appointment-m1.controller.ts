@@ -61,7 +61,7 @@ export class AppointmentM1Controller {
   ): Promise<AppointmentSaved> {
     const changesStatus = body !== null && typeof body === 'object' && Object.hasOwn(body, 'status');
     // status voided(24시간 되돌리기)는 아직 닫혀 있다(422). 확정 문자 취소(settleSms)와 발송 워커의 예약 상태 확인이
-    // main에 들어올 때 { allowRevert: true, settleSms }로 연다(설계 24 §7 J6). 그 전에 열면 되돌린 예약으로 확정 문자가 나간다.
+    // main에 들어올 때 { revert: { settleSms } }를 넘겨 연다(설계 24 §7 J6). 그 전에 열면 되돌린 예약으로 확정 문자가 나간다.
     return idempotentWrite(this.database, shopId, request, response, 200, (client) =>
       changesStatus ? this.appointments.setStatus(client, shopId, id, body) : this.appointments.update(client, shopId, id, body));
   }
