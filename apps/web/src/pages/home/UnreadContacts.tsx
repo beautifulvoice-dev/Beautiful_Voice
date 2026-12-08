@@ -19,7 +19,7 @@ const REFRESH_MS = 10_000;
 const who = (c: Pick<UnreadContact, 'customer' | 'phone'>) => c.customer?.name ?? (c.phone ? formatPhone(c.phone) : '번호 비공개');
 
 /** 홈과 같은 주기로 다시 읽는다 — 10초마다, 그리고 화면으로 돌아올 때. 앞 요청이 남아 있으면 건너뛴다. */
-function useAutoRefresh(reload: () => void, isLoading: () => boolean) {
+export function useAutoRefresh(reload: () => void, isLoading: () => boolean) {
   useEffect(() => {
     const refresh = () => { if (document.visibilityState === 'visible' && !isLoading()) reload(); };
     const timer = setInterval(refresh, REFRESH_MS);

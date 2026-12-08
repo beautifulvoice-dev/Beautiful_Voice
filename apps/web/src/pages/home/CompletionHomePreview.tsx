@@ -11,6 +11,7 @@ import { useActionsApi } from '@/features/actions/useActionsApi';
 import { customerText, isHomeCard, type BookingAcceptRequest, type CardsApi, type HomeCard, type HomePage } from '@/features/cards/api';
 import { useCardPreview, useCardsApi } from '@/features/cards/useCardsApi';
 import type { ContactsApi } from '@/features/contacts/api';
+import type { RevertApi } from '@/features/calendar/revert';
 import { shopDate } from '@/features/calendar/model';
 import { randomKey } from '@/features/settings/useSaveAction';
 import { HttpError } from '@/lib/http';
@@ -21,6 +22,7 @@ import { cn } from '@/lib/utils';
 import { BookingInspector, HomeCardRow, type PendingAccept, type PreviewWarnings } from './BookingInspector';
 import { FollowUpInspector } from './FollowUpInspector';
 import { InquiryInspector } from './InquiryInspector';
+import { RecentBookingsBanner } from './RecentBookings';
 import { UnreadContactsBanner } from './UnreadContacts';
 import { ConfirmTitle } from '@/components/ConfirmTitle';
 
@@ -50,8 +52,8 @@ const fieldButton = 'flex h-11 w-full items-center justify-between gap-2 rounded
 const sourceOf = (plan: CompletionPlan) => plan.needsChoice ? undefined
   : plan.instrument === 'pass' ? (plan.passId ? `pass:${plan.passId}` : undefined) : plan.instrument;
 
-export function CompletionHomePreview({ api: supplied, cards: suppliedCards, preview: suppliedPreview, contacts }: {
-  api?: ActionsApi; cards?: CardsApi | null; preview?: PreviewWarnings | null; contacts?: ContactsApi | null;
+export function CompletionHomePreview({ api: supplied, cards: suppliedCards, preview: suppliedPreview, contacts, recent }: {
+  api?: ActionsApi; cards?: CardsApi | null; preview?: PreviewWarnings | null; contacts?: ContactsApi | null; recent?: RevertApi | null;
 }) {
   // 실제·가짜는 다른 창구처럼 apiMode로 고른다. 테스트는 api를 주입한다.
   const api = useActionsApi(supplied);
@@ -138,6 +140,8 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
   const [pendingAccepts, setPendingAccepts] = useState<Record<string, PendingAccept>>({});
   const orphans = Object.values(pendingAccepts).filter((entry) => entry.unknown && !cards.some(({ id }) => id === entry.cardId));
   const refreshList = () => { if (isLoading() || more.current) refreshAfter.current = true; else reload(); };
+  // 예약 카드 수락에 성공하면 "최근 등록한 예약" 띠도 바로 다시 읽는다(설계 24 §8-1, 10초를 기다리지 않게).
+  const [accepted, setAccepted] = useState(0);
   async function sendAccept(entry: PendingAccept) {
     if (!cardsApi || entry.sending) return;
     const put = (next?: PendingAccept) => setPendingAccepts((all) => {
@@ -150,6 +154,7 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
     try {
       const result = await cardsApi.accept(entry.cardId, entry.body, entry.key);
       put();
+      setAccepted((n) => n + 1);
       // 웹 수동 저장처럼 겹쳐도 넣고 알린다(rev.3.1 §4.2) — 원장이 수락한 것이므로 확인 카드로 되돌리지 않는다.
       const overlap = result.warnings.length ? ` 겹치는 일정·시간 경고 ${result.warnings.length}건이 있어요.` : '';
       notify({ text: `${entry.label} 예약을 넣었어요.${overlap}`, calendarDate: shopDate(Date.parse(result.startAt)) });
@@ -260,6 +265,7 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
   return (
     <div className="px-4 py-6 md:px-6">
       <UnreadContactsBanner api={contacts} />
+      <RecentBookingsBanner api={recent} refresh={accepted} />
       {/* 웹 시트 12px 곡률, 안쪽은 1px 선으로만 나눈다(디자인 가이드 §3.2). */}
       <div className="grid items-start overflow-hidden rounded-xl border border-line md:grid-cols-[7fr_5fr]">
         <section aria-labelledby="completion-queue-heading" hidden={showMobileDetail}>
