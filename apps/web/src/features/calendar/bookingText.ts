@@ -54,6 +54,13 @@ export function warningText(w: BookingWarning, ctx: WarningContext): string {
       return '연결된 차감이 그대로 남아 있어요.';
     case 'POST_VISIT_ALREADY_SENT':
       return '사후 문자는 이미 나갔어요.';
+    // 아래 셋은 24시간 되돌리기(status voided)에서만 온다.
+    case 'BOOKING_SMS_CANCELLED':
+      return '보내기 전이던 안내 문자도 취소했어요.';
+    case 'CANCEL_SMS_CARD_CREATED':
+      return '손님은 확정 문자를 이미 받았어요. 취소 문자를 보낼지 홈 카드에서 골라 주세요.';
+    case 'CONFIRMATION_ALREADY_SENT':
+      return '손님은 확정 문자를 이미 받았어요. 지금은 문자를 보낼 수 없어 직접 알려 주셔야 해요.';
   }
 }
 
