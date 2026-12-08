@@ -370,7 +370,7 @@ function Inspector({ api, card: latestCard, report }: { api: ActionsApi; card: C
   const [revision, refresh] = useState(0);
   const [notice, notify] = useState<Notice>();
   const [sending, setSending] = useState(false);
-  // 비정상으로 큰 수치는 허가 전에 한 번 묻는다. 확인한 수단·수치는 다시 묻지 않는다.
+  // 비정상으로 큰 수치는 수락 전에 한 번 묻는다. 확인한 수단·수치는 다시 묻지 않는다.
   const [confirming, setConfirming] = useState(false);
   const [confirmedLarge, setConfirmedLarge] = useState<string>();
   const busy = useRef(false);
@@ -463,9 +463,9 @@ function Inspector({ api, card: latestCard, report }: { api: ActionsApi; card: C
       if (error instanceof HttpError && error.status < 500) retryKey.settle();
       if (error instanceof HttpError && error.code === 'VERSION_CONFLICT') report({ alert: true, text: versionMessage }, true);
       else if (error instanceof HttpError && error.code === 'COMPLETION_PREVIEW_REQUIRED') {
-        notify({ alert: true, text: '차감안이 바뀌었어요. 새 차감안과 문자를 확인한 뒤 다시 허가해 주세요.' });
+        notify({ alert: true, text: '차감안이 바뀌었어요. 새 차감안과 문자를 확인한 뒤 다시 수락해 주세요.' });
         refresh((value) => value + 1);
-      } else notify({ alert: true, text: '허가 결과를 확인하지 못했어요. 다시 시도해 주세요.' });
+      } else notify({ alert: true, text: '수락 결과를 확인하지 못했어요. 다시 시도해 주세요.' });
     } finally { busy.current = false; setSending(false); }
   }
 
@@ -474,8 +474,8 @@ function Inspector({ api, card: latestCard, report }: { api: ActionsApi; card: C
       <h2 className="border-b border-line bg-neutral-weak px-4 py-3 text-base font-bold">상세</h2>
       <div className="space-y-4 p-4">
         <Badge.Root tone="brand" variant="weak" size="large"><Badge.Label className="text-sm">종료 5분 전 자동 준비</Badge.Label></Badge.Root>
-        {/* 승인 전 카드라 '관리 완료'로 읽히지 않게 — 허가하면 바뀐다는 뜻으로 쓴다(QA#17). */}
-        <p className="text-sm text-ink-soft">{[date.format(new Date(card.appointmentStartAt)), card.menuName, '허가하면 관리 완료'].filter(Boolean).join(' · ')}</p>
+        {/* 승인 전 카드라 '관리 완료'로 읽히지 않게 — 수락하면 바뀐다는 뜻으로 쓴다(QA#17). */}
+        <p className="text-sm text-ink-soft">{[date.format(new Date(card.appointmentStartAt)), card.menuName, '수락하면 관리 완료'].filter(Boolean).join(' · ')}</p>
         <fieldset disabled={sending} className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2">
             <TextBox label="고객 이름" value={name ?? card.customerName} onChange={setName} />
@@ -550,20 +550,20 @@ function Inspector({ api, card: latestCard, report }: { api: ActionsApi; card: C
           </div>
         </section>
         {notice && <p role={notice.alert ? 'alert' : 'status'} className="text-sm text-critical-text">{notice.text}</p>}
-        <ActionButton variant="brandSolid" size="large" className="w-full rounded-lg" disabled={!canApprove} onClick={requestApprove}>전부 허가</ActionButton>
+        <ActionButton variant="brandSolid" size="large" className="w-full rounded-lg" disabled={!canApprove} onClick={requestApprove}>수락</ActionButton>
         <AlertDialog.Root open={confirming} onOpenChange={setConfirming}>
           <AlertDialog.Backdrop />
           <AlertDialog.Positioner>
             <AlertDialog.Content>
               <AlertDialog.Header>
                 <ConfirmTitle>{plan && `${plan.quantity.toLocaleString('ko-KR')}${unit}`} 차감이 맞나요?</ConfirmTitle>
-                <AlertDialog.Description>평소보다 아주 큰 값이에요. 맞으면 그대로 허가해 주세요.</AlertDialog.Description>
+                <AlertDialog.Description>평소보다 아주 큰 값이에요. 맞으면 그대로 수락해 주세요.</AlertDialog.Description>
               </AlertDialog.Header>
               <AlertDialog.Footer className="gap-[5px]">
                 <AlertDialog.Action asChild>
                   <ActionButton variant="neutralWeak" size="large" flexGrow={1}>고치기</ActionButton>
                 </AlertDialog.Action>
-                <ActionButton variant="brandSolid" size="large" flexGrow={1} onClick={() => void approve()}>그대로 허가</ActionButton>
+                <ActionButton variant="brandSolid" size="large" flexGrow={1} onClick={() => void approve()}>수락</ActionButton>
               </AlertDialog.Footer>
             </AlertDialog.Content>
           </AlertDialog.Positioner>

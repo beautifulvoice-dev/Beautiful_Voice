@@ -69,7 +69,7 @@ describe('완료 카드 HTTP 어댑터', () => {
     expect(sent[0]!.headers['Idempotency-Key']).toBeUndefined();
   });
 
-  it('허가는 확인한 차감안·버전을 보내고 Idempotency-Key를 붙인다. 빈 번호는 보내지 않는다', async () => {
+  it('수락은 확인한 차감안·버전을 보내고 Idempotency-Key를 붙인다. 빈 번호는 보내지 않는다', async () => {
     const { api, sent } = fakeFetch(ok(resolved));
     expect(await api.resolve(CARD, request, 'key-1')).toEqual(resolved);
     expect(sent[0]).toMatchObject({ url: '/api/actions/card-1/resolve', method: 'POST', headers: { 'Idempotency-Key': 'key-1' } });
@@ -99,7 +99,7 @@ describe('완료 카드 HTTP 어댑터', () => {
     [fail(409, 'INVALID_TRANSITION'), 409, 'VERSION_CONFLICT', { reason: 'INVALID_TRANSITION' }],
     [fail(404, 'NOT_FOUND'), 409, 'VERSION_CONFLICT', { reason: 'NOT_FOUND' }],
     [fail(422, 'VALIDATION_FAILED', { fields: [{ field: 'customerPhone', code: 'INVALID' }] }), 422, 'VALIDATION_FAILED', { fields: [{ field: 'customerPhone', code: 'INVALID' }] }],
-  ])('허가 실패는 화면이 아는 코드로 바꾼다 (%#)', async (reply, status, code, details) => {
+  ])('수락 실패는 화면이 아는 코드로 바꾼다 (%#)', async (reply, status, code, details) => {
     const { api } = fakeFetch(reply);
     const error = await api.resolve(CARD, request, 'key-1').catch((e: unknown) => e);
     expect(error).toBeInstanceOf(HttpError);
