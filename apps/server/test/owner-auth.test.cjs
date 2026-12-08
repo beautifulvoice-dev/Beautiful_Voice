@@ -1,6 +1,6 @@
 require('reflect-metadata');
 const assert = require('node:assert/strict');
-const { randomUUID } = require('node:crypto');
+const { randomBytes, randomUUID } = require('node:crypto');
 const { test } = require('node:test');
 const { Controller, Get, Module, Req, UseGuards } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
@@ -27,6 +27,7 @@ test('browser login issues a session and only authorizes the current shop', asyn
     assert.equal(url, 'https://kapi.kakao.com/v2/user/me');
     return Response.json({ id: 12345 });
   });
+  const sessions = new Map();
   const database = {
     async findKakaoOwner(id) {
       assert.equal(id, '12345');
@@ -41,6 +42,28 @@ test('browser login issues a session and only authorizes the current shop', asyn
     },
     async recordOwnerConsent(id, consent) {
       accepted.set(id, consent);
+    },
+    // S03 DB 세션을 메모리로 흉내 낸다. 실제 해시·RLS·만료는 s03-owner-sessions-db 테스트가 본다.
+    async createOwnerSession(owner, surface) {
+      const token = randomBytes(32).toString('base64url');
+      const session = { ...owner, surface, sessionId: randomUUID(), revoked: false };
+      sessions.set(token, session);
+      return { token, sessionId: session.sessionId, expiresAt: new Date() };
+    },
+    async resolveOwnerSession(token) {
+      const session = sessions.get(token);
+      if (!session || session.revoked || membership !== session.shopId) return null;
+      return { sessionId: session.sessionId, userId: session.userId, shopId: session.shopId, surface: session.surface };
+    },
+    async revokeOwnerSession(shop, id) {
+      const session = [...sessions.values()].find((s) => s.shopId === shop && s.sessionId === id && !s.revoked);
+      if (session) session.revoked = true;
+      return Boolean(session);
+    },
+    async revokeShopOwnerSessions(shop) {
+      const live = [...sessions.values()].filter((s) => s.shopId === shop && !s.revoked);
+      for (const session of live) session.revoked = true;
+      return live.length;
     },
     async withShop(id, run) {
       assert.equal(id, shopId);
@@ -123,9 +146,8 @@ test('browser login issues a session and only authorizes the current shop', asyn
   const key = Buffer.from(settings.BV_SESSION_SECRET, 'hex');
   const appBearer = seconds => 'Bearer ' + signCookie(key, APP_SESSION_PURPOSE, `${userId}:${shopId}`, seconds);
   const sessionProbe = headers => browserFetch(base + '/api/session-probe', { headers });
-  const signatureAt = sessionCookie.lastIndexOf('.') + 1;
-  const tampered = sessionCookie.slice(0, signatureAt) + (sessionCookie[signatureAt] === 'x' ? 'y' : 'x')
-    + sessionCookie.slice(signatureAt + 1);
+  assert.match(sessionCookie, /^bv_session=[A-Za-z0-9_-]{43}$/, '쿠키에는 랜덤 토큰만 있다(S03 DB 세션)');
+  const tampered = sessionCookie.slice(0, -1) + (sessionCookie.endsWith('x') ? 'y' : 'x');
 
   assert.equal((await request('/api/auth/session', tampered)).status, 401);
   assert.equal((await request('/api/shop')).status, 401);
@@ -165,7 +187,8 @@ test('browser login issues a session and only authorizes the current shop', asyn
   ]) {
     const result = await sessionProbe(headers);
     assert.equal(result.status, 200);
-    assert.deepEqual(await result.json(), { userId, shopId });
+    const identity = await result.json();
+    assert.deepEqual([identity.userId, identity.shopId], [userId, shopId]);
   }
   assert.equal((await sessionProbe({ Authorization: appBearer(-1), Cookie: sessionCookie })).status, 401);
   assert.equal((await sessionProbe({ Authorization: 'Bearer ' + sessionCookie.slice('bv_session='.length) })).status, 401);
@@ -191,6 +214,33 @@ test('browser login issues a session and only authorizes the current shop', asyn
   assert.deepEqual(await anonymous.json(), {
     success: false, data: null, error: { code: 'UNAUTHENTICATED', message: '다시 로그인해 주세요.', details: {} },
   });
+  // S03 DB 세션: 앱 토큰으로 동의 조회(D-131), 로그아웃은 이 기기만(D-140), 모두 로그아웃은 웹·앱 전부(ST-M2-34).
+  const app1 = await database.createOwnerSession({ userId, shopId }, 'app');
+  const app2 = await database.createOwnerSession({ userId, shopId }, 'app');
+  const bearerOf = (session) => ({ Authorization: 'Bearer ' + session.token });
+  assert.deepEqual(await (await browserFetch(base + '/api/auth/session', { headers: bearerOf(app1) })).json(), { shopId });
+  assert.equal((await sessionProbe({ Cookie: 'bv_session=' + app1.token })).status, 401, '앱 토큰을 쿠키로 쓸 수 없다');
+  const logout = (headers, body) => browserFetch(base + '/api/auth/logout', {
+    method: 'POST',
+    headers: body ? { 'Content-Type': 'application/json', ...headers } : headers,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const out1 = await logout(bearerOf(app1));
+  assert.equal(out1.status, 200);
+  assert.deepEqual(await out1.json(), { ok: true, revoked: 'current', revokedAll: false });
+  assert.equal(out1.headers.get('set-cookie'), null, '앱 요청은 쿠키를 건드리지 않는다');
+  assert.equal((await sessionProbe(bearerOf(app1))).status, 401);
+  assert.equal((await sessionProbe(bearerOf(app2))).status, 200, '다른 기기는 그대로');
+  assert.equal((await sessionProbe({ Cookie: sessionCookie })).status, 200);
+  assert.deepEqual(await (await logout(bearerOf(app1))).json(), { ok: true, revoked: 'cookie_only', revokedAll: false }, '다시 보내도 같다');
+  assert.equal((await logout({ Cookie: sessionCookie, Origin: 'https://other.test' }, { scope: 'all' })).status, 403);
+  assert.equal((await sessionProbe(bearerOf(app2))).status, 200, '다른 출처의 요청은 아무것도 끊지 않는다');
+  const outAll = await logout({ Cookie: sessionCookie, Origin: 'https://example.test' }, { revokeAll: true });
+  assert.deepEqual(await outAll.json(), { ok: true, revoked: 'all', revokedAll: true });
+  assert.match(outAll.headers.get('set-cookie'), /^bv_session=; Max-Age=0; Path=\/api; HttpOnly/);
+  assert.equal((await sessionProbe({ Cookie: sessionCookie })).status, 401);
+  assert.equal((await sessionProbe(bearerOf(app2))).status, 401);
+
   membership = otherShop;
   assert.equal((await request('/api/auth/session', sessionCookie)).status, 401);
   assert.equal((await sessionProbe({ Authorization: appBearer(60) })).status, 401);

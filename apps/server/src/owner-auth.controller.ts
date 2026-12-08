@@ -1,4 +1,4 @@
-import type { OwnerSessionResponse, OwnerShopResponse } from '@bv/contracts';
+import type { OwnerLogoutResponse, OwnerSessionResponse, OwnerShopResponse } from '@bv/contracts';
 import {
   Body, Controller, Get, Header, HttpCode, Post, Query, Redirect, Req, Res, UseGuards,
 } from '@nestjs/common';
@@ -6,7 +6,9 @@ import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { ApiError } from './common/api-error';
 import { JsonRepresentation } from './common/json-representation';
-import { OwnerSessionGuard, requireOwnerIdentity, shopNotFound, type OwnerSessionRequest } from './common/owner-shop.guard';
+import {
+  OwnerSessionGuard, requireOwnerRequest, shopNotFound, unauthorized, type OwnerSessionRequest,
+} from './common/owner-shop.guard';
 import { DatabaseService } from './database.service';
 import { KakaoLoginError, kakaoAuthorizationUrl, verifyKakaoCallback } from './kakao-login';
 import { isInviteToken } from './provisioning/open-shop';
@@ -69,14 +71,16 @@ export class OwnerAuthController {
     });
     const owner = invite ? await this.redeemInvite(invite, kakaoId) : await this.database.findKakaoOwner(kakaoId);
     if (!owner) throw new ApiError(403, 'OWNER_NOT_REGISTERED', '등록된 원장 계정이 아닙니다.');
-    const session = signCookie(config.key, 'owner-session', owner.userId + ':' + owner.shopId, SESSION_SECONDS);
-    response.setHeader('Set-Cookie', [clearState, makeCookie(SESSION_COOKIE, session, SESSION_SECONDS, '/api', config.secure)]);
+    // S03: 로그인마다 DB 세션 한 줄(M2-R8). 쿠키에는 랜덤 토큰만 두고 DB에는 해시만 남는다.
+    const { token } = await this.database.createOwnerSession(owner, 'web');
+    response.setHeader('Set-Cookie', [clearState, makeCookie(SESSION_COOKIE, token, SESSION_SECONDS, '/api', config.secure)]);
   }
 
   @Get('auth/session')
   @Header('Cache-Control', 'no-store')
   async session(@Req() request: IncomingMessage): Promise<OwnerSessionResponse> {
-    const { userId, shopId } = await requireOwnerIdentity(this.database, request);
+    // 앱 Bearer로도 동의 문구를 읽는다(D-131).
+    const { userId, shopId } = await requireOwnerRequest(this.database, request);
     const consent = ownerConsent();
     if (consent && !await this.database.ownerConsentAccepted(userId, consent.version)) return { shopId, consent };
     return { shopId };
@@ -86,14 +90,45 @@ export class OwnerAuthController {
   @HttpCode(204)
   @Header('Cache-Control', 'no-store')
   async acceptConsent(@Req() request: IncomingMessage, @Body('version') version: unknown): Promise<void> {
-    const origin = new URL(requireConfig().redirectUri).origin;
-    if (request.headers.origin !== origin) throw new ApiError(403, 'INVALID_ORIGIN', '허용되지 않은 요청입니다.');
-    const { userId } = await requireOwnerIdentity(this.database, request);
+    // 앱 Bearer로도 동의를 남긴다(D-131). 쿠키는 브라우저가 저절로 싣기 때문에 웹만 Origin을 본다.
+    const { userId, surface } = await requireOwnerRequest(this.database, request);
+    if (surface === 'web') requireSameOrigin(request);
     const consent = ownerConsent();
     if (!consent || consent.version !== version) {
       throw new ApiError(409, 'OWNER_CONSENT_CHANGED', '동의 내용이 바뀌었습니다. 다시 확인해 주세요.');
     }
     await this.database.recordOwnerConsent(userId, consent);
+  }
+
+  /**
+   * 로그아웃(ST-M2-34, D-140). 기본은 이 기기만 끊고, {scope:'all'}이면 그 매장의 웹·앱 세션을 모두 끊는다.
+   * 파일럿 앱·웹의 본문({all|revokeAll:true})과 응답({ok, revoked, revokedAll})을 그대로 받는다(D-122).
+   * 이미 끊긴 세션이면 쿠키만 지운다(cookie_only). 같은 요청을 다시 보내도 결과가 같아 멱등 키는 두지 않는다.
+   */
+  @Post('auth/logout')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async logout(
+    @Req() request: IncomingMessage,
+    @Res({ passthrough: true }) response: ServerResponse,
+    @Body() body: unknown,
+  ): Promise<OwnerLogoutResponse> {
+    const all = isLogoutAll(body);
+    const owner = await requireOwnerRequest(this.database, request).catch((error: unknown) => {
+      if (error instanceof ApiError && error.status === 401) return null;
+      throw error;
+    });
+    if (owner?.surface === 'web') requireSameOrigin(request);
+    if (request.headers.authorization === undefined) {
+      response.setHeader('Set-Cookie', makeCookie(SESSION_COOKIE, '', 0, '/api', authConfig()?.secure ?? true));
+    }
+    if (!owner || (!all && !owner.sessionId)) return { ok: true, revoked: 'cookie_only', revokedAll: false };
+    if (all) {
+      await this.database.revokeShopOwnerSessions(owner.shopId);
+      return { ok: true, revoked: 'all', revokedAll: true };
+    }
+    await this.database.revokeOwnerSession(owner.shopId, owner.sessionId!);
+    return { ok: true, revoked: 'current', revokedAll: false };
   }
 
   // 세션 주소: 매장은 세션(웹 쿠키·앱 Bearer)으로 정한다(ADR-0009).
@@ -143,8 +178,15 @@ async function orLoginError<T extends { url: string } | void>(work: () => T | Pr
   }
 }
 
-function unauthorized(): ApiError<'UNAUTHENTICATED'> {
-  return new ApiError(401, 'UNAUTHENTICATED', '다시 로그인해 주세요.');
+function requireSameOrigin(request: IncomingMessage): void {
+  const origin = new URL(requireConfig().redirectUri).origin;
+  if (request.headers.origin !== origin) throw new ApiError(403, 'INVALID_ORIGIN', '허용되지 않은 요청입니다.');
+}
+
+function isLogoutAll(body: unknown): boolean {
+  if (typeof body !== 'object' || body === null) return false;
+  const { scope, all, revokeAll } = body as Record<string, unknown>;
+  return scope === 'all' || all === true || revokeAll === true;
 }
 
 function inviteInvalid(): ApiError<'OWNER_INVITE_INVALID'> {

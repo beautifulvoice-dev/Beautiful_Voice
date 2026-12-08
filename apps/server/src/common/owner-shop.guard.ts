@@ -1,7 +1,9 @@
 import { type CanActivate, createParamDecorator, type ExecutionContext, Injectable } from '@nestjs/common';
 import type { IncomingMessage } from 'node:http';
 import { DatabaseService } from '../database.service';
-import { APP_SESSION_PURPOSE, authConfig, ownerConsent, readCookie, SESSION_COOKIE, verifyCookie } from '../owner-session';
+import {
+  APP_SESSION_PURPOSE, authConfig, isSessionToken, ownerConsent, readCookie, SESSION_COOKIE, verifyCookie,
+} from '../owner-session';
 import { ApiError } from './api-error';
 import type { SourceChannel } from './source-channel';
 
@@ -22,6 +24,8 @@ async function requireOwnerConsent(database: DatabaseService, userId: string): P
 interface OwnerIdentity {
   userId: string;
   shopId: string;
+  /** DB 세션(S03)이면 그 세션 ID. 전환기 서명 토큰이면 없다. */
+  sessionId?: string;
 }
 
 export type OwnerSessionRequest = IncomingMessage & { ownerSession: OwnerIdentity };
@@ -53,14 +57,33 @@ export const ManualSource = createParamDecorator((_data: unknown, context: Execu
 });
 
 export function requireOwnerIdentity(database: DatabaseService, request: IncomingMessage): Promise<OwnerIdentity> {
-  return verifyOwnerIdentity(database, readCookie(request.headers.cookie, SESSION_COOKIE), 'owner-session');
+  return verifyOwnerToken(database, readCookie(request.headers.cookie, SESSION_COOKIE), 'web');
 }
 
-async function verifyOwnerIdentity(database: DatabaseService, token: string, purpose: string): Promise<OwnerIdentity> {
+/** 웹 쿠키 또는 앱 Bearer로 원장을 확인한다. Authorization 헤더가 있으면 앱으로 본다(동의는 보지 않는다). */
+export async function requireOwnerRequest(
+  database: DatabaseService, request: IncomingMessage,
+): Promise<OwnerIdentity & { surface: OwnerSurface }> {
+  const authorization = request.headers.authorization;
+  if ((request.headersDistinct?.authorization?.length ?? 0) > 1) throw unauthorized();
+  if (authorization === undefined) return { ...await requireOwnerIdentity(database, request), surface: 'web' };
+  const token = /^Bearer ([^\s]+)$/i.exec(authorization)?.[1] ?? '';
+  return { ...await verifyOwnerToken(database, token, 'app'), surface: 'app' };
+}
+
+async function verifyOwnerToken(database: DatabaseService, token: string, surface: OwnerSurface): Promise<OwnerIdentity> {
   if (!token) throw unauthorized();
+  if (isSessionToken(token)) {
+    // S03 DB 세션: 폐기·만료·소속 변경이면 null. 웹 쿠키 토큰을 Bearer로(또는 반대로) 쓰면 거절한다.
+    const session = await database.resolveOwnerSession(token);
+    if (!session || session.surface !== surface) throw unauthorized();
+    return { userId: session.userId, shopId: session.shopId, sessionId: session.sessionId };
+  }
+  // ASSUMPTION: 전환기에는 DB 세션 전에 서명한 토큰도 받는다(웹 쿠키는 최대 30일). 이 토큰은 로그아웃으로 끊을 수 없다.
+  // 테스트의 서명 토큰을 DB 세션으로 옮긴 뒤 이 길을 지운다.
   const config = authConfig();
   if (!config) throw new ApiError(503, 'AUTH_UNAVAILABLE', '로그인을 사용할 수 없습니다.');
-  const session = verifyCookie(config.key, purpose, token);
+  const session = verifyCookie(config.key, surface === 'web' ? 'owner-session' : APP_SESSION_PURPOSE, token);
   if (!session) throw unauthorized();
   const [userId, shopId] = session.split(':');
   if (!userId || !shopId || await database.findOwnerShop(userId) !== shopId) throw unauthorized();
@@ -74,15 +97,10 @@ export class OwnerSessionGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest<SurfaceRequest & { ownerSession?: OwnerIdentity }>();
-    const authorization = request.headers.authorization;
-    if ((request.headersDistinct?.authorization?.length ?? 0) > 1) throw unauthorized();
-
-    const identity = authorization === undefined
-      ? await requireOwnerIdentity(this.database, request)
-      : await verifyOwnerIdentity(this.database, /^Bearer ([^\s]+)$/i.exec(authorization)?.[1] ?? '', APP_SESSION_PURPOSE);
+    const { surface, ...identity } = await requireOwnerRequest(this.database, request);
     await requireOwnerConsent(this.database, identity.userId);
     request.ownerSession = identity;
-    request.ownerSurface = authorization === undefined ? 'web' : 'app';
+    request.ownerSurface = surface;
     return true;
   }
 }
@@ -91,7 +109,7 @@ export function shopNotFound(): ApiError<'SHOP_NOT_FOUND'> {
   return new ApiError(404, 'SHOP_NOT_FOUND', '매장을 찾을 수 없습니다.');
 }
 
-function unauthorized(): ApiError<'UNAUTHENTICATED'> {
+export function unauthorized(): ApiError<'UNAUTHENTICATED'> {
   return new ApiError(401, 'UNAUTHENTICATED', '다시 로그인해 주세요.');
 }
 
