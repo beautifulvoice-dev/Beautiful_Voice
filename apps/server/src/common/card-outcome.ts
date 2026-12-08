@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg';
 import { classifyAcceptance, type CardFields, type EditedField } from '@bv/scheduling/card-acceptance';
-import { recordFlowEvent, type Actor, type FlowEvent, type Ref } from './action-log';
+import { recordFlowEvent, type AcceptSurface, type Actor, type FlowEvent, type Ref } from './action-log';
 import type { SourceChannel } from './source-channel';
 
 /**
@@ -35,6 +35,10 @@ export type CardOutcomeInput = CardOutcomeBase & (
     final: CardFields;
     /** 최종 저장값(예: 예약과 그 판). */
     finalRef: Ref;
+    /** 원장이 어디서 수락했는지(D-135). */
+    acceptSurface: AcceptSurface;
+    /** 카드가 생기고 수락까지 걸린 시간(M12-R11). */
+    elapsedMs?: number;
   }
   | { outcome: 'dismissed' | 'expired' | 'superseded' }
 );
@@ -74,7 +78,12 @@ export async function recordCardOutcome(client: PoolClient, shopId: string, inpu
     channel: input.channel,
     contactId: input.contactId,
     target: { kind: 'action_card', id: input.cardId },
-    ...(a ? { before: { kind: 'action_card', id: input.cardId, version: a.seenVersion }, after: a.finalRef } : {}),
+    ...(a ? {
+      before: { kind: 'action_card', id: input.cardId, version: a.seenVersion },
+      after: a.finalRef,
+      acceptSurface: a.acceptSurface,
+      elapsedMs: a.elapsedMs,
+    } : {}),
   });
   return { outcome, editedFields: accepted?.vsSeen.editedFields ?? [] };
 }

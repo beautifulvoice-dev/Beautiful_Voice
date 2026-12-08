@@ -77,3 +77,10 @@ CREATE POLICY app_delete_undone_dismissal ON crm.card_outcomes AS RESTRICTIVE FO
 GRANT SELECT, INSERT ON crm.card_outcomes TO bv_app, bv_system;
 GRANT DELETE ON crm.card_outcomes TO bv_app;
 GRANT SELECT ON crm.card_outcomes TO bv_ops;
+
+-- D-135: 카드 수락 행동 기록에 걸린 시간과 함께 원장이 어디서 수락했는지(웹·앱·폰 알림)를 남긴다.
+ALTER TABLE crm.action_logs
+  ADD COLUMN accept_surface text CHECK (accept_surface IN ('web', 'app', 'notification')),
+  ADD CONSTRAINT action_logs_accept_surface_on_accept CHECK (accept_surface IS NULL OR event_type = 'card.accepted');
+GRANT INSERT (accept_surface) ON crm.action_logs TO bv_app, bv_system;
+GRANT SELECT (accept_surface) ON crm.action_logs TO bv_system, bv_ops;

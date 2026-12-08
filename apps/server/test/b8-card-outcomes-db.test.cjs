@@ -37,14 +37,15 @@ const menuB = randomUUID();
 const v1 = { customer, date: '2026-12-10', time: '14:00', durationMin: 60, menuId: menuA };
 const accepted = (input) => ({
   outcome: 'accepted', cardId: randomUUID(), cardKind: 'booking', actor: 'owner', contactId: randomUUID(), channel: 'sms',
-  seenVersion: 1, initial: v1, seen: v1, final: v1, finalRef: { kind: 'appointment', id: randomUUID(), version: 1 }, ...input,
+  seenVersion: 1, initial: v1, seen: v1, final: v1, finalRef: { kind: 'appointment', id: randomUUID(), version: 1 },
+  acceptSurface: 'web', ...input,
 });
 const outcomeRow = (cardId) => admin.query('SELECT * FROM crm.card_outcomes WHERE shop_id = $1 AND card_id = $2', [shop, cardId])
   .then((r) => r.rows[0]);
 
 test('1판 14시 → 2판 15시, 2판을 보고 15시로 수락: 본 판 기준 그대로, 처음 제안 기준 시각 고침 — 값 넷이 남고 처음 제안은 안 덮인다 (ST-M12-5·25)', async () => {
   const v2 = { ...v1, time: '15:00' };
-  const input = accepted({ seenVersion: 2, seen: v2, final: v2 });
+  const input = accepted({ seenVersion: 2, seen: v2, final: v2, acceptSurface: 'notification', elapsedMs: 42000 });
   const result = await database.withShop(shop, (tx) => recordCardOutcome(tx, shop, input));
   assert.deepEqual(result, { outcome: 'accepted_as_is', editedFields: [] });
 
@@ -62,11 +63,12 @@ test('1판 14시 → 2판 15시, 2판을 보고 15시로 수락: 본 판 기준 
 
   // 같은 트랜잭션에서 행동 기록도 남는다. trace는 받은 연락 ID.
   const { rows: [event] } = await admin.query(`
-    SELECT event_type, result_code, actor, target_id, before_ref, after_ref FROM crm.action_logs
+    SELECT event_type, result_code, actor, target_id, before_ref, after_ref, accept_surface, elapsed_ms FROM crm.action_logs
     WHERE shop_id = $1 AND trace_id = $2`, [shop, input.contactId]);
   assert.deepEqual(event, {
     event_type: 'card.accepted', result_code: 'as_is', actor: 'owner', target_id: input.cardId,
     before_ref: { kind: 'action_card', id: input.cardId, version: 2 }, after_ref: input.finalRef,
+    accept_surface: 'notification', elapsed_ms: 42000, // D-135: 어디서 수락했는지와 걸린 시간
   });
 });
 
@@ -173,4 +175,13 @@ test('다른 매장의 결과는 보이지 않고, 다른 매장 이름으로 �
   const { rows } = await database.withShop(otherShop, (tx) => tx.query('SELECT card_id FROM crm.card_outcomes WHERE card_id = $1', [input.cardId]));
   assert.equal(rows.length, 0);
   await assert.rejects(database.withShop(shop, (tx) => recordCardOutcome(tx, otherShop, accepted())));
+});
+
+test('수락 위치는 웹·앱·폰 알림 셋 중 하나이고, 수락 사건에만 붙는다 (D-135)', async () => {
+  const insert = (eventType, surface) => admin.query(`
+    INSERT INTO crm.action_logs (shop_id, trace_id, event_type, result_code, actor, accept_surface)
+    VALUES ($1, $2, $3, 'as_is', 'owner', $4)`, [shop, randomUUID(), eventType, surface]);
+  await assert.rejects(insert('card.accepted', 'kakao'), { code: '23514' });
+  await assert.rejects(insert('card.dismissed', 'web'), { code: '23514' });
+  for (const surface of ['web', 'app', 'notification']) await insert('card.accepted', surface);
 });
