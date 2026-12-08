@@ -1,5 +1,5 @@
 import type { AppointmentRules, BusinessHours, BusinessHoursBody, BusinessHoursResponse, Closure, ShopInfo } from '@bv/contracts';
-import { validateBusinessHours, validateClosure, validateShopInfo } from '@bv/scheduling/shop-settings';
+import { fromDayList, toDayList, validateBusinessHours, validateClosure, validateShopInfo } from '@bv/scheduling/shop-settings';
 import { Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { ApiError } from '../common/api-error';
@@ -17,16 +17,14 @@ export class SettingsService {
     const { rows: [row] } = await client.query<{ business_hours: BusinessHours | null }>(
       'SELECT business_hours FROM crm.shop_settings WHERE shop_id = $1', [shopId]);
     if (!row) throw shopNotFound();
-    const businessHours = row.business_hours;
-    const businessHoursByDay = businessHours === null ? null : ([1, 2, 3, 4, 5, 6, 7] as const).flatMap((weekday) => {
-      const windows = businessHours[weekday];
-      return windows?.length ? [{ weekday, windows }] : [];
-    });
-    return { businessHours, businessHoursByDay };
+    return { businessHours: row.business_hours, businessHoursByDay: toDayList(row.business_hours) };
   }
 
+  /** 요일 배열([{weekday, windows}])과 요일 키 객체 본문을 둘 다 받는다. 저장은 늘 객체(예약 검사가 읽는 모양). */
   async saveBusinessHours(client: PoolClient, shopId: string, input: unknown): Promise<BusinessHoursBody> {
-    const checked = validateBusinessHours(input);
+    const shaped = Array.isArray(input) ? fromDayList(input) : { ok: true as const, value: input };
+    if (!shaped.ok) throw settingsInvalid(shaped.error.code, shaped.error.at);
+    const checked = validateBusinessHours(shaped.value);
     if (!checked.ok) throw settingsInvalid(checked.error.code, checked.error.at);
     // 이미 있는 예약은 건드리지 않는다(파생 S2) — 새 영업시간은 다음 예약 저장부터 적용된다.
     const { rows: [row] } = await client.query<{ business_hours: BusinessHours | null }>(

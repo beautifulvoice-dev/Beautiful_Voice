@@ -11,7 +11,7 @@ import type {
   AppointmentListResponse,
   AppointmentRules,
   AppointmentSaved,
-  BusinessHoursResponse,
+  BusinessHoursBody,
   CalendarBlock as ContractBlock,
   Closure,
   Menu as ContractMenu,
@@ -121,10 +121,8 @@ export function createHttpCalendarApi(http: Http): CalendarApi {
       return items.map(({ id, name, active }) => ({ id, name, active }));
     },
     async businessHours() {
-      const hours = await http.get<BusinessHoursResponse>(path('settings', 'business-hours'), { envelope: hoursData });
-      const byDay = hours.businessHoursByDay;
-      return byDay ? Object.fromEntries(byDay.map(({ weekday, windows }) => [weekday, windows]))
-        : byDay === null ? null : hours.businessHours;
+      // 지금 모양(객체 + 요일 배열)과 2단계 모양(요일 배열 하나) 모두 hoursData가 요일 키 객체로 바꾼다(설정 화면과 같은 도우미).
+      return (await http.get<BusinessHoursBody>(path('settings', 'business-hours'), { envelope: hoursData })).businessHours;
     },
     async closures() {
       return (await http.get<{ items: Closure[] }>(path('closures'), { envelope: listOf('closures') })).items;

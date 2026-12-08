@@ -118,6 +118,16 @@ describe('캘린더 조회', () => {
     expect(data.businessHours).toEqual(expected);
     expect(data.blocksUnavailable).toBeUndefined();
   });
+
+  it('2단계 모양(businessHours = 요일 배열 하나)도 요일 키로 바꿔 읽는다(#209 1단계)', async () => {
+    const { api } = fake({
+      ...defaults(),
+      'GET /calendar-blocks': [blocksPage()],
+      'GET /settings/business-hours': [env(200, { businessHours: [{ weekday: 2, windows: [{ open: '10:00', close: '20:00' }] }] })],
+      'GET /closures': [noClosures()],
+    });
+    expect((await api.range('2026-12-01', '2026-12-01')).businessHours).toEqual({ 2: [{ open: '10:00', close: '20:00' }] });
+  });
 });
 
 describe('상태 바꾸기', () => {

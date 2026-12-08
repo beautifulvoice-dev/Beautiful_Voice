@@ -99,18 +99,18 @@ test('browser login issues a session and only authorizes the current shop', asyn
   assert.match(stateHeader, /HttpOnly; SameSite=Lax; Secure/);
   const stateCookie = stateHeader.split(';')[0];
   const callback = '/api/auth/kakao/callback?code=test-code&state=';
+  // 콜백·시작은 브라우저가 직접 여는 주소라, 거절은 JSON 대신 로그인 화면(/login?error=<코드>)으로 돌려보낸다(#191 리뷰).
+  const toLogin = (res, code) => assert.deepEqual([res.status, res.headers.get('location')], [302, `/login?error=${code}`]);
   const wrongState = await request(callback + 'wrong', stateCookie);
-  assert.equal(wrongState.status, 401);
+  toLogin(wrongState, 'UNAUTHENTICATED');
   assert.match(wrongState.headers.get('set-cookie'), /Max-Age=0/);
   assert.equal(kakaoCalls, 0);
-  assert.equal((await request(callback + state)).status, 401);
+  toLogin(await request(callback + state), 'UNAUTHENTICATED');
 
   isOwner = false;
   const unknownOwner = await request(callback + state, stateCookie);
-  assert.equal(unknownOwner.status, 403);
-  assert.deepEqual(await unknownOwner.json(), {
-    code: 'OWNER_NOT_REGISTERED', message: '등록된 원장 계정이 아닙니다.', details: {},
-  });
+  toLogin(unknownOwner, 'OWNER_NOT_REGISTERED');
+  assert.deepEqual(unknownOwner.headers.getSetCookie().map((c) => c.split('=')[0]), ['bv_oauth_state'], '세션 쿠키 없음');
   isOwner = true;
   const login = await request(callback + state, stateCookie);
   assert.equal(login.status, 302);
@@ -146,8 +146,8 @@ test('browser login issues a session and only authorizes the current shop', asyn
   delete process.env.BV_OWNER_CONSENT_VERSION;
   delete process.env.BV_OWNER_CONSENT_TEXT;
   try {
-    assert.equal((await request('/api/auth/kakao/start')).status, 503);
-    assert.equal((await request(callback + state, stateCookie)).status, 503);
+    toLogin(await request('/api/auth/kakao/start'), 'AUTH_UNAVAILABLE');
+    toLogin(await request(callback + state, stateCookie), 'AUTH_UNAVAILABLE');
     assert.equal((await request('/api/auth/session', sessionCookie)).status, 503);
     assert.equal((await request('/api/shop', sessionCookie)).status, 503);
     assert.equal((await accept(pending.consent.version, 'https://example.test')).status, 503);

@@ -21,12 +21,12 @@ paths:
         default: {$ref: '#/components/responses/NegotiatedError'}
     put:
       security: [{ownerSession: []}, {appBearer: []}]
-      summary: 영업시간 통째로 바꾸기. 이미 있는 예약은 그대로 둔다(파생 S2)
+      summary: 영업시간 통째로 바꾸기. 이미 있는 예약은 그대로 둔다(파생 S2). 본문은 요일 배열(권장) 또는 요일 키 객체(옛 모양)
       parameters: &settings_put_parameters [{$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/BusinessHoursBody'}}}}
+      requestBody: {required: true, content: {application/json: {schema: {anyOf: [{$ref: '#/components/schemas/BusinessHoursData'}, {$ref: '#/components/schemas/BusinessHoursBody'}]}}}}
       responses:
         '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/BusinessHoursBody'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {$ref: '#/components/schemas/BusinessHoursBody'}}}]}}}}
-        '422': {$ref: '#/components/responses/NegotiatedError'} # SETTINGS_INVALID, details {reason, at}
+        '422': {$ref: '#/components/responses/NegotiatedError'} # SETTINGS_INVALID, details {reason, at}. 배열 본문의 같은 요일 두 번은 INVALID_WEEKDAY(at = 그 요일)
         default: {$ref: '#/components/responses/NegotiatedError'}
   /api/settings/shop-info:
     # shop_settings의 환불 정책·매장 링크·위치(BEA-166). 영업시간처럼 매장당 한 행이라 통째로 바꾸고 version은 없다(마지막 저장이 남음).
@@ -206,7 +206,7 @@ paths:
         default: {$ref: '#/components/responses/NegotiatedError'}
     patch:
       security: [{ownerSession: []}, {appBearer: []}]
-      summary: 고객 고치기. 보낸 필드만 바뀐다. null은 비우기. 다른 고객의 번호로 바꾸면 409 PHONE_IN_USE
+      summary: 고객 고치기. 보낸 필드만 바뀐다. null은 비우기. 다른 고객의 번호로 바꾸면 409 PHONE_IN_USE. active(숨김·되살리기)·smsOptOut(수신 거부)도 여기서 바꾼다 — 수신 거부를 켜면 같은 저장 안에서 대기 문자 취소·미승인 문자 카드 무효, 끄면 사전 안내 다시 만들기. 이미 그 값이면 바뀐 칸이 아니다(409 아님)
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CustomerPatch'}}}}
       responses:
@@ -221,8 +221,9 @@ paths:
   /api/customers/{customerId}/active:
     parameters: [{$ref: '#/components/parameters/CustomerId'}]
     put:
+      deprecated: true
       security: [{ownerSession: []}, {appBearer: []}]
-      summary: 비활성화(삭제 대신)·재활성화. 예약은 자동 취소하지 않는다(결정 R30·S4)
+      summary: '옛 동작 주소 — PATCH /api/customers/{customerId} { active }를 쓴다. 비활성화(삭제 대신)·재활성화. 예약은 자동 취소하지 않는다(결정 R30·S4)'
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [version, active], properties: {version: {type: integer}, active: {type: boolean}}}}}}
       responses:
@@ -237,8 +238,9 @@ paths:
   /api/customers/{customerId}/sms-opt-out:
     parameters: [{$ref: '#/components/parameters/CustomerId'}]
     put:
+      deprecated: true
       security: [{ownerSession: []}, {appBearer: []}]
-      summary: 문자 수신 거부 켜기·끄기(rev.3.1 §4.1). 켜면 같은 저장 안에서 그 고객의 대기 문자 취소·미승인 문자 카드 무효, 끄면 앞으로 예약의 사전 안내 다시 만들기(설계 D5)
+      summary: 옛 동작 주소 — PATCH /api/customers/{customerId} { smsOptOut }를 쓴다. 문자 수신 거부 켜기·끄기(rev.3.1 §4.1). 켜면 같은 저장 안에서 그 고객의 대기 문자 취소·미승인 문자 카드 무효, 끄면 앞으로 예약의 사전 안내 다시 만들기(설계 D5)
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [version, smsOptOut], properties: {version: {type: integer}, smsOptOut: {type: boolean}}}}}}
       responses:
@@ -516,7 +518,20 @@ components:
           type: [object, 'null']
           propertyNames: {pattern: '^[1-7]$'}
           additionalProperties: {type: array, items: {$ref: '#/components/schemas/OpenWindow'}}
+    BusinessHoursDay:
+      type: object
+      required: [weekday, windows]
+      properties:
+        weekday: {type: integer, minimum: 1, maximum: 7, description: '1은 월요일, 7은 일요일'}
+        windows: {type: array, minItems: 1, items: {$ref: '#/components/schemas/OpenWindow'}}
+    BusinessHoursData:
+      description: 저장 본문의 영업시간(요일 배열). 빈 배열은 모든 요일 휴무, null은 미설정. 2단계 — 웹이 두 모양을 읽게 배포된 뒤 공통 응답도 이 모양 하나로 바꾼다
+      type: object
+      required: [businessHours]
+      properties:
+        businessHours: {type: [array, 'null'], maxItems: 7, items: {$ref: '#/components/schemas/BusinessHoursDay'}}
     BusinessHoursResponse:
+      description: 영업시간 응답(옛 JSON·공통 응답 같은 모양). 요일 키 객체는 2단계에서 공통 응답에서 뺀다
       allOf:
         - $ref: '#/components/schemas/BusinessHoursBody'
         - type: object
@@ -526,12 +541,7 @@ components:
               description: 영업하는 요일만 월요일부터 순서대로 반환. 빈 배열은 모든 요일 휴무, null은 미설정.
               type: [array, 'null']
               maxItems: 7
-              items:
-                type: object
-                required: [weekday, windows]
-                properties:
-                  weekday: {type: integer, minimum: 1, maximum: 7, description: '1은 월요일, 7은 일요일'}
-                  windows: {type: array, minItems: 1, items: {$ref: '#/components/schemas/OpenWindow'}}
+              items: {$ref: '#/components/schemas/BusinessHoursDay'}
     ShopInfo:
       type: object
       description: "ASSUMPTION: 링크는 http·https 주소만 받는다(고객에게 보여 줄 링크라서). 길이 제한은 명세에 없어 정하지 않았다."
@@ -594,13 +604,13 @@ components:
         address: {type: [string, 'null'], deprecated: true, description: '거주지(자유 글). neighborhood로 바뀌어 화면 전환 뒤 지움(설계 D10)'}
         neighborhood: {type: [string, 'null'], description: '동네(rev.3.1 §4.1, 화면 이름 "거주지")'}
     CustomerPatch:
-      allOf: [{$ref: '#/components/schemas/CustomerFields'}, {type: object, required: [version], properties: {version: {type: integer}}}]
-      description: version만 필수, 나머지는 보낸 것만 바뀐다
+      allOf: [{$ref: '#/components/schemas/CustomerFields'}, {type: object, required: [version], properties: {version: {type: integer}, active: {type: boolean}, smsOptOut: {type: boolean}}}]
+      description: version만 필수, 나머지는 보낸 것만 바뀐다. 여러 칸을 바꿔도 version은 1만 오른다
     Customer:
       allOf:
         - {$ref: '#/components/schemas/CustomerFields'}
         - {$ref: '#/components/schemas/RowMeta'}
-        - {type: object, required: [name, phone, memo, birthdate, address, neighborhood, active, deactivatedAt, smsOptOut, phoneKind], properties: {active: {type: boolean}, deactivatedAt: {type: [string, 'null'], format: date-time}, smsOptOut: {type: boolean, description: '문자 수신 거부. 바꾸기는 PUT …/sms-opt-out'}, phoneKind: {enum: [mobile, landline, null], description: '서버가 번호로 계산(저장 안 함). landline이면 문자 수신 불가 번호'}}}
+        - {type: object, required: [name, phone, memo, birthdate, address, neighborhood, active, deactivatedAt, smsOptOut, phoneKind], properties: {active: {type: boolean}, deactivatedAt: {type: [string, 'null'], format: date-time}, smsOptOut: {type: boolean, description: '문자 수신 거부. 바꾸기는 PATCH { smsOptOut }'}, phoneKind: {enum: [mobile, landline, null], description: '서버가 번호로 계산(저장 안 함). landline이면 문자 수신 불가 번호'}}}
     AppointmentStatus: {enum: [scheduled, completed, cancelled, no_show, voided]}
     AppointmentInput:
       allOf: [{$ref: '#/components/schemas/AppointmentFields'}, {type: object, required: [customerId, startAt, durationMin]}]

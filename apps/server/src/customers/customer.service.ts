@@ -111,13 +111,18 @@ export class CustomerService {
    * 보낸 칸만 바꾼다(null = 비우기, 이름은 비울 수 없음). 행을 잠그고 받은 version을 확인해
    * 두 화면에서 같은 고객을 고치면 뒤의 저장을 409로 거부한다(BEA-172 수용 기준).
    * 바뀐 값이 없으면 저장하지 않고 지금 값을 돌려준다 — version이 오르지 않는다(설계 D5).
+   * active(숨김·되살리기)·smsOptOut(수신 거부)도 여기서 바꾼다(api-rules R2). 여러 칸을 바꿔도 UPDATE 한 번이라 version은 1만 오른다.
    */
   async update(client: PoolClient, shopId: string, customerId: string, input: unknown): Promise<Customer> {
     const body = objectOf(input);
-    // 번호를 보낸 수정은 행 잠금 전에 매장 잠금부터(shop-lock 규칙). 거꾸로 잡으면 예약 저장(매장 잠금 → 고객 FK 잠금)과 서로 기다릴 수 있다.
-    if (body.phone !== undefined) await lockShopWrites(client, shopId);
+    // 번호·수신 거부를 보낸 수정은 행 잠금 전에 매장 잠금부터(shop-lock 규칙) — 문자·카드 행을 건드린다.
+    // 거꾸로 잡으면 예약 저장(매장 잠금 → 고객 FK 잠금)과 서로 기다릴 수 있다.
+    if (body.phone !== undefined || body.smsOptOut !== undefined) await lockShopWrites(client, shopId);
     const current = await this.lock(client, shopId, customerId, body.version);
     const typeErrors: FieldError[] = [];
+    for (const field of ['active', 'smsOptOut'] as const) {
+      if (body[field] !== undefined && typeof body[field] !== 'boolean') typeErrors.push({ field, code: 'INVALID_BOOLEAN' });
+    }
     const patch: PatchValues = {};
     for (const field of FIELDS) {
       if (body[field] === undefined) continue;
@@ -132,19 +137,35 @@ export class CustomerService {
       neighborhood: current.neighborhood,
     };
     const after = applyPatch(before, checked.value);
-    if (FIELDS.every((f) => (after[f] ?? null) === (before[f] ?? null))) return toCustomer(current);
+    // 숨김은 삭제가 아니다 — 고객 행만 바꾸고 예약·지갑은 그대로(결정 R30·S4). 이미 그 상태면 바뀐 칸이 아니다(PATCH 규칙).
+    const active = typeof body.active === 'boolean' ? body.active : current.active;
+    const smsOptOut = typeof body.smsOptOut === 'boolean' ? body.smsOptOut : current.smsOptOut;
+    const activeChanged = active !== current.active;
+    const optOutChanged = smsOptOut !== current.smsOptOut;
+    if (FIELDS.every((f) => (after[f] ?? null) === (before[f] ?? null)) && !activeChanged && !optOutChanged) return toCustomer(current);
     // 번호가 바뀔 때만 검사한다 — 자기 번호 그대로이거나 비우는 수정은 걸리지 않는다.
     if (after.phone !== null && after.phone !== before.phone) await this.refuseTakenPhone(client, shopId, after.phone, customerId);
     const { rows: [row] } = await client.query<CustomerRow>(
-      `UPDATE crm.customer SET name = $3, phone = $4, notes = $5, birthdate = $6, address = $7, neighborhood = $8
+      `UPDATE crm.customer SET name = $3, phone = $4, notes = $5, birthdate = $6, address = $7, neighborhood = $8,
+              active = $9, deactivated_at = CASE WHEN NOT $10 THEN deactivated_at WHEN $9 THEN NULL ELSE now() END, sms_opt_out = $11
         WHERE shop_id = $1 AND id = $2 RETURNING ${COLUMNS}`,
       [shopId, customerId, after.name, after.phone, after.memo, after.birthdate ?? null, after.address ?? null,
-        after.neighborhood ?? null]).catch(phoneRace);
+        after.neighborhood ?? null, active, activeChanged, smsOptOut]).catch(phoneRace);
+    // 수신 거부를 켜면 대기 문자 취소·미승인 문자 카드 무효(설계 D5). 번호 정리보다 먼저 한다 — 같은 요청에 번호도 오면
+    // 대기 문자가 phone_changed로 먼저 취소돼, 나중에 거부를 끄고 번호를 또 바꿀 때 [다시 보내기] 후보로 되살아나기 때문이다(#210 리뷰).
+    // 이렇게 하면 뒤의 번호 정리는 취소할 대기 문자가 없고, 다시 보내기·사전 안내 다시 만들기도 수신 거부를 보고 멈춘다.
+    if (optOutChanged && smsOptOut) {
+      await this.smsSync.cancelPendingSms(client, shopId, customerId, 'sms_opt_out');
+      await this.smsSync.invalidateSmsCards(client, shopId, customerId, 'sms_opt_out');
+    }
     // 번호가 바뀌면 옛 번호로 잡힌 문자·카드를 정리하고 사전 안내를 새 번호로 다시 만든다(명세 §4.1, 설계 D9). 같은 트랜잭션.
     if (after.phone !== before.phone) {
       await this.smsSync.cancelPendingSms(client, shopId, customerId, 'phone_changed');
       await this.smsSync.invalidateSmsCards(client, shopId, customerId, 'phone_changed');
       await this.smsSync.reissueApprovedPostVisit(client, shopId, customerId);
+      await this.smsSync.resyncPreVisit(client, shopId, customerId);
+    } else if (optOutChanged && !smsOptOut) {
+      // 수신 거부를 끄면 앞으로 예약의 사전 안내를 다시 만든다. 번호도 바뀌었으면 위에서 이미 다시 만들었다.
       await this.smsSync.resyncPreVisit(client, shopId, customerId);
     }
     return toCustomer(row!);
@@ -153,6 +174,7 @@ export class CustomerService {
   /**
    * 비활성화(삭제 대신)·재활성화(BEA-173, 결정 R30·S4). **고객 행만 바꾼다** — 예약·지갑은 건드리지 않아
    * 예약이 자동 취소되지 않고(AC-CRM-4) 기록·잔액이 그대로 보인다. 이미 그 상태면 409 NO_CHANGE.
+   * deprecated: 옛 PUT …/active 전용. 새 호출은 PATCH { active }(update). 앱이 쓰지 않는 것을 확인한 뒤 지운다.
    */
   async setActive(client: PoolClient, shopId: string, customerId: string, input: unknown): Promise<Customer> {
     const body = objectOf(input);
@@ -173,6 +195,7 @@ export class CustomerService {
    * 문자 수신 거부 켜기·끄기(rev.3.1 §4.1, 설계 D5). 켜면 같은 저장 안에서 대기 문자 취소·미승인 문자 카드 무효,
    * 끄면 앞으로 예약의 사전 안내를 다시 만든다 — 발송함·홈 카드에 "보낼 예정" 거짓 상태가 남지 않게.
    * 문자 쪽이 실패하면 수신 거부 저장까지 되돌아간다. 이미 그 상태면 409 NO_CHANGE.
+   * deprecated: 옛 PUT …/sms-opt-out 전용. 새 호출은 PATCH { smsOptOut }(update).
    */
   async setSmsOptOut(client: PoolClient, shopId: string, customerId: string, input: unknown): Promise<Customer> {
     const body = objectOf(input);

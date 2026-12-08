@@ -66,6 +66,7 @@ export class CustomerController {
       (client) => this.customers.update(client, shopId, customerId, body));
   }
 
+  // 옛 동작 주소(deprecated) — 새 호출은 PATCH { active } / { smsOptOut }. 앱이 쓰지 않는 것을 확인한 뒤 지운다.
   // 삭제 대신 비활성화, 다시 살리기. 예약은 자동 취소하지 않는다(결정 R30·S4).
   @JsonRepresentation(customerData)
   @Put(':customerId/active')
