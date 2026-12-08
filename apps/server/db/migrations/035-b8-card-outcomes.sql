@@ -16,7 +16,8 @@ LANGUAGE sql IMMUTABLE AS $$
     AND (jsonb_typeof(fields->'customer') = 'null'
       OR fields->'customer' = '{"kind": "candidate"}'::jsonb
       OR (fields->'customer'->>'kind' = 'customer'
-          AND fields->'customer' - 'kind' - 'customerId' - 'createdFromCandidate' = '{}'::jsonb
+          -- 괄호 필수: PostgreSQL에서 -가 ->보다 먼저 묶인다.
+          AND (fields->'customer') - 'kind' - 'customerId' - 'createdFromCandidate' = '{}'::jsonb
           AND coalesce(fields->'customer'->>'customerId', '') ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
           AND coalesce(jsonb_typeof(fields->'customer'->'createdFromCandidate'), 'boolean') = 'boolean'))
     AND (jsonb_typeof(fields->'date') = 'null' OR coalesce(fields->>'date', '') ~ '^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$')
