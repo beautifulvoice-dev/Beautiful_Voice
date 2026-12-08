@@ -64,7 +64,7 @@ describe("손님 칸", () => {
     assert.deepEqual(classify({ customer: customerB }, { ...seen, customer: null }), { outcome: "as_is", editedFields: [] });
   });
 
-  it("후보 손님을 그대로 새 고객으로 만들면 그대로, 다른 기존 고객으로 바꾸면 고침 (ASSUMPTION E4)", () => {
+  it("후보 손님을 그대로 새 고객으로 만들면 그대로, 다른 기존 고객으로 바꾸면 고침 (D-137)", () => {
     const candidate: CardFields = { ...seen, customer: { kind: "candidate" } };
     const created = { kind: "customer", customerId: customerB.customerId, createdFromCandidate: true } as const;
     assert.deepEqual(classify({ customer: created }, candidate), { outcome: "as_is", editedFields: [] });

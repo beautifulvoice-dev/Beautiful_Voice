@@ -47,8 +47,8 @@ export function classifyAcceptance(seen: CardFields, final: CardFields): Accepta
 function customerEdited(seen: CardCustomer, final: CardCustomer): boolean {
   if (seen === null) return false;
   if (seen.kind === "candidate") {
-    // ASSUMPTION(E4): 정본에 이 경우가 없다. 후보를 그대로 새 고객으로 만든 수락만 그대로이고,
-    // 다른 기존 고객으로 바꿔 붙인 수락은 "값이 있던 칸을 바꿈"(M12-R1)으로 보고 고침으로 센다. PM 확인 후보.
+    // D-137: 후보를 그대로 새 고객으로 만든 수락만 그대로이고,
+    // 다른 기존 고객으로 바꿔 붙인 수락은 값이 있던 손님 칸을 바꾼 것이라 고침(고친 칸: 손님)이다.
     return final !== null && final.kind === "customer" && final.createdFromCandidate !== true;
   }
   return final === null || final.kind !== "customer" || final.customerId !== seen.customerId;
