@@ -204,8 +204,6 @@ export interface RevertibleAppointmentListResponse {
 export interface UndoBlockedDetails {
   /** NOT_REVERTIBLE 대상 아님(손 입력 등) · TARGET_CHANGED 등록 뒤 상태나 다섯 칸이 바뀜 · EXPIRED 기한 지남 */
   reason: 'NOT_REVERTIBLE' | 'TARGET_CHANGED' | 'EXPIRED';
-  /** EXPIRED일 때만 */
-  revertibleUntil?: string;
 }
 
 /** 저장 판정 경고(rev.3.1 §4.2). 순서: 예약 겹침 → 차단 겹침 → 영업시간 밖/휴무. */

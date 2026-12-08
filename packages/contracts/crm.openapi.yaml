@@ -371,7 +371,8 @@ paths:
         상태 변경은 version과 status만 보낸다. 일반 수정 필드와 섞으면 422다. 기존 예약 경고·상태 전이 규칙을 각각 적용한다.
         되돌리기(status voided): 카드 수락 등으로 등록된 예약을 등록 뒤 24시간 안에 없던 일로 만든다(D-118·M6-R25). 서버가 매장 쓰기 잠금 안에서 판정하고,
         안 나간 확정·사전 안내 문자는 취소하며(BOOKING_SMS_CANCELLED), 확정 문자가 나갔으면 취소 문자 카드를 만든다(CANCEL_SMS_CARD_CREATED).
-        판정 순서: 404 → 422 → 409 VERSION_CONFLICT → 409 NO_CHANGE(이미 voided) → 409 UNDO_BLOCKED(details.reason NOT_REVERTIBLE → TARGET_CHANGED → EXPIRED).
+        잠금 안 판정 순서: 409 VERSION_CONFLICT → 409 NO_CHANGE(이미 voided) → 409 UNDO_BLOCKED(details.reason NOT_REVERTIBLE → TARGET_CHANGED → EXPIRED).
+        문자 경고(BOOKING_SMS_CANCELLED·CANCEL_SMS_CARD_CREATED·CONFIRMATION_ALREADY_SENT·PRE_VISIT_ALREADY_SENT)는 확정 문자 정리 단계가 채운다. 그 단계가 들어올 때 PATCH를 연다.
         voided는 이 PATCH에서만 받는다. 서버가 확정 문자 취소·발송 워커 확인을 갖추기 전에는 422 VALIDATION_FAILED(status INVALID_STATUS)다.
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody:
@@ -673,7 +674,6 @@ components:
       required: [reason]
       properties:
         reason: {enum: [NOT_REVERTIBLE, TARGET_CHANGED, EXPIRED]}
-        revertibleUntil: {type: string, format: date-time, description: 'EXPIRED일 때만'}
     AppointmentSaved:
       description: 쓰기 응답 = 예약 + 그 저장 시점에 판정한 경고(없으면 빈 배열). 같은 Idempotency-Key 재전송은 처음 응답을 그대로 재생한다
       allOf:
@@ -689,7 +689,8 @@ components:
           description: |
             LINKED_DEDUCTION_REMAINS·POST_VISIT_ALREADY_SENT는 상태 API에서 관리 완료를 되돌릴 때만(rev.3.1 §5.3). LINKED_DEDUCTION_REMAINS는 남은 차감 거래 id, POST_VISIT_ALREADY_SENT는 이미 나갔거나 나가는 중인 사후 문자 id.
             뒤 셋은 되돌리기(status voided)에서만. BOOKING_SMS_CANCELLED는 취소한 안 나간 확정·사전 안내 문자 id, CANCEL_SMS_CARD_CREATED는 만든 취소 문자 카드 id,
-            CONFIRMATION_ALREADY_SENT는 나간 확정 문자 id(지금은 문자를 보낼 수 없어 카드를 만들지 않음). 되돌리기에서 PRE_VISIT_ALREADY_SENT는 이미 나간 사전 안내 문자 id
+            CONFIRMATION_ALREADY_SENT는 나간 확정 문자 id(지금은 문자를 보낼 수 없어 카드를 만들지 않음). 되돌리기에서 PRE_VISIT_ALREADY_SENT는 이미 나간 사전 안내 문자 id.
+            되돌리기 경고는 모두 확정 문자 정리 단계(PATCH를 여는 PR)가 채운다
         relatedIds: {type: array, items: {type: string, format: uuid}, description: '겹치는 예약 id 또는 차단 id(같은 매장). 영업시간·휴무는 빈 배열'}
     AppointmentPreviewRequest:
       description: 'appointmentId가 없으면 새 예약(startAt·durationMin 필수, customerId는 선택), 있으면 기존 예약 수정(version 필수, 나머지는 바꿀 필드만)'
