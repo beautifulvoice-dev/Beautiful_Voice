@@ -462,3 +462,31 @@ describe('S6-12 보완 카드·홈 표시(QA#9·10·15·17·18)', () => {
     }
   });
 });
+
+it('완료 카드 [치우기](D-133): 바로 빠지고 3초 안에 [실행 취소]하면 아무것도 보내지 않는다. 3초가 지나면 본 버전으로 보낸다', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const api = createMockActions();
+    const dismiss = vi.spyOn(api, 'dismiss');
+    render(<CompletionHomePreview api={api} />);
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    // 목록 행(이름으로 시작)만 — [실행 취소]의 이름 "고객A님 …"은 빼고 찾는다.
+    const row = () => screen.queryByRole('button', { name: /^고객A(?!님)/ });
+    const panel = () => screen.getByRole('complementary', { name: /카드 상세/ });
+    await open('고객A', user);
+    await user.click(within(panel()).getByRole('button', { name: '치우기' }));
+    expect(row()).not.toBeInTheDocument();
+    expect(screen.getByText('고객A님 완료 카드를 치웠어요.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /실행 취소/ }));
+    expect(row()).toBeInTheDocument();
+    await act(async () => { vi.advanceTimersByTime(3_200); });
+    expect(dismiss).not.toHaveBeenCalled();
+    await open('^고객A(?!님)', user);
+    await user.click(within(panel()).getByRole('button', { name: '치우기' }));
+    await act(async () => { vi.advanceTimersByTime(3_000); });
+    expect(dismiss).toHaveBeenCalledWith(expect.any(String), 1, expect.any(String));
+    expect((await api.list()).items.some((item) => nameOf(item) === '고객A')).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});

@@ -79,6 +79,14 @@ describe('완료 카드 HTTP 어댑터', () => {
     expect(sent[0]!.body).not.toHaveProperty('customerPhone');
   });
 
+  it('[치우기]는 본 카드 버전을 soft로 보내고 키를 붙인다. 이미 처리된 카드는 "그사이 바뀜"으로 바꾼다', async () => {
+    const { api, sent } = fakeFetch(ok({ status: 'dismissing', undoUntil: '2026-12-08T03:00:03.000Z', cardVersion: 4 }), fail(409, 'INVALID_TRANSITION'));
+    await api.dismiss(CARD, 3, 'key-d');
+    expect(sent[0]).toMatchObject({ url: '/api/actions/card-1/dismiss', method: 'POST', headers: { 'Idempotency-Key': 'key-d' },
+      body: { mode: 'soft', cardVersion: 3 } });
+    await expect(api.dismiss(CARD, 3, 'key-e')).rejects.toMatchObject({ status: 409, code: 'VERSION_CONFLICT' });
+  });
+
   it('결과 모름은 같은 키로, 서버가 분명히 거절하면 새 키로 다시 보낸다', async () => {
     const { api, sent } = fakeFetch(new TypeError('끊김'), fail(409, 'VERSION_CONFLICT'), ok(resolved));
     let n = 0;
