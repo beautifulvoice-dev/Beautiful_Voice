@@ -53,7 +53,10 @@ test('고객 하위 지갑 조회는 공통 응답과 경로의 고객 ID를 사
   for (const name of ['CustomerWalletSummary', 'CustomerWalletEntry']) {
     assert.ok(!('customerId' in doc.components.schemas[name].properties), name);
   }
-  assert.deepEqual(doc.components.schemas.CustomerWalletSummaryResponse.properties.data.required, ['wallet']);
+  // 1단계 호환: wallet으로 감싸되 옛 웹이 읽는 칸(prepaidBalance·passes)을 함께 준다(2단계에서 뺀다).
+  const data = doc.components.schemas.CustomerWalletSummaryResponse.properties.data;
+  assert.deepEqual(data.required, ['wallet', 'prepaidBalance', 'passes']);
+  assert.deepEqual([data.properties.prepaidBalance.deprecated, data.properties.passes.deprecated], [true, true]);
   assert.deepEqual(history.responses['200'].content['application/json'].schema.properties.data.required, ['walletEntries', 'nextCursor']);
 });
 

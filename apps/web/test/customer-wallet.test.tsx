@@ -161,4 +161,12 @@ describe('지갑 실제 API', () => {
       'GET /api/customers/c1/wallet/entries?unitType=amount&limit=20',
     ]);
   });
+
+  it('1단계 호환: 요약은 옛 서버(data에 바로)·전환 서버(둘 다)·새 서버(wallet만) 응답을 모두 같은 값으로 읽는다', async () => {
+    const wallet = { prepaidBalance: 20_000, passes: [] };
+    const replies = [wallet, { wallet, ...wallet }, { wallet }];
+    const http = createHttp(async () => new Response(JSON.stringify({ success: true, data: replies.shift(), error: null }), { status: 200 }));
+    const api = createHttpWalletApi(http);
+    for (let i = 0; i < 3; i++) expect(await api.summary('c1')).toEqual(wallet);
+  });
 });

@@ -419,6 +419,13 @@ describe('설정 실제 어댑터 — 세션 주소·공통 응답(success·data
     for (const s of sent) expect(s.headers.Accept).toBe(`${ENVELOPE}, application/json;q=0.9`);
     expect(sent[1]!.headers['Idempotency-Key']).toBe('k-m');
   });
+
+  it('SW4 1단계 호환: 담당자 하나는 옛 서버(staffMember만)·전환 서버(둘 다)·새 서버(staff만) 응답을 모두 읽는다', async () => {
+    const member = { id: 'st-1', name: '합성 담당', active: true, version: 1 };
+    const { fetcher } = fakeFetch(ok({ staffMember: member }), ok({ staff: member, staffMember: member }), ok({ staff: member }));
+    const api = createHttpSettingsApi(createHttp(fetcher));
+    for (let i = 0; i < 3; i++) expect(await api.addStaff({ name: '합성 담당' })).toEqual(member);
+  });
 });
 
 describe('문자 양식 실제 API(계약 #116, 서버 #118)', () => {

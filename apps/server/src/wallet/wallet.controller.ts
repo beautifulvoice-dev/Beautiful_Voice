@@ -47,7 +47,8 @@ export class WalletController {
     @Req() session: OwnerSessionRequest, @Param('customerId') id: string,
   ): Promise<WalletReadResponse<CustomerWalletRead>> {
     const { prepaidBalance, passes } = await this.summary(session, id);
-    return { success: true, data: { wallet: { prepaidBalance, passes } }, error: null };
+    // 1단계 호환: 배포 전에 열어 둔 웹은 data.prepaidBalance·passes를 바로 읽는다. 2단계에서 wallet만 남긴다.
+    return { success: true, data: { wallet: { prepaidBalance, passes }, prepaidBalance, passes }, error: null };
   }
 
   @Get('customers/:customerId/wallet/entries')
