@@ -193,8 +193,9 @@ test('M8-R9: an approved post-visit SMS due at night waits as queued until 08:00
     sent.push(message.body);
     return { status: 'sent', providerId: 'synthetic-night' };
   };
-  // 21:30 KST는 다음 날 08:00, 07:30 KST는 그날 08:00으로 미룬다.
+  // 21:30 KST에 차례가 오면 다음 날 08:00, 07:30 KST에 차례가 오면 그날 08:00으로 미룬다.
   for (const [clock, morning] of [['2026-11-30T12:30:00Z', '2026-11-30T23:00:00.000Z'], ['2026-11-30T22:30:00Z', '2026-11-30T23:00:00.000Z']]) {
+    await pool.query('UPDATE crm.sms_messages SET scheduled_at = $2 WHERE id = $1', [id, clock]);
     await dispatchSmsForShop(db, shop.shopId, deliver, { clock: () => new Date(clock) });
     const held = await state(id);
     assert.equal(held.status, 'queued');
