@@ -14,6 +14,9 @@ paths:
         status=pending(기본): 대기 카드. 우선순위 내림차순, 예약 시작 시각 오름차순, 카드 ID 오름차순으로 정렬하며 커서도 이 순서를 사용합니다.
         kind로 카드 종류를 나눕니다. 모르는 kind는 건너뛰어 주세요(종류는 늘어날 수 있습니다).
         병합 선택(choice) 카드는 원래 완료 카드가 아직 대기 중일 때만 내려갑니다.
+        S05: 예약 등록(booking_registration)·문의(inquiry) 카드도 같은 목록에 섞여 옵니다(M5-R1). 우선순위가 같으면 정렬 시각은
+        완료 카드는 예약 시작, 예약·문의 카드는 받은 시각(receivedAt)입니다. 만료(expiresAt)가 지난 카드는 내려가지 않습니다(M5-R5).
+        앱의 1분 주기 대기 카드 조회(D-122, 폰 알림)도 이 목록을 씁니다.
         status=dismissed: 원장이 보류한 완료 카드(dismissed·user)만. 3초 실행 취소 기한이 지난 치우는 중 카드도 보류로 보여 줍니다.
         보류 시각 내림차순, 카드 ID 오름차순. 커서는 목록 종류마다 따로이며 다른 목록의 커서는 400 INVALID_CURSOR입니다.
       parameters:
@@ -49,6 +52,7 @@ paths:
       description: |
         대기 카드를 즉시 dismissing으로 바꿔 단건·일괄·음성 승인 대상에서 뺍니다. undoUntil(서버 시각 + 3초)까지 undismiss로 되돌릴 수 있고,
         지나면 서버가 dismissed(user)로 확정합니다(앱 종료·연결 끊김과 무관). 카드 ID가 세션 매장에서 보이지 않으면 404 NOT_FOUND입니다.
+        S05: 예약 등록·문의 카드도 같은 치우기·3초 실행 취소를 씁니다(ST-M5-15·ST-M5-19). 결과는 "치움"으로 남습니다(M12).
       parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
       requestBody:
         required: true
@@ -174,19 +178,28 @@ paths:
     parameters: [{ $ref: '#/components/parameters/ActionId' }]
     post:
       operationId: previewCompletionAction
-      summary: 상태 변경 없이 차감·문자 미리 보기 계산
+      summary: 상태 변경 없이 미리 보기 계산 — 완료 카드는 차감·문자, 예약 등록 카드는 바뀔 예약·고객·확정 문자(S05)
+      description: |
+        카드 종류에 맞는 본문을 보냅니다. 예약 등록 카드는 BookingAcceptPreviewRequest(수락 본문에서 clearedBlanks를 뺀 것)이고,
+        캘린더·고객 명단은 바뀌지 않습니다(ST-M5-16). 문의 카드는 미리 보기가 없어 409 INVALID_TRANSITION입니다.
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/PreviewRequest' }
+            schema:
+              oneOf:
+                - { $ref: '#/components/schemas/PreviewRequest' }
+                - { $ref: '#/components/schemas/BookingAcceptPreviewRequest' }
       responses:
         '200':
           description: 미리 보기
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/CompletionPreview' }
-            application/vnd.beautifulvoice.envelope+json: { schema: { allOf: [{ $ref: '#/components/schemas/JsonSuccess' }, { properties: { data: { $ref: '#/components/schemas/CompletionPreview' } } }] } }
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/CompletionPreview' }
+                  - { $ref: '#/components/schemas/BookingAcceptPreview' }
+            application/vnd.beautifulvoice.envelope+json: { schema: { allOf: [{ $ref: '#/components/schemas/JsonSuccess' }, { properties: { data: { oneOf: [{ $ref: '#/components/schemas/CompletionPreview' }, { $ref: '#/components/schemas/BookingAcceptPreview' }] } } }] } }
         default: { $ref: '#/components/responses/NegotiatedError' }
   /api/actions/{id}/resolve:
     parameters: [{ $ref: '#/components/parameters/ActionId' }]
@@ -234,6 +247,61 @@ paths:
                   - { $ref: '#/components/schemas/PreviewRequired' }
                   - { $ref: '#/components/schemas/ActionConflict' }
             application/vnd.beautifulvoice.envelope+json: { schema: { allOf: [{ $ref: '#/components/schemas/JsonFailure' }, { properties: { error: { anyOf: [{ $ref: '#/components/schemas/PreviewRequired' }, { $ref: '#/components/schemas/ActionConflict' }] } } }] } }
+        default: { $ref: '#/components/responses/NegotiatedError' }
+  /api/actions/{id}/accept:
+    parameters: [{ $ref: '#/components/parameters/ActionId' }]
+    post:
+      operationId: acceptBookingCard
+      summary: 예약 등록 카드 수락(그대로 / 고쳐서) — 고객 등록·예약 등록·확정 문자 예약까지 한 번에(S05, M5-F2)
+      description: |
+        원장이 손댄 칸만 changes에 보냅니다. 서버가 카드 값과 비교해 결과를 "그대로 수락"(as_is) / "고쳐서 수락"(edited)으로 가릅니다.
+        이미 값이 있던 손님·날짜·시각·길이·메뉴를 바꾸면 edited, 빈 칸을 채우거나 비운 채 두면 as_is입니다(M5-R19, D-94). 메모·확정 문자 끄기만은 as_is입니다(ST-M5-18).
+        빈 칸(손님 이름·번호·메뉴)이 남아 있으면 그 칸을 clearedBlanks에 모두 적어야 합니다. 빠지면 422 BLANKS_UNCONFIRMED(details.fields)입니다(M5-R17).
+        날짜·시각은 비울 수 없습니다(startAt 없으면 422 VALIDATION_FAILED, field startAt REQUIRED). 규칙·모델 날짜가 다른 카드(timeCheck)는 startAt을 보내야 합니다.
+        처음 보는 손님은 이때 고객으로 등록되고, 같은 번호의 고객이 있으면 그 고객에 붙고 숨긴 고객이면 되살립니다(M5-R6). 번호가 없어도 예약은 만듭니다(M5-R7).
+        겹침·영업시간 경고는 손 입력과 같이 warnings로 돌려주고 저장합니다. 예약은 24시간 되돌리기 대상입니다(D-118).
+        카드가 그사이 바뀌었으면 409 VERSION_CONFLICT(details.currentVersion), 만료됐으면 409 CARD_EXPIRED, 이미 처리됐으면 409 INVALID_TRANSITION입니다.
+        같은 멱등키 재전송은 저장된 결과를 재생합니다 — 두 번 눌러도 예약 하나, 문자 한 통입니다(ST-M5-21).
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BookingAcceptRequest' }
+      responses:
+        '200':
+          description: 수락됨
+          headers: { Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BookingAccepted' }
+            application/vnd.beautifulvoice.envelope+json: { schema: { allOf: [{ $ref: '#/components/schemas/JsonSuccess' }, { properties: { data: { $ref: '#/components/schemas/BookingAccepted' } } }] } }
+        '409': { $ref: '#/components/responses/CardConflict' }
+        '422': { $ref: '#/components/responses/NegotiatedError' }
+        default: { $ref: '#/components/responses/NegotiatedError' }
+  /api/actions/{id}/complete:
+    parameters: [{ $ref: '#/components/parameters/ActionId' }]
+    post:
+      operationId: completeInquiryCard
+      summary: 문의 카드 완료 — 원장이 [문자 앱 열기]로 답장하러 감(S05, M5-R10, D-117)
+      description: |
+        서버는 답장을 보내지 않습니다(ST-M5-42). 카드를 대기 목록에서 내리고 결과를 남기며, 수락 숫자에는 세지 않습니다(M5-R15).
+        카드가 그사이 바뀌었으면 409 VERSION_CONFLICT, 예약 등록 카드면 409 INVALID_TRANSITION입니다.
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CardVersionRequest' }
+      responses:
+        '200':
+          description: 완료
+          headers: { Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InquiryCompleted' }
+            application/vnd.beautifulvoice.envelope+json: { schema: { allOf: [{ $ref: '#/components/schemas/JsonSuccess' }, { properties: { data: { $ref: '#/components/schemas/InquiryCompleted' } } }] } }
+        '409': { $ref: '#/components/responses/CardConflict' }
         default: { $ref: '#/components/responses/NegotiatedError' }
 components:
   securitySchemes:
@@ -299,6 +367,8 @@ components:
             anyOf:
               - { $ref: '#/components/schemas/CompletionAction' }
               - { $ref: '#/components/schemas/FollowUpAction' }
+              - { $ref: '#/components/schemas/BookingCard' }
+              - { $ref: '#/components/schemas/InquiryCard' }
               - { $ref: '#/components/schemas/DismissedCompletion' }
         nextCursor: { type: string, nullable: true }
     WalletOverride:
@@ -584,12 +654,16 @@ components:
             oneOf:
               - { $ref: '#/components/schemas/CompletionAction' }
               - { $ref: '#/components/schemas/FollowUpAction' }
+              - { $ref: '#/components/schemas/BookingCard' }
+              - { $ref: '#/components/schemas/InquiryCard' }
             discriminator:
               propertyName: kind
               mapping:
                 completion_cycle: '#/components/schemas/CompletionAction'
                 sms_follow_up: '#/components/schemas/FollowUpAction'
                 choice: '#/components/schemas/FollowUpAction'
+                booking_registration: '#/components/schemas/BookingCard'
+                inquiry: '#/components/schemas/InquiryCard'
         nextCursor: { type: string, nullable: true }
     DismissedCompletion:
       type: object
@@ -644,7 +718,7 @@ components:
         - { $ref: '#/components/schemas/Error' }
         - type: object
           properties:
-            code: { type: string, enum: [VERSION_CONFLICT, INVALID_TRANSITION, UNDO_EXPIRED] }
+            code: { type: string, enum: [VERSION_CONFLICT, INVALID_TRANSITION, UNDO_EXPIRED, CARD_EXPIRED] }
             details:
               type: object
               properties:
@@ -714,3 +788,150 @@ components:
               properties:
                 reason: { type: string, enum: [TARGET_CHANGED, SMS_CLAIMED, ALREADY_UNDONE] }
       example: { code: UNDO_BLOCKED, message: 그사이 내용이 바뀌어 되돌릴 수 없어요., details: { reason: TARGET_CHANGED } }
+    # ── S05 예약·문의 카드(M5-F1·F2·F5·F6·F11). 웹 가정(apps/web features/cards/api.ts)과 같은 모양 ──
+    CardChannel: { type: string, enum: [sms, call, naver], description: 어디서 온 연락인지 }
+    CardCustomer:
+      type: object
+      description: 고객 후보(M5-R6). id가 null이면 처음 보는 손님이라 수락할 때 등록합니다. 이름이나 번호 하나만 있어도 됩니다(D-81).
+      required: [id, name, phone, hidden]
+      properties:
+        id: { allOf: [{ $ref: '#/components/schemas/Id' }], nullable: true }
+        name: { type: string, nullable: true, description: null이면 빈 칸 }
+        phone: { type: string, nullable: true, description: 숫자만. null이면 빈 칸 — 번호가 없어 확정 문자를 못 보냅니다(M5-R7) }
+        hidden: { type: boolean, description: 같은 번호의 숨긴 고객 — 수락하면 되살립니다(ST-M5-26) }
+    BookingWarningItem:
+      type: object
+      description: crm.openapi.yaml BookingWarning과 같은 모양(겹침·영업시간·휴무)
+      required: [code]
+      properties:
+        code: { type: string }
+        relatedIds: { type: array, items: { $ref: '#/components/schemas/Id' } }
+    CardBase:
+      type: object
+      required: [id, status, cardVersion, channel, receivedAt, expiresAt, summary, customer]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        status: { type: string, enum: [pending] }
+        cardVersion: { $ref: '#/components/schemas/Version', description: 새 연락으로 카드가 바뀌면 오릅니다(M5-R4) }
+        channel: { $ref: '#/components/schemas/CardChannel' }
+        receivedAt: { type: string, format: date-time, description: 마지막 연락을 받은 시각 }
+        expiresAt: { type: string, format: date-time, description: 예약 카드는 제안 시각, 문의 카드는 48시간 뒤(M5-R5). 제안 시각이 없으면 받은 뒤 48시간 }
+        summary: { type: string, description: 원장에게 보일 한 줄 요약 }
+        customer: { $ref: '#/components/schemas/CardCustomer' }
+    BookingCard:
+      allOf:
+        - { $ref: '#/components/schemas/CardBase' }
+        - type: object
+          required: [kind, startAt, durationMin, menu, timeCheck, warnings]
+          properties:
+            kind: { type: string, enum: [booking_registration] }
+            startAt: { type: string, format: date-time, nullable: true, description: 제안 시각. null이면 빈 칸이라 수락 전에 채워야 합니다 }
+            durationMin: { type: integer, minimum: 1, nullable: true, description: null이면 수락 때 메뉴 기본 → 60분 }
+            menu:
+              type: object
+              nullable: true
+              description: null이면 빈 칸. 지어 채우지 않습니다(D-82). 메뉴만 빈 카드는 깨끗한 카드입니다(M5-R18)
+              required: [id, name]
+              properties: { id: { $ref: '#/components/schemas/Id' }, name: { type: string } }
+            timeCheck:
+              type: object
+              nullable: true
+              description: 규칙이 읽은 날짜와 모델 날짜가 다릅니다. 원장이 고르기 전에는 수락할 수 없습니다(changes.startAt 필수)
+              required: [ruleStartAt, modelStartAt]
+              properties:
+                ruleStartAt: { type: string, format: date-time, nullable: true }
+                modelStartAt: { type: string, format: date-time, nullable: true }
+            warnings: { type: array, items: { $ref: '#/components/schemas/BookingWarningItem' }, description: 지금 시각 기준 겹침·영업시간 경고 }
+    InquiryCard:
+      allOf:
+        - { $ref: '#/components/schemas/CardBase' }
+        - type: object
+          required: [kind, askedStartAt, suggestedReply]
+          properties:
+            kind: { type: string, enum: [inquiry] }
+            askedStartAt: { type: string, format: date-time, nullable: true, description: 손님이 말한 날짜·시간. "됩니다" 답장에 미리 채웁니다 }
+            suggestedReply: { type: string, enum: [available, other_time], description: 서버 겹침 판정으로 고른 답장 템플릿(M5-R10, 문구는 부록 91.2) }
+    BookingChanges:
+      type: object
+      additionalProperties: false
+      description: 원장이 손댄 칸만. 보내지 않은 칸은 카드 값 그대로입니다
+      properties:
+        customerId: { $ref: '#/components/schemas/Id', description: 다른 기존 고객에 붙이기 }
+        customerName: { type: string, minLength: 1 }
+        customerPhone: { type: string, description: 숫자만 }
+        startAt: { type: string, format: date-time }
+        durationMin: { type: integer, minimum: 1 }
+        menuId: { $ref: '#/components/schemas/Id' }
+        memo: { type: string }
+        sendConfirmation: { type: boolean, description: false면 확정 문자를 보내지 않습니다. 기본 true }
+    BookingAcceptPreviewRequest:
+      type: object
+      additionalProperties: false
+      required: [cardVersion, changes]
+      properties:
+        cardVersion: { $ref: '#/components/schemas/Version' }
+        changes: { $ref: '#/components/schemas/BookingChanges' }
+    BookingAcceptRequest:
+      allOf:
+        - { $ref: '#/components/schemas/BookingAcceptPreviewRequest' }
+        - type: object
+          properties:
+            clearedBlanks:
+              type: array
+              uniqueItems: true
+              description: 원장이 "비우기"로 확인한 빈 칸. 남은 빈 칸이 모두 있어야 합니다(M5-R17)
+              items: { $ref: '#/components/schemas/BlankField' }
+    BlankField: { type: string, enum: [customerName, customerPhone, menu] }
+    ConfirmationSmsPlan:
+      type: object
+      description: 확정 문자. 밤에 수락하면 08:00에 나갑니다(ST-M5-23). 안 나가면 reason이 있습니다
+      required: [willSend, reason, scheduledAt]
+      properties:
+        willSend: { type: boolean }
+        reason: { type: string, nullable: true, enum: [missing_phone, invalid_phone, opted_out, missing_owner_phone, turned_off, null] }
+        scheduledAt: { type: string, format: date-time, nullable: true }
+    AcceptResult:
+      type: object
+      required: [result, editedFields]
+      properties:
+        result: { type: string, enum: [as_is, edited], description: 그대로 수락 / 고쳐서 수락(M5-R19) }
+        editedFields: { type: array, items: { type: string, enum: [customer, date, time, duration, menu] } }
+    BookingAcceptPreview:
+      allOf:
+        - { $ref: '#/components/schemas/AcceptResult' }
+        - type: object
+          required: [cardVersion, customer, startAt, durationMin, menu, blanks, warnings, confirmationSms]
+          properties:
+            cardVersion: { $ref: '#/components/schemas/Version' }
+            customer:
+              type: object
+              required: [id, name, phone, action]
+              properties:
+                id: { allOf: [{ $ref: '#/components/schemas/Id' }], nullable: true }
+                name: { type: string, nullable: true }
+                phone: { type: string, nullable: true }
+                action: { type: string, enum: [existing, create, revive], description: 수락하면 기존 고객에 붙임 / 새로 등록 / 숨긴 고객 되살림 }
+            startAt: { type: string, format: date-time, nullable: true }
+            durationMin: { type: integer, minimum: 1 }
+            menu: { type: object, nullable: true, required: [id, name], properties: { id: { $ref: '#/components/schemas/Id' }, name: { type: string } } }
+            blanks: { type: array, items: { $ref: '#/components/schemas/BlankField' }, description: 수락할 때 clearedBlanks로 확인해야 하는 빈 칸 }
+            warnings: { type: array, items: { $ref: '#/components/schemas/BookingWarningItem' } }
+            confirmationSms: { $ref: '#/components/schemas/ConfirmationSmsPlan' }
+    BookingAccepted:
+      allOf:
+        - { $ref: '#/components/schemas/AcceptResult' }
+        - type: object
+          required: [outcome, appointmentId, customerId, startAt, warnings, confirmationSms]
+          properties:
+            outcome: { type: string, enum: [accepted] }
+            appointmentId: { $ref: '#/components/schemas/Id' }
+            customerId: { $ref: '#/components/schemas/Id' }
+            startAt: { type: string, format: date-time }
+            warnings: { type: array, items: { $ref: '#/components/schemas/BookingWarningItem' } }
+            confirmationSms: { $ref: '#/components/schemas/ConfirmationSmsPlan' }
+    InquiryCompleted:
+      type: object
+      required: [status, cardVersion]
+      properties:
+        status: { type: string, enum: [resolved] }
+        cardVersion: { $ref: '#/components/schemas/Version' }

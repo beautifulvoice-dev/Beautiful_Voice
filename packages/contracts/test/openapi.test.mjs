@@ -355,7 +355,7 @@ test('S10 카드 동작: 보류 목록·치우기·실행 취소·다시 열기�
   assert.deepEqual(schemas.CardVersionRequest.required, ['cardVersion']);
   assert.equal(actions.paths['/api/actions/{id}/reopen'].post.responses['200'].content['application/json'].schema.$ref,
     '#/components/schemas/CompletionAction');
-  assert.deepEqual(schemas.CardActionConflict.allOf[1].properties.code.enum, ['VERSION_CONFLICT', 'INVALID_TRANSITION', 'UNDO_EXPIRED']);
+  assert.deepEqual(schemas.CardActionConflict.allOf[1].properties.code.enum, ['VERSION_CONFLICT', 'INVALID_TRANSITION', 'UNDO_EXPIRED', 'CARD_EXPIRED']);
   assert.deepEqual(schemas.DismissedCompletion.properties.dismissReason.enum, ['user']);
   for (const s of ['CardVersionRequest', 'DismissRequest', 'ResolveBatchRequest']) assert.equal(schemas[s].additionalProperties, false, s);
   assert.deepEqual(schemas.ResolveBatchRequest.required, ['mode', 'dateScope']);
@@ -364,12 +364,14 @@ test('S10 카드 동작: 보류 목록·치우기·실행 취소·다시 열기�
   assert.deepEqual(schemas.UndoBlocked.allOf[1].properties.code.enum, ['UNDO_BLOCKED']);
 });
 
-test('완료 카드 7개 경로는 공통 응답을 함께 적는다 — 목록은 data.actions, 나머지는 본문 그대로 data, 오류는 두 표현', () => {
+test('카드 9개 경로는 공통 응답을 함께 적는다 — 목록은 data.actions, 나머지는 본문 그대로 data, 오류는 두 표현', () => {
   const actions = load('actions.openapi.yaml');
   const { schemas, responses } = actions.components;
   const expected = {
     '/api/actions': ['get', '#/components/schemas/ActionListData'],
-    '/api/actions/{id}/preview': ['post', '#/components/schemas/CompletionPreview'],
+    '/api/actions/{id}/preview': ['post', null],
+    '/api/actions/{id}/accept': ['post', '#/components/schemas/BookingAccepted'],
+    '/api/actions/{id}/complete': ['post', '#/components/schemas/InquiryCompleted'],
     '/api/actions/{id}/resolve': ['post', null],
     '/api/actions/resolve-batch': ['post', '#/components/schemas/ResolveBatchResult'],
     '/api/actions/{id}/dismiss': ['post', '#/components/schemas/DismissingResult'],
@@ -403,8 +405,8 @@ test('대기 목록은 [빈칸 채우기]·병합 선택 카드도 kind로 구�
   const { schemas } = actions.components;
   const pending = resolve(actions, actions.paths['/api/actions'].get.responses['200'].content['application/json'].schema.anyOf[0].$ref);
   const items = pending.properties.items.items;
-  assert.deepEqual(items.oneOf.map(({ $ref }) => $ref.split('/').pop()), ['CompletionAction', 'FollowUpAction']);
-  assert.deepEqual(Object.keys(items.discriminator.mapping), ['completion_cycle', 'sms_follow_up', 'choice']);
+  assert.deepEqual(items.oneOf.map(({ $ref }) => $ref.split('/').pop()), ['CompletionAction', 'FollowUpAction', 'BookingCard', 'InquiryCard']);
+  assert.deepEqual(Object.keys(items.discriminator.mapping), ['completion_cycle', 'sms_follow_up', 'choice', 'booking_registration', 'inquiry']);
   assert.deepEqual(schemas.FollowUpAction.properties.kind.enum, ['sms_follow_up', 'choice']);
   assert.ok(schemas.FollowUpAction.required.includes('customerPhone'));
   const body = actions.paths['/api/actions/{id}/resolve'].post.requestBody.content['application/json'].schema;
@@ -632,3 +634,40 @@ test('고객 숨김·수신 거부는 PATCH 칸이고, 옛 PUT 동작 주소 둘
   assert.equal(crm.paths['/api/customers/{customerId}/active'].put.deprecated, true);
   assert.equal(crm.paths['/api/customers/{customerId}/sms-opt-out'].put.deprecated, true);
 });
+
+test('S05 예약·문의 카드: 같은 대기 목록에 섞이고, 수락·문의 완료는 멱등키를 받으며, 웹 가정과 같은 칸을 쓴다', () => {
+  const actions = load('actions.openapi.yaml');
+  const s = actions.components.schemas;
+  const items = s.CompletionActionPage.properties.items.items;
+  assert.equal(items.discriminator.mapping.booking_registration, '#/components/schemas/BookingCard');
+  assert.equal(items.discriminator.mapping.inquiry, '#/components/schemas/InquiryCard');
+  assert.ok(s.ActionListData.properties.actions.items.anyOf.some(({ $ref }) => $ref.endsWith('/BookingCard')));
+
+  for (const path of ['/api/actions/{id}/accept', '/api/actions/{id}/complete']) {
+    const op = actions.paths[path].post;
+    assert.ok(op.parameters.some(({ $ref }) => $ref === '#/components/parameters/IdempotencyKey'), path);
+    assert.equal(op.responses['409'].$ref, '#/components/responses/CardConflict', path);
+  }
+  assert.ok(s.CardActionConflict.allOf[1].properties.code.enum.includes('CARD_EXPIRED'));
+
+  // 웹 가정(apps/web features/cards/api.ts)의 칸이 모두 있다. 서버가 더한 칸(expiresAt, hidden)은 추가뿐이다.
+  const base = s.CardBase.required;
+  for (const field of ['id', 'status', 'cardVersion', 'channel', 'receivedAt', 'summary', 'customer', 'expiresAt']) assert.ok(base.includes(field), field);
+  assert.deepEqual(s.BookingCard.allOf[1].required, ['kind', 'startAt', 'durationMin', 'menu', 'timeCheck', 'warnings']);
+  assert.deepEqual(s.InquiryCard.allOf[1].required, ['kind', 'askedStartAt', 'suggestedReply']);
+  for (const field of ['customerName', 'customerPhone', 'startAt']) assert.ok(s.BookingChanges.properties[field], field);
+  assert.equal(s.BookingChanges.additionalProperties, false);
+  assert.deepEqual(s.BookingAccepted.allOf[1].required, ['outcome', 'appointmentId', 'customerId', 'startAt', 'warnings', 'confirmationSms']);
+
+  // 빈 칸 확인(M5-R17)과 결과(M5-R19)
+  assert.deepEqual(s.BlankField.enum, ['customerName', 'customerPhone', 'menu']);
+  assert.deepEqual(s.AcceptResult.properties.result.enum, ['as_is', 'edited']);
+  assert.match(actions.paths['/api/actions/{id}/accept'].post.description, /BLANKS_UNCONFIRMED/);
+
+  // 미리 보기는 같은 주소에서 카드 종류로 나뉜다. 상태를 바꾸지 않아 멱등키가 없다.
+  const preview = actions.paths['/api/actions/{id}/preview'].post;
+  assert.deepEqual(preview.requestBody.content['application/json'].schema.oneOf.map(({ $ref }) => $ref.split('/').pop()),
+    ['PreviewRequest', 'BookingAcceptPreviewRequest']);
+  assert.equal(preview.parameters, undefined);
+});
+
