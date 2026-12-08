@@ -66,9 +66,17 @@ describe('변경·취소는 대상 단서를 갖는다 (12/09는 구조만)', ()
 describe('형식이 어긋나면 거절한다 — 판정 실패로 재시도(ST-M4-33)', () => {
   it('정해진 넷 밖의 종류, 처리 길 같은 모르는 칸, 전화번호 칸은 받지 않는다 (ST-M4-1·32, D-59)', () => {
     assert.deepEqual(errors(result([action({ kind: 'unrelated' })])), ['actions[0].kind:enum']);
-    assert.deepEqual(errors(result([action({ route: 'auto_apply' })])), ['actions[0].route:unknown_field']);
-    assert.deepEqual(errors(result([action({ phone: '010-0000-0000' })])), ['actions[0].phone:unknown_field']);
-    assert.deepEqual(errors({ ...result([]), confidence: 0.9 }), ['confidence:unknown_field']);
+    assert.deepEqual(errors(result([action({ route: 'auto_apply' })])), ['actions[0].?:unknown_field']);
+    assert.deepEqual(errors(result([action({ phone: '010-0000-0000' })])), ['actions[0].?:unknown_field']);
+    assert.deepEqual(errors({ ...result([]), confidence: 0.9 }), ['?:unknown_field']);
+  });
+
+  it('모르는 키 이름은 영문이든 한글이든 오류에 그대로 나오지 않는다 — 오류 목록은 로그에 남겨도 안전', () => {
+    const leaked = errors(result([action({ SyntheticCustomer: 1, 김합성: 1 })]));
+    assert.deepEqual(leaked, ['actions[0].?:unknown_field', 'actions[0].?:unknown_field']);
+    const nested = errors(result([action({ kind: 'booking_change', target: { whenText: '내일', date: null, time: null, SyntheticCustomer: 1 } })]));
+    assert.deepEqual(nested, ['actions[0].target.?:unknown_field']);
+    for (const e of [...leaked, ...nested]) assert.doesNotMatch(e, /Synthetic|김합성/);
   });
 
   it('칸이 빠지면 거절한다 — 모르는 값은 빼지 말고 null로 낸다', () => {

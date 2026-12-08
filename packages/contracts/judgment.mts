@@ -47,7 +47,6 @@ const TARGET_FIELDS = ['whenText', 'date', 'time'] as const;
 const RULE_VERSION = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
 const KEY = /^[a-z0-9_-]{1,16}$/;
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
-const FIELD_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,31}$/;
 const MAX_ACTIONS = 10;
 const MAX_TEXT = 200;
 const MAX_DURATION_MIN = 24 * 60;
@@ -107,8 +106,8 @@ function checkAction(item: Record<string, unknown>, at: string, errors: string[]
 
 function unknownFields(value: Record<string, unknown>, allowed: readonly string[], prefix: string, errors: string[]): void {
   for (const field of Object.keys(value)) {
-    // 모델이 지어낸 칸 이름에 손님 글이 섞일 수 있어, 영문 이름이 아니면 이름을 적지 않는다.
-    if (!allowed.includes(field)) errors.push(`${prefix}${FIELD_NAME.test(field) ? field : '?'}:unknown_field`);
+    // 모델이 지어낸 칸 이름에 손님 글이 섞일 수 있어, 이름은 문자 종류와 상관없이 늘 `?`로 적는다.
+    if (!allowed.includes(field)) errors.push(`${prefix}?:unknown_field`);
   }
 }
 
