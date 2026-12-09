@@ -49,7 +49,7 @@ test('로그인하면 세션 한 줄이 생기고 DB에는 토큰 해시만 남�
   assert.equal(stored.surface, 'app');
   assert.ok(Math.abs(stored.expires_at - Date.now() - 90 * DAY) < 60_000, '앱은 90일');
 
-  const resolved = await database.resolveOwnerSession(created.token);
+  const resolved = await database.resolveOwnerSession(created.token, 'app');
   assert.deepEqual({ ...resolved, expiresAt: undefined }, {
     sessionId: created.sessionId, userId: owner.userId, shopId: shop, surface: 'app', expiresAt: undefined,
   });
@@ -58,21 +58,29 @@ test('로그인하면 세션 한 줄이 생기고 DB에는 토큰 해시만 남�
   assert.ok(Math.abs((await row(web.sessionId)).expires_at - Date.now() - 30 * DAY) < 60_000, '웹은 30일');
 });
 
+test('세션 종류가 다르면 null이고 사용 기록·연장도 남기지 않는다 — 앱 토큰을 쿠키로 쓰는 경우', async () => {
+  const { token, sessionId } = await database.createOwnerSession(owner, 'app');
+  await admin.query("UPDATE crm.owner_session SET last_used_at = last_used_at - interval '2 days' WHERE id = $1", [sessionId]);
+  const before = await row(sessionId);
+  assert.equal(await database.resolveOwnerSession(token, 'web'), null);
+  assert.deepEqual(await row(sessionId), before);
+});
+
 test('모르는 토큰·형식이 틀린 토큰은 null', async () => {
-  assert.equal(await database.resolveOwnerSession('A'.repeat(43)), null);
-  assert.equal(await database.resolveOwnerSession('not-a-token'), null);
-  assert.equal(await database.resolveOwnerSession(''), null);
+  assert.equal(await database.resolveOwnerSession('A'.repeat(43), 'app'), null);
+  assert.equal(await database.resolveOwnerSession('not-a-token', 'app'), null);
+  assert.equal(await database.resolveOwnerSession('', 'app'), null);
 });
 
 test('앱은 쓸 때마다 마지막 사용 뒤 90일로 늘어난다(D-134·D-141) — 쓰기는 하루에 한 번', async () => {
   const { token, sessionId } = await database.createOwnerSession(owner, 'app');
   const first = await row(sessionId);
-  await database.resolveOwnerSession(token);
+  await database.resolveOwnerSession(token, 'app');
   assert.deepEqual((await row(sessionId)).last_used_at, first.last_used_at, '하루 안 사용은 다시 쓰지 않는다');
 
   await age(sessionId, 80);
   await admin.query("UPDATE crm.owner_session SET expires_at = clock_timestamp() + interval '10 days' WHERE id = $1", [sessionId]);
-  const resolved = await database.resolveOwnerSession(token);
+  const resolved = await database.resolveOwnerSession(token, 'app');
   const touched = await row(sessionId);
   assert.ok(Math.abs(touched.expires_at - Date.now() - 90 * DAY) < 60_000, '80일 묵은 앱 세션이 다시 90일');
   assert.ok(Date.now() - touched.last_used_at < 60_000);
@@ -83,7 +91,7 @@ test('웹은 사용해도 만료가 늘지 않는다(로그인 뒤 30일) — �
   const { token, sessionId } = await database.createOwnerSession(owner, 'web');
   await age(sessionId, 2);
   const before = await row(sessionId);
-  await database.resolveOwnerSession(token);
+  await database.resolveOwnerSession(token, 'web');
   const after = await row(sessionId);
   assert.deepEqual(after.expires_at, before.expires_at);
   assert.ok(after.last_used_at > before.last_used_at);
@@ -93,7 +101,7 @@ test('만료된 세션은 null — 연장도 하지 않는다', async () => {
   const { token, sessionId } = await database.createOwnerSession(owner, 'app');
   await age(sessionId, 100);
   await admin.query("UPDATE crm.owner_session SET expires_at = clock_timestamp() - interval '1 second' WHERE id = $1", [sessionId]);
-  assert.equal(await database.resolveOwnerSession(token), null);
+  assert.equal(await database.resolveOwnerSession(token, 'app'), null);
   assert.ok((await row(sessionId)).expires_at < new Date());
 });
 
@@ -102,8 +110,8 @@ test('이 기기 로그아웃은 그 세션만 끊고, 다른 기기는 그대�
   const laptop = await database.createOwnerSession(owner, 'web');
   assert.equal(await database.revokeOwnerSession(shop, phone.sessionId), true);
   assert.equal(await database.revokeOwnerSession(shop, phone.sessionId), false, '두 번째는 바꿀 게 없다');
-  assert.equal(await database.resolveOwnerSession(phone.token), null);
-  assert.equal((await database.resolveOwnerSession(laptop.token)).sessionId, laptop.sessionId);
+  assert.equal(await database.resolveOwnerSession(phone.token, 'app'), null);
+  assert.equal((await database.resolveOwnerSession(laptop.token, 'web')).sessionId, laptop.sessionId);
   assert.equal((await row(phone.sessionId)).revoke_reason, 'logout');
 });
 
@@ -112,10 +120,10 @@ test('모든 기기 로그아웃은 그 매장의 웹·앱 세션을 90일 안�
   const other = await database.createOwnerSession(otherOwner, 'app');
   assert.ok(await database.revokeShopOwnerSessions(shop) >= 2);
   for (const session of sessions) {
-    assert.equal(await database.resolveOwnerSession(session.token), null);
+    assert.equal(await database.resolveOwnerSession(session.token, session === sessions[1] ? 'web' : 'app'), null);
     assert.equal((await row(session.sessionId)).revoke_reason, 'logout_all');
   }
-  assert.equal((await database.resolveOwnerSession(other.token)).shopId, otherShop);
+  assert.equal((await database.resolveOwnerSession(other.token, 'app')).shopId, otherShop);
   assert.equal(await database.revokeShopOwnerSessions(shop), 0, '이미 끊긴 세션은 다시 세지 않는다');
 });
 
@@ -125,9 +133,9 @@ test('원장이 더는 그 매장 소속이 아니면 살아 있는 세션도 nu
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'S03 leaving shop')", [leaving.shopId]);
   await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2)', [leaving.shopId, leaving.userId]);
   const { token } = await database.createOwnerSession(leaving, 'app');
-  assert.equal((await database.resolveOwnerSession(token)).userId, leaving.userId);
+  assert.equal((await database.resolveOwnerSession(token, 'app')).userId, leaving.userId);
   await admin.query('UPDATE crm.user_membership SET user_id = $2 WHERE shop_id = $1', [leaving.shopId, randomUUID()]);
-  assert.equal(await database.resolveOwnerSession(token), null);
+  assert.equal(await database.resolveOwnerSession(token, 'app'), null);
 });
 
 test('매장 격리: 앱 역할은 다른 매장 세션을 읽거나 끊지 못하고, 다른 매장 세션을 만들지도 못한다', async () => {
@@ -135,7 +143,7 @@ test('매장 격리: 앱 역할은 다른 매장 세션을 읽거나 끊지 못�
   const seen = await database.withShop(shop, (client) => client.query('SELECT id FROM crm.owner_session WHERE id = $1', [other.sessionId]));
   assert.equal(seen.rowCount, 0);
   assert.equal(await database.revokeOwnerSession(shop, other.sessionId), false);
-  assert.equal((await database.resolveOwnerSession(other.token)).sessionId, other.sessionId);
+  assert.equal((await database.resolveOwnerSession(other.token, 'app')).sessionId, other.sessionId);
   await assert.rejects(database.withShop(shop, (client) => client.query(`
     INSERT INTO crm.owner_session (shop_id, user_id, surface, token_hash, expires_at)
     VALUES ($1, $2, 'app', $3, now() + interval '1 day')`, [otherShop, otherOwner.userId, hashSessionToken('B'.repeat(43))])),

@@ -172,7 +172,8 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
    * 토큰으로 살아 있는 세션을 찾는다. 폐기·만료됐거나 그 원장이 더는 그 매장 소속이 아니면 null(→ 401).
    * 앱 세션은 마지막 사용 뒤 90일로 만료를 늘린다(D-134·D-141). 쓰기는 하루 한 번만 한다.
    */
-  async resolveOwnerSession(token: string): Promise<OwnerSessionResolved | null> {
+  // 웹 쿠키는 web, 앱 Bearer는 app 세션만 찾는다. 종류가 다르면 사용 기록·연장 없이 null이다.
+  async resolveOwnerSession(token: string, surface: SessionSurface): Promise<OwnerSessionResolved | null> {
     if (!isSessionToken(token)) return null;
     return this.inTransaction(async (client) => {
       await client.query("SELECT set_config('app.session_token_hash', $1, true)", [hashSessionToken(token).toString('hex')]);
@@ -182,7 +183,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         SELECT id, shop_id, user_id, surface, expires_at,
                last_used_at <= clock_timestamp() - make_interval(secs => $1) AS stale
           FROM crm.owner_session
-         WHERE revoked_at IS NULL AND expires_at > clock_timestamp()`, [SESSION_TOUCH_SECONDS]);
+         WHERE revoked_at IS NULL AND expires_at > clock_timestamp() AND surface = $2`, [SESSION_TOUCH_SECONDS, surface]);
       await client.query("SELECT set_config('app.session_token_hash', '', true)");
       if (!session) return null;
 
