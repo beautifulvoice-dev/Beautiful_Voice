@@ -175,6 +175,9 @@ test('a Naver booking with a mobile number gets the same pre-visit schedule (S6-
     await client.query("SELECT set_config('app.shop_id', $1, true)", [shopId]);
     await syncPreVisit(client, shopId, appointmentId);
     await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
   } finally {
     client.release();
   }
