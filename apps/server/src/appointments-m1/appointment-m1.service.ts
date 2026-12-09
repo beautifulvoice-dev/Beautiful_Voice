@@ -83,8 +83,8 @@ export class AppointmentM1Service {
    *
    * 24시간 되돌리기(status voided, 설계 24 D5): options.revert를 넘긴 호출만 받는다(아니면 422 status INVALID_STATUS).
    * 잠금 안에서 version → 이미 voided(NO_CHANGE) → UNDO_BLOCKED(NOT_REVERTIBLE → TARGET_CHANGED → EXPIRED) 순서로 본다.
-   * 확정 문자 정리는 revert.settleSms(주드 S05·S06 몫)가 같은 트랜잭션에서 하고 경고를 돌려준다. 열려면 이 함수를 꼭 넘긴다.
-   * 사전 안내는 기존 syncPreVisit가 취소한다.
+   * 문자 정리는 revert.settleSms(주드 S05·S06 몫)가 같은 트랜잭션에서 하고 경고를 돌려준다. 열려면 이 함수를 꼭 넘긴다.
+   * 안 나간 문자는 취소하고, 확정·사전 안내 중 한 통이라도 나갔으면 취소 문자 카드 한 장(D-143), 만료는 원래 예약 시각(D-144).
    * PATCH는 settleSms와 발송 워커의 예약 상태 확인이 들어올 때까지 revert를 넘기지 않는다(설계 24 §7 J6).
    */
   async setStatus(
@@ -112,7 +112,7 @@ export class AppointmentM1Service {
     if (cardId && current.status === 'scheduled') await dismissPendingCompletion(client, shopId, cardId, 'status_changed');
     // 관리 완료에서 벗어나면 승인 카드·회차·대기 사후 문자를 정산하고, 남은 차감·이미 나간 문자를 경고로 알린다(§5.3).
     if (current.status === 'completed') warnings.push(...await revertCompletedCycle(client, shopId, id));
-    // 되돌리기: 안 나간 확정·사전 안내 취소와 나간 확정 문자의 취소 문자 카드는 syncPreVisit보다 먼저(사유·id를 경고에 담게).
+    // 되돌리기: syncPreVisit보다 먼저(사유·id를 경고에 담게). 확정·사전 안내 중 한 통이라도 나갔으면 카드 한 장(D-143), 만료는 원래 예약 시각(D-144).
     if (revert && options.revert) warnings.push(...await options.revert.settleSms(client, shopId, id));
     // 사전 안내는 완료면 취소, 그 밖(되돌리기 포함)이면 지금 상태로 다시 맞춘다(#135, §5.3-3).
     if (status !== 'completed') await syncPreVisit(client, shopId, id);
@@ -421,10 +421,10 @@ export type SettleRevertSms = (client: PoolClient, shopId: string, appointmentId
 
 // 등록 스냅샷 = 이력 표(013)의 version 1 after_change(그 행의 칸 이름을 키로 쓰는 jsonb).
 // 손님·시작·시술 시간·정리 시간·담당자 다섯 칸과 상태만 본다. 메뉴·메모는 막지 않는다(D3-B).
-// ASSUMPTION: 메뉴·메모만 고친 예약은 되돌릴 수 있다(PM 질문 BVphaseweb #76 답 전, A 권장안).
+// 메뉴·메모만 고친 예약은 되돌릴 수 있다(D-145).
 // 상태가 한 번이라도 바뀌었으면(이력 status_changed) 지금 scheduled여도 막는다 — 완료 → 예정으로 바로잡은 예약은
 // 차감이 남아 있을 수 있어(revertCompletedCycle은 차감을 지우지 않음) 되돌리면 예약만 사라지고 차감은 남는다.
-// ASSUMPTION: 취소했다가 되살린 예약도 같이 막는다(PM 정책 확인 전).
+// D-145의 "예약 상태가 바뀐 때"를 "한 번이라도 바뀜"으로 읽는다(완료를 거치면 차감이 남기 때문). 취소했다가 되살린 예약도 막힌다.
 
 const REVERT_JOIN = `LEFT JOIN crm.appointment_m1_event first_event
   ON first_event.shop_id = a.shop_id AND first_event.appointment_id = a.id AND first_event.version = 1`;
@@ -446,7 +446,7 @@ const REVERT_COLUMNS = `, a.revertible_until,
 
 const UNDO_MESSAGE: Record<UndoBlockedDetails['reason'], string> = {
   NOT_REVERTIBLE: '되돌릴 수 있는 예약이 아니에요.',
-  TARGET_CHANGED: '등록 뒤 손님·시간이 바뀌어 되돌릴 수 없어요. 캘린더에서 직접 고쳐 주세요.',
+  TARGET_CHANGED: '등록 뒤 손님·시각·시술·정리 시간·담당자·상태가 바뀌어 되돌릴 수 없어요. 캘린더에서 직접 고쳐 주세요.',
   EXPIRED: '등록 후 24시간이 지나 되돌릴 수 없어요. 캘린더에서 직접 고쳐 주세요.',
 };
 
