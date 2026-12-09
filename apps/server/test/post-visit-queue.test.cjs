@@ -54,6 +54,18 @@ test('post-visit SMS: midnight in the shop timezone is stored as 오전 12시', 
   assert.equal(result.stored, '11월 26일(목) 오전 12시' + FOOTER);
 });
 
+test('post-visit SMS: an empty menu turns a {메뉴} template into the default thanks (D-123)', async () => {
+  for (const menu_name_snapshot of [null, '  ']) {
+    const result = await queue({ template_body: '{메뉴} / ' + holdings, menu_name_snapshot }, { kind: 'amount', amount: 10000, walletBalance: 65000 });
+    assert.deepEqual(result, {
+      result: { outcome: 'queued', messageId: 'fixture-message' },
+      stored: '[합성 매장] 합성님, 방문 감사합니다.' + FOOTER,
+    });
+  }
+  const kept = await queue({ template_body: '{메뉴} 감사', menu_name_snapshot: '합성 관리' }, { kind: 'none' });
+  assert.equal(kept.stored, '합성 관리 감사' + FOOTER);
+});
+
 test('post-visit SMS: without the owner contact phone nothing is queued (M7-R14)', async () => {
   const result = await queue({ template_body: holdings, owner_contact_phone: null }, { kind: 'none' });
   assert.deepEqual(result, { result: { outcome: 'skipped', reason: 'missing_owner_phone' }, stored: undefined });

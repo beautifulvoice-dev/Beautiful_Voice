@@ -116,6 +116,26 @@ export function renderSmsTemplate(slot: SmsTemplateSlot, body: string, values: S
   return { ok: true, value: { ...result, messageType: 'LMS', title } };
 }
 
+const VISIT_THANKS = '[{매장 이름}] {고객 이름}님, 방문 감사합니다.';
+/** 정본 부록 91.1 기본 문구(D-96·D-116). 031 `crm.default_sms_templates()`와 같아야 한다(a1-open-shop-db 테스트가 비교). */
+export const DEFAULT_SMS_TEMPLATES: Readonly<Record<SmsTemplateSlot, string>> = {
+  pre_visit: '[{매장 이름}] {고객 이름}님, {예약 날짜·시간} 약속이세요. 감사합니다.',
+  post_session: VISIT_THANKS,
+  post_amount: VISIT_THANKS,
+  post_general: VISIT_THANKS,
+};
+
+/**
+ * 예약에 딸린 문자는 이것으로 렌더링한다(D-123). 메뉴가 빈 예약에 원장 양식의 `{메뉴}`가 걸리면
+ * 그 문자만 기본 문구로 보낸다. 양식 자체의 오류는 가리지 않고 그대로 돌려준다.
+ */
+export function renderAppointmentSms(slot: SmsTemplateSlot, body: string, values: SmsTemplateValues): Result<RenderedSms> {
+  const parsed = readTemplate(slot, body);
+  if (!parsed.ok) return parsed;
+  const usesMenu = parsed.value.tokens.some((token) => 'key' in token && token.key === 'menuName');
+  return renderSmsTemplate(slot, usesMenu && !values.menuName?.trim() ? DEFAULT_SMS_TEMPLATES[slot] : body, values);
+}
+
 function readTemplate(slot: SmsTemplateSlot, body: string): Result<{ tokens: Token[]; byteLength: number }> {
   if (!body.trim()) return { ok: false, error: { code: 'EMPTY_BODY' } };
   const measured = measureText(body, 'body', BODY_MAX_BYTES);

@@ -213,6 +213,20 @@ test('missing substitutions block the reminder and do not rewrite approved post-
   assert.equal((await state(post)).rendered_body, 'Approved');
 });
 
+test('D-123: a reminder whose template uses {메뉴} goes out as the default text when the menu is empty', async (t) => {
+  const shop = await fixture(t);
+  await shop.editTemplate('{고객 이름}님, {메뉴} 안내');
+  const id = await shop.seed();
+  const send = [];
+  await dispatchSmsForShop(db, shop.shopId, async (message) => {
+    send.push(message.body);
+    return { status: 'sent', providerId: 'synthetic-sent' };
+  }, { clock: () => now });
+  const body = '[Synthetic dispatch] Fixture님, 12월 1일(화) 오후 2시 약속이세요. 감사합니다.\n문의 010-0000-0000';
+  assert.deepEqual(send, [body]);
+  assert.deepEqual([(await state(id)).status, (await state(id)).rendered_body], ['sent', body]);
+});
+
 test('S5-R9: a cleared owner contact phone holds the reminder and cancels claimed or approved SMS before sending', async (t) => {
   const shop = await fixture(t);
   const approved = await fixture(t);

@@ -3,6 +3,7 @@ const { createHash } = require('node:crypto');
 const { after, before, test } = require('node:test');
 const { Client } = require('pg');
 const { openShop, reissueOwnerInvite, INVITE_DAYS } = require('../dist/provisioning/open-shop.js');
+const { DEFAULT_SMS_TEMPLATES } = require('@bv/sms');
 
 // A1 매장 열기(정본 M1 O-3, AC-O-3-1): 운영자 명령 한 번으로 매장·원장 자리·기본 문자 양식·설정 행·초대를 만든다.
 const admin = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
@@ -57,6 +58,8 @@ test('명령 한 번으로 매장·설정 행·기본 문자 양식·원장 자�
     { template_key: 'post_session', body: after },
     { template_key: 'pre_visit', body: '[{매장 이름}] {고객 이름}님, {예약 날짜·시간} 약속이세요. 감사합니다.' },
   ]);
+  // 빈 메뉴 대체 문구(D-123, @bv/sms)도 DB 기본 문구와 같아야 한다.
+  assert.deepEqual(Object.fromEntries(templates.rows.map(({ template_key, body }) => [template_key, body])), { ...DEFAULT_SMS_TEMPLATES });
   const { rows: [owner] } = await admin.query('SELECT user_id, kakao_user_id FROM crm.user_membership WHERE shop_id = $1', [shopId]);
   assert.ok(owner.user_id);
   assert.equal(owner.kakao_user_id, null, '원장 카카오 계정은 초대를 쓸 때 묶인다');

@@ -1,5 +1,5 @@
 import { normalizePhone } from '@bv/customers';
-import { renderSmsTemplate } from '@bv/sms';
+import { renderAppointmentSms } from '@bv/sms';
 import type { PoolClient } from 'pg';
 import { planPreVisit } from './pre-visit-schedule';
 
@@ -140,7 +140,7 @@ async function readReminderInputs(client: PoolClient, shopId: string, appointmen
 }
 
 function renderReminder(input: ReminderInputs) {
-  const rendered = input.template_body ? renderSmsTemplate('pre_visit', input.template_body, {
+  const rendered = input.template_body ? renderAppointmentSms('pre_visit', input.template_body, {
     customerName: input.customer_name,
     shopName: input.shop_name,
     shopLocation: input.shop_location,

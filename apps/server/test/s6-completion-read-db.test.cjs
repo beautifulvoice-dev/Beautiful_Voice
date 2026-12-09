@@ -40,12 +40,12 @@ after(async () => {
   }
 });
 
-async function fixture({ at = '2026-11-29T08:00:00.123456Z', priority = 100, shopId = shop, status = 'pending' } = {}) {
+async function fixture({ at = '2026-11-29T08:00:00.123456Z', priority = 100, shopId = shop, status = 'pending', menuName = 'Synthetic menu' } = {}) {
   const [customer, appointment, id] = Array.from({ length: 3 }, () => randomUUID());
   const phone = '010' + String(++customerCount).padStart(8, '0');
   await admin.query("INSERT INTO crm.customer (id,shop_id,name,phone,created_source) VALUES ($1,$2,'Synthetic',$3,'web_manual')", [customer, shopId, phone]);
   await admin.query(`INSERT INTO crm.appointment_m1 (id,shop_id,customer_id,menu_id,start_at,duration_min,menu_name_snapshot,created_source)
-    VALUES ($1,$2,$3,$4,$5,60,'Synthetic menu','web_manual')`, [appointment, shopId, customer, shopId === shop ? menu : null, at]);
+    VALUES ($1,$2,$3,$4,$5,60,$6,'web_manual')`, [appointment, shopId, customer, shopId === shop ? menu : null, at, menuName]);
   await admin.query(`INSERT INTO crm.action_cards (id,shop_id,customer_id,appointment_id,appointment_version,available_at,
     initial_deduction,priority_rank,status,resolved_at,dismiss_reason)
     VALUES ($1,$2,$3,$4,1,now(),$5,$6,$7,CASE WHEN $7='pending' THEN NULL ELSE now() END,
@@ -106,6 +106,16 @@ test('M7-R14: 원장 연락 번호가 없으면 미리 보기에 이유를 남�
   assert.ok(result.warnings.some(({ code }) => code === 'missing_owner_phone'));
   assert.deepEqual([result.valid, result.renderedPreview, result.messageType], [false, '', null]);
   assert.deepEqual(result.deduction, { instrument: 'prepaid', quantity: 30000, rank: 2 });
+});
+
+test('D-123: 메뉴가 빈 예약에 {메뉴} 양식이 걸리면 미리 보기도 기본 문구로 보여 준다', async (t) => {
+  await admin.query("UPDATE crm.sms_templates SET body = '{고객 이름} / {메뉴} / {지갑 잔액}' WHERE id = $1", [template]);
+  t.after(() => admin.query("UPDATE crm.sms_templates SET body = '{고객 이름} / {오늘 차감 금액} / {지갑 잔액}' WHERE id = $1", [template]));
+  const { id } = await fixture({ menuName: null });
+  const result = await preview(id);
+  assert.deepEqual([result.valid, result.templateSlot, result.missingVariables], [true, 'post_amount', []]);
+  assert.equal(result.renderedPreview, '[Read S6] Synthetic님, 방문 감사합니다.\n문의 010-0000-0000');
+  assert.ok(!result.warnings.some(({ code }) => code === 'MISSING_VARIABLE'));
 });
 
 test('차감을 생략하면 일반 방문 슬롯과 누락 변수를 반환하며 타 매장·버전·대상 변경을 거절한다', async () => {

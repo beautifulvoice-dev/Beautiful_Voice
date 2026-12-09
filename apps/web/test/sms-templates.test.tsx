@@ -37,10 +37,10 @@ describe('문자 양식 — 목록과 편집', () => {
     expect(within(list).getAllByRole('button').map((b) => b.querySelector('strong')?.textContent)).toEqual([
       '사전 예약 안내', '사후 완료 (횟수권 차감)', '사후 완료 (금액권 차감)', '사후 완료 (일반 방문)',
     ]);
-    expect(((await editor()) as HTMLTextAreaElement).value).toContain('예약 안내드립니다');
+    expect(((await editor()) as HTMLTextAreaElement).value).toContain('약속이세요. 감사합니다.');
     await userEvent.click(within(list).getByRole('button', { name: /사후 완료 \(금액권 차감\)/ }));
     expect(screen.getByRole('heading', { level: 2, name: '사후 완료 (금액권 차감)' })).toBeInTheDocument();
-    expect(((await editor()) as HTMLTextAreaElement).value).toContain('{오늘 차감 금액}');
+    expect(((await editor()) as HTMLTextAreaElement).value).toBe('[{매장 이름}] {고객 이름}님, 방문 감사합니다.');
   });
 
   it('변수 칩을 누르면 커서 자리에 넣고, 미리보기는 샘플 값으로 바뀐다({{ }}는 글자 그대로)', async () => {
