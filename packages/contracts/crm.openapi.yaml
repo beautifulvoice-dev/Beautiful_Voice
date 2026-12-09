@@ -283,11 +283,16 @@ paths:
   /api/appointments:
     get:
       security: [{ownerSession: []}, {appBearer: []}]
-      summary: 캘린더 기간과 겹치는 예약 목록
-      description: 매장 날짜 양 끝 포함 최대 42일. 시술·정리 점유가 기간에 걸친 예약을 시작·ID 오름차순으로 반환한다. 취소·무효 및 예약·차단 겹침 정보는 캘린더 집계와 같은 기준이다.
+      summary: 캘린더 기간과 겹치는 예약 목록, 또는 지금 되돌릴 수 있는 예약 목록(revertible=true)
+      description: |
+        기간 조회(from·to 필수): 매장 날짜 양 끝 포함 최대 42일. 시술·정리 점유가 기간에 걸친 예약을 시작·ID 오름차순으로 반환한다. 취소·무효 및 예약·차단 겹침 정보는 캘린더 집계와 같은 기준이다.
+        되돌리기 조회(revertible=true, from·to 없음): 카드 수락 등으로 등록돼 24시간 되돌리기 대상이고, 아직 scheduled이며,
+        손님·시작·시술 시간·정리 시간·담당자가 등록 때와 같고, 기한(revertibleUntil)이 지나지 않은 예약만. 판정은 PATCH status voided와 같다.
+        revertibleUntil 내림차순·ID 오름차순이고 항목은 RevertibleAppointment다. from·to와 함께 보내면 422 VALIDATION_FAILED(fields from·to NOT_ALLOWED).
       parameters:
-        - {in: query, name: from, required: true, schema: {type: string, format: date}}
-        - {in: query, name: to, required: true, schema: {type: string, format: date}}
+        - {in: query, name: from, schema: {type: string, format: date}, description: 'revertible=true가 아니면 필수'}
+        - {in: query, name: to, schema: {type: string, format: date}, description: 'revertible=true가 아니면 필수'}
+        - {in: query, name: revertible, schema: {type: boolean, enum: [true]}, description: 'true만 받는다(다른 값은 422 VALIDATION_FAILED)'}
         - {in: query, name: cursor, schema: {type: string}, description: 같은 기간의 이전 페이지가 돌려준 불투명 커서}
         - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
       responses:
@@ -304,10 +309,14 @@ paths:
                     type: object
                     required: [appointments, nextCursor]
                     properties:
-                      appointments: {type: array, items: {$ref: '#/components/schemas/Appointment'}}
+                      appointments:
+                        type: array
+                        description: revertible=true면 항목은 RevertibleAppointment
+                        items: {anyOf: [{$ref: '#/components/schemas/RevertibleAppointment'}, {$ref: '#/components/schemas/Appointment'}]}
                       nextCursor: {type: [string, 'null']}
                   error: {type: 'null'}
         '400': {$ref: '#/components/responses/AppointmentListError'} # INVALID_RANGE / INVALID_CURSOR / INVALID_LIMIT
+        '422': {$ref: '#/components/responses/AppointmentListError'} # VALIDATION_FAILED — revertible 값, revertible과 from·to를 함께 보냄
         '401': {$ref: '#/components/responses/AppointmentListError'}
         default: {$ref: '#/components/responses/AppointmentListError'}
     post:
@@ -357,8 +366,15 @@ paths:
         default: {$ref: '#/components/responses/NegotiatedError'}
     patch:
       security: [{ownerSession: []}, {appBearer: []}]
-      summary: 예약 일반 수정 또는 상태 변경
-      description: 상태 변경은 version과 status만 보낸다. 일반 수정 필드와 섞으면 422다. 기존 예약 경고·상태 전이 규칙을 각각 적용한다.
+      summary: 예약 일반 수정 또는 상태 변경(되돌리기 status voided 포함)
+      description: |
+        상태 변경은 version과 status만 보낸다. 일반 수정 필드와 섞으면 422다. 기존 예약 경고·상태 전이 규칙을 각각 적용한다.
+        되돌리기(status voided): 카드 수락 등으로 등록된 예약을 등록 뒤 24시간 안에 없던 일로 만든다(D-118·M6-R25). 서버가 매장 쓰기 잠금 안에서 판정하고,
+        안 나간 확정·사전 안내 문자는 취소하고(BOOKING_SMS_CANCELLED), 확정·사전 안내 중 한 통이라도 나갔으면 취소 문자 카드 한 장을 만든다(CANCEL_SMS_CARD_CREATED, D-143).
+        그 카드는 원래 예약 시각이 지나면 알림 없이 만료된다(D-144). 수락 때 등록·복구된 고객은 그대로 둔다(D-142).
+        잠금 안 판정 순서: 409 VERSION_CONFLICT → 409 NO_CHANGE(이미 voided) → 409 UNDO_BLOCKED(details.reason NOT_REVERTIBLE → TARGET_CHANGED → EXPIRED).
+        문자 경고(BOOKING_SMS_CANCELLED·CANCEL_SMS_CARD_CREATED)는 확정 문자 정리 단계가 채운다. 그 단계가 들어올 때 PATCH를 연다.
+        voided는 이 PATCH에서만 받는다. 서버가 확정 문자 취소·발송 워커 확인을 갖추기 전에는 422 VALIDATION_FAILED(status INVALID_STATUS)다.
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody:
         required: true
@@ -375,7 +391,7 @@ paths:
             application/json: {schema: {$ref: '#/components/schemas/AppointmentSaved'}}
             application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [appointment, warnings], properties: {appointment: {$ref: '#/components/schemas/Appointment'}, warnings: {type: array, items: {$ref: '#/components/schemas/BookingWarning'}}}}}}]}}
         '404': {$ref: '#/components/responses/NegotiatedError'} # 경로의 예약 id가 이 매장에 없음(다른 매장 것이든 없는 id든)
-        '409': {$ref: '#/components/responses/NegotiatedError'} # VERSION_CONFLICT · NO_CHANGE · INVALID_TRANSITION
+        '409': {$ref: '#/components/responses/NegotiatedError'} # VERSION_CONFLICT · NO_CHANGE · INVALID_TRANSITION · UNDO_BLOCKED(details UndoBlockedDetails)
         '422': {$ref: '#/components/responses/NegotiatedError'}
         default: {$ref: '#/components/responses/NegotiatedError'}
   # 차단 API는 calendar_block 테이블이 생기는 BEA-179에서 구현한다(#43 시연 범위 밖). 11/25 시연에는 없다.
@@ -647,7 +663,7 @@ components:
       required: [version, status]
       properties:
         version: {type: integer, minimum: 1}
-        status: {enum: [scheduled, completed, cancelled, no_show]}
+        status: {enum: [scheduled, completed, cancelled, no_show, voided], description: 'voided = 24시간 되돌리기(되돌리기 대상 예약만, PATCH에서만)'}
     Appointment:
       allOf:
         - {$ref: '#/components/schemas/AppointmentFields'}
@@ -660,6 +676,17 @@ components:
             menuName: {type: [string, 'null'], description: '예약에 저장한 메뉴 이름(등록·메뉴 변경 때의 이름). 메뉴가 없으면 null'}
             blockedBy: {type: array, items: {type: string, format: uuid}, description: '이 예약과 겹치는 활성 차단 id(충돌 표시, AC-CRM-3). 미지정 예약은 모든 차단이 대상'}
             overlappingAppointmentIds: {type: array, items: {type: string, format: uuid}, description: '조회 시점에 점유가 겹치는 다른 점유 예약 id(같은 담당자이거나 한쪽이 미지정). 취소·무효는 빈 배열'}
+    RevertibleAppointment:
+      description: 되돌리기 목록(GET /api/appointments?revertible=true) 항목. 다른 응답의 Appointment에는 revertibleUntil이 없다
+      allOf:
+        - {$ref: '#/components/schemas/Appointment'}
+        - {type: object, required: [revertibleUntil], properties: {revertibleUntil: {type: string, format: date-time, description: '이 시각 전까지 되돌릴 수 있다(등록 때 DB 시각 + 24시간, 이 시각 정각은 안 됨)'}}}
+    UndoBlockedDetails:
+      description: '409 UNDO_BLOCKED의 details. NOT_REVERTIBLE = 되돌리기 대상이 아닌 예약(손 입력 등), TARGET_CHANGED = 등록 뒤 상태나 손님·시작·시술 시간·정리 시간·담당자가 바뀜, EXPIRED = 기한 지남'
+      type: object
+      required: [reason]
+      properties:
+        reason: {enum: [NOT_REVERTIBLE, TARGET_CHANGED, EXPIRED]}
     AppointmentSaved:
       description: 쓰기 응답 = 예약 + 그 저장 시점에 판정한 경고(없으면 빈 배열). 같은 Idempotency-Key 재전송은 처음 응답을 그대로 재생한다
       allOf:
@@ -670,7 +697,13 @@ components:
       required: [code, relatedIds]
       description: '순서는 예약 겹침 → 차단 겹침 → 영업시간 밖/휴무. 영업시간·휴무는 시술 구간 기준(ASSUMPTION: 정리 시간 제외, M1 유지)'
       properties:
-        code: {enum: [OVERLAP_APPOINTMENT, OVERLAP_BLOCK, OUTSIDE_BUSINESS_HOURS, CLOSED_DAY, PRE_VISIT_ALREADY_SENT, LINKED_DEDUCTION_REMAINS, POST_VISIT_ALREADY_SENT], description: '뒤 둘은 상태 API에서 관리 완료를 되돌릴 때만(rev.3.1 §5.3). LINKED_DEDUCTION_REMAINS는 남은 차감 거래 id, POST_VISIT_ALREADY_SENT는 이미 나갔거나 나가는 중인 사후 문자 id'}
+        code:
+          enum: [OVERLAP_APPOINTMENT, OVERLAP_BLOCK, OUTSIDE_BUSINESS_HOURS, CLOSED_DAY, PRE_VISIT_ALREADY_SENT, LINKED_DEDUCTION_REMAINS, POST_VISIT_ALREADY_SENT, BOOKING_SMS_CANCELLED, CANCEL_SMS_CARD_CREATED]
+          description: |
+            LINKED_DEDUCTION_REMAINS·POST_VISIT_ALREADY_SENT는 상태 API에서 관리 완료를 되돌릴 때만(rev.3.1 §5.3). LINKED_DEDUCTION_REMAINS는 남은 차감 거래 id, POST_VISIT_ALREADY_SENT는 이미 나갔거나 나가는 중인 사후 문자 id.
+            뒤 둘은 되돌리기(status voided)에서만. BOOKING_SMS_CANCELLED는 취소한 안 나간 확정·사전 안내 문자 id,
+            CANCEL_SMS_CARD_CREATED는 확정·사전 안내 중 한 통이라도 나갔을 때 만든 취소 문자 카드 id(D-143, 원래 예약 시각에 만료 D-144).
+            되돌리기 경고는 모두 확정 문자 정리 단계(PATCH를 여는 PR)가 채운다
         relatedIds: {type: array, items: {type: string, format: uuid}, description: '겹치는 예약 id 또는 차단 id(같은 매장). 영업시간·휴무는 빈 배열'}
     AppointmentPreviewRequest:
       description: 'appointmentId가 없으면 새 예약(startAt·durationMin 필수, customerId는 선택), 있으면 기존 예약 수정(version 필수, 나머지는 바꿀 필드만)'

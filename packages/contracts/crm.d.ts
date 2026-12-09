@@ -179,9 +179,10 @@ interface LegacyAppointmentFields {
 export type AppointmentInput = Pick<AppointmentFields, 'customerId' | 'startAt' | 'durationMin'> &
   Partial<Omit<AppointmentFields, 'customerId' | 'startAt' | 'durationMin'> & LegacyAppointmentFields>;
 export type AppointmentPatch = PatchOf<AppointmentFields & LegacyAppointmentFields> & { status?: never };
+/** PATCH appointments/{id} 상태 변경. voided = 24시간 되돌리기(되돌리기 대상 예약만, 이 PATCH에서만). */
 export interface AppointmentStatusPatch {
   version: number;
-  status: Exclude<AppointmentStatus, 'voided'>;
+  status: AppointmentStatus;
 }
 export interface Appointment extends AppointmentFields, LegacyAppointmentFields, RowMeta {
   status: AppointmentStatus;
@@ -194,11 +195,29 @@ export interface Appointment extends AppointmentFields, LegacyAppointmentFields,
   overlappingAppointmentIds: string[];
 }
 
+/** 되돌리기 목록(GET appointments?revertible=true) 항목. 다른 응답의 Appointment에는 없다. */
+export interface RevertibleAppointment extends Appointment {
+  /** 이 시각 전까지 되돌릴 수 있다(등록 때 DB 시각 + 24시간, 정각은 안 됨). */
+  revertibleUntil: string;
+}
+export interface RevertibleAppointmentListResponse {
+  success: true;
+  data: { appointments: RevertibleAppointment[]; nextCursor: string | null };
+  error: null;
+}
+/** 409 UNDO_BLOCKED의 details. */
+export interface UndoBlockedDetails {
+  /** NOT_REVERTIBLE 대상 아님(손 입력 등) · TARGET_CHANGED 등록 뒤 상태나 다섯 칸이 바뀜 · EXPIRED 기한 지남 */
+  reason: 'NOT_REVERTIBLE' | 'TARGET_CHANGED' | 'EXPIRED';
+}
+
 /** 저장 판정 경고(rev.3.1 §4.2). 순서: 예약 겹침 → 차단 겹침 → 영업시간 밖/휴무. */
 export interface BookingWarning {
   code: 'OVERLAP_APPOINTMENT' | 'OVERLAP_BLOCK' | 'OUTSIDE_BUSINESS_HOURS' | 'CLOSED_DAY' | 'PRE_VISIT_ALREADY_SENT'
     /** 관리 완료 되돌리기(상태 API)만: 남은 차감 거래 id / 이미 나간 사후 문자 id (rev.3.1 §5.3). */
-    | 'LINKED_DEDUCTION_REMAINS' | 'POST_VISIT_ALREADY_SENT';
+    | 'LINKED_DEDUCTION_REMAINS' | 'POST_VISIT_ALREADY_SENT'
+    /** 24시간 되돌리기(status voided)만: 취소한 안 나간 확정·사전 안내 문자 id / 한 통이라도 나갔을 때 만든 취소 문자 카드 id(D-143, 원래 예약 시각에 만료 D-144) */
+    | 'BOOKING_SMS_CANCELLED' | 'CANCEL_SMS_CARD_CREATED';
   /** 겹치는 예약·차단 id(같은 매장). 영업시간·휴무는 빈 배열 */
   relatedIds: string[];
 }
@@ -250,6 +269,7 @@ export type CrmErrorCode =
   | 'NO_CHANGE' // 409
   | 'PHONE_IN_USE' // 409, 같은 매장에 같은 번호 고객(숨김 포함). details: {customerId, active} — 이름·번호는 넣지 않음
   | 'INVALID_TRANSITION' // 409
+  | 'UNDO_BLOCKED' // 409, details: UndoBlockedDetails
   // S3 rev.3.1부터 예약 쓰기는 아래 네 코드로 거부하지 않는다(warnings로 알림). 웹 전환(S3 ③) 뒤 지운다.
   | 'STAFF_OVERLAP'
   | 'BLOCKED'

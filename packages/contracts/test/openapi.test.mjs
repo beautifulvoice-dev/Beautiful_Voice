@@ -95,7 +95,8 @@ test('차단 목록은 날짜 범위로 조회하고 다음 페이지 커서를 
 test('예약 목록은 날짜·커서로 조회하고 공통 JSON으로 성공·오류를 돌려준다', () => {
   const list = crm.paths['/api/appointments'].get;
   assert.deepEqual(list.parameters.map(({ name, required }) => [name, required === true]),
-    [['from', true], ['to', true], ['cursor', false], ['limit', false]]);
+    [['from', false], ['to', false], ['revertible', false], ['cursor', false], ['limit', false]]);
+  assert.deepEqual(list.parameters.find(({ name }) => name === 'revertible').schema.enum, [true]);
   const schema = list.responses['200'].content['application/json'].schema;
   assert.deepEqual(schema.required, ['success', 'data', 'error']);
   assert.deepEqual(schema.properties.data.required, ['appointments', 'nextCursor']);
@@ -221,9 +222,25 @@ test('수정 요청은 version이 필수다(동시 수정 거부)', () => {
   }
 });
 
-test('예약 상태 값은 명세 5종, 상태 바꾸기(PATCH)는 voided를 고를 수 없다', () => {
+test('예약 상태 값은 명세 5종, 상태 바꾸기(PATCH)는 되돌리기 voided까지 고를 수 있다', () => {
   assert.deepEqual(crm.components.schemas.AppointmentStatus.enum, ['scheduled', 'completed', 'cancelled', 'no_show', 'voided']);
-  assert.ok(!crm.components.schemas.AppointmentStatusPatch.properties.status.enum.includes('voided'));
+  assert.deepEqual(crm.components.schemas.AppointmentStatusPatch.properties.status.enum, crm.components.schemas.AppointmentStatus.enum);
+});
+
+test('24시간 되돌리기: 목록 항목에만 revertibleUntil, 경고 셋, UNDO_BLOCKED 사유 셋', () => {
+  const s = crm.components.schemas;
+  const [base, extra] = s.RevertibleAppointment.allOf;
+  assert.equal(base.$ref, '#/components/schemas/Appointment');
+  assert.deepEqual(extra.required, ['revertibleUntil']);
+  assert.equal(extra.properties.revertibleUntil.format, 'date-time');
+  assert.ok(!s.Appointment.allOf.some((p) => p.properties?.revertibleUntil), 'Appointment는 그대로');
+  const items = crm.paths['/api/appointments'].get.responses['200'].content['application/json'].schema.properties.data.properties.appointments.items;
+  assert.equal(items.anyOf[0].$ref, '#/components/schemas/RevertibleAppointment');
+  assert.ok(crm.paths['/api/appointments'].get.responses['422']);
+  for (const code of ['BOOKING_SMS_CANCELLED', 'CANCEL_SMS_CARD_CREATED']) assert.ok(s.BookingWarning.properties.code.enum.includes(code), code);
+  assert.deepEqual(s.UndoBlockedDetails.required, ['reason']);
+  assert.deepEqual(s.UndoBlockedDetails.properties.reason.enum, ['NOT_REVERTIBLE', 'TARGET_CHANGED', 'EXPIRED']);
+  assert.match(crm.paths['/api/appointments/{appointmentId}'].patch.description, /UNDO_BLOCKED/);
 });
 
 test('예약 상세 PATCH는 일반 수정과 상태 전용 요청을 분리하고 기존 응답을 유지한다', () => {
@@ -234,7 +251,7 @@ test('예약 상세 PATCH는 일반 수정과 상태 전용 요청을 분리하�
   assert.deepEqual(change.required, ['version', 'status']);
   assert.deepEqual(Object.keys(change.properties), ['version', 'status']);
   assert.equal(change.properties.version.minimum, 1);
-  assert.deepEqual(change.properties.status.enum, ['scheduled', 'completed', 'cancelled', 'no_show']);
+  assert.deepEqual(change.properties.status.enum, ['scheduled', 'completed', 'cancelled', 'no_show', 'voided']);
   assert.equal(operation.responses['200'].content['application/json'].schema.$ref, '#/components/schemas/AppointmentSaved');
 });
 
@@ -289,7 +306,8 @@ test('S3 rev.3.1: 예약 쓰기 응답은 warnings를 싣고, 시간 범위는 �
   const fields = s.AppointmentFields.properties;
   assert.deepEqual([fields.durationMin.minimum, fields.durationMin.maximum, fields.cleanupMin.minimum, fields.cleanupMin.maximum], [5, 600, 0, 180]);
   assert.deepEqual(s.BookingWarning.properties.code.enum, ['OVERLAP_APPOINTMENT', 'OVERLAP_BLOCK', 'OUTSIDE_BUSINESS_HOURS', 'CLOSED_DAY',
-    'PRE_VISIT_ALREADY_SENT', 'LINKED_DEDUCTION_REMAINS', 'POST_VISIT_ALREADY_SENT']);
+    'PRE_VISIT_ALREADY_SENT', 'LINKED_DEDUCTION_REMAINS', 'POST_VISIT_ALREADY_SENT',
+    'BOOKING_SMS_CANCELLED', 'CANCEL_SMS_CARD_CREATED']);
   const schemaOf = (path, method, status) => crm.paths[path][method].responses[status].content['application/json'].schema.$ref;
   const base = '/api/appointments';
   assert.equal(schemaOf(base, 'post', '201'), '#/components/schemas/AppointmentSaved');
