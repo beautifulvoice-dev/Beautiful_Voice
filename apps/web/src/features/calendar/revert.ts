@@ -20,14 +20,13 @@ export interface RevertApi {
 /** 되돌리기 응답 경고 → 안내 한 줄(설계 24 §5-5). */
 export const REVERT_WARNING_TEXT: Partial<Record<BookingWarning['code'], string>> = {
   BOOKING_SMS_CANCELLED: '보내기 전이던 안내 문자도 취소했어요.',
-  CANCEL_SMS_CARD_CREATED: '손님은 확정 문자를 이미 받았어요. 취소 문자를 보낼지 홈 카드에서 골라 주세요.',
-  CONFIRMATION_ALREADY_SENT: '손님은 확정 문자를 이미 받았어요. 지금은 문자를 보낼 수 없어 직접 알려 주셔야 해요.',
-  PRE_VISIT_ALREADY_SENT: '손님은 방문 안내 문자를 이미 받았어요. 필요하면 직접 알려 주세요.',
+  // 확정·사전 안내 중 한 통이라도 나갔으면 카드 한 장(D-143).
+  CANCEL_SMS_CARD_CREATED: '손님은 안내 문자를 이미 받았어요. 취소 문자를 보낼지 홈 카드에서 골라 주세요.',
 };
 
 export const REVERT_REJECT_TEXT: Record<RevertReject, string> = {
   EXPIRED: '등록 후 24시간이 지나 되돌릴 수 없어요. 캘린더에서 직접 고쳐 주세요.',
-  TARGET_CHANGED: '등록 뒤 손님·시간이 바뀌어 되돌릴 수 없어요. 캘린더에서 직접 고쳐 주세요.',
+  TARGET_CHANGED: '등록 뒤 손님·시각·시술·정리 시간·담당자·상태가 바뀌어 되돌릴 수 없어요. 캘린더에서 직접 고쳐 주세요.',
   NOT_REVERTIBLE: '되돌릴 수 있는 예약이 아니에요.',
   VERSION_CONFLICT: '그사이 예약이 바뀌었어요. 목록을 다시 불러왔어요.',
   NO_CHANGE: '이미 되돌린 예약이에요. 목록을 다시 불러왔어요.',

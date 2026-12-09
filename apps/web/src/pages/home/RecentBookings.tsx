@@ -157,7 +157,7 @@ function RecentScreen({ api }: { api: RevertApi }) {
             <AlertDialog.Header>
               <ConfirmTitle disabled={busy}>{confirming && `${label(confirming)} 예약을 되돌릴까요?`}</ConfirmTitle>
               <AlertDialog.Description>
-                캘린더에서 빠지고, 보내기 전인 안내 문자는 취소돼요. 손님이 확정 문자를 이미 받았으면 취소 문자를 보낼지 따로 물어볼게요.
+                캘린더에서 빠지고, 보내기 전인 안내 문자는 취소돼요. 안내 문자(확정·사전 안내)를 이미 받았으면 취소 문자를 보낼지 따로 물어볼게요.
               </AlertDialog.Description>
               {dialogError && <p role="alert" className="text-sm text-critical-text">{dialogError}</p>}
             </AlertDialog.Header>

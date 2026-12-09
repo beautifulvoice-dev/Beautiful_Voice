@@ -103,7 +103,7 @@ describe('/home/recent', () => {
     await user.click(await screen.findByRole('button', { name: /고객B 님 예약 되돌리기/ }));
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByText(/고객B 님 예약을 되돌릴까요\?/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/보내기 전인 안내 문자는 취소돼요/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/보내기 전인 안내 문자는 취소돼요\. 안내 문자\(확정·사전 안내\)를 이미 받았으면/)).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: '닫기' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
 
@@ -111,7 +111,7 @@ describe('/home/recent', () => {
     const status = await screen.findByRole('status');
     expect(status).toHaveTextContent(/고객B 님 예약을 되돌렸어요\./);
     expect(status).toHaveTextContent('보내기 전이던 안내 문자도 취소했어요.');
-    expect(status).toHaveTextContent('취소 문자를 보낼지 홈 카드에서 골라 주세요.');
+    expect(status).toHaveTextContent('손님은 안내 문자를 이미 받았어요. 취소 문자를 보낼지 홈 카드에서 골라 주세요.');
     await waitFor(() => expect(screen.queryByText(/고객B ·/)).not.toBeInTheDocument());
     expect(screen.getByText(/고객C ·/)).toBeInTheDocument();
   });
@@ -122,7 +122,7 @@ describe('/home/recent', () => {
     vi.spyOn(api, 'listRevertible').mockResolvedValue({ items: [b!], nextCursor: null });
     renderPage(api);
     await confirmRevert(/고객B 님 예약 되돌리기/);
-    expect(await screen.findByRole('alert')).toHaveTextContent('등록 뒤 손님·시간이 바뀌어 되돌릴 수 없어요. 캘린더에서 직접 고쳐 주세요.');
+    expect(await screen.findByRole('alert')).toHaveTextContent('등록 뒤 손님·시각·시술·정리 시간·담당자·상태가 바뀌어 되돌릴 수 없어요. 캘린더에서 직접 고쳐 주세요.');
     expect(api.listRevertible).toHaveBeenCalledTimes(2);
   });
 
