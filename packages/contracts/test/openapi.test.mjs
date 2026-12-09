@@ -717,14 +717,25 @@ test('S05 수락 본문은 하나의 object라 빈 칸 확인(clearedBlanks)과 
   const ajv = new Ajv({ strict: false });
   const validate = ajv.compile(inline(s.BookingAcceptRequest));
   const id = '00000000-0000-4000-8000-000000000001';
-  assert.ok(validate({ cardVersion: 3, changes: {}, via: 'web', clearedBlanks: ['menu'] }), JSON.stringify(validate.errors));
-  assert.ok(validate({ cardVersion: 3, changes: { startAt: '2026-12-10T05:00:00Z', menuId: id }, via: 'notification' }));
-  assert.equal(validate({ cardVersion: 3, changes: {}, clearedBlanks: ['menu'] }), false, 'via는 필수');
-  assert.equal(validate({ cardVersion: 3, changes: {}, via: 'web', extra: 1 }), false, '모르는 칸은 거절');
-  assert.equal(validate({ cardVersion: 3, changes: { unknown: 1 }, via: 'web' }), false);
-  assert.equal(validate({ cardVersion: 3, changes: {}, via: 'web', clearedBlanks: ['startAt'] }), false, '날짜·시각은 비울 수 없다');
+  assert.ok(validate({ cardVersion: 3, changes: {}, acceptSurface: 'web', clearedBlanks: ['menu'] }), JSON.stringify(validate.errors));
+  // 알림에서 메뉴만 고른 수락(ST-M5-33, AC-M5-12)도 본문으로 보낼 수 있다.
+  assert.ok(validate({ cardVersion: 3, changes: { menuId: id }, acceptSurface: 'notification' }));
+  assert.equal(validate({ cardVersion: 3, changes: {}, clearedBlanks: ['menu'] }), false, 'acceptSurface는 필수');
+  assert.equal(validate({ cardVersion: 3, changes: {}, via: 'web' }), false, '옛 이름 via는 받지 않는다');
+  assert.equal(validate({ cardVersion: 3, changes: {}, acceptSurface: 'web', extra: 1 }), false, '모르는 칸은 거절');
+  assert.equal(validate({ cardVersion: 3, changes: { unknown: 1 }, acceptSurface: 'web' }), false);
+  assert.equal(validate({ cardVersion: 3, changes: {}, acceptSurface: 'web', clearedBlanks: ['startAt'] }), false, '날짜·시각은 비울 수 없다');
   const accept = actions.paths['/api/actions/{id}/accept'].post;
   assert.deepEqual(accept.responses['422'].content['application/json'].schema.oneOf.map(({ $ref }) => $ref.split('/').pop()),
-    ['BlanksUnconfirmed', 'AcceptValidationFailed']);
+    ['BlanksUnconfirmed', 'AcceptValidationFailed', 'IdempotencyKeyReused']);
+  // 422 입력 오류는 공통 R5 모양 details.fields[{field, code}]
+  const fieldItem = s.AcceptValidationFailed.allOf[1].properties.details.properties.fields.items;
+  assert.deepEqual(fieldItem.required, ['field', 'code']);
+  for (const code of ['REQUIRED', 'NOT_BLANK', 'BOTH_FILLED_AND_CLEARED', 'CUSTOMER_LOCKED']) assert.ok(fieldItem.properties.code.enum.includes(code), code);
+  // 알림 수락: 메뉴가 빈 카드는 menuId 하나 허용, 오류 판정 순서
+  assert.match(accept.description, /menuId 하나만 허용/);
+  assert.match(accept.description, /VERSION_CONFLICT → CARD_EXPIRED → CARD_NOT_CLEAN → 422/);
+  // 이름은 #217 action_logs.accept_surface와 같다
+  assert.deepEqual(s.AcceptSurface.enum, ['web', 'app', 'notification']);
 });
 

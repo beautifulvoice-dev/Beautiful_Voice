@@ -315,11 +315,12 @@ export interface BookingAcceptPreviewRequest {
   changes: BookingChanges;
 }
 
-export type AcceptVia = 'web' | 'app' | 'notification';
+/** action_logs.accept_surface(#217)와 같은 값. */
+export type AcceptSurface = 'web' | 'app' | 'notification';
 
 export interface BookingAcceptRequest extends BookingAcceptPreviewRequest {
-  /** 어디서 눌렀는지. notification이면 서버가 깨끗한 카드인지 다시 판정한다. */
-  via: AcceptVia;
+  /** 어디서 눌렀는지. notification이면 서버가 깨끗한 카드인지 다시 판정한다(메뉴가 빈 카드면 menuId 하나는 허용). */
+  acceptSurface: AcceptSurface;
   /** 원장이 "비우기"로 확인한 빈 칸. 남은 빈 칸이 모두 있어야 한다(M5-R17). */
   clearedBlanks?: BlankField[];
 }
@@ -365,8 +366,8 @@ export interface InquiryReplied {
 /** 422 BLANKS_UNCONFIRMED: 확인하지 않은 빈 칸. */
 export type BlanksUnconfirmed = ErrorResponse<'BLANKS_UNCONFIRMED'> & { details: { fields: BlankField[] } };
 
-/** 422 VALIDATION_FAILED(수락 본문). */
+/** 422 VALIDATION_FAILED(수락 본문). 공통 R5 모양 details.fields. */
 export type AcceptValidationFailed = ErrorResponse<'VALIDATION_FAILED'> & {
-  details: { field: string; reason: 'REQUIRED' | 'NOT_BLANK' | 'BOTH_FILLED_AND_CLEARED' | 'CUSTOMER_LOCKED' | 'INVALID' };
+  details: { fields: { field: string; code: 'REQUIRED' | 'NOT_BLANK' | 'BOTH_FILLED_AND_CLEARED' | 'CUSTOMER_LOCKED' | 'INVALID' }[] };
 };
 
