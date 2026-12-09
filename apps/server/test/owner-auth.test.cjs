@@ -1,6 +1,6 @@
 require('reflect-metadata');
 const assert = require('node:assert/strict');
-const { randomUUID } = require('node:crypto');
+const { randomBytes, randomUUID } = require('node:crypto');
 const { test } = require('node:test');
 const { Controller, Get, Module, Req, UseGuards } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
@@ -27,6 +27,7 @@ test('browser login issues a session and only authorizes the current shop', asyn
     assert.equal(url, 'https://kapi.kakao.com/v2/user/me');
     return Response.json({ id: 12345 });
   });
+  const sessions = new Map();
   const database = {
     async findKakaoOwner(id) {
       assert.equal(id, '12345');
@@ -41,6 +42,28 @@ test('browser login issues a session and only authorizes the current shop', asyn
     },
     async recordOwnerConsent(id, consent) {
       accepted.set(id, consent);
+    },
+    // S03 DB 세션을 메모리로 흉내 낸다. 실제 해시·RLS·만료는 s03-owner-sessions-db 테스트가 본다.
+    async createOwnerSession(owner, surface) {
+      const token = randomBytes(32).toString('base64url');
+      const session = { ...owner, surface, sessionId: randomUUID(), revoked: false };
+      sessions.set(token, session);
+      return { token, sessionId: session.sessionId, expiresAt: new Date() };
+    },
+    async resolveOwnerSession(token, surface) {
+      const session = sessions.get(token);
+      if (!session || session.revoked || session.surface !== surface || membership !== session.shopId) return null;
+      return { sessionId: session.sessionId, userId: session.userId, shopId: session.shopId, surface: session.surface };
+    },
+    async revokeOwnerSession(shop, id) {
+      const session = [...sessions.values()].find((s) => s.shopId === shop && s.sessionId === id && !s.revoked);
+      if (session) session.revoked = true;
+      return Boolean(session);
+    },
+    async revokeShopOwnerSessions(shop) {
+      const live = [...sessions.values()].filter((s) => s.shopId === shop && !s.revoked);
+      for (const session of live) session.revoked = true;
+      return live.length;
     },
     async withShop(id, run) {
       assert.equal(id, shopId);
@@ -121,11 +144,13 @@ test('browser login issues a session and only authorizes the current shop', asyn
   assert.match(issued, /^bv_session=.+Max-Age=2592000; Path=\/api; HttpOnly; SameSite=Lax; Secure$/);
   const sessionCookie = issued.split(';')[0];
   const key = Buffer.from(settings.BV_SESSION_SECRET, 'hex');
-  const appBearer = seconds => 'Bearer ' + signCookie(key, APP_SESSION_PURPOSE, `${userId}:${shopId}`, seconds);
+  // 예전 서명 앱 토큰. 이 서버는 운영 설정이라 받지 않는다(ST-M2-34). 앱 토큰은 DB 세션(appAuth)을 쓴다.
+  const legacyBearer = seconds => 'Bearer ' + signCookie(key, APP_SESSION_PURPOSE, `${userId}:${shopId}`, seconds);
+  const liveApp = await database.createOwnerSession({ userId, shopId }, 'app');
+  const appAuth = 'Bearer ' + liveApp.token;
   const sessionProbe = headers => browserFetch(base + '/api/session-probe', { headers });
-  const signatureAt = sessionCookie.lastIndexOf('.') + 1;
-  const tampered = sessionCookie.slice(0, signatureAt) + (sessionCookie[signatureAt] === 'x' ? 'y' : 'x')
-    + sessionCookie.slice(signatureAt + 1);
+  assert.match(sessionCookie, /^bv_session=[A-Za-z0-9_-]{43}$/, '쿠키에는 랜덤 토큰만 있다(S03 DB 세션)');
+  const tampered = sessionCookie.slice(0, -1) + (sessionCookie.endsWith('x') ? 'y' : 'x');
 
   assert.equal((await request('/api/auth/session', tampered)).status, 401);
   assert.equal((await request('/api/shop')).status, 401);
@@ -135,7 +160,7 @@ test('browser login issues a session and only authorizes the current shop', asyn
   assert.equal(pending.shopId, shopId);
   assert.equal(pending.consent.text, 'Synthetic consent');
   assert.equal((await request('/api/shop', sessionCookie)).status, 403);
-  assert.equal((await sessionProbe({ Authorization: appBearer(60) })).status, 403);
+  assert.equal((await sessionProbe({ Authorization: appAuth })).status, 403);
   const accept = (version, origin) => browserFetch(base + '/api/auth/consent', {
     method: 'POST',
     headers: { Cookie: sessionCookie, Origin: origin, 'Content-Type': 'application/json' },
@@ -161,15 +186,16 @@ test('browser login issues a session and only authorizes the current shop', asyn
   assert.deepEqual(await (await request('/api/auth/session', sessionCookie)).json(), { shopId });
   for (const headers of [
     { Cookie: sessionCookie },
-    { Authorization: appBearer(60), 'X-Shop-Id': otherShop },
+    { Authorization: appAuth, 'X-Shop-Id': otherShop },
   ]) {
     const result = await sessionProbe(headers);
     assert.equal(result.status, 200);
-    assert.deepEqual(await result.json(), { userId, shopId });
+    const identity = await result.json();
+    assert.deepEqual([identity.userId, identity.shopId], [userId, shopId]);
   }
-  assert.equal((await sessionProbe({ Authorization: appBearer(-1), Cookie: sessionCookie })).status, 401);
+  assert.equal((await sessionProbe({ Authorization: 'Bearer ' + 'A'.repeat(43), Cookie: sessionCookie })).status, 401);
   assert.equal((await sessionProbe({ Authorization: 'Bearer ' + sessionCookie.slice('bv_session='.length) })).status, 401);
-  assert.equal((await sessionProbe({ Cookie: 'bv_session=' + appBearer(60).slice('Bearer '.length) })).status, 401);
+  assert.equal((await sessionProbe({ Cookie: 'bv_session=' + liveApp.token })).status, 401);
   // 옛 주소 GET /api/shops/{shopId}는 없앴다 — 매장은 세션 주소로만 읽는다(ADR-0009).
   assert.equal((await request('/api/shops/' + shopId, sessionCookie)).status, 404);
   assert.equal(shopReads, 0);
@@ -180,8 +206,8 @@ test('browser login issues a session and only authorizes the current shop', asyn
   assert.equal(allowed.status, 200);
   assert.deepEqual(await allowed.json(), shop);
   // 앱이 다른 매장 id를 보내도 세션의 매장만 준다.
-  assert.deepEqual(await (await currentShop({ Authorization: appBearer(60), 'X-Shop-Id': otherShop })).json(), shop);
-  const wrapped = await currentShop({ Authorization: appBearer(60), Accept: ENVELOPE });
+  assert.deepEqual(await (await currentShop({ Authorization: appAuth, 'X-Shop-Id': otherShop })).json(), shop);
+  const wrapped = await currentShop({ Authorization: appAuth, Accept: ENVELOPE });
   assert.equal(wrapped.status, 200);
   assert.equal(wrapped.headers.get('content-type').split(';')[0], ENVELOPE);
   assert.equal(wrapped.headers.get('cache-control'), 'no-store');
@@ -191,9 +217,52 @@ test('browser login issues a session and only authorizes the current shop', asyn
   assert.deepEqual(await anonymous.json(), {
     success: false, data: null, error: { code: 'UNAUTHENTICATED', message: '다시 로그인해 주세요.', details: {} },
   });
+  // S03 DB 세션: 앱 토큰으로 동의 조회(D-131), 로그아웃은 이 기기만(D-140), 모두 로그아웃은 웹·앱 전부(ST-M2-34).
+  const app1 = await database.createOwnerSession({ userId, shopId }, 'app');
+  const app2 = await database.createOwnerSession({ userId, shopId }, 'app');
+  const bearerOf = (session) => ({ Authorization: 'Bearer ' + session.token });
+  assert.deepEqual(await (await browserFetch(base + '/api/auth/session', { headers: bearerOf(app1) })).json(), { shopId });
+  assert.equal((await sessionProbe({ Cookie: 'bv_session=' + app1.token })).status, 401, '앱 토큰을 쿠키로 쓸 수 없다');
+  const logout = (headers, body) => browserFetch(base + '/api/auth/logout', {
+    method: 'POST',
+    headers: body ? { 'Content-Type': 'application/json', ...headers } : headers,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  assert.equal((await logout(bearerOf(app2), { scope: 'all' })).status, 403, '모든 기기 로그아웃은 웹에서만(M2-R10)');
+  assert.equal((await sessionProbe(bearerOf(app2))).status, 200);
+  assert.equal((await logout({ Origin: 'https://other.test' })).status, 403, '쿠키 요청은 세션을 찾기 전에 출처부터 본다');
+  const out1 = await logout(bearerOf(app1));
+  assert.equal(out1.status, 200);
+  assert.deepEqual(await out1.json(), { ok: true, revoked: 'current', revokedAll: false });
+  assert.equal(out1.headers.get('set-cookie'), null, '앱 요청은 쿠키를 건드리지 않는다');
+  assert.equal((await sessionProbe(bearerOf(app1))).status, 401);
+  assert.equal((await sessionProbe(bearerOf(app2))).status, 200, '다른 기기는 그대로');
+  assert.equal((await sessionProbe({ Cookie: sessionCookie })).status, 200);
+  assert.deepEqual(await (await logout(bearerOf(app1))).json(), { ok: true, revoked: 'cookie_only', revokedAll: false }, '다시 보내도 같다');
+  assert.equal((await logout({ Cookie: sessionCookie, Origin: 'https://other.test' }, { scope: 'all' })).status, 403);
+  assert.equal((await sessionProbe(bearerOf(app2))).status, 200, '다른 출처의 요청은 아무것도 끊지 않는다');
+  const outAll = await logout({ Cookie: sessionCookie, Origin: 'https://example.test' }, { revokeAll: true });
+  assert.deepEqual(await outAll.json(), { ok: true, revoked: 'all', revokedAll: true });
+  assert.match(outAll.headers.get('set-cookie'), /^bv_session=; Max-Age=0; Path=\/api; HttpOnly/);
+  assert.equal((await sessionProbe({ Cookie: sessionCookie })).status, 401);
+  assert.equal((await sessionProbe(bearerOf(app2))).status, 401);
+
+  // 같은 브라우저에서 다시 로그인하면 그 브라우저의 이전 세션만 끊는다(D-140).
+  const relogin = async (cookie) => (await request(callback + state, cookie)).headers.getSetCookie()[1].split(';')[0];
+  const first = await relogin(stateCookie);
+  const app3 = await database.createOwnerSession({ userId, shopId }, 'app');
+  const second = await relogin(`${stateCookie}; ${first}`);
+  assert.notEqual(second, first);
+  assert.equal((await sessionProbe({ Cookie: first })).status, 401);
+  assert.equal((await sessionProbe({ Cookie: second })).status, 200);
+  assert.equal((await sessionProbe(bearerOf(app3))).status, 200, '다른 기기는 그대로');
+
+  // 운영에서는 예전 서명 토큰을 받지 않는다 — 모든 기기 로그아웃으로 끊을 수 없기 때문(ST-M2-34).
+  assert.equal((await sessionProbe({ Authorization: legacyBearer(60) })).status, 401);
+
   membership = otherShop;
   assert.equal((await request('/api/auth/session', sessionCookie)).status, 401);
-  assert.equal((await sessionProbe({ Authorization: appBearer(60) })).status, 401);
+  assert.equal((await sessionProbe({ Authorization: appAuth })).status, 401);
 });
 
 test('expired cookies or cookies signed for a different purpose do not open a session', () => {

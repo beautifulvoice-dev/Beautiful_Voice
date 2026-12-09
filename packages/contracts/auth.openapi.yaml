@@ -24,15 +24,16 @@ paths:
       responses:
         '302':
           description: |
-            Set the HttpOnly session cookie and redirect to the web app (/).
+            Create one DB session row (S03, surface web, 30 days) and set its random token as the HttpOnly session cookie,
+            then redirect to the web app (/). Only the token hash is stored.
             Opened directly by the browser, so a rejection is not JSON: it clears the state cookie, sets no session and redirects to /login?error=<code>.
             Codes: UNAUTHENTICATED (state or Kakao check failed), OWNER_NOT_REGISTERED,
             with an invite OWNER_INVITE_INVALID (unknown, used, revoked or another owner) / OWNER_INVITE_EXPIRED / OWNER_ALREADY_REGISTERED
             (this Kakao account already owns another shop), KAKAO_UNAVAILABLE, AUTH_UNAVAILABLE.
   /api/auth/session:
     get:
-      summary: Read the signed-in owner's current shop
-      security: [{ownerSession: []}]
+      summary: Read the signed-in owner's current shop (web cookie or app Bearer, D-131)
+      security: [{ownerSession: []}, {appBearer: []}]
       responses:
         '200':
           description: Current session
@@ -54,7 +55,8 @@ paths:
   /api/auth/consent:
     post:
       summary: Record the signed-in owner's agreement to the displayed consent text
-      security: [{ownerSession: []}]
+      description: Web cookie requests must come from the web origin (403 INVALID_ORIGIN). App Bearer requests are accepted without Origin (D-131).
+      security: [{ownerSession: []}, {appBearer: []}]
       requestBody:
         required: true
         content:
@@ -69,6 +71,43 @@ paths:
         '401': {$ref: '#/components/responses/Error'}
         '403': {$ref: '#/components/responses/Error'}
         '409': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /api/auth/logout:
+    post:
+      summary: Log out this device, or every web and app session of the shop
+      description: |
+        Without a body or with scope current, revokes only the session that sent the request (D-140).
+        With scope all (pilot aliases all:true / revokeAll:true, D-122), revokes every live web and app session of the shop (ST-M2-34).
+        Logging out all devices is web only (M2-R10): an app Bearer request with scope all gets 403 FORBIDDEN.
+        A missing, expired or revoked session is not an error: the cookie is cleared and revoked is cookie_only.
+        A retry after a lost response also gets cookie_only; treat it as success, because the session stays revoked.
+        That is why no Idempotency-Key is needed.
+        Web cookie requests must come from the web origin (403 INVALID_ORIGIN), checked before the session is looked up.
+        Logging in again from the same browser revokes that browser's previous session (D-140).
+      security: [{ownerSession: []}, {appBearer: []}, {}]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                scope: {enum: [current, all]}
+                all: {type: boolean}
+                revokeAll: {type: boolean}
+      responses:
+        '200':
+          description: Logged out. A web request also clears the bv_session cookie.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, revoked, revokedAll]
+                properties:
+                  ok: {const: true}
+                  revoked: {enum: [current, all, cookie_only]}
+                  revokedAll: {type: boolean}
+        '403': {$ref: '#/components/responses/Error'}
         '503': {$ref: '#/components/responses/Error'}
   /api/shop:
     get:

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { test } = require('node:test');
 const { OwnerAuthController } = require('../dist/owner-auth.controller.js');
-const { readCookie, STATE_COOKIE, SESSION_COOKIE, verifyCookie } = require('../dist/owner-session.js');
+const { readCookie, STATE_COOKIE, SESSION_COOKIE } = require('../dist/owner-session.js');
 
 // A1-2 초대 링크 로그인: /api/auth/kakao/start?invite=코드 → 카카오 → 콜백에서 초대를 쓰고 세션을 연다.
 // 브라우저가 직접 여는 주소라, 거절하면 JSON 대신 /login?error=<코드>로 돌려보낸다(#191 리뷰).
@@ -29,10 +29,15 @@ function setup(t, redeem) {
   });
   t.mock.method(globalThis, 'fetch', async (url) => url === 'https://kauth.kakao.com/oauth/token'
     ? Response.json({ access_token: 'test-token' }) : Response.json({ id: 24680 }));
-  const calls = { redeem: [], find: 0 };
+  const calls = { redeem: [], find: 0, sessions: [] };
   const controller = new OwnerAuthController({
     async redeemOwnerInvite(token, kakaoId) { calls.redeem.push([token, kakaoId]); return redeem(); },
     async findKakaoOwner() { calls.find += 1; return null; },
+    async createOwnerSession(owner, surface) {
+      const token = 's'.repeat(42) + calls.sessions.length;
+      calls.sessions.push({ owner, surface, token });
+      return { token, sessionId: randomUUID(), expiresAt: new Date() };
+    },
   });
   return { controller, calls };
 }
@@ -63,7 +68,7 @@ test('초대 링크로 시작하면 콜백에서 초대를 쓰고 세션을 연�
   assert.deepEqual(calls.redeem, [[TOKEN, '24680']]);
   assert.equal(calls.find, 0);
   const session = readCookie([].concat(done.headers['set-cookie']).join('; '), SESSION_COOKIE);
-  assert.equal(verifyCookie(Buffer.from(settings.BV_SESSION_SECRET, 'hex'), 'owner-session', session), `${userId}:${shopId}`);
+  assert.deepEqual(calls.sessions, [{ owner: { userId, shopId }, surface: 'web', token: session }], '초대한 매장의 웹 세션 한 줄');
 });
 
 test('초대가 무효·만료·다른 매장 원장이면 각자 코드로 로그인 화면에 돌려보내고 세션을 열지 않는다', async (t) => {

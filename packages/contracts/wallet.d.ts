@@ -96,6 +96,13 @@ export interface DeductCancelled extends WalletEntryRecorded {
 export type DeductCancelErrorCode = 'DEDUCT_NOT_CANCELLABLE' | 'DEDUCT_ALREADY_CANCELLED' | 'DEDUCT_CANCEL_EXPIRED' | 'VERSION_CONFLICT';
 
 export type CustomerWalletSummary = Omit<WalletSummary, 'customerId'>;
+/**
+ * GET /api/customers/{customerId}/wallet 의 data — 하나라서 wallet으로 감싼다(api-rules R4).
+ * 1단계 호환으로 옛 모양(data에 바로 prepaidBalance·passes)도 함께 준다. 2단계에서 wallet만 남긴다.
+ */
+export interface CustomerWalletRead extends CustomerWalletSummary {
+  wallet: CustomerWalletSummary;
+}
 export type CustomerWalletEntry = Omit<WalletEntry, 'customerId'>;
 export interface WalletReadResponse<T> {
   success: true;
