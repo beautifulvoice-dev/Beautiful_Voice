@@ -95,7 +95,8 @@ test('차단 목록은 날짜 범위로 조회하고 다음 페이지 커서를 
 test('예약 목록은 날짜·커서로 조회하고 공통 JSON으로 성공·오류를 돌려준다', () => {
   const list = crm.paths['/api/appointments'].get;
   assert.deepEqual(list.parameters.map(({ name, required }) => [name, required === true]),
-    [['from', true], ['to', true], ['cursor', false], ['limit', false]]);
+    [['from', false], ['to', false], ['revertible', false], ['cursor', false], ['limit', false]]);
+  assert.deepEqual(list.parameters.find(({ name }) => name === 'revertible').schema.enum, [true]);
   const schema = list.responses['200'].content['application/json'].schema;
   assert.deepEqual(schema.required, ['success', 'data', 'error']);
   assert.deepEqual(schema.properties.data.required, ['appointments', 'nextCursor']);
@@ -190,8 +191,9 @@ test('설정 6개(영업시간·매장 정보·예약 규칙 GET·PUT)와 휴무
     'post /api/menus': ['menu'],
     'patch /api/menus/{menuId}': ['menu'],
     'get /api/staff': ['staff'],
-    'post /api/staff': ['staffMember'],
-    'patch /api/staff/{staffId}': ['staffMember'],
+    // 1단계 호환: 하나도 staff로 감싸되 옛 웹이 읽는 staffMember를 함께 준다(2단계에서 뺀다).
+    'post /api/staff': ['staff', 'staffMember'],
+    'patch /api/staff/{staffId}': ['staff', 'staffMember'],
   };
   const required = (schema) => schema.$ref ? required(resolve(crm, schema.$ref))
     : schema.allOf ? schema.allOf.flatMap(required) : schema.required;
@@ -220,9 +222,25 @@ test('수정 요청은 version이 필수다(동시 수정 거부)', () => {
   }
 });
 
-test('예약 상태 값은 명세 5종, 상태 바꾸기(PATCH)는 voided를 고를 수 없다', () => {
+test('예약 상태 값은 명세 5종, 상태 바꾸기(PATCH)는 되돌리기 voided까지 고를 수 있다', () => {
   assert.deepEqual(crm.components.schemas.AppointmentStatus.enum, ['scheduled', 'completed', 'cancelled', 'no_show', 'voided']);
-  assert.ok(!crm.components.schemas.AppointmentStatusPatch.properties.status.enum.includes('voided'));
+  assert.deepEqual(crm.components.schemas.AppointmentStatusPatch.properties.status.enum, crm.components.schemas.AppointmentStatus.enum);
+});
+
+test('24시간 되돌리기: 목록 항목에만 revertibleUntil, 경고 셋, UNDO_BLOCKED 사유 셋', () => {
+  const s = crm.components.schemas;
+  const [base, extra] = s.RevertibleAppointment.allOf;
+  assert.equal(base.$ref, '#/components/schemas/Appointment');
+  assert.deepEqual(extra.required, ['revertibleUntil']);
+  assert.equal(extra.properties.revertibleUntil.format, 'date-time');
+  assert.ok(!s.Appointment.allOf.some((p) => p.properties?.revertibleUntil), 'Appointment는 그대로');
+  const items = crm.paths['/api/appointments'].get.responses['200'].content['application/json'].schema.properties.data.properties.appointments.items;
+  assert.equal(items.anyOf[0].$ref, '#/components/schemas/RevertibleAppointment');
+  assert.ok(crm.paths['/api/appointments'].get.responses['422']);
+  for (const code of ['BOOKING_SMS_CANCELLED', 'CANCEL_SMS_CARD_CREATED']) assert.ok(s.BookingWarning.properties.code.enum.includes(code), code);
+  assert.deepEqual(s.UndoBlockedDetails.required, ['reason']);
+  assert.deepEqual(s.UndoBlockedDetails.properties.reason.enum, ['NOT_REVERTIBLE', 'TARGET_CHANGED', 'EXPIRED']);
+  assert.match(crm.paths['/api/appointments/{appointmentId}'].patch.description, /UNDO_BLOCKED/);
 });
 
 test('예약 상세 PATCH는 일반 수정과 상태 전용 요청을 분리하고 기존 응답을 유지한다', () => {
@@ -233,7 +251,7 @@ test('예약 상세 PATCH는 일반 수정과 상태 전용 요청을 분리하�
   assert.deepEqual(change.required, ['version', 'status']);
   assert.deepEqual(Object.keys(change.properties), ['version', 'status']);
   assert.equal(change.properties.version.minimum, 1);
-  assert.deepEqual(change.properties.status.enum, ['scheduled', 'completed', 'cancelled', 'no_show']);
+  assert.deepEqual(change.properties.status.enum, ['scheduled', 'completed', 'cancelled', 'no_show', 'voided']);
   assert.equal(operation.responses['200'].content['application/json'].schema.$ref, '#/components/schemas/AppointmentSaved');
 });
 
@@ -253,16 +271,22 @@ test('기록 응답 칸 = 계약 칸 — 출처(createdSource)는 응답에 없�
   assert.deepEqual(Object.keys(note.properties), fields);
 });
 
-test('매장 안내 정보(shop_settings)는 5칸을 모두 주고받고, 링크는 http·https만 받는다', () => {
+test('매장 안내 정보(shop_settings)는 5칸 + 원장 연락 번호를 주고, 링크는 http·https만, PUT은 원장 번호를 빼도 된다', () => {
   const info = crm.components.schemas.ShopInfo;
   const fields = ['refundPolicy', 'naverPlaceUrl', 'instagramUrl', 'landingUrl', 'locationText'];
-  assert.deepEqual([...info.required].sort(), [...fields].sort());
-  assert.deepEqual(Object.keys(info.properties).sort(), [...fields].sort());
+  assert.deepEqual([...info.required].sort(), [...fields, 'ownerContactPhone'].sort());
+  assert.deepEqual(Object.keys(info.properties).sort(), [...fields, 'ownerContactPhone'].sort());
   const link = new RegExp(crm.components.schemas.WebLink.pattern);
   assert.ok(link.test('https://example.com/shop'));
   assert.ok(!link.test('javascript:alert(1)'));
+  // 응답 번호는 숫자만 — DB CHECK(034)와 같은 모양.
+  const digits = new RegExp(info.properties.ownerContactPhone.pattern);
+  assert.ok(digits.test('01000000000') && digits.test('0200000000') && !digits.test('010-0000-0000'));
   const put = crm.paths['/api/settings/shop-info'].put;
-  assert.equal(put.requestBody.content['application/json'].schema.$ref, '#/components/schemas/ShopInfo');
+  assert.equal(put.requestBody.content['application/json'].schema.$ref, '#/components/schemas/ShopInfoInput');
+  const input = crm.components.schemas.ShopInfoInput;
+  assert.deepEqual([...input.required].sort(), [...fields].sort());
+  assert.ok('ownerContactPhone' in input.properties);
 });
 
 test('동명이인 후보는 비활성 고객도 active로 구분해 보낸다', () => {
@@ -282,7 +306,8 @@ test('S3 rev.3.1: 예약 쓰기 응답은 warnings를 싣고, 시간 범위는 �
   const fields = s.AppointmentFields.properties;
   assert.deepEqual([fields.durationMin.minimum, fields.durationMin.maximum, fields.cleanupMin.minimum, fields.cleanupMin.maximum], [5, 600, 0, 180]);
   assert.deepEqual(s.BookingWarning.properties.code.enum, ['OVERLAP_APPOINTMENT', 'OVERLAP_BLOCK', 'OUTSIDE_BUSINESS_HOURS', 'CLOSED_DAY',
-    'PRE_VISIT_ALREADY_SENT', 'LINKED_DEDUCTION_REMAINS', 'POST_VISIT_ALREADY_SENT']);
+    'PRE_VISIT_ALREADY_SENT', 'LINKED_DEDUCTION_REMAINS', 'POST_VISIT_ALREADY_SENT',
+    'BOOKING_SMS_CANCELLED', 'CANCEL_SMS_CARD_CREATED']);
   const schemaOf = (path, method, status) => crm.paths[path][method].responses[status].content['application/json'].schema.$ref;
   const base = '/api/appointments';
   assert.equal(schemaOf(base, 'post', '201'), '#/components/schemas/AppointmentSaved');

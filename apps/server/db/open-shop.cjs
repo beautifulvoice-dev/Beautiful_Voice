@@ -1,5 +1,5 @@
 // A1 매장 열기 운영 명령(M01 O-3). 운영자만 서버에서 돌린다(bv_provision 접속, ADR-0007 SSM 세션).
-//   pnpm --filter @bv/server shop:open --name "매장 이름"
+//   pnpm --filter @bv/server shop:open --name "매장 이름" [--owner-phone 010-0000-0000]   (원장 연락 번호: 문자 꼬리말, 비면 문자 안 나감)
 //   pnpm --filter @bv/server shop:open --reissue <매장 ID>   (초대 만료·분실 때 다시 발급)
 //   pnpm --filter @bv/server shop:open --consent <매장 ID>   (대면 서명 받은 매장의 원장 동의 기록, D-131 전환기)
 //     동의 문구는 서버와 같은 BV_OWNER_CONSENT_VERSION·BV_OWNER_CONSENT_TEXT로 정한다.
@@ -41,7 +41,7 @@ function printInvite(invite) {
 async function main() {
   const args = process.argv.slice(2);
   if (args[0] === '--') args.shift();
-  const { values } = parseArgs({ args, options: { name: { type: 'string' }, reissue: { type: 'string' }, consent: { type: 'string' } } });
+  const { values } = parseArgs({ args, options: { name: { type: 'string' }, reissue: { type: 'string' }, consent: { type: 'string' }, 'owner-phone': { type: 'string' } } });
   if ([values.name, values.reissue, values.consent].filter((value) => value !== undefined).length !== 1) {
     throw new Error('Pass exactly one of --name "<shop name>", --reissue <shop id> or --consent <shop id>');
   }
@@ -59,8 +59,9 @@ async function main() {
     if (!role?.provision || role.rolsuper || role.rolbypassrls) {
       throw new Error('DATABASE_PROVISION_URL must log in as a bv_provision member without superuser or BYPASSRLS');
     }
+    if (values['owner-phone'] !== undefined && values.name === undefined) throw new Error('--owner-phone goes with --name');
     if (values.name !== undefined) {
-      const { shopId, invite } = await inTransaction(client, (tx) => openShop(tx, { name: values.name }));
+      const { shopId, invite } = await inTransaction(client, (tx) => openShop(tx, { name: values.name, ownerContactPhone: values['owner-phone'] }));
       console.log(`shop_id: ${shopId}`);
       printInvite(invite);
     } else if (values.reissue !== undefined) {

@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { normalizePhone } from '@bv/customers';
 import type { ClientBase } from 'pg';
 
 /** 초대 유효 기간 7일(정본 D-128). 지나면 운영자가 다시 발급한다. */
@@ -6,7 +7,7 @@ export const INVITE_DAYS = 7;
 /** 매장 이름은 60자 이하(정본 D-128). */
 export const SHOP_NAME_MAX = 60;
 
-export type ProvisionErrorCode = 'INVALID_SHOP_NAME' | 'SHOP_NOT_FOUND' | 'OWNER_ALREADY_LINKED';
+export type ProvisionErrorCode = 'INVALID_SHOP_NAME' | 'INVALID_OWNER_CONTACT_PHONE' | 'SHOP_NOT_FOUND' | 'OWNER_ALREADY_LINKED';
 
 export class ProvisionError extends Error {
   constructor(readonly code: ProvisionErrorCode) {
@@ -28,11 +29,14 @@ export interface OpenedShop {
 
 /**
  * A1 매장 열기(M01 O-3). 호출한 쪽이 bv_provision 역할의 한 트랜잭션 안에서 부른다 — 중간에 실패하면 하나도 남지 않는다.
- * 설정 행은 매장 INSERT 트리거(010)가 만든다. 메뉴·영업시간·원장 번호는 원장이 웹 설정에서 넣는다.
+ * 설정 행은 매장 INSERT 트리거(010)가 만든다. 메뉴·영업시간은 원장이 웹 설정에서 넣는다.
+ * 원장 연락 번호는 매장을 열 때 함께 넣는다(정본 M1-R2, 권장). 빼면 비어 있고, 원장이 웹에서 채울 때까지 문자가 나가지 않는다(D-73).
  */
-export async function openShop(client: ClientBase, input: { name: string }): Promise<OpenedShop> {
+export async function openShop(client: ClientBase, input: { name: string; ownerContactPhone?: string }): Promise<OpenedShop> {
   const name = input.name.trim();
   if (name === '' || name.length > SHOP_NAME_MAX) throw new ProvisionError('INVALID_SHOP_NAME');
+  const phone = input.ownerContactPhone === undefined ? null : normalizePhone(input.ownerContactPhone);
+  if (phone && !phone.ok) throw new ProvisionError('INVALID_OWNER_CONTACT_PHONE');
 
   const { rows: [shop] } = await client.query<{ id: string }>(
     'INSERT INTO crm.shop (name) VALUES ($1) RETURNING id', [name]);
@@ -44,6 +48,9 @@ export async function openShop(client: ClientBase, input: { name: string }): Pro
   await client.query(`
     INSERT INTO crm.sms_templates (shop_id, template_key, body)
     SELECT $1, template_key, body FROM crm.default_sms_templates()`, [shopId]);
+  if (phone?.ok) {
+    await client.query('UPDATE crm.shop_settings SET owner_contact_phone = $2 WHERE shop_id = $1', [shopId, phone.phone]);
+  }
   return { shopId, invite: await issueInvite(client, shopId) };
 }
 

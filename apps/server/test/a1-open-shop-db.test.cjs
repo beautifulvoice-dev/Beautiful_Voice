@@ -95,6 +95,20 @@ test('원장이 이미 연결된 매장에는 초대를 다시 발급하지 않�
     { code: 'SHOP_NOT_FOUND' });
 });
 
+test('원장 연락 번호를 함께 넣으면 숫자만 저장하고, 빼면 비어 있고, 틀리면 아무것도 만들지 않는다 (M1-R2)', async () => {
+  const withPhone = await asProvisioner((client) => openShop(client, { name: 'A1 번호 합성', ownerContactPhone: '010-0000-0002' }));
+  created.push(withPhone.shopId);
+  const { shopId: without } = await open();
+  const { rows } = await admin.query(
+    'SELECT shop_id, owner_contact_phone FROM crm.shop_settings WHERE shop_id = ANY($1)', [[withPhone.shopId, without]]);
+  const phoneOf = (id) => rows.find((row) => row.shop_id === id).owner_contact_phone;
+  assert.deepEqual([phoneOf(withPhone.shopId), phoneOf(without)], ['01000000002', null]);
+
+  const name = `A1 번호 틀림 ${Date.now()}`;
+  await assert.rejects(asProvisioner((client) => openShop(client, { name, ownerContactPhone: '1588-0000' })), { code: 'INVALID_OWNER_CONTACT_PHONE' });
+  assert.equal((await admin.query('SELECT 1 FROM crm.shop WHERE name = $1', [name])).rowCount, 0);
+});
+
 test('이름이 비었거나 너무 길면 아무것도 만들지 않는다', async () => {
   const before = await admin.query('SELECT count(*)::int AS n FROM crm.shop');
   for (const name of ['', '   ', 'x'.repeat(61)]) {
