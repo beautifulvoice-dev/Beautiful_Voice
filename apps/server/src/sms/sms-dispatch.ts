@@ -1,5 +1,5 @@
 import { normalizePhone } from '@bv/customers';
-import { renderAppointmentSms, type RenderedSms } from '@bv/sms';
+import { renderSmsTemplate, type RenderedSms } from '@bv/sms';
 import type { PoolClient } from 'pg';
 import { latestTraceEvent, recordActionLog } from '../common/action-log';
 import { lockShopWrites } from '../common/shop-lock';
@@ -225,7 +225,7 @@ async function refreshReminder(client: PoolClient, due: DueMessage): Promise<Ren
     remaining_sessions: string | null;
   }>('SELECT * FROM crm.pre_visit_sms_render_inputs($1)', [due.id]);
   if (!inputs) return null;
-  const rendered = renderAppointmentSms('pre_visit', inputs.template_body, {
+  const rendered = renderSmsTemplate('pre_visit', inputs.template_body, {
     customerName: inputs.customer_name,
     shopName: inputs.shop_name,
     shopLocation: inputs.shop_location,

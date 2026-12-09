@@ -1,5 +1,5 @@
 import { normalizePhone } from '@bv/customers';
-import { renderAppointmentSms, type SmsTemplateSlot } from '@bv/sms';
+import { renderSmsTemplate, type SmsTemplateSlot } from '@bv/sms';
 import type { PoolClient } from 'pg';
 
 type ConfirmedDeduction =
@@ -78,7 +78,7 @@ export async function queueApprovedPostVisit(
   if (recipient.kind !== 'mobile') return { outcome: 'skipped', reason: 'landline' };
   if (!snapshot.template_body) return { outcome: 'needs_input', reason: 'missing_template' };
 
-  const rendered = renderAppointmentSms(slot, snapshot.template_body, {
+  const rendered = renderSmsTemplate(slot, snapshot.template_body, {
     customerName: snapshot.customer_name,
     appointmentStart: snapshot.start_at,
     timezone: snapshot.timezone,

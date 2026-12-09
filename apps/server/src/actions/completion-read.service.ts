@@ -9,7 +9,7 @@ import { versionConflict } from '../appointments-m1/appointment-m1.service';
 import { ApiError } from '../common/api-error';
 import { decodeCursor, parseLimit, toPage } from '../common/pagination';
 import { invalid, UUID } from '../customers/customer.service';
-import { renderAppointmentSms } from '@bv/sms';
+import { renderSmsTemplate } from '@bv/sms';
 import { WalletService } from '../wallet/wallet.service';
 import { readCompletionPreviewRequest } from './completion-approval';
 import { listDismissedCompletions } from './completion-dismiss.service';
@@ -171,7 +171,7 @@ export async function previewCompletionAction(
     warnings.push({ code: 'missing_template' });
     return baseline;
   }
-  const rendered = renderAppointmentSms(templateSlot, template.body, {
+  const rendered = renderSmsTemplate(templateSlot, template.body, {
     customerName: patch.value.name ?? card.customerName, shopName: card.shopName, shopLocation: card.shopLocation,
     appointmentStart: card.startAt, timezone: card.timezone, menuName: card.menuName, ...deductionVariables(deduction, passes, prepaidBalance),
     ownerContactPhone: card.ownerPhone,

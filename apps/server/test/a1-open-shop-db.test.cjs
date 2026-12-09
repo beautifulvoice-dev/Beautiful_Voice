@@ -49,16 +49,8 @@ test('명령 한 번으로 매장·설정 행·기본 문자 양식·원장 자�
   assert.deepEqual(shop, { name: 'A1 합성 매장', timezone: 'Asia/Seoul' });
   const settings = await admin.query('SELECT 1 FROM crm.shop_settings WHERE shop_id = $1', [shopId]);
   assert.equal(settings.rowCount, 1);
-  // 기본 문구(정본 부록 91.1, D-96·D-116): 메뉴·금액·"오늘" 없이, 사후 세 칸은 같은 문구.
-  const after = '[{매장 이름}] {고객 이름}님, 방문 감사합니다.';
-  const templates = await admin.query('SELECT template_key, body FROM crm.sms_templates WHERE shop_id = $1 ORDER BY 1', [shopId]);
-  assert.deepEqual(templates.rows, [
-    { template_key: 'post_amount', body: after },
-    { template_key: 'post_general', body: after },
-    { template_key: 'post_session', body: after },
-    { template_key: 'pre_visit', body: '[{매장 이름}] {고객 이름}님, {예약 날짜·시간} 약속이세요. 감사합니다.' },
-  ]);
-  // 빈 메뉴 대체 문구(D-123, @bv/sms)도 DB 기본 문구와 같아야 한다.
+  // 기본 문구(정본 부록 91.1, D-96·D-116)는 빈 메뉴 대체 문구(D-123, @bv/sms)와 같다.
+  const templates = await admin.query('SELECT template_key, body FROM crm.sms_templates WHERE shop_id = $1', [shopId]);
   assert.deepEqual(Object.fromEntries(templates.rows.map(({ template_key, body }) => [template_key, body])), { ...DEFAULT_SMS_TEMPLATES });
   const { rows: [owner] } = await admin.query('SELECT user_id, kakao_user_id FROM crm.user_membership WHERE shop_id = $1', [shopId]);
   assert.ok(owner.user_id);
