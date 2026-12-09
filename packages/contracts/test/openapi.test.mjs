@@ -739,3 +739,45 @@ test('S05 수락 본문은 하나의 object라 빈 칸 확인(clearedBlanks)과 
   assert.deepEqual(s.AcceptSurface.enum, ['web', 'app', 'notification']);
 });
 
+
+test('S05 처음 보는 손님(customer.id null) 카드·미리 보기 응답이 스키마를 통과한다 (#229 리뷰)', () => {
+  const actions = load('actions.openapi.yaml');
+  const s = actions.components.schemas;
+  // 3.0 → draft-07: $ref를 풀고 nullable을 type 배열로 바꾼다. type 없는 nullable은 3.0에서도 무효라 바로 실패시킨다.
+  const inline = (node) => {
+    if (Array.isArray(node)) return node.map(inline);
+    if (!node || typeof node !== 'object') return node;
+    if (node.$ref) return inline(s[node.$ref.split('/').pop()]);
+    const { nullable, ...rest } = node;
+    const out = Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, inline(v)]));
+    if (nullable === true) {
+      assert.ok(out.type, `nullable에는 type이 필요하다: ${JSON.stringify(node).slice(0, 120)}`);
+      out.type = [out.type, 'null'];
+    }
+    return out;
+  };
+  const ajv = new Ajv({ strict: false });
+  const id = '00000000-0000-4000-8000-000000000001';
+  const at = '2026-12-12T05:00:00.000Z';
+  const newCustomer = { id: null, name: null, phone: '01000000000', hidden: false };
+  const card = {
+    id, status: 'pending', cardVersion: 1, channel: 'sms', receivedAt: at, expiresAt: at, summary: '예약 요청',
+    customer: newCustomer, quickAcceptable: false,
+    kind: 'booking_registration', startAt: at, durationMin: null, menu: null, timeCheck: null, warnings: [],
+  };
+  const bookingCard = ajv.compile(inline(s.BookingCard));
+  assert.ok(bookingCard(card), JSON.stringify(bookingCard.errors));
+  // 원장 명령으로 생긴 문의 카드는 channel도 null이다(ST-M5-2).
+  const inquiryCard = ajv.compile(inline(s.InquiryCard));
+  const inquiry = { ...card, channel: null, kind: 'inquiry', askedStartAt: null, suggestedReply: 'other_time', replyDraft: '안내' };
+  for (const k of ['startAt', 'durationMin', 'menu', 'timeCheck', 'warnings']) delete inquiry[k];
+  assert.ok(inquiryCard(inquiry), JSON.stringify(inquiryCard.errors));
+  const preview = ajv.compile(inline(s.BookingAcceptPreview));
+  const created = {
+    result: 'as_is', editedFields: [], cardVersion: 1, customer: { id: null, name: null, phone: '01000000000', action: 'create' },
+    startAt: at, durationMin: 60, menu: null, blanks: ['customerName', 'menu'], warnings: [],
+    confirmationSms: { willSend: true, reason: null, scheduledAt: at },
+  };
+  assert.ok(preview(created), JSON.stringify(preview.errors));
+  assert.equal(preview({ ...created, customer: { ...created.customer, id: 'not-a-uuid', action: 'nope' } }), false);
+});

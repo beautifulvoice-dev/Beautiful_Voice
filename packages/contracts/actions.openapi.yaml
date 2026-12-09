@@ -829,7 +829,7 @@ components:
       description: 고객 후보(M5-R6). id가 null이면 처음 보는 손님이라 수락할 때 등록합니다. 이름이나 번호 하나만 있어도 됩니다(D-81).
       required: [id, name, phone, hidden]
       properties:
-        id: { allOf: [{ $ref: '#/components/schemas/Id' }], nullable: true }
+        id: { type: string, format: uuid, nullable: true }
         name: { type: string, nullable: true, description: null이면 빈 칸 }
         phone: { type: string, nullable: true, description: 숫자만. null이면 빈 칸 — 번호가 없어 확정 문자를 못 보냅니다(M5-R7) }
         hidden: { type: boolean, description: 같은 번호의 숨긴 고객 — 수락하면 되살립니다(ST-M5-26) }
@@ -987,7 +987,7 @@ components:
               type: object
               required: [id, name, phone, action]
               properties:
-                id: { allOf: [{ $ref: '#/components/schemas/Id' }], nullable: true }
+                id: { type: string, format: uuid, nullable: true }
                 name: { type: string, nullable: true }
                 phone: { type: string, nullable: true }
                 action: { type: string, enum: [existing, create, revive], description: 수락하면 기존 고객에 붙임 / 새로 등록 / 숨긴 고객 되살림 }
