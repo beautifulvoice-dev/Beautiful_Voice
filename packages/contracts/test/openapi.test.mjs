@@ -236,7 +236,7 @@ test('24시간 되돌리기: 목록 항목에만 revertibleUntil, 경고 셋, UN
   const items = crm.paths['/api/appointments'].get.responses['200'].content['application/json'].schema.properties.data.properties.appointments.items;
   assert.equal(items.anyOf[0].$ref, '#/components/schemas/RevertibleAppointment');
   assert.ok(crm.paths['/api/appointments'].get.responses['422']);
-  for (const code of ['BOOKING_SMS_CANCELLED', 'CANCEL_SMS_CARD_CREATED', 'CONFIRMATION_ALREADY_SENT']) assert.ok(s.BookingWarning.properties.code.enum.includes(code), code);
+  for (const code of ['BOOKING_SMS_CANCELLED', 'CANCEL_SMS_CARD_CREATED']) assert.ok(s.BookingWarning.properties.code.enum.includes(code), code);
   assert.deepEqual(s.UndoBlockedDetails.required, ['reason']);
   assert.deepEqual(s.UndoBlockedDetails.properties.reason.enum, ['NOT_REVERTIBLE', 'TARGET_CHANGED', 'EXPIRED']);
   assert.match(crm.paths['/api/appointments/{appointmentId}'].patch.description, /UNDO_BLOCKED/);
@@ -300,7 +300,7 @@ test('S3 rev.3.1: 예약 쓰기 응답은 warnings를 싣고, 시간 범위는 �
   assert.deepEqual([fields.durationMin.minimum, fields.durationMin.maximum, fields.cleanupMin.minimum, fields.cleanupMin.maximum], [5, 600, 0, 180]);
   assert.deepEqual(s.BookingWarning.properties.code.enum, ['OVERLAP_APPOINTMENT', 'OVERLAP_BLOCK', 'OUTSIDE_BUSINESS_HOURS', 'CLOSED_DAY',
     'PRE_VISIT_ALREADY_SENT', 'LINKED_DEDUCTION_REMAINS', 'POST_VISIT_ALREADY_SENT',
-    'BOOKING_SMS_CANCELLED', 'CANCEL_SMS_CARD_CREATED', 'CONFIRMATION_ALREADY_SENT']);
+    'BOOKING_SMS_CANCELLED', 'CANCEL_SMS_CARD_CREATED']);
   const schemaOf = (path, method, status) => crm.paths[path][method].responses[status].content['application/json'].schema.$ref;
   const base = '/api/appointments';
   assert.equal(schemaOf(base, 'post', '201'), '#/components/schemas/AppointmentSaved');
