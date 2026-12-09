@@ -188,7 +188,7 @@ test('editing the pre-visit template revives future reminders without rescheduli
     const overdue = await seedAppointment(client, shop, new Date(upcoming.getTime() + 86400_000));
     const { rows: [template] } = await client.query(`
       INSERT INTO crm.sms_templates (shop_id, template_key, body)
-      VALUES ($1, 'pre_visit', '{메뉴} 예약 안내') RETURNING id, version`, [shop.shopId]);
+      VALUES ($1, 'pre_visit', '{매장 위치·링크} 예약 안내') RETURNING id, version`, [shop.shopId]);
     await client.query("UPDATE crm.customer SET phone = '01000000001' WHERE shop_id = $1 AND id = $2", [shop.shopId, shop.customerId]);
     await client.query('SET LOCAL ROLE bv_app');
     await client.query("SELECT set_config('app.shop_id', $1, true)", [shop.shopId]);
@@ -205,7 +205,7 @@ test('editing the pre-visit template revives future reminders without rescheduli
     assert.equal(blocked.quiet_hour_adjusted, true);
 
     const templates = new SmsTemplateService();
-    const unchanged = await templates.update(client, shop.shopId, template.id, { version: template.version, body: '{메뉴} 안내' });
+    const unchanged = await templates.update(client, shop.shopId, template.id, { version: template.version, body: '{매장 위치·링크} 안내' });
     assert.deepEqual(await reminder(future), blocked);
     await templates.update(client, shop.shopId, template.id, { version: unchanged.version, body: '예약 안내' });
 
