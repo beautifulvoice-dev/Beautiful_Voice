@@ -8,7 +8,7 @@ import { SessionLoaderProvider } from '@/features/auth/session';
 import { createMemorySettingsApi, FieldsInvalidError, SettingsApiProvider, type SettingsApi } from '@/features/settings/api';
 import { completeLink } from '@/features/settings/shopInfo';
 import { NetworkError } from '@/lib/http';
-import { SHOP_INFO_SAVED_TEXT } from '@/pages/settings/ShopInfoPage';
+import { OWNER_PHONE_EMPTY, SHOP_INFO_SAVED_TEXT } from '@/pages/settings/ShopInfoPage';
 import { routes } from '@/routes';
 import { setTestWidth } from './setup';
 
@@ -73,6 +73,44 @@ describe('매장 정보 화면', () => {
     expect(naver).toHaveValue('mailto:shop@example.com');
     expect(await api.getShopInfo()).toEqual(before);
     expect(screen.queryByText(SHOP_INFO_SAVED_TEXT)).not.toBeInTheDocument();
+  });
+
+  it('원장 연락 번호(M6-R22): 하이픈 넣어 보이고 숫자만 저장, 비우면 문자가 안 나간다는 안내', async () => {
+    const api = createMemorySettingsApi();
+    renderAt('/settings/shop-info', api);
+    const phone = await field('원장 연락 번호');
+    expect(phone).toHaveValue('010-0000-0000');
+    await userEvent.clear(phone);
+    expect(screen.getByText(OWNER_PHONE_EMPTY)).toBeInTheDocument();
+    await userEvent.type(phone, '02 000 0001');
+    await userEvent.click(screen.getByRole('button', { name: '저장' }));
+    expect(await screen.findByRole('status')).toHaveTextContent(SHOP_INFO_SAVED_TEXT);
+    expect((await api.getShopInfo()).ownerContactPhone).toBe('020000001');
+    expect(await field('원장 연락 번호')).toHaveValue('02-000-0001');
+
+    await userEvent.clear(await field('원장 연락 번호'));
+    await userEvent.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(async () => expect((await api.getShopInfo()).ownerContactPhone).toBeNull());
+    expect(screen.getByText(OWNER_PHONE_EMPTY)).toBeInTheDocument();
+  });
+
+  it('틀린 원장 번호는 그 칸에 이유를 보이고 저장하지 않는다', async () => {
+    const api = createMemorySettingsApi();
+    const before = await api.getShopInfo();
+    renderAt('/settings/shop-info', api);
+    const phone = await field('원장 연락 번호');
+    await userEvent.clear(phone);
+    await userEvent.type(phone, '1588-0000');
+    await userEvent.click(screen.getByRole('button', { name: '저장' }));
+    expect(await screen.findByText('휴대폰이나 매장 전화번호를 적어 주세요. 예: 010-0000-0000')).toBeInTheDocument();
+    expect(phone).toHaveAttribute('aria-invalid', 'true');
+    expect(await api.getShopInfo()).toEqual(before);
+  });
+
+  it('메모리 API: 원장 번호 칸을 빼고 저장하면 그대로 둔다(옛 웹 호환, 설계 27 D8)', async () => {
+    const api = createMemorySettingsApi();
+    const { ownerContactPhone, ...rest } = await api.getShopInfo();
+    expect((await api.putShopInfo({ ...rest, locationText: '합성로 9' })).ownerContactPhone).toBe(ownerContactPhone);
   });
 
   it('서버가 칸을 거부하면 그 칸 아래 이유', async () => {
