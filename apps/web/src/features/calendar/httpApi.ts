@@ -59,7 +59,7 @@ const savedData = (data: unknown) => {
   if (!Array.isArray(warnings)) throw new Error('공통 응답 data에 warnings가 없다');
   return { ...appointment, warnings };
 };
-const warningsData = (data: unknown) => {
+export const warningsData = (data: unknown) => {
   if (!isRecord(data) || !Array.isArray(data.warnings)) throw new Error('공통 응답 data에 warnings가 없다');
   return data;
 };

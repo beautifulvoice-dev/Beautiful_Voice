@@ -1,7 +1,10 @@
 // 카드 수락으로 등록된 예약의 24시간 되돌리기 창구(D-118·M6-R25, 설계 24 §8). 화면(홈 띠·/home/recent)은 RevertApi만 안다.
 // 판정(24시간·등록 뒤 바뀜·한 번만)은 서버가 한다. 웹은 기한이 지난 줄의 버튼만 숨긴다.
 import type { BookingWarning, RevertibleAppointment, UndoBlockedDetails } from '@bv/contracts';
+import { useOptionalSession } from '@/features/auth/session';
 import { FAKE_API } from '@/lib/apiMode';
+import { http } from '@/lib/http';
+import { createHttpRevert } from './revertHttp';
 import { createMockRevert } from './revertMock';
 
 export type RevertibleBooking = Pick<RevertibleAppointment, 'id' | 'version' | 'customerName' | 'menuName' | 'startAt' | 'revertibleUntil'>;
@@ -37,11 +40,12 @@ export const REVERT_REJECT_TEXT: Record<RevertReject, string> = {
 };
 
 let fake: RevertApi | null = null;
+const real = createHttpRevert(http);
 
-/** 주입(테스트) → 가짜 모드면 메모리 → 실제 모드는 null(띠를 숨긴다). */
+/** 주입(테스트) → 가짜 모드면 메모리 → 로그인한 매장의 실제 API. 세션이 없으면 null(띠를 숨긴다). */
 export function useRevertApi(injected?: RevertApi | null): RevertApi | null {
+  const session = useOptionalSession();
   if (injected !== undefined) return injected;
-  // shortcut: 실제 HTTP 연결은 취소 문자 카드(PR 5)와 같이, 또는 그 뒤에 붙인다 — CANCEL_SMS_CARD_CREATED 안내가 가리키는
-  // 홈 카드가 그때 생긴다. 서버 PATCH voided도 확정 문자 정리(PR 3)가 열 때까지 422다.
-  return FAKE_API ? (fake ??= createMockRevert()) : null;
+  if (FAKE_API) return (fake ??= createMockRevert());
+  return session ? real : null;
 }
