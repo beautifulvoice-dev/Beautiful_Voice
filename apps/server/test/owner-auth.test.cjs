@@ -113,6 +113,13 @@ test('browser login issues a session and only authorizes the current shop', asyn
   function request(path, cookie) {
     return browserFetch(base + path, { redirect: 'manual', headers: cookie ? { Cookie: cookie } : {} });
   }
+  // 공통 응답(success·data·error)을 고르는 요청. 상태·미디어 타입·본문을 함께 돌려준다.
+  const ENVELOPE_TYPE = 'application/vnd.beautifulvoice.envelope+json';
+  async function enveloped(path, headers = {}, init = {}) {
+    const res = await browserFetch(base + path, { ...init, headers: { Accept: ENVELOPE_TYPE, ...headers } });
+    const text = await res.text();
+    return { status: res.status, type: res.headers.get('content-type')?.split(';')[0] ?? null, body: text ? JSON.parse(text) : null };
+  }
   const start = await request('/api/auth/kakao/start');
   assert.equal(start.status, 302);
   assert.equal(start.headers.get('cache-control'), 'no-store');
@@ -153,12 +160,18 @@ test('browser login issues a session and only authorizes the current shop', asyn
   const tampered = sessionCookie.slice(0, -1) + (sessionCookie.endsWith('x') ? 'y' : 'x');
 
   assert.equal((await request('/api/auth/session', tampered)).status, 401);
+  const tamperedEnvelope = await enveloped('/api/auth/session', { Cookie: tampered });
+  assert.deepEqual([tamperedEnvelope.status, tamperedEnvelope.type, tamperedEnvelope.body.success, tamperedEnvelope.body.data, tamperedEnvelope.body.error.code],
+    [401, ENVELOPE_TYPE, false, null, 'UNAUTHENTICATED'], '세션 확인 실패도 공통 응답이면 감싼다');
   assert.equal((await request('/api/shop')).status, 401);
   const session = await request('/api/auth/session', sessionCookie);
   assert.equal(session.status, 200);
   const pending = await session.json();
   assert.equal(pending.shopId, shopId);
   assert.equal(pending.consent.text, 'Synthetic consent');
+  const pendingEnvelope = await enveloped('/api/auth/session', { Cookie: sessionCookie });
+  assert.deepEqual([pendingEnvelope.status, pendingEnvelope.type], [200, ENVELOPE_TYPE]);
+  assert.deepEqual(pendingEnvelope.body, { success: true, data: { session: pending }, error: null }, '세션은 data.session');
   assert.equal((await request('/api/shop', sessionCookie)).status, 403);
   assert.equal((await sessionProbe({ Authorization: appAuth })).status, 403);
   const accept = (version, origin) => browserFetch(base + '/api/auth/consent', {
@@ -168,6 +181,14 @@ test('browser login issues a session and only authorizes the current shop', asyn
   });
   assert.equal((await accept(pending.consent.version, 'https://other.test')).status, 403);
   assert.equal((await accept('old', 'https://example.test')).status, 409);
+  const consentBody = (version) => ({ method: 'POST', body: JSON.stringify({ version }) });
+  const changed = await enveloped('/api/auth/consent',
+    { Cookie: sessionCookie, Origin: 'https://example.test', 'Content-Type': 'application/json' }, consentBody('old'));
+  assert.deepEqual([changed.status, changed.type, changed.body.success, changed.body.error.code], [409, ENVELOPE_TYPE, false, 'OWNER_CONSENT_CHANGED']);
+  const foreign = await enveloped('/api/auth/consent',
+    { Cookie: sessionCookie, Origin: 'https://other.test', 'Content-Type': 'application/json' }, consentBody(pending.consent.version));
+  assert.deepEqual([foreign.status, foreign.body.success, foreign.body.error.code], [403, false, 'INVALID_ORIGIN']);
+  assert.equal(accepted.size, 0);
   delete process.env.BV_OWNER_CONSENT_VERSION;
   delete process.env.BV_OWNER_CONSENT_TEXT;
   try {
@@ -181,9 +202,13 @@ test('browser login issues a session and only authorizes the current shop', asyn
     process.env.BV_OWNER_CONSENT_VERSION = settings.BV_OWNER_CONSENT_VERSION;
     process.env.BV_OWNER_CONSENT_TEXT = settings.BV_OWNER_CONSENT_TEXT;
   }
-  assert.equal((await accept(pending.consent.version, 'https://example.test')).status, 204);
+  const recorded = await enveloped('/api/auth/consent',
+    { Cookie: sessionCookie, Origin: 'https://example.test', 'Content-Type': 'application/json' }, consentBody(pending.consent.version));
+  assert.deepEqual([recorded.status, recorded.body], [204, null], '본문 없는 성공은 공통 응답을 골라도 204 그대로');
+  assert.equal((await accept(pending.consent.version, 'https://example.test')).status, 204, '다시 보내도 204(이미 동의)');
   assert.deepEqual(accepted.get(userId), pending.consent);
   assert.deepEqual(await (await request('/api/auth/session', sessionCookie)).json(), { shopId });
+  assert.deepEqual((await enveloped('/api/auth/session', { Cookie: sessionCookie })).body, { success: true, data: { session: { shopId } }, error: null });
   for (const headers of [
     { Cookie: sessionCookie },
     { Authorization: appAuth, 'X-Shop-Id': otherShop },
