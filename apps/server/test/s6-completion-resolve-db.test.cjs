@@ -99,6 +99,13 @@ test('M7-R14: 원장 연락 번호가 없으면 완료·차감은 진행하고 �
   assert.equal(result.outcome, 'resolved');
   assert.deepEqual([result.message.status, result.message.reason], ['skipped', 'missing_owner_phone']);
   assert.deepEqual(await state(card), { appointment: 'completed', card: 'resolved', debit: 1, sms: 0, logs: 1 });
+  const { rows: [log] } = await admin.query(
+    "SELECT result_code, reason_code FROM crm.action_logs WHERE trace_id = $1 AND event_type = 'post_visit_queue'", [card.cardId]);
+  assert.deepEqual(log, { result_code: 'skipped', reason_code: 'missing_owner_phone' }, '건너뛴 이유가 기록에 남는다');
+  // 손님 번호도 비면 연락처 채우기 카드(D-121)는 그대로 생긴다.
+  const both = await approve(await fixture());
+  assert.equal(both.result.message.reason, 'missing_phone');
+  assert.ok(both.result.message.followUpCardId);
 });
 
 test('전화번호가 없으면 차감 확정 수치와 원본 ID가 담긴 보완 카드가 커밋된다', async () => {

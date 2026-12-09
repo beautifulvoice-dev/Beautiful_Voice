@@ -92,26 +92,32 @@ export async function syncPreVisit(
  * keeps reminders blocked), under the same shop write lock.
  */
 export async function recoverPreVisitReminders(client: PoolClient, shopId: string): Promise<void> {
-  const { rows } = await client.query<{ id: string; appointment_id: string }>(`
-    SELECT id, appointment_id FROM crm.sms_messages
+  const now = new Date();
+  const { rows } = await client.query<{ id: string; appointment_id: string; scheduled_at: Date }>(`
+    SELECT id, appointment_id, scheduled_at FROM crm.sms_messages
     WHERE shop_id = $1 AND kind = 'pre_visit_auto' AND status = 'blocked_missing_vars'
-      AND scheduled_at > clock_timestamp() AND claimed_at IS NULL AND quota_reserved_at IS NULL
-    ORDER BY scheduled_at, id`, [shopId]);
-  for (const { id, appointment_id } of rows) {
+      AND appointment_start_at > $2 AND claimed_at IS NULL AND quota_reserved_at IS NULL
+    ORDER BY scheduled_at, id`, [shopId, now]);
+  for (const { id, appointment_id, scheduled_at } of rows) {
     const input = await readReminderInputs(client, shopId, appointment_id);
     if (!input || input.status !== 'scheduled' || !input.active || input.sms_opt_out) continue;
     const phone = input.phone ? normalizePhone(input.phone) : null;
     if (!phone?.ok || phone.kind !== 'mobile') continue;
     const message = renderReminder(input);
     if (!message) continue;
-    // Keep the original schedule, including quiet-hours adjustment and AI undo delay.
+    // 보낼 때가 남았으면 그대로 둔다(밤 당김·AI 10분 늦춤 유지). 보류된 사이 지났으면 다시 잡는다(M7-R11: 당일 08:00 또는 건너뜀).
+    const replan = scheduled_at > now ? null : await planPreVisit(client, {
+      startAt: input.start_at, now, timezone: input.timezone, leadHours: input.lead_hours });
     await client.query(`
-      UPDATE crm.sms_messages SET status = 'scheduled', rendered_body = $3, byte_length = $4, message_type = $5, lms_title = $6
-      WHERE shop_id = $1 AND id = $2 AND status = 'blocked_missing_vars' AND scheduled_at > clock_timestamp()
+      UPDATE crm.sms_messages SET status = $10, scheduled_at = coalesce($11::timestamptz, scheduled_at),
+        quiet_hour_adjusted = coalesce($12::boolean, quiet_hour_adjusted),
+        rendered_body = $3, byte_length = $4, message_type = $5, lms_title = $6
+      WHERE shop_id = $1 AND id = $2 AND status = 'blocked_missing_vars'
         AND customer_id = $7 AND appointment_start_at = $8 AND recipient_phone = $9
         AND claimed_at IS NULL AND quota_reserved_at IS NULL`,
     [shopId, id, message.body, message.byteLength, message.messageType,
-      message.messageType === 'LMS' ? message.title : null, input.customer_id, input.start_at, phone.phone]);
+      message.messageType === 'LMS' ? message.title : null, input.customer_id, input.start_at, phone.phone,
+      replan?.status ?? 'scheduled', replan?.scheduledAt ?? null, replan?.quietHourAdjusted ?? null]);
   }
 }
 

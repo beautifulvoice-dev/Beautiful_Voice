@@ -57,4 +57,7 @@ test('post-visit SMS: midnight in the shop timezone is stored as 오전 12시', 
 test('post-visit SMS: without the owner contact phone nothing is queued (M7-R14)', async () => {
   const result = await queue({ template_body: holdings, owner_contact_phone: null }, { kind: 'none' });
   assert.deepEqual(result, { result: { outcome: 'skipped', reason: 'missing_owner_phone' }, stored: undefined });
+  // 손님 번호도 비면 손님 번호 쪽이 먼저다 — 연락처 채우기 카드(D-121)가 생겨야 한다.
+  const both = await queue({ template_body: holdings, owner_contact_phone: null, phone: null }, { kind: 'none' });
+  assert.deepEqual(both.result, { outcome: 'needs_input', reason: 'missing_phone' });
 });
