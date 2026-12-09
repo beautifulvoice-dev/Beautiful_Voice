@@ -1,0 +1,53 @@
+// 합성 통화 10개 채점(S10-2 회귀). 모델 키가 필요해 CI에서는 돌리지 않는다.
+// 실행: BV_JUDGMENT_BASE_URL=… BV_JUDGMENT_API_KEY=… BV_JUDGMENT_MODEL=… pnpm --filter @bv/judgment eval:calls
+// OpenAI 호환 /chat/completions를 부른다. 구조화 출력을 못 받는 모델은 BV_JUDGMENT_STRUCTURED=0(지시문에 스키마를 붙임).
+// 주드 S04 공통 호출부가 생기면 이 최소 호출을 그것으로 바꾼다.
+import { readFileSync } from 'node:fs';
+import { buildCallJudgmentRequest, readJudgmentAnswer } from '../src/call-judgment.ts';
+import { scoreCall, type ExpectedAction } from './score.ts';
+
+interface EvalCall { id: string; tag: string; transcript: string[]; expect: ExpectedAction[] }
+const suite = JSON.parse(readFileSync(new URL('./calls.json', import.meta.url), 'utf8')) as {
+  startedAt: string; timeZone: string; calls: EvalCall[];
+};
+
+const { BV_JUDGMENT_BASE_URL: base, BV_JUDGMENT_API_KEY: key, BV_JUDGMENT_MODEL: model } = process.env;
+if (!base || !key || !model) {
+  console.error('BV_JUDGMENT_BASE_URL·BV_JUDGMENT_API_KEY·BV_JUDGMENT_MODEL을 넣어 주세요.');
+  process.exit(2);
+}
+const structured = process.env.BV_JUDGMENT_STRUCTURED !== '0';
+
+async function judge(call: EvalCall): Promise<string> {
+  const request = buildCallJudgmentRequest({ startedAt: new Date(suite.startedAt), timeZone: suite.timeZone, transcript: call.transcript });
+  const system = structured ? request.system : `${request.system}\n\nJSON 스키마:\n${JSON.stringify(request.jsonSchema)}`;
+  const res = await fetch(`${base!.replace(/\/$/, '')}/chat/completions`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model,
+      temperature: 0,
+      messages: [{ role: 'system', content: system }, { role: 'user', content: request.user }],
+      ...(structured ? { response_format: { type: 'json_schema', json_schema: { name: 'judgment', schema: request.jsonSchema } } } : {}),
+    }),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+  return data.choices?.[0]?.message?.content ?? '';
+}
+
+let correct = 0;
+for (const call of suite.calls) {
+  let line: string;
+  try {
+    const parsed = readJudgmentAnswer(await judge(call));
+    const wrong = parsed.ok ? scoreCall(call.expect, parsed.value.actions) : parsed.errors;
+    if (wrong.length === 0) correct += 1;
+    line = wrong.length === 0 ? '정답' : `오답 ${wrong.join(', ')}`;
+  } catch (error) {
+    line = `실패 ${(error as Error).message}`;
+  }
+  console.log(`${call.id} ${call.tag}: ${line}`);
+}
+console.log(`\n${model}: ${correct}/${suite.calls.length}`);
+process.exit(correct === suite.calls.length ? 0 : 1);
