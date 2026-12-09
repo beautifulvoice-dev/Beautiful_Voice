@@ -164,6 +164,8 @@ test('a Naver booking with a mobile number gets the same pre-visit schedule (S6-
   const day = new Date(Date.now() + 3 * 86400_000).toLocaleDateString('en-CA', { timeZone: 'Asia/Seoul' });
   const startAt = kst(day + 'T14:00');
   await pool.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic naver')", [shopId]);
+  // 원장 연락 번호가 비면 문자를 만들지 않는다(M7-R14).
+  await pool.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = $1", [shopId]);
   await pool.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'pre_visit', 'Reminder')", [shopId]);
   await pool.query("INSERT INTO crm.customer (id, shop_id, name, phone, created_source) VALUES ($1,$2,'Fixture',$3,'naver')",
     [customerId, shopId, phone]);
