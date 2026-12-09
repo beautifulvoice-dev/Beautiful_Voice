@@ -19,24 +19,26 @@ export function seedHomeCards(today = shopDate(Date.now())): HomeCard[] {
   const received = at(0, '09:00');
   const booking = (n: number, fields: Partial<BookingCard>): BookingCard => ({
     id: id(n), kind: 'booking_registration', status: 'pending', cardVersion: 1, channel: 'sms', receivedAt: received,
-    summary: '예약하고 싶어요', customer: { id: null, name: null, phone: null }, startAt: null, durationMin: null,
+    expiresAt: at(2, '09:00'), quickAcceptable: false,
+    summary: '예약하고 싶어요', customer: { id: null, name: null, phone: null, hidden: false }, startAt: null, durationMin: null,
     menu: null, timeCheck: null, warnings: [], ...fields,
   });
   const inquiry = (n: number, fields: Partial<InquiryCard>): InquiryCard => ({
     id: id(n), kind: 'inquiry', status: 'pending', cardVersion: 1, channel: 'sms', receivedAt: received,
-    summary: '시간 되는지 물어봤어요', customer: { id: null, name: null, phone: null }, askedStartAt: null,
-    suggestedReply: 'available', ...fields,
+    expiresAt: at(2, '09:00'), quickAcceptable: false,
+    summary: '시간 되는지 물어봤어요', customer: { id: null, name: null, phone: null, hidden: false }, askedStartAt: null,
+    suggestedReply: 'available', replyDraft: '', ...fields,
   });
   return [
-    booking(201, { summary: '내일 오후 3시에 예약하고 싶어요', customer: { id: id(301), name: '고객K', phone: '01000000201' }, startAt: at(1, '15:00') }),
-    booking(202, { channel: 'call', summary: '모레 오전 11시로 잡아 달라는 통화', customer: { id: null, name: null, phone: '01000000202' },
+    booking(201, { summary: '내일 오후 3시에 예약하고 싶어요', customer: { id: id(301), name: '고객K', phone: '01000000201', hidden: false }, startAt: at(1, '15:00') }),
+    booking(202, { channel: 'call', summary: '모레 오전 11시로 잡아 달라는 통화', customer: { id: null, name: null, phone: '01000000202', hidden: false },
       startAt: at(1, '11:00'), timeCheck: { ruleStartAt: at(2, '11:00'), modelStartAt: at(1, '11:00') } }),
-    booking(203, { channel: 'naver', summary: '네이버 예약 요청', customer: { id: null, name: '고객L', phone: null },
+    booking(203, { channel: 'naver', summary: '네이버 예약 요청', customer: { id: null, name: '고객L', phone: null, hidden: false },
       startAt: at(2, '14:00'), menu: { id: 'm1', name: '수분 관리' } }),
-    booking(204, { summary: '내일 오전 10시 가능할까요', customer: { id: id(304), name: '고객M', phone: '01000000204' },
+    booking(204, { summary: '내일 오전 10시 가능할까요', customer: { id: id(304), name: '고객M', phone: '01000000204', hidden: false },
       startAt: at(1, '10:00'), warnings: [{ code: 'OVERLAP_APPOINTMENT', relatedIds: [id(404)] }] }),
-    inquiry(205, { summary: '내일 저녁 7시 되나요', customer: { id: id(305), name: '고객N', phone: '01000000205' }, askedStartAt: at(1, '19:00') }),
-    inquiry(206, { summary: '이번 주 토요일 오후 되나요', customer: { id: null, name: null, phone: '01000000206' },
+    inquiry(205, { summary: '내일 저녁 7시 되나요', customer: { id: id(305), name: '고객N', phone: '01000000205', hidden: false }, askedStartAt: at(1, '19:00') }),
+    inquiry(206, { summary: '이번 주 토요일 오후 되나요', customer: { id: null, name: null, phone: '01000000206', hidden: false },
       askedStartAt: at(3, '14:00'), suggestedReply: 'other_time' }),
   ];
 }
@@ -104,7 +106,8 @@ export function createMockCards(calendar: () => Pick<CalendarApi, 'createAppoint
       staffId: null, startAt, durationMin: card.durationMin ?? 60, cleanupMin: 0, memo: null,
     });
     if (saved && !saved.ok) throw new HttpError(422, 'VALIDATION_FAILED', { reason: saved.reason });
-    const result: BookingAcceptResult = { outcome: 'accepted', appointmentId: saved?.value.id ?? id(600), customerId, startAt, warnings: saved?.value.warnings ?? card.warnings };
+    const result: BookingAcceptResult = { outcome: 'accepted', appointmentId: saved?.value.id ?? id(600), customerId, startAt,
+      warnings: (saved?.value.warnings ?? card.warnings) as BookingAcceptResult['warnings'] };
     cards.delete(cardId);
     return result;
   }

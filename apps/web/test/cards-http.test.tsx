@@ -1,0 +1,139 @@
+// F01-c 예약·문의 카드 실제 API(S05 계약): 목록 읽기, 수락·문의 완료·치우기 요청 모양, 오류 코드, 홈 화면 연결. fetch를 흉내 낸다. 합성 데이터만.
+import type { BookingAccepted, BookingCard, InquiryCard } from '@bv/contracts';
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router';
+import { describe, expect, it } from 'vitest';
+import { createHttpActionsApi } from '@/features/actions/httpApi';
+import { createHttpCardsApi } from '@/features/cards/httpApi';
+import { createHttp, HttpError, NetworkError, type Fetcher } from '@/lib/http';
+import { CompletionHomePreview } from '@/pages/home/CompletionHomePreview';
+
+interface Sent { url: string; method: string; headers: Record<string, string>; body: Record<string, unknown> | undefined }
+
+const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
+const ok = (data: unknown) => new Response(JSON.stringify({ success: true, data, error: null }), { status: 200, headers: { 'Content-Type': ENVELOPE } });
+const fail = (status: number, code: string, details: unknown = {}) => new Response(
+  JSON.stringify({ success: false, data: null, error: { code, message: '서버 문구', details } }), { status, headers: { 'Content-Type': ENVELOPE } });
+
+/** 요청마다 handler가 답을 새로 만든다(Response 본문은 한 번만 읽힌다). Error를 돌려주면 연결 끊김. */
+function serve(handler: (request: Sent) => Response | Error) {
+  const sent: Sent[] = [];
+  const fetcher: Fetcher = async (url, init) => {
+    const request = { url, method: init.method ?? 'GET', headers: init.headers as Record<string, string>,
+      body: init.body ? JSON.parse(init.body as string) : undefined };
+    sent.push(request);
+    const reply = handler(request);
+    if (reply instanceof Error) throw reply;
+    return reply;
+  };
+  const http = createHttp(fetcher);
+  return { sent, cards: createHttpCardsApi(http), actions: createHttpActionsApi(http), writes: () => sent.filter(({ method }) => method === 'POST') };
+}
+
+const base = { status: 'pending', channel: 'sms', receivedAt: '2026-12-09T00:00:00Z', expiresAt: '2026-12-10T06:00:00Z', quickAcceptable: false } as const;
+const booking: BookingCard = { ...base, id: 'b1', kind: 'booking_registration', cardVersion: 2, summary: '내일 오후 3시에 예약하고 싶어요',
+  customer: { id: null, name: '고객K', phone: '01000000201', hidden: false }, startAt: '2026-12-10T06:00:00Z', durationMin: null,
+  menu: { id: 'm1', name: '수분 관리' }, timeCheck: null, warnings: [] };
+const inquiry: InquiryCard = { ...base, id: 'q1', kind: 'inquiry', cardVersion: 1, summary: '토요일 오후 되나요',
+  customer: { id: null, name: '고객N', phone: '01000000205', hidden: false }, askedStartAt: null, suggestedReply: 'other_time', replyDraft: '' };
+const accepted: BookingAccepted = { outcome: 'accepted', result: 'as_is', editedFields: [], appointmentId: 'a1', appointmentVersion: 1, customerId: 'c1',
+  startAt: booking.startAt!, warnings: [], confirmationSms: { willSend: true, reason: null, scheduledAt: null } };
+const request = { cardVersion: 2, changes: { customerPhone: '01000000299' } };
+
+describe('예약·문의 카드 HTTP 어댑터', () => {
+  it('수락은 /accept에 손댄 칸·버전·acceptSurface web을 보내고 Idempotency-Key를 붙인다. 다시 보내도 본문·키가 같다', async () => {
+    const { cards, sent } = serve(() => ok(accepted));
+    expect(await cards.accept('b1', request, 'key-1')).toMatchObject({ outcome: 'accepted', startAt: booking.startAt, warnings: [] });
+    await cards.accept('b1', request, 'key-1');
+    expect(sent[0]).toMatchObject({ url: '/api/actions/b1/accept', method: 'POST',
+      body: { cardVersion: 2, changes: { customerPhone: '01000000299' }, acceptSurface: 'web' } });
+    expect(sent[0]!.headers['Idempotency-Key']).toBe('key-1');
+    expect(sent[0]!.headers.Accept?.startsWith(ENVELOPE)).toBe(true);
+    expect(sent[1]).toEqual(sent[0]);
+  });
+
+  it('문의 완료는 /reply, 치우기는 /dismiss(mode soft)에 카드 버전과 키를 보낸다', async () => {
+    const { cards, sent } = serve(() => ok({ status: 'resolved' }));
+    await cards.complete('q1', 1, 'key-2');
+    await cards.dismiss('b1', 2, 'key-3');
+    expect(sent.map(({ url, body, headers }) => [url, body, headers['Idempotency-Key']])).toEqual([
+      ['/api/actions/q1/reply', { cardVersion: 1 }, 'key-2'],
+      ['/api/actions/b1/dismiss', { mode: 'soft', cardVersion: 2 }, 'key-3'],
+    ]);
+  });
+
+  it.each([
+    [422, 'VALIDATION_FAILED', { fields: [{ field: 'startAt', code: 'REQUIRED' }] }],
+    [422, 'BLANKS_UNCONFIRMED', { fields: ['menu'] }],
+    [422, 'IDEMPOTENCY_KEY_REUSED', {}],
+    [409, 'VERSION_CONFLICT', { currentVersion: 3 }],
+    [409, 'INVALID_TRANSITION', { reason: 'WRONG_KIND' }],
+    [409, 'CARD_EXPIRED', {}],
+    [404, 'NOT_FOUND', {}],
+  ])('서버 거절 %i %s는 코드·details를 바꾸지 않고 던진다', async (status, code, details) => {
+    const { cards } = serve(() => fail(status, code, details));
+    await expect(cards.accept('b1', request, 'k')).rejects.toEqual(new HttpError(status, code, details));
+    await expect(cards.complete('q1', 1, 'k')).rejects.toEqual(new HttpError(status, code, details));
+  });
+
+  it('연결 끊김과 수락 결과가 아닌 성공 본문은 결과 모름(NetworkError)이다', async () => {
+    await expect(serve(() => new TypeError('offline')).cards.accept('b1', request, 'k')).rejects.toBeInstanceOf(NetworkError);
+    await expect(serve(() => ok({ status: 'resolved' })).cards.accept('b1', request, 'k')).rejects.toBeInstanceOf(NetworkError);
+  });
+});
+
+describe('홈 — 실제 API로 읽은 예약·문의 카드', () => {
+  const home = (server: ReturnType<typeof serve>) => {
+    render(<MemoryRouter><CompletionHomePreview api={server.actions} cards={server.cards} contacts={null} /></MemoryRouter>);
+    return userEvent.setup();
+  };
+  const row = (name: RegExp) => screen.findByRole('button', { name });
+
+  it('대기 목록의 예약·문의 카드를 보이고, 수락하면 서버에 보낸 뒤 안내하고 목록을 다시 읽는다', async () => {
+    let pending: unknown[] = [booking, inquiry];
+    const server = serve(({ method }) => {
+      if (method === 'GET') return ok({ actions: pending, nextCursor: null });
+      pending = [inquiry];
+      return ok(accepted);
+    });
+    const user = home(server);
+    expect(await row(/문의.*고객N/)).toBeInTheDocument();
+    await user.click(await row(/예약.*고객K/));
+    expect(server.writes()).toEqual([]); // 열어 보기만으로는 쓰지 않는다(ST-M5-4)
+    await user.click(screen.getByRole('button', { name: '수락' }));
+    expect(await screen.findByText('고객K님 예약을 넣었어요.')).toBeInTheDocument();
+    expect(server.writes()).toMatchObject([{ url: '/api/actions/b1/accept', body: { cardVersion: 2, changes: {}, acceptSurface: 'web' } }]);
+    expect(screen.queryByRole('button', { name: /고객K/ })).not.toBeInTheDocument();
+  });
+
+  it('목록을 읽지 못하면 "카드 없음"이 아니라 실패와 [다시 시도]를 보이고, 다시 시도하면 카드가 보인다', async () => {
+    let down = true;
+    const user = home(serve(() => (down ? fail(503, 'UNAVAILABLE') : ok({ actions: [booking], nextCursor: null }))));
+    const queue = screen.getByRole('region', { name: /내가 허가할 일/ });
+    expect(await within(queue).findByText('불러오지 못했어요')).toBeInTheDocument();
+    expect(within(queue).queryByText(/없어요/)).not.toBeInTheDocument();
+    down = false;
+    await user.click(within(queue).getByRole('button', { name: '다시 시도' }));
+    expect(await row(/예약.*고객K/)).toBeInTheDocument();
+  });
+
+  it('422 칸 오류는 상세를 둔 채 알리고, 409 버전 충돌은 새 카드로 다시 열어 알린다', async () => {
+    let reply = fail(422, 'VALIDATION_FAILED', { fields: [{ field: 'startAt', code: 'REQUIRED' }] });
+    let version = 2;
+    const server = serve(({ method }) => (method === 'GET' ? ok({ actions: [{ ...booking, cardVersion: version }], nextCursor: null }) : reply));
+    const user = home(server);
+    await user.click(await row(/예약.*고객K/));
+    await user.click(screen.getByRole('button', { name: '수락' }));
+    expect(await screen.findByText('날짜·시각과 이름이나 번호를 확인해 주세요.')).toBeInTheDocument();
+    expect(screen.getByRole('complementary', { name: '예약 카드 상세' })).toBeInTheDocument();
+    reply = fail(409, 'VERSION_CONFLICT', { currentVersion: 3 });
+    version = 3;
+    await user.click(screen.getByRole('button', { name: '수락' }));
+    expect(await screen.findByText(/새 연락으로 카드가 바뀌었어요/)).toBeInTheDocument();
+    reply = ok(accepted);
+    await user.click(await screen.findByRole('button', { name: '수락' }));
+    expect(await screen.findByText('고객K님 예약을 넣었어요.')).toBeInTheDocument();
+    expect(server.writes().map(({ body }) => body?.cardVersion)).toEqual([2, 2, 3]);
+  });
+});

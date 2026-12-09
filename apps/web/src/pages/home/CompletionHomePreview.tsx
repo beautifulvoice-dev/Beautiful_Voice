@@ -55,7 +55,7 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
 }) {
   // 실제·가짜는 다른 창구처럼 apiMode로 고른다. 테스트는 api를 주입한다.
   const api = useActionsApi(supplied);
-  // 예약·문의 카드 수락 창구. 실제 구현 전(null)에는 그 카드를 보이지 않는다(설계 20 D13).
+  // 예약·문의 카드 수락 창구. 창구가 없으면(null 주입) 수락할 수 없는 카드를 보이지 않는다.
   const cardsApi = useCardsApi(suppliedCards);
   const preview = useCardPreview(suppliedPreview);
   const phone = useIsPhone();
