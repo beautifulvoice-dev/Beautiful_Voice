@@ -132,7 +132,7 @@ paths:
       parameters: *catalog_write_parameters
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [name], properties: {name: {type: string}}}}}}
       responses:
-        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/Staff'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [staffMember], properties: {staffMember: {$ref: '#/components/schemas/Staff'}}}}}]}}}}
+        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/Staff'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [staff, staffMember], properties: {staff: {$ref: '#/components/schemas/Staff'}, staffMember: {deprecated: true, description: '1단계 호환(옛 웹). 2단계에서 뺀다', allOf: [{$ref: '#/components/schemas/Staff'}]}}}}}]}}}}
         '422': {$ref: '#/components/responses/NegotiatedError'}
         default: {$ref: '#/components/responses/NegotiatedError'}
   /api/staff/{staffId}:
@@ -143,7 +143,7 @@ paths:
       parameters: *catalog_write_parameters
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [version], properties: {version: {type: integer}, name: {type: string}, active: {type: boolean}}}}}}
       responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Staff'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [staffMember], properties: {staffMember: {$ref: '#/components/schemas/Staff'}}}}}]}}}}
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Staff'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [staff, staffMember], properties: {staff: {$ref: '#/components/schemas/Staff'}, staffMember: {deprecated: true, description: '1단계 호환(옛 웹). 2단계에서 뺀다', allOf: [{$ref: '#/components/schemas/Staff'}]}}}}}]}}}}
         '409': {$ref: '#/components/responses/NegotiatedError'}
         '422': {$ref: '#/components/responses/NegotiatedError'}
         default: {$ref: '#/components/responses/NegotiatedError'}

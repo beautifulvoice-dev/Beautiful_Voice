@@ -190,8 +190,9 @@ test('설정 6개(영업시간·매장 정보·예약 규칙 GET·PUT)와 휴무
     'post /api/menus': ['menu'],
     'patch /api/menus/{menuId}': ['menu'],
     'get /api/staff': ['staff'],
-    'post /api/staff': ['staffMember'],
-    'patch /api/staff/{staffId}': ['staffMember'],
+    // 1단계 호환: 하나도 staff로 감싸되 옛 웹이 읽는 staffMember를 함께 준다(2단계에서 뺀다).
+    'post /api/staff': ['staff', 'staffMember'],
+    'patch /api/staff/{staffId}': ['staff', 'staffMember'],
   };
   const required = (schema) => schema.$ref ? required(resolve(crm, schema.$ref))
     : schema.allOf ? schema.allOf.flatMap(required) : schema.required;
