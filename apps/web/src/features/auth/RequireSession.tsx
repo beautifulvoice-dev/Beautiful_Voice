@@ -1,12 +1,38 @@
 // 로그인한 원장만 매장 화면을 본다. 안 했으면 /login, 확인 자체가 실패하면 다시 시도(CAL-8).
-import { useState, type ReactNode } from 'react';
-import { Navigate } from 'react-router';
+// 쓰는 도중 로그인이 끝나면(어느 API든 401, 또는 탭으로 돌아와 다시 확인했을 때 세션 없음) /login?error=UNAUTHENTICATED.
+import { useEffect, useState, type ReactNode } from 'react';
+import { Navigate, useNavigate } from 'react-router';
 import { ErrorState } from '@/components/states/DataState';
+import { onUnauthorized } from '@/lib/http';
 import { useLoad } from '@/lib/useLoad';
 import { SessionProvider, useSessionLoader } from './session';
 
+const SESSION_ENDED = '/login?error=UNAUTHENTICATED';
+
 export function RequireSession({ children }: { children: ReactNode }) {
-  const { state, reload } = useLoad(useSessionLoader());
+  const loader = useSessionLoader();
+  const { state, reload } = useLoad(loader);
+  const navigate = useNavigate();
+  const signedIn = state.status === 'ok' && state.data !== null && !state.data.consent;
+
+  useEffect(() => {
+    if (!signedIn) return;
+    const toLogin = () => void navigate(SESSION_ENDED, { replace: true });
+    const off = onUnauthorized(toLogin);
+    // 계속 묻지 않고, 원장이 탭으로 돌아올 때 한 번 확인한다(다른 기기에서 모든 기기 로그아웃 등).
+    // 확인 자체가 실패(연결 끊김·503)하면 화면을 그대로 둔다 — 다음 요청이나 다음 복귀 때 다시 본다.
+    let alive = true;
+    const recheck = () => {
+      if (document.visibilityState !== 'visible') return;
+      loader().then((session) => { if (alive && !session) toLogin(); }, () => undefined);
+    };
+    document.addEventListener('visibilitychange', recheck);
+    return () => {
+      alive = false;
+      off();
+      document.removeEventListener('visibilitychange', recheck);
+    };
+  }, [signedIn, loader, navigate]);
 
   if (state.status === 'loading') return <p className="py-16 text-center text-sm text-muted-foreground">로그인 확인 중…</p>;
   if (state.status === 'error') return <ErrorState onRetry={reload} />;

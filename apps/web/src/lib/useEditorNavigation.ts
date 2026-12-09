@@ -12,6 +12,9 @@ export function useEditorNavigation({ open, dirty, busy, phone, onBack }: {
   const historyEntry = originKey.current !== null && location.key !== originKey.current
     && location.state?.bvEditor === editor;
   const blocker = useBlocker(({ currentLocation, nextLocation, historyAction }) => {
+    // 로그인이 끝나 lib/http가 로그인 화면으로 보내는 이동은 막지 않는다 — 저장 중·입력 중이어도(M2-R10, #236 리뷰).
+    // 세션이 없어 어차피 저장되지 않는 입력이다.
+    if (nextLocation.pathname === '/login') return false;
     if (!open || (!dirty && !busy)) return false;
     if (historyAction === 'POP' && nextLocation.key === originKey.current) return finishBack.current === null;
     return currentLocation.pathname !== nextLocation.pathname;

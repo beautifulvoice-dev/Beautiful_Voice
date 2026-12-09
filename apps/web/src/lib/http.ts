@@ -26,6 +26,18 @@ export class NetworkError extends Error {
 
 const ENVELOPE_MEDIA_TYPE = 'application/vnd.beautifulvoice.envelope+json';
 
+// 쓰는 도중 로그인이 끝나면(401) 화면마다 따로 처리하지 않고 한 곳에서 로그인 화면으로 보낸다(12/07 멘토 피드백, M2-R10).
+// RequireSession이 로그인한 동안만 건다. 호출한 쪽에는 그대로 HttpError(401)를 던진다.
+let unauthorizedHandler: (() => void) | null = null;
+
+/** 401 응답을 받으면 부를 함수를 건다. 돌려준 함수로 푼다(그사이 다른 함수가 걸렸으면 그대로 둔다). */
+export function onUnauthorized(handler: () => void): () => void {
+  unauthorizedHandler = handler;
+  return () => {
+    if (unauthorizedHandler === handler) unauthorizedHandler = null;
+  };
+}
+
 export type Query = Record<string, string | number | boolean | null | undefined>;
 
 export interface RequestOptions {
@@ -105,6 +117,7 @@ export function createHttp(fetcher: Fetcher = (input, init) => fetch(input, init
       throw new NetworkError();
     }
     if (response.status === 204) return undefined as T;
+    if (response.status === 401) unauthorizedHandler?.();
     if (!response.ok) {
       type ErrorBody = { code?: unknown; details?: unknown };
       const payload = (await response.json().catch(() => null)) as (ErrorBody & { error?: ErrorBody }) | null;
