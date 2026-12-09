@@ -54,8 +54,7 @@ function Banner({ api }: { api: ContactsApi }) {
   );
 }
 
-/** login: 로그인이 끝났다(401) — 다시 로그인하러 가는 링크를 함께 보인다. */
-type Notice = { text: string; alert?: boolean; login?: true };
+type Notice = { text: string; alert?: boolean };
 
 export function UnreadContactsPage({ api: supplied }: { api?: ContactsApi | null }) {
   const api = useContactsApi(supplied);
@@ -90,7 +89,6 @@ function ContactsScreen({ api }: { api: ContactsApi }) {
       {notice && (
         <p role={notice.alert ? 'alert' : 'status'} className="mb-3 rounded-xl border border-line px-4 py-3 text-sm">
           {notice.text}
-          {notice.login && <Link to="/login" className="ml-2 font-semibold text-brand-text underline">다시 로그인</Link>}
         </p>
       )}
       <div className="grid items-start overflow-hidden rounded-xl border border-line md:grid-cols-[7fr_5fr]">
@@ -159,8 +157,7 @@ function ContactDetail({ api, contact, done, notify }: {
       key.current = randomKey();
       // 늦게 온 녹음으로 자동 판정돼 빠졌거나(409 INVALID_TRANSITION) 버전이 바뀌었거나 없어졌다(404).
       if (error.status === 409 || error.status === 404) done({ alert: true, text: '그사이 바뀌었어요. 목록을 다시 불러왔어요.' });
-      // 로그인 만료는 다른 화면처럼 다시 로그인하게 한다(캘린더·CSV와 같은 문구).
-      else if (error.status === 401) notify({ alert: true, text: '로그인이 끝났어요. 다시 로그인해 주세요.', login: true });
+      // 로그인 만료(401)는 lib/http가 로그인 화면으로 보낸다(RequireSession).
       else notify({ alert: true, text: REJECTED_TEXT });
     } finally { setBusy(false); }
   }
