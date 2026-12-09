@@ -224,12 +224,22 @@ test('차감취소 거래와 이미 취소된 차감은 고치기·지움을 막
 test('AI 실행기 역할은 거래를 고치지도, 변경 내역을 쓰지도 읽지도 못한다', async () => {
   const customerId = await customer();
   const entry = await manual(customerId, 'payment', 1000);
+  // CI에는 AI 실행기 접속 주소가 없어 s4-wallet 테스트처럼 관리자 연결에서 역할을 바꿔 쓴다.
   for (const sql of [
     "UPDATE crm.wallet_entry SET memo = 'x' WHERE id = $1",
     'UPDATE crm.wallet_entry SET deleted_at = now() WHERE id = $1',
     "INSERT INTO crm.wallet_entry_revision (shop_id, entry_id, seq, kind, before_json, after_json, actor_id) SELECT shop_id, id, 1, 'edit', '{}', '{}', id FROM crm.wallet_entry WHERE id = $1",
     'SELECT 1 FROM crm.wallet_entry_revision WHERE entry_id = $1',
-  ]) await assert.rejects(database.withAiExecutor(shop, (tx) => tx.query(sql, [entry.id])), { code: '42501' }, sql);
+  ]) {
+    await admin.query('BEGIN');
+    try {
+      await admin.query('SET LOCAL ROLE bv_ai_executor');
+      await admin.query("SELECT set_config('app.shop_id', $1, true)", [shop]);
+      await assert.rejects(admin.query(sql, [entry.id]), { code: '42501' }, sql);
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+  }
   // 앱 역할도 고객·단위는 못 바꾼다(지우고 새로).
   await assert.rejects(inShop((tx) => tx.query("UPDATE crm.wallet_entry SET unit_type = 'sessions' WHERE id = $1", [entry.id])), { code: '42501' });
 });
