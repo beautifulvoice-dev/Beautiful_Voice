@@ -74,13 +74,14 @@ export async function requireOwnerRequest(
 async function verifyOwnerToken(database: DatabaseService, token: string, surface: OwnerSurface): Promise<OwnerIdentity> {
   if (!token) throw unauthorized();
   if (isSessionToken(token)) {
-    // S03 DB 세션: 폐기·만료·소속 변경이면 null. 웹 쿠키 토큰을 Bearer로(또는 반대로) 쓰면 거절한다.
-    const session = await database.resolveOwnerSession(token);
-    if (!session || session.surface !== surface) throw unauthorized();
+    // S03 DB 세션: 폐기·만료·소속 변경이면 null. 웹 쿠키 토큰을 Bearer로(또는 반대로) 쓰면 연장 없이 거절한다.
+    const session = await database.resolveOwnerSession(token, surface);
+    if (!session) throw unauthorized();
     return { userId: session.userId, shopId: session.shopId, sessionId: session.sessionId };
   }
-  // ASSUMPTION: 전환기에는 DB 세션 전에 서명한 토큰도 받는다(웹 쿠키는 최대 30일). 이 토큰은 로그아웃으로 끊을 수 없다.
-  // 테스트의 서명 토큰을 DB 세션으로 옮긴 뒤 이 길을 지운다.
+  // 예전 서명 토큰은 DB에 줄이 없어 로그아웃으로 끊을 수 없다. 운영에서는 받지 않는다(모든 기기 로그아웃 즉시 차단, ST-M2-34).
+  // 배포 때 예전 쿠키를 가진 원장은 한 번 다시 로그인한다. 테스트의 서명 토큰을 DB 세션으로 옮긴 뒤 이 길을 지운다.
+  if (process.env.NODE_ENV === 'production') throw unauthorized();
   const config = authConfig();
   if (!config) throw new ApiError(503, 'AUTH_UNAVAILABLE', '로그인을 사용할 수 없습니다.');
   const session = verifyCookie(config.key, surface === 'web' ? 'owner-session' : APP_SESSION_PURPOSE, token);

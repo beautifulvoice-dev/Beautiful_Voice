@@ -78,9 +78,12 @@ paths:
       description: |
         Without a body or with scope current, revokes only the session that sent the request (D-140).
         With scope all (pilot aliases all:true / revokeAll:true, D-122), revokes every live web and app session of the shop (ST-M2-34).
+        Logging out all devices is web only (M2-R10): an app Bearer request with scope all gets 403 FORBIDDEN.
         A missing, expired or revoked session is not an error: the cookie is cleared and revoked is cookie_only.
-        Repeating the request gives the same result, so no Idempotency-Key is needed.
-        Web cookie requests must come from the web origin (403 INVALID_ORIGIN).
+        A retry after a lost response also gets cookie_only; treat it as success, because the session stays revoked.
+        That is why no Idempotency-Key is needed.
+        Web cookie requests must come from the web origin (403 INVALID_ORIGIN), checked before the session is looked up.
+        Logging in again from the same browser revokes that browser's previous session (D-140).
       security: [{ownerSession: []}, {appBearer: []}, {}]
       requestBody:
         required: false

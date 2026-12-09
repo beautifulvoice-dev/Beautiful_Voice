@@ -13,7 +13,7 @@ import { DatabaseService } from './database.service';
 import { KakaoLoginError, kakaoAuthorizationUrl, verifyKakaoCallback } from './kakao-login';
 import { isInviteToken } from './provisioning/open-shop';
 import {
-  authConfig, CALLBACK_PATH, makeCookie, ownerConsent, readCookie, SESSION_COOKIE,
+  authConfig, CALLBACK_PATH, isSessionToken, makeCookie, ownerConsent, readCookie, SESSION_COOKIE,
   SESSION_SECONDS, signCookie, STATE_COOKIE, STATE_SECONDS, verifyCookie,
 } from './owner-session';
 
@@ -72,6 +72,12 @@ export class OwnerAuthController {
     const owner = invite ? await this.redeemInvite(invite, kakaoId) : await this.database.findKakaoOwner(kakaoId);
     if (!owner) throw new ApiError(403, 'OWNER_NOT_REGISTERED', '등록된 원장 계정이 아닙니다.');
     // S03: 로그인마다 DB 세션 한 줄(M2-R8). 쿠키에는 랜덤 토큰만 두고 DB에는 해시만 남는다.
+    // 같은 브라우저에서 다시 로그인하면 그 브라우저의 이전 세션을 끊는다(D-140). 다른 기기는 그대로다.
+    const previous = readCookie(request.headers.cookie, SESSION_COOKIE);
+    if (isSessionToken(previous)) {
+      const session = await this.database.resolveOwnerSession(previous, 'web');
+      if (session) await this.database.revokeOwnerSession(session.shopId, session.sessionId);
+    }
     const { token } = await this.database.createOwnerSession(owner, 'web');
     response.setHeader('Set-Cookie', [clearState, makeCookie(SESSION_COOKIE, token, SESSION_SECONDS, '/api', config.secure)]);
   }
@@ -103,7 +109,8 @@ export class OwnerAuthController {
   /**
    * 로그아웃(ST-M2-34, D-140). 기본은 이 기기만 끊고, {scope:'all'}이면 그 매장의 웹·앱 세션을 모두 끊는다.
    * 파일럿 앱·웹의 본문({all|revokeAll:true})과 응답({ok, revoked, revokedAll})을 그대로 받는다(D-122).
-   * 이미 끊긴 세션이면 쿠키만 지운다(cookie_only). 같은 요청을 다시 보내도 결과가 같아 멱등 키는 두지 않는다.
+   * 이미 끊긴 세션이면 쿠키만 지운다(cookie_only). 응답을 잃고 다시 보내면 cookie_only가 오는데 이것도 성공이다.
+   * 결과(그 세션은 끊김)가 같아 멱등 키는 두지 않는다.
    */
   @Post('auth/logout')
   @HttpCode(200)
@@ -114,12 +121,16 @@ export class OwnerAuthController {
     @Body() body: unknown,
   ): Promise<OwnerLogoutResponse> {
     const all = isLogoutAll(body);
+    const web = request.headers.authorization === undefined;
+    // 쿠키 요청은 세션을 찾기 전에 출처부터 본다. 다른 사이트의 form POST가 쿠키를 지우지 못하게 한다.
+    if (web) requireSameOrigin(request);
+    // 모든 기기 로그아웃은 웹 설정에서만(M2-R10). 잃어버린 폰으로 다른 기기를 끊지 못하게 한다.
+    if (all && !web) throw new ApiError(403, 'FORBIDDEN', '모든 기기 로그아웃은 웹 설정에서 할 수 있어요.');
     const owner = await requireOwnerRequest(this.database, request).catch((error: unknown) => {
       if (error instanceof ApiError && error.status === 401) return null;
       throw error;
     });
-    if (owner?.surface === 'web') requireSameOrigin(request);
-    if (request.headers.authorization === undefined) {
+    if (web) {
       response.setHeader('Set-Cookie', makeCookie(SESSION_COOKIE, '', 0, '/api', authConfig()?.secure ?? true));
     }
     if (!owner || (!all && !owner.sessionId)) return { ok: true, revoked: 'cookie_only', revokedAll: false };
