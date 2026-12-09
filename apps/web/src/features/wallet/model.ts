@@ -2,6 +2,8 @@
 import type {
   CustomerWalletEntry as WalletEntry, CustomerWalletSummary as WalletSummary, DeductCancelWarning, PassSummary, WalletEntryLabel,
 } from '@bv/contracts';
+import { applyEntryEdit, type EditLabel } from '@bv/wallet';
+import { formatNoteTime } from '@/features/customers/model';
 
 export type { PassSummary, WalletEntry, WalletSummary };
 
@@ -32,8 +34,11 @@ export function formatDelta(unitType: 'amount' | 'sessions', delta: number): str
   return `${delta > 0 ? '+' : ''}${formatValue(unitType, delta)}`;
 }
 
-/** 가짜 저장소용 — 서버는 @bv/wallet의 같은 값을 쓴다. */
-export const DEDUCT_CANCEL_WINDOW_MS = 24 * 60 * 60 * 1000;
+/** 거래 한 줄: "11월 18일(수) 오후 4:10 차감 -4회" — 버튼 이름과 창 안내에 같이 쓴다. */
+export const entryLine = (entry: WalletEntry) => `${formatNoteTime(entry.createdAt)} ${LABEL_TEXT[entry.label]} ${formatDelta(entry.unitType, entry.signedDelta)}`;
+
+/** 가짜 저장소용 — 서버와 같은 값. */
+export { DEDUCT_CANCEL_WINDOW_MS } from '@bv/wallet';
 
 /** [차감취소]를 보일까: 서버가 준 마감 전인 줄만. 최종 판정은 서버가 한다. */
 export function canCancel(entry: WalletEntry, now = Date.now()): boolean {
@@ -51,6 +56,17 @@ export function cancelNotice(warnings: DeductCancelWarning[]): string {
   if (has('POST_VISIT_ALREADY_SENT')) lines.push('차감 안내 문자는 이미 발송 요청이 접수됐어요. 필요하면 손님에게 직접 알려 주세요.');
   if (has('POST_VISIT_SEND_UNCONFIRMED')) lines.push('차감 안내 문자의 발송 여부를 확인할 수 없어요. 필요하면 손님에게 직접 알려 주세요.');
   return lines.join(' ');
+}
+
+/** 고칠 때 고를 수 있는 종류 — 서버와 같은 규칙(같은 부호끼리만). 하나 이하면 종류를 못 바꾸는 거래다(예약에 딸림·장부에서 옮김). */
+export function editLabels(entry: WalletEntry): EditLabel[] {
+  return (['payment', 'refund', 'deduct', 'payment_cancel'] as const).filter((label) => applyEntryEdit(entry, { label }).ok);
+}
+
+/** 고치기·지움 뒤 원장에게 보이는 안내(D-138). 이미 나간 사후 문자는 고쳐지지 않는다. */
+export function patchNotice(voided: boolean, warnings: DeductCancelWarning[]): string {
+  const done = voided ? '거래를 지웠어요.' : '거래를 고쳤어요.';
+  return warnings.some((w) => w.code === 'POST_VISIT_ALREADY_SENT') ? `${done} 이미 발송된 사후 문자의 잔액·횟수 안내와 달라집니다.` : done;
 }
 
 /** 서버 오류 → 원장이 알아들을 문구. 결과를 모르면(연결 끊김·5xx) 같은 키로 다시 보내게 한다. */

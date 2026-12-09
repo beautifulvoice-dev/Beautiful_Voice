@@ -1,19 +1,22 @@
 // 고객 상세의 지갑(F3 · S4, rev.3.1 §4.3 D-4, 설계 13 D5): 요약만 먼저 — 횟수권(대표 먼저)과 선불금 잔액 카드.
 // 카드를 누르면 바로 아래에 그 항목의 거래 내역이 펼쳐진다(최신순, 더 보기). 음수는 실패가 아니라 빨간 경고로 보인다(§4.3-4).
 // [+ 내역 추가](결제·차감)·[+ 횟수권](구매·발급)으로 쓰고, 저장하면 요약과 그 항목 내역을 다시 읽는다(설계 13 §3).
-// 거래 고치기·지우기는 없다(설계 13 D2). 완료 카드 차감만 24시간 안에 [차감취소]로 반대 거래를 건다(설계 18).
+// 내역 줄에서 [고치기]·[지움]을 한다(D-138) — 차감취소 거래와 이미 취소된 차감은 뺀다. 완료 카드 차감은 24시간 안에 [차감취소]로
+// 반대 거래를 걸 수 있고(설계 18), 한 번 고치면 그 버튼이 사라진다.
 import { Badge } from '@seed-design/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatNoteTime } from '@/features/customers/model';
 import { useWalletApi } from '@/features/wallet/api';
 import {
-  cancelNotice, canCancel, formatDelta, formatValue, itemKey, LABEL_TEXT, type WalletEntry, type WalletItem, type WalletSummary,
+  cancelNotice, canCancel, entryLine, formatDelta, formatValue, itemKey, LABEL_TEXT, patchNotice, type WalletEntry, type WalletItem, type WalletSummary,
 } from '@/features/wallet/model';
 import { useRetryKey } from '@/lib/retryKey';
 import { useLoad } from '@/lib/useLoad';
 import { cn } from '@/lib/utils';
-import { CancelDeductDialog, IssuePassDialog, RecordEntryDialog } from './WalletDialogs';
+import { CancelDeductDialog, EditEntryDialog, IssuePassDialog, RecordEntryDialog, VoidEntryDialog } from './WalletDialogs';
 import { DetailSection } from './DetailSection';
+
+type EntryAction = 'cancel' | 'edit' | 'void';
 
 export function WalletPanel({ customerId }: { customerId: string }) {
   const api = useWalletApi();
@@ -25,18 +28,20 @@ export function WalletPanel({ customerId }: { customerId: string }) {
   const entryKey = useRetryKey();
   const passKey = useRetryKey();
   const cancelKey = useRetryKey();
-  const [cancelling, setCancelling] = useState<{ entry: WalletEntry; title: string } | null>(null);
+  const patchKey = useRetryKey();
+  const [acting, setActing] = useState<{ action: EntryAction; entry: WalletEntry; title: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   // 저장 뒤 열린 내역을 새로 읽게 key를 바꾼다.
   const [saved, setSaved] = useState(0);
   const after = (item: WalletItem | null) => {
     setWriting(null);
-    setCancelling(null);
+    setActing(null);
     if (item) setOpen(item);
     setSaved((n) => n + 1);
     reload();
   };
   const summary = state.status === 'ok' ? state.data : null;
+  const acted = acting && { entry: acting.entry, onClose: () => setActing(null), onReload: () => { reload(); setSaved((n) => n + 1); } };
 
   return (
     // 디자인 D-1: 상세 시트 안의 한 칸(카드 테두리 없이 머리 줄 + 선). 안쪽 항목 카드(8px)는 그대로.
@@ -63,7 +68,7 @@ export function WalletPanel({ customerId }: { customerId: string }) {
       {summary && (
         <WalletCards customerId={customerId} summary={summary} open={open} saved={saved}
           onToggle={(item) => setOpen((o) => (o && itemKey(o) === itemKey(item) ? null : item))}
-          onCancel={(entry, title) => { setNotice(null); setCancelling({ entry, title }); }} />
+          onAct={(action, entry, title) => { setNotice(null); setActing({ action, entry, title }); }} />
       )}
       {summary && writing === 'entry' && (
         <RecordEntryDialog customerId={customerId} summary={summary} initial={open} retryKey={entryKey} onClose={() => setWriting(null)} onReload={reload} onSaved={after} />
@@ -71,18 +76,25 @@ export function WalletPanel({ customerId }: { customerId: string }) {
       {summary && writing === 'pass' && (
         <IssuePassDialog customerId={customerId} summary={summary} retryKey={passKey} onClose={() => setWriting(null)} onReload={reload} onSaved={() => after(null)} />
       )}
-      {cancelling && (
-        <CancelDeductDialog entry={cancelling.entry} title={cancelling.title} retryKey={cancelKey} onClose={() => setCancelling(null)}
-          onReload={() => { reload(); setSaved((n) => n + 1); }}
+      {acted && acting.action === 'cancel' && (
+        <CancelDeductDialog {...acted} title={acting.title} retryKey={cancelKey}
           onSaved={(warnings) => { setNotice(cancelNotice(warnings)); after(open); }} />
+      )}
+      {acted && acting.action === 'edit' && (
+        <EditEntryDialog {...acted} customerId={customerId} retryKey={patchKey}
+          onSaved={(warnings) => { setNotice(patchNotice(false, warnings)); after(open); }} />
+      )}
+      {acted && acting.action === 'void' && (
+        <VoidEntryDialog {...acted} customerId={customerId} title={acting.title} retryKey={patchKey}
+          onSaved={(warnings) => { setNotice(patchNotice(true, warnings)); after(open); }} />
       )}
     </DetailSection>
   );
 }
 
-function WalletCards({ customerId, summary, open, saved, onToggle, onCancel }: {
+function WalletCards({ customerId, summary, open, saved, onToggle, onAct }: {
   customerId: string; summary: WalletSummary; open: WalletItem | null; saved: number; onToggle: (item: WalletItem) => void;
-  onCancel: (entry: WalletEntry, title: string) => void;
+  onAct: (action: EntryAction, entry: WalletEntry, title: string) => void;
 }) {
   const cards = [
     ...summary.passes.map((p) => ({
@@ -138,14 +150,16 @@ function WalletCards({ customerId, summary, open, saved, onToggle, onCancel }: {
       </ul>
       {open && openCard && (
         <History key={`${openKey}:${saved}`} customerId={customerId} item={open} title={openCard.name ?? openCard.kind}
-          onCancel={(entry) => onCancel(entry, openCard.name ?? '선불금')} />
+          onAct={(action, entry) => onAct(action, entry, openCard.name ?? '선불금')} />
       )}
     </div>
   );
 }
 
-function History({ customerId, item, title, onCancel }: {
-  customerId: string; item: WalletItem; title: string; onCancel: (entry: WalletEntry) => void;
+const ROW_ACTION = 'min-h-11 text-sm font-semibold text-brand-text underline sm:min-h-0';
+
+function History({ customerId, item, title, onAct }: {
+  customerId: string; item: WalletItem; title: string; onAct: (action: EntryAction, entry: WalletEntry) => void;
 }) {
   const api = useWalletApi();
   const passId = item.unitType === 'sessions' ? item.passId : null;
@@ -191,22 +205,30 @@ function History({ customerId, item, title, onCancel }: {
         <p className="py-1 text-sm text-ink-soft">아직 내역이 없어요</p>
       ) : (
         <ul className="flex flex-col divide-y divide-line">
-          {items.map((e) => (
-            <li key={e.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 py-2 text-sm">
-              <span className="text-ink-soft tabular-nums">{formatNoteTime(e.createdAt)}</span>
-              <span className="text-ink">{LABEL_TEXT[e.label]}</span>
-              <strong className={cn('tabular-nums', e.signedDelta < 0 ? 'text-ink' : 'text-brand-text')}>{formatDelta(e.unitType, e.signedDelta)}</strong>
-              {e.memo && <span className="text-ink-soft">{e.memo}</span>}
-              {/* 취소 줄은 원래 줄보다 늘 최신이라, 원래 줄이 보이면 그 취소 줄도 이미 불러와져 있다. */}
-              {items.some((c) => c.reversesEntryId === e.id) && <span className="text-ink-soft">취소됨</span>}
-              {canCancel(e) && (
-                <button type="button" className="ml-auto min-h-11 text-sm font-semibold text-brand-text underline sm:min-h-0"
-                  aria-label={`${formatNoteTime(e.createdAt)} 차감 ${formatDelta(e.unitType, e.signedDelta)} 취소`} onClick={() => onCancel(e)}>
-                  차감취소
-                </button>
-              )}
-            </li>
-          ))}
+          {items.map((e) => {
+            const row = entryLine(e);
+            // 취소 줄은 원래 줄보다 늘 최신이라, 원래 줄이 보이면 그 취소 줄도 이미 불러와져 있다.
+            const reversed = items.some((c) => c.reversesEntryId === e.id);
+            return (
+              <li key={e.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 py-2 text-sm">
+                <span className="text-ink-soft tabular-nums">{formatNoteTime(e.createdAt)}</span>
+                <span className="text-ink">{LABEL_TEXT[e.label]}</span>
+                <strong className={cn('tabular-nums', e.signedDelta < 0 ? 'text-ink' : 'text-brand-text')}>{formatDelta(e.unitType, e.signedDelta)}</strong>
+                {e.memo && <span className="text-ink-soft">{e.memo}</span>}
+                {reversed && <span className="text-ink-soft">취소됨</span>}
+                <span className="ml-auto flex gap-3">
+                  {canCancel(e) && <button type="button" className={ROW_ACTION} aria-label={`${row} 취소`} onClick={() => onAct('cancel', e)}>차감취소</button>}
+                  {/* 되돌린 차감 한 쌍(차감취소 거래와 그 원래 차감)은 고치지도 지우지도 못한다(답 전 기본값, BVphaseweb#91). */}
+                  {e.label !== 'deduct_cancel' && !reversed && (
+                    <>
+                      <button type="button" className={ROW_ACTION} aria-label={`${row} 고치기`} onClick={() => onAct('edit', e)}>고치기</button>
+                      <button type="button" className={ROW_ACTION} aria-label={`${row} 지움`} onClick={() => onAct('void', e)}>지움</button>
+                    </>
+                  )}
+                </span>
+              </li>
+            );
+          })}
         </ul>
       )}
       {cursor && !failed && (

@@ -1,6 +1,7 @@
 // 고객 지갑 창구(S4 서버 #94, wallet.openapi.yaml). 화면은 이 인터페이스만 안다.
 // 매장은 로그인 세션으로 정해진다(ADR-0009 A단계) — 주소·본문에 매장 ID가 없다.
-import type { CustomerPass, DeductCancelled, PassInput, WalletEntryInput, WalletEntryRecorded } from '@bv/contracts';
+import type { CustomerPass, DeductCancelled, PassInput, WalletEntryInput, WalletEntryPatch, WalletEntryPatched, WalletEntryRecorded } from '@bv/contracts';
+import { applyEntryEdit, validateEntryPatch } from '@bv/wallet';
 import { createContext, useContext, useMemo } from 'react';
 import { FAKE_API } from '@/lib/apiMode';
 import { http, HttpError, NetworkError } from '@/lib/http';
@@ -23,6 +24,8 @@ export interface WalletApi {
   issuePass(input: PassInput, options: WalletWriteOptions): Promise<CustomerPass>;
   /** 완료 카드 차감취소(설계 18): 같은 크기의 반대 거래 하나. version은 원래 차감 거래의 것. */
   cancelDeduct(entry: { id: string; version: number }, options: WalletWriteOptions): Promise<DeductCancelled>;
+  /** 거래 고치기·지움 표시(D-138). version은 그 거래의 것. 지운 거래는 내역과 잔액에서 빠진다. */
+  patchEntry(customerId: string, entryId: string, patch: WalletEntryPatch, options: WalletWriteOptions): Promise<WalletEntryPatched>;
 }
 
 /** 저장 실패 → 화면 문구. 필드 NOT_FOUND는 고르던 항목이 사라진 것이라 요약을 다시 불러온다(설계 13 §5). */
@@ -45,6 +48,8 @@ export function toWalletProblem(err: unknown): WalletProblem {
   if (err instanceof HttpError && err.code === 'VALIDATION_FAILED' && Array.isArray(err.details.fields)) {
     const fields = err.details.fields as { field: string; code: string }[];
     const has = (field: string, code?: string) => fields.some((f) => f.field === field && (!code || f.code === code));
+    // 차감취소 거래와 이미 취소된 차감은 고치기·지움을 막는다(답 전 기본값, BVphaseweb#91).
+    if (has('entryId', 'NOT_ALLOWED')) return { message: '되돌린 차감은 고칠 수 없어요.', reload: true };
     if (has('passId', 'NOT_FOUND')) return { message: '횟수권을 찾지 못했어요. 다시 골라 주세요.', reload: true };
     if (has('menuId', 'NOT_FOUND')) return { message: '메뉴를 찾지 못했어요. 다시 골라 주세요.' };
     if (has('customerId', 'NOT_FOUND')) return { message: '고객 정보를 찾지 못했어요. 고객 목록에서 다시 열어 주세요.' };
@@ -73,8 +78,10 @@ export function createMemoryWalletApi(seed: MemoryWalletSeed = seedWallet()): Wa
   const entries: StoredEntry[] = seed.entries.map((e) => ({
     ...e, id: `w${++n}`, appointmentId: e.appointmentId ?? null, cycleSeq: e.appointmentId ? 1 : null, reversesEntryId: null, version: 1, updatedAt: e.createdAt,
   }));
-  // 서버와 같은 규칙: 아직 취소하지 않은 완료 카드 차감만 createdAt + 24시간.
-  const cancellableUntil = (e: StoredEntry) => (e.label === 'deduct' && e.appointmentId && !entries.some((r) => r.reversesEntryId === e.id)
+  /** 한 번이라도 고친 거래 — 고친 차감은 차감취소가 막힌다(D-138). */
+  const edited = new Set<string>();
+  // 서버와 같은 규칙: 아직 취소하지도 고치지도 않은 완료 카드 차감만 createdAt + 24시간.
+  const cancellableUntil = (e: StoredEntry) => (e.label === 'deduct' && e.appointmentId && !edited.has(e.id) && !entries.some((r) => r.reversesEntryId === e.id)
     ? new Date(Date.parse(e.createdAt) + DEDUCT_CANCEL_WINDOW_MS).toISOString() : null);
   const view = ({ customerId, ...entry }: StoredEntry): WalletEntry => {
     void customerId;
@@ -142,6 +149,7 @@ export function createMemoryWalletApi(seed: MemoryWalletSeed = seedWallet()): Wa
         if (original.version !== entry.version) throw new HttpError(409, 'VERSION_CONFLICT', { currentVersion: original.version });
         const done = entries.find((e) => e.reversesEntryId === original.id);
         if (done) throw new HttpError(409, 'DEDUCT_ALREADY_CANCELLED', { cancelEntryId: done.id });
+        if (edited.has(original.id)) throw new HttpError(409, 'DEDUCT_EDITED', {});
         // 서버처럼 마감 시각을 details.cancellableUntil에 담는다(위에서 취소·종류를 걸렀으니 마감은 늘 있다).
         const until = cancellableUntil(original)!;
         if (Date.now() >= Date.parse(until)) throw new HttpError(409, 'DEDUCT_CANCEL_EXPIRED', { cancellableUntil: until });
@@ -150,6 +158,29 @@ export function createMemoryWalletApi(seed: MemoryWalletSeed = seedWallet()): Wa
           appointmentId, cycleSeq, reversesEntryId: original.id });
         const after = sum(customerId, passId);
         return { ...row, cancellableUntil: null, prepaidBalance: passId ? null : after, remainingSessions: passId ? after : null, warnings: [] };
+      });
+    },
+    patchEntry(customerId, entryId, patch, { idempotencyKey }) {
+      return once(idempotencyKey, () => {
+        const checked = validateEntryPatch(patch);
+        if (!checked.ok) throw new HttpError(422, 'VALIDATION_FAILED', { fields: checked.errors });
+        const at = entries.findIndex((e) => e.id === entryId && e.customerId === customerId);
+        const row = entries[at];
+        if (!row) throw new HttpError(404, 'NOT_FOUND', {});
+        if (row.version !== patch.version) throw new HttpError(409, 'VERSION_CONFLICT', { currentVersion: row.version });
+        if (row.label === 'deduct_cancel' || entries.some((e) => e.reversesEntryId === row.id)) throw invalid('entryId', 'NOT_ALLOWED');
+        // 지운 거래는 서버에서도 다시 읽히지 않는다(내역·잔액·차감취소 모두 404) — 가짜는 그냥 뺀다.
+        if (checked.value.voided) entries.splice(at, 1);
+        else {
+          const next = applyEntryEdit(row, checked.value);
+          if (!next.ok) throw new HttpError(422, 'VALIDATION_FAILED', { fields: next.errors });
+          const { changed, ...values } = next.value;
+          if (changed) {
+            Object.assign(row, values, { version: row.version + 1, updatedAt: new Date().toISOString() });
+            edited.add(row.id);
+          }
+        }
+        return { walletEntry: { ...view(row), cancellableUntil: null }, balanceAfter: sum(customerId, row.passId), warnings: [] };
       });
     },
   };

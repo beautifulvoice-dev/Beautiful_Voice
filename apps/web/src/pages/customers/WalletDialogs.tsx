@@ -1,7 +1,7 @@
 // 지갑 쓰기 창(F3 · S4, 설계 13 §3·§4): [+ 내역 추가] 결제·차감, [+ 횟수권] 구매·발급.
 // 값은 양수만 보내고 부호는 서버가 정한다. 같은 내용 재전송은 같은 Idempotency-Key(응답 유실 뒤 두 번 기록되지 않게, 절대 규칙 6).
 // 저장 결과를 모르면(연결 끊김·5xx) 키를 그대로 두고, 서버가 거절하면 키를 비운다.
-import type { DeductCancelWarning, Menu } from '@bv/contracts';
+import type { DeductCancelWarning, Menu, WalletEntryPatch } from '@bv/contracts';
 import { ActionButton, Icon, ResponsiveDialog, SegmentedControl, SegmentedControlItemHiddenInput, Select, Switch } from '@seed-design/react';
 import { Check, ChevronDown, X } from 'lucide-react';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
@@ -9,7 +9,7 @@ import { createPortal } from 'react-dom';
 import { UnsavedChangesDialog } from '@/components/UnsavedChangesDialog';
 import { useSettingsApi } from '@/features/settings/api';
 import { toWalletProblem, useWalletApi } from '@/features/wallet/api';
-import { formatValue, itemKey, type WalletEntry, type WalletItem, type WalletSummary } from '@/features/wallet/model';
+import { editLabels, entryLine, formatValue, itemKey, LABEL_TEXT, type WalletEntry, type WalletItem, type WalletSummary } from '@/features/wallet/model';
 import type { RetryKey } from '@/lib/retryKey';
 import { useEditorNavigation } from '@/lib/useEditorNavigation';
 import { useIsPhone } from '@/lib/useLayout';
@@ -190,6 +190,98 @@ export function CancelDeductDialog({ entry, title, retryKey, onClose, onReload, 
       {/* 원거래 크기 그대로 되돌린다 — 그사이 손으로 맞춘 결제·차감을 자동으로 상계하지 않는다(설계 18 권장4). */}
       <p className="text-sm text-ink-soft">이 차감만 그대로 되돌려요. 따로 기록한 결제·차감은 바뀌지 않아요.</p>
       <p className="text-sm text-ink-soft">관리 완료와 방문 기록은 그대로예요. 필요하면 캘린더에서 바꿔 주세요. 손님에게는 문자를 보내지 않아요.</p>
+      {save.message && <p role="alert" className="text-sm text-critical-text">{save.message}</p>}
+    </Dialog>
+  );
+}
+
+type PatchProps = {
+  customerId: string; entry: WalletEntry; retryKey: RetryKey; onClose: () => void; onReload: () => void;
+  onSaved: (warnings: DeductCancelWarning[]) => void;
+};
+
+/** 고치기·지움 공통 저장(D-138): 거래의 version을 함께 보내고, 서버가 준 경고를 저장 뒤 안내로 넘긴다. */
+function usePatchEntry({ customerId, entry, retryKey, onReload, onSaved }: PatchProps) {
+  const api = useWalletApi();
+  const save = useWalletSave(onReload, retryKey);
+  const send = async (patch: WalletEntryPatch) => {
+    let warnings: DeductCancelWarning[] = [];
+    const ok = await save.run({ id: entry.id, ...patch }, async (idempotencyKey) => {
+      warnings = (await api.patchEntry(customerId, entry.id, patch, { idempotencyKey })).warnings;
+    });
+    return ok ? () => onSaved(warnings) : undefined;
+  };
+  return { save, send };
+}
+
+/** 거래 고치기(D-138): 금액(양수 크기, 부호는 그대로)·종류(같은 부호끼리)·메모. 단위와 항목은 못 바꾼다 — 지우고 새로 기록한다. */
+export function EditEntryDialog(props: PatchProps) {
+  const { entry } = props;
+  const { save, send } = usePatchEntry(props);
+  const size = Math.abs(entry.signedDelta);
+  const [raw, setRaw] = useState(String(size));
+  const [label, setLabel] = useState(entry.label);
+  const [memo, setMemo] = useState(entry.memo ?? '');
+  const labels = editLabels(entry);
+  const value = parseValue(raw);
+  const nextMemo = memo.trim() || null;
+  // 바뀐 칸만 보낸다. 바뀐 게 없으면 저장을 막는다(서버도 버전을 올리지 않는다).
+  const edit = {
+    ...(value !== null && value !== size ? { value } : {}),
+    ...(label !== entry.label ? { label: label as (typeof labels)[number] } : {}),
+    ...(nextMemo !== entry.memo ? { memo: nextMemo } : {}),
+  };
+  const name = entry.unitType === 'amount' ? '금액' : '횟수';
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (value === null) return save.setMessage('1 이상의 숫자로 적어 주세요.');
+    return send({ version: entry.version, ...edit });
+  }
+
+  return (
+    <Dialog id="wallet-edit" title="거래 고치기" submit="저장" saving={save.saving} dirty={raw !== String(size) || 'label' in edit || 'memo' in edit}
+      submitDisabled={save.stale || (value !== null && Object.keys(edit).length === 0)} onClose={props.onClose} onSubmit={submit}>
+      <p className="text-sm text-ink-soft">{entryLine(entry)}</p>
+      {labels.length > 1 ? (
+        <SegmentedControl.Root aria-label="종류" value={label} onValueChange={(v) => setLabel(v as typeof label)}>
+          <SegmentedControl.Indicator />
+          {labels.map((l) => <SegmentedControl.Item key={l} value={l}><SegmentedControlItemHiddenInput />{LABEL_TEXT[l]}</SegmentedControl.Item>)}
+        </SegmentedControl.Root>
+      ) : (
+        <p className="text-sm text-ink-soft">
+          종류({LABEL_TEXT[entry.label]})는 바꿀 수 없어요. {entry.appointmentId ? '예약에 딸린 거래예요.' : '장부에서 옮긴 거래예요.'}
+        </p>
+      )}
+      <Labeled text={name}>
+        <span className={FIELD}>
+          <span className="shrink-0 text-ink-soft">{entry.signedDelta < 0 ? '−' : '+'}</span>
+          <input aria-label={name} inputMode="numeric" value={raw} onChange={(e) => setRaw(e.target.value.replace(/[^0-9,]/gu, ''))} className="w-full min-w-0 bg-transparent text-right outline-none" />
+          <span className="shrink-0 text-ink-soft">{entry.unitType === 'amount' ? '원' : '회'}</span>
+        </span>
+      </Labeled>
+      <Labeled text="메모 (선택)">
+        <input value={memo} onChange={(e) => setMemo(e.target.value)} autoComplete="off" className={FIELD} />
+      </Labeled>
+      {save.message && <p role="alert" className="text-sm text-critical-text">{save.message}</p>}
+    </Dialog>
+  );
+}
+
+/** 거래 지움 확인(D-138): 행은 남기고 지움 표시만 한다. 원장 눈에는 내역에서 사라지고 잔액에서 빠진다. */
+export function VoidEntryDialog({ title, ...props }: PatchProps & { title: string }) {
+  const { save, send } = usePatchEntry(props);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!save.stale) return send({ version: props.entry.version, voided: true });
+  }
+
+  return (
+    <Dialog id="wallet-void" title="거래 지우기" submit="지움" saving={save.saving} dirty={false} submitDisabled={save.stale} onClose={props.onClose} onSubmit={submit}>
+      <p className="text-base text-ink">이 거래를 지울까요?</p>
+      <p className="text-base text-ink">{entryLine(props.entry)}</p>
+      <p className="text-sm text-ink-soft">내역에서 사라지고 {title} 잔액에서 빠져요. 지운 거래는 되살릴 수 없으니, 잘못 지웠으면 새로 기록해 주세요.</p>
       {save.message && <p role="alert" className="text-sm text-critical-text">{save.message}</p>}
     </Dialog>
   );
