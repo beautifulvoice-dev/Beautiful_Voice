@@ -148,7 +148,7 @@ async function claimDueSms(client: PoolClient, shopId: string, now: Date, testRe
     } else if (timing.status === 'skipped_last_minute') {
       status = timing.status;
     }
-  } else {
+  } else if (due.kind === 'post_visit_approved') {
     // M8-R9: 21:00~08:00에 차례가 온 사후 문자는 대기 그대로 다음 08:00으로 미룬다(차감취소는 이 대기 문자도 취소한다).
     const nextMorning = await quietHoursNextMorning(client, now, due.timezone);
     if (nextMorning) {
