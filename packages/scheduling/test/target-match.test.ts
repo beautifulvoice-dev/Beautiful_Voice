@@ -61,5 +61,12 @@ describe("변경·취소 대상 예약 찾기 (A6 G1)", () => {
     const many = Array.from({ length: 7 }, (_, i) => appt(`d${i}`, `2026-12-${String(10 + i).padStart(2, "0")}T06:00:00Z`));
     const m = matchTargetAppointment([...many].reverse(), { date: null, time: "15:00" }, now, TZ);
     assert.deepEqual(ids(m), ["d0", "d1", "d2", "d3", "d4"]);
+    assert.equal(m.kind === "many" && m.total, 7);
+  });
+
+  it("같은 시각 예약 둘(담당자 둘)은 들어온 순서와 상관없이 id순", () => {
+    const twin = [appt("b", "2026-12-11T06:00:00Z"), appt("a", "2026-12-11T06:00:00Z")];
+    assert.deepEqual(ids(matchTargetAppointment(twin, { date: "2026-12-11", time: "15:00" }, now, TZ)), ["a", "b"]);
+    assert.deepEqual(ids(matchTargetAppointment([...twin].reverse(), { date: "2026-12-11", time: "15:00" }, now, TZ)), ["a", "b"]);
   });
 });

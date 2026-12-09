@@ -22,7 +22,8 @@ export const MAX_TARGET_CANDIDATES = 5;
 
 export type TargetMatch<T extends CustomerAppointment> =
   | { kind: "one"; appointment: T }
-  | { kind: "many"; candidates: T[] }
+  /** total은 잘리기 전 개수. 5개를 넘으면 화면이 "그 밖에 N건"을 보일 수 있다. */
+  | { kind: "many"; candidates: T[]; total: number }
   | { kind: "none" };
 
 /**
@@ -40,8 +41,9 @@ export function matchTargetAppointment<T extends CustomerAppointment>(
       const local = toLocalParts(a.startAt, timeZone);
       return (hint.date === null || local.date === hint.date) && (hint.time === null || local.time === hint.time);
     })
-    .sort((a, b) => a.startAt.getTime() - b.startAt.getTime());
+    // 같은 시각 예약(담당자 둘)도 순서가 늘 같도록 id로 한 번 더 정렬한다.
+    .sort((a, b) => a.startAt.getTime() - b.startAt.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   if (matches.length === 0) return { kind: "none" };
   if (matches.length === 1) return { kind: "one", appointment: matches[0] };
-  return { kind: "many", candidates: matches.slice(0, MAX_TARGET_CANDIDATES) };
+  return { kind: "many", candidates: matches.slice(0, MAX_TARGET_CANDIDATES), total: matches.length };
 }
