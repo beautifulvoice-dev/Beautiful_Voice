@@ -8,7 +8,7 @@ import { EmptyState, ErrorState } from '@/components/states/DataState';
 import { deductionText, expectedDeduction, followUpTitle, type ActionsApi } from '@/features/actions/api';
 import { formatPhone } from '@/features/customers/model';
 import { useActionsApi } from '@/features/actions/useActionsApi';
-import { customerText, isHomeCard, type BookingAcceptRequest, type CardsApi, type HomeCard, type HomePage } from '@/features/cards/api';
+import { acceptRejectText, confirmationSmsText, customerText, isHomeCard, type BookingAcceptRequest, type CardsApi, type HomeCard, type HomePage } from '@/features/cards/api';
 import { useCardPreview, useCardsApi } from '@/features/cards/useCardsApi';
 import type { ContactsApi } from '@/features/contacts/api';
 import { shopDate } from '@/features/calendar/model';
@@ -43,7 +43,7 @@ const warningText: Record<string, string> = {
   DUPLICATE_DEDUCTION: '중복 차감 주의 · 앞 회차 차감이 남아 있어요',
 };
 /** calendarDate: 예약을 넣었으면 [캘린더에서 보기]로 그 날짜를 연다. */
-type Notice = { text: string; alert?: boolean; calendarDate?: string };
+type Notice = { text: string; alert?: boolean; calendarDate?: string; sub?: string };
 // 차감 수단 드롭다운·수량 칸(8px 컨트롤 곡률).
 const fieldButton = 'flex h-11 w-full items-center justify-between gap-2 rounded-lg border border-control-line bg-surface px-3 text-left text-sm tabular-nums';
 /** 드롭다운 값: 'pass:<횟수권 id>' | 'prepaid' | 'skipped'. 차감 방법을 정해야 하는 카드는 추천이 없다. */
@@ -108,6 +108,7 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
     <p role={notice.alert ? 'alert' : 'status'} className="border-b border-line px-4 py-3 text-sm">
       {notice.text}
       {notice.calendarDate && <Link to={`/calendar?date=${notice.calendarDate}`} className="ml-2 font-semibold text-brand-text underline">캘린더에서 보기</Link>}
+      {notice.sub && <span className="mt-1 block text-ink-soft">{notice.sub}</span>}
     </p>
   );
   const queueHeading = useRef<HTMLHeadingElement>(null);
@@ -152,7 +153,7 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
       put();
       // 웹 수동 저장처럼 겹쳐도 넣고 알린다(rev.3.1 §4.2) — 원장이 수락한 것이므로 확인 카드로 되돌리지 않는다.
       const overlap = result.warnings.length ? ` 겹치는 일정·시간 경고 ${result.warnings.length}건이 있어요.` : '';
-      notify({ text: `${entry.label} 예약을 넣었어요.${overlap}`, calendarDate: shopDate(Date.parse(result.startAt)) });
+      notify({ text: `${entry.label} 예약을 넣었어요.${overlap}`, calendarDate: shopDate(Date.parse(result.startAt)), sub: confirmationSmsText(result.confirmationSms) });
       close();
     } catch (error) {
       if (!(error instanceof HttpError) || error.status >= 500) {
@@ -164,11 +165,15 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
       if (error.code === 'VERSION_CONFLICT') {
         // 같은 카드를 열어 둔 채 다시 불러온다 — 상세는 카드 버전이 바뀌면 새로 열린다.
         notify({ alert: true, text: cardChangedMessage });
+      } else if (error.code === 'IDEMPOTENCY_KEY_REUSED') {
+        // 첫 요청이 저장됐을 수 있다 — 새 키로 저절로 다시 보내지 않고 목록을 다시 읽어 확인하게 한다(api-rules R5).
+        notify({ alert: true, text: '수락 결과를 확인하지 못했어요. 목록을 다시 불러왔어요.' });
       } else if (error.status === 422) {
-        notify({ alert: true, text: error.code === 'TIME_CHECK_REQUIRED' ? '날짜·시각을 골라 주세요.' : '날짜·시각과 이름이나 번호를 확인해 주세요.' });
+        notify({ alert: true, text: acceptRejectText(error) });
         return;
       } else {
-        notify({ alert: true, text: '이미 처리됐거나 바뀐 카드예요.' });
+        // ASSUMPTION: 만료(M5-R5) 안내 문구는 정본에 없다.
+        notify({ alert: true, text: error.code === 'CARD_EXPIRED' ? '시간이 지나 만료된 카드예요.' : '이미 처리됐거나 바뀐 카드예요.' });
         close();
       }
     }

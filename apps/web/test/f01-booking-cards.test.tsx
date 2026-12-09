@@ -143,7 +143,7 @@ it('버전이 바뀌면(409) 같은 카드를 최신 버전으로 다시 열고,
 it('가짜 서버도 필수 칸·시간 확인을 다시 본다(웹 버튼만 믿지 않음)', async () => {
   const cards = createMockCards(() => null, seedHomeCards(TODAY));
   const timeCheck = cards.pending().find(({ id }) => id.endsWith('202'))!;
-  await expect(cards.accept(timeCheck.id, { cardVersion: 1, changes: {} }, 'k1')).rejects.toEqual(new HttpError(422, 'TIME_CHECK_REQUIRED'));
+  await expect(cards.accept(timeCheck.id, { cardVersion: 1, changes: {} }, 'k1')).rejects.toEqual(new HttpError(422, 'VALIDATION_FAILED', { fields: [{ field: 'startAt', code: 'REQUIRED' }] }));
   expect(cards.pending()).toContainEqual(timeCheck);
 });
 

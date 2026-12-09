@@ -1,6 +1,7 @@
 // 홈의 예약·문의 카드(F01) 화면이 쓰는 모양 — 카드·목록은 S05 계약(@bv/contracts actions) 그대로, 요청·결과는 화면이 쓰는 칸만.
-import type { BookingAccepted, BookingAcceptRequest as AcceptBody, CardChannel, CardCustomer, HomeCard, PendingActionPage } from '@bv/contracts';
+import type { BookingAccepted, BookingAcceptRequest as AcceptBody, CardChannel, CardCustomer, ConfirmationSmsPlan, HomeCard, PendingActionPage } from '@bv/contracts';
 import { formatPhone } from '@/features/customers/model';
+import type { HttpError } from '@/lib/http';
 
 export type { BookingCard, CardCustomer, HomeCard, InquiryCard } from '@bv/contracts';
 
@@ -10,7 +11,7 @@ export type HomePage = PendingActionPage;
 /** 원장이 손댄 칸만 보낸다 — 서버가 카드 값과 비교해 "그대로 / 고쳐서 수락"을 가른다. acceptSurface('web')는 HTTP 어댑터가 붙인다. */
 export type BookingAcceptRequest = Omit<AcceptBody, 'acceptSurface'>;
 
-export type BookingAcceptResult = Pick<BookingAccepted, 'outcome' | 'appointmentId' | 'customerId' | 'startAt' | 'warnings'>;
+export type BookingAcceptResult = Pick<BookingAccepted, 'outcome' | 'appointmentId' | 'customerId' | 'startAt' | 'warnings' | 'confirmationSms'>;
 
 export interface CardsApi {
   accept(id: string, request: BookingAcceptRequest, key: string): Promise<BookingAcceptResult>;
@@ -29,3 +30,28 @@ export const channelText = (channel: CardChannel) => (channel && CHANNEL_TEXT[ch
 
 /** 손님 표시: 이름이 없으면 번호. */
 export const customerText = ({ name, phone }: CardCustomer) => name ?? (phone ? formatPhone(phone) : '이름·번호 없음');
+
+const sentAt = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', hour: 'numeric', minute: '2-digit' });
+// ASSUMPTION: 확정 문자 안내 문구는 정본에 "번호가 없어 문자를 못 보내요"(ST-M5-27)만 있다. 나머지는 웹 초안(PM 확인 전).
+const SMS_SKIPPED: Partial<Record<NonNullable<ConfirmationSmsPlan['reason']>, string>> = {
+  missing_phone: '번호가 없어 문자를 못 보내요.',
+  invalid_phone: '문자를 받을 수 없는 번호라 확정 문자를 보내지 않았어요.',
+  landline: '문자를 받을 수 없는 번호라 확정 문자를 보내지 않았어요.',
+  opted_out: '문자 수신을 거부한 손님이라 확정 문자를 보내지 않았어요.',
+  missing_owner_phone: '매장 연락 번호가 없어 확정 문자를 보내지 못했어요. 설정에서 채워 주세요.',
+};
+
+/** 수락 결과의 확정 문자 한 줄 — 예약은 들어갔어도 문자가 안 나갔으면 이유를 알린다(ST-M5-16). 밤 수락은 08:00(ST-M5-23). */
+export function confirmationSmsText({ willSend, reason, scheduledAt }: ConfirmationSmsPlan): string {
+  if (!willSend) return (reason && SMS_SKIPPED[reason]) ?? '확정 문자는 보내지 않았어요.';
+  return scheduledAt ? `확정 문자는 ${sentAt.format(new Date(scheduledAt))}에 보내요.` : '확정 문자를 보내요.';
+}
+
+/** 수락 422(카드는 그대로) → 원장에게 보일 안내. VALIDATION_FAILED는 details.fields[{ field, code }](api-rules R5). */
+export function acceptRejectText({ code, details }: HttpError): string {
+  if (code === 'BLANKS_UNCONFIRMED') return '비어 있는 칸을 다시 확인해 주세요.';
+  const fields = Array.isArray(details.fields) ? (details.fields as { field?: unknown; code?: unknown }[]) : [];
+  if (fields.some((f) => f?.code === 'CUSTOMER_LOCKED')) return '명단에 있는 손님의 이름·번호는 고객 화면에서 고쳐 주세요.';
+  if (fields.some((f) => f?.field === 'startAt' && f.code === 'REQUIRED')) return '날짜·시각을 골라 주세요.';
+  return '날짜·시각과 이름이나 번호를 확인해 주세요.';
+}

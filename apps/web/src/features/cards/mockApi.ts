@@ -99,7 +99,7 @@ export function createMockCards(calendar: () => Pick<CalendarApi, 'createAppoint
     const phone = changes.customerPhone ?? card.customer.phone;
     const startAt = changes.startAt ?? card.startAt;
     if (!startAt || (!name && !phone)) throw new HttpError(422, 'VALIDATION_FAILED');
-    if (card.timeCheck && !changes.startAt) throw new HttpError(422, 'TIME_CHECK_REQUIRED');
+    if (card.timeCheck && !changes.startAt) throw new HttpError(422, 'VALIDATION_FAILED', { fields: [{ field: 'startAt', code: 'REQUIRED' }] });
     const customerId = card.customer.id ?? id(500 + ++newCustomers);
     const saved = await calendar()?.createAppointment({
       customerId, customerName: name ?? phone!, customerPhone: phone, menuName: card.menu?.name ?? null, menuId: card.menu?.id ?? null,
@@ -107,7 +107,8 @@ export function createMockCards(calendar: () => Pick<CalendarApi, 'createAppoint
     });
     if (saved && !saved.ok) throw new HttpError(422, 'VALIDATION_FAILED', { reason: saved.reason });
     const result: BookingAcceptResult = { outcome: 'accepted', appointmentId: saved?.value.id ?? id(600), customerId, startAt,
-      warnings: (saved?.value.warnings ?? card.warnings) as BookingAcceptResult['warnings'] };
+      warnings: (saved?.value.warnings ?? card.warnings) as BookingAcceptResult['warnings'],
+      confirmationSms: { willSend: !!phone, reason: phone ? null : 'missing_phone', scheduledAt: null } };
     cards.delete(cardId);
     return result;
   }
