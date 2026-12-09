@@ -84,4 +84,31 @@ describe('fetchSession — /api/auth/session 응답 해석', () => {
     respond(503, { code: 'AUTH_UNAVAILABLE', message: '', details: {} });
     await expect(fetchSession()).rejects.toThrow();
   });
+
+  const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
+  const respondEnvelope = (status: number, body: unknown) => {
+    const fetcher = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async () =>
+      new Response(JSON.stringify(body), { status, headers: { 'Content-Type': ENVELOPE } }));
+    vi.stubGlobal('fetch', fetcher);
+    return fetcher;
+  };
+
+  it('공통 응답을 요청하고 data.session을 읽는다 — 동의 문구도 그대로', async () => {
+    const session = { shopId: '00000000-0000-4000-8000-000000000001', consent: { version: 'v1', text: '합성 동의 문구' } };
+    const fetcher = respondEnvelope(200, { success: true, data: { session }, error: null });
+    expect(await fetchSession()).toEqual(session);
+    expect(new Headers(fetcher.mock.calls[0]![1]!.headers).get('Accept')).toBe(`${ENVELOPE}, application/json;q=0.9`);
+  });
+
+  it('공통 응답의 401도 로그인 안 됨이다', async () => {
+    respondEnvelope(401, { success: false, data: null, error: { code: 'UNAUTHENTICATED', message: '', details: {} } });
+    expect(await fetchSession()).toBeNull();
+  });
+
+  it('응답 모양이 계약과 다르면(매장 ID 없음) 로그인 안 됨이 아니라 실패로 알린다 — 로그인 화면으로 보내지 않는다', async () => {
+    respondEnvelope(200, { success: true, data: { shop: {} }, error: null });
+    await expect(fetchSession()).rejects.toThrow();
+    respond(200, { ok: true });
+    await expect(fetchSession()).rejects.toThrow();
+  });
 });
