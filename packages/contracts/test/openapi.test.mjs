@@ -600,12 +600,28 @@ test('운영 trace 사건 칸은 서버 응답 칸과 같고 모두 늘 온다 (
   const fields = ['event_id', 'causation_id', 'event_type', 'result_code', 'recorded_at', 'actor', 'channel',
     'target_kind', 'target_id', 'contact_id', 'before_ref', 'after_ref', 'reason_code', 'rule_version', 'elapsed_ms'];
   const doc = load('ops-logs.openapi.yaml');
-  const item = doc.paths['/api/ops/logs'].get.responses['200'].content['application/json'].schema.properties.events.items;
+  const ok = doc.paths['/api/ops/logs'].get.responses['200'].content;
+  assert.deepEqual(ok['application/json'].schema.properties.events.items, { $ref: '#/components/schemas/TraceEvent' });
+  const item = doc.components.schemas.TraceEvent;
   assert.deepEqual(Object.keys(item.properties).sort(), [...fields].sort());
   assert.deepEqual([...item.required].sort(), [...fields].sort());
   const ref = doc.components.schemas.Ref;
   assert.equal(ref.additionalProperties, false);
   assert.deepEqual(Object.keys(ref.properties).sort(), ['id', 'kind', 'version']);
+});
+
+test('운영 trace 조회도 공통 응답을 고를 수 있다 — data.events만, 실패는 같은 상태로 감싼다 (api-rules R4)', () => {
+  const doc = load('ops-logs.openapi.yaml');
+  const get = doc.paths['/api/ops/logs'].get;
+  const ok = get.responses['200'].content;
+  assert.deepEqual(ok['application/json'].schema.required, ['trace_id', 'events'], '고르지 않으면 지금 모양 그대로');
+  const [success, shape] = ok[ENVELOPE].schema.allOf;
+  assert.deepEqual(success, { $ref: '#/components/schemas/JsonSuccess' });
+  assert.deepEqual(shape.properties.data.required, ['events']);
+  assert.equal(shape.properties.data.properties.trace_id, undefined, '주소에 있는 trace_id는 되풀이하지 않는다');
+  assert.deepEqual(shape.properties.data.properties.events.items, { $ref: '#/components/schemas/TraceEvent' });
+  for (const status of ['401', '404', '422', '503']) assert.deepEqual(get.responses[status], { $ref: '#/components/responses/NegotiatedError' });
+  assert.deepEqual(doc.components.responses.NegotiatedError.content[ENVELOPE].schema, { $ref: '#/components/schemas/JsonFailure' });
 });
 
 test('매장은 세션 주소 GET /api/shop으로만 읽는다 — 웹과 앱 인증, Shop을 공통 응답 data.shop으로도 준다', () => {
