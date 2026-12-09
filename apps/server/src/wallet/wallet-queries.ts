@@ -74,7 +74,9 @@ export async function walletEntries(
     `SELECT id, customer_id, unit_type, pass_id, label, signed_delta, appointment_id, cycle_seq, reverses_entry_id, memo, version,
             created_at, updated_at, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at,
             (label = 'deduct' AND appointment_id IS NOT NULL AND NOT EXISTS (
-              SELECT 1 FROM crm.wallet_entry c WHERE c.shop_id = e.shop_id AND c.reverses_entry_id = e.id)) AS cancellable
+              SELECT 1 FROM crm.wallet_entry c WHERE c.shop_id = e.shop_id AND c.reverses_entry_id = e.id)
+              -- 고친 차감은 차감취소가 막힌다(D-138).
+              AND NOT EXISTS (SELECT 1 FROM crm.wallet_entry_revision r WHERE r.shop_id = e.shop_id AND r.entry_id = e.id)) AS cancellable
        FROM crm.wallet_entry e
       WHERE shop_id = $1 AND customer_id = $2 AND unit_type = $3 AND pass_id IS NOT DISTINCT FROM $4::uuid AND deleted_at IS NULL
         AND ($5::timestamptz IS NULL OR (created_at, id) < ($5::timestamptz, $6::uuid))

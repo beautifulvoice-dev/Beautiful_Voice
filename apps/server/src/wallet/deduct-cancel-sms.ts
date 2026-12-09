@@ -55,3 +55,19 @@ export async function cancelPostVisitForCycle(
   if (unconfirmed.length > 0) warnings.push({ code: 'POST_VISIT_SEND_UNCONFIRMED', relatedIds: unconfirmed });
   return warnings;
 }
+
+/**
+ * 완료 카드 차감을 고치거나 지웠을 때(D-138): 이미 나간 사후 문자(sent)를 경고로 알린다 — 문자의 잔액·횟수 안내와 달라진다.
+ * Q3(BVphaseweb#93) 답 대기: 아직 안 나간 문자(queued)·발송 중(sending·unknown)·대기 보완 카드는 건드리지 않고 알리지도 않는다.
+ * 답이 오면 여기서 처리한다(취소·그대로·다시 만들기 중 하나).
+ */
+export async function postVisitAlreadySent(
+  client: PoolClient, shopId: string, appointmentId: string, cycleSeq: number,
+): Promise<DeductCancelWarning[]> {
+  const { rows } = await client.query<{ id: string }>(`
+    SELECT m.id FROM crm.sms_messages m
+      JOIN crm.action_cards sender ON sender.shop_id = m.shop_id AND sender.id = m.action_card_id
+     WHERE m.shop_id = $1 AND m.appointment_id = $2 AND m.kind = 'post_visit_approved' AND sender.cycle_seq = $3 AND m.status = 'sent'
+     ORDER BY m.created_at, m.id`, [shopId, appointmentId, cycleSeq]);
+  return rows.length > 0 ? [{ code: 'POST_VISIT_ALREADY_SENT', relatedIds: rows.map(({ id }) => id) }] : [];
+}
