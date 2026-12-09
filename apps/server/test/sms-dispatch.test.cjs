@@ -185,6 +185,33 @@ test('first claim uses the saved template and freezes it across retries', async 
     Array.from({ length: 2 }, () => [body, 'LMS', 'Synthetic dispatch']));
 });
 
+test('M8-R9: an approved post-visit SMS due at night waits as queued until 08:00 in the shop timezone', async (t) => {
+  const shop = await fixture(t);
+  const id = await shop.seedApproved();
+  const sent = [];
+  const deliver = async (message) => {
+    sent.push(message.body);
+    return { status: 'sent', providerId: 'synthetic-night' };
+  };
+  // 21:30 KST에 차례가 오면 다음 날 08:00, 07:30 KST에 차례가 오면 그날 08:00으로 미룬다.
+  for (const [clock, morning] of [['2026-11-30T12:30:00Z', '2026-11-30T23:00:00.000Z'], ['2026-11-30T22:30:00Z', '2026-11-30T23:00:00.000Z']]) {
+    await pool.query('UPDATE crm.sms_messages SET scheduled_at = $2 WHERE id = $1', [id, clock]);
+    await dispatchSmsForShop(db, shop.shopId, deliver, { clock: () => new Date(clock) });
+    const held = await state(id);
+    assert.equal(held.status, 'queued');
+    assert.equal(held.scheduled_at.toISOString(), morning);
+    assert.equal(held.quota_reserved_at, null);
+  }
+  assert.deepEqual(sent, []);
+  const { rows: logs } = await pool.query(
+    "SELECT result_code FROM crm.action_logs WHERE shop_id = $1 AND event_type = 'post_visit_dispatch'", [shop.shopId]);
+  assert.deepEqual(logs.map((row) => row.result_code), ['quiet_hours', 'quiet_hours']);
+
+  await dispatchSmsForShop(db, shop.shopId, deliver, { clock: () => new Date('2026-11-30T23:00:00Z') });
+  assert.deepEqual(sent, ['Approved']);
+  assert.equal((await state(id)).status, 'sent');
+});
+
 test('missing substitutions block the reminder and do not rewrite approved post-visit SMS', async (t) => {
   const shop = await fixture(t);
   await shop.editTemplate('{횟수권 이름}');

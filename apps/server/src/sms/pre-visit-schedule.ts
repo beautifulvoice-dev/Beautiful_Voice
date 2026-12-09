@@ -49,20 +49,23 @@ export async function preVisitDispatchTiming(
   { startAt, now, timezone }: PreVisitTime,
 ): Promise<{ status: 'ready' | 'skipped_last_minute' } | { status: 'deferred'; scheduledAt: Date }> {
   if (startAt <= now) return { status: 'skipped_last_minute' };
-  const { rows: [row] } = await client.query<{ nextMorning: Date | null; canDefer: boolean | null }>(
+  const nextMorning = await quietHoursNextMorning(client, now, timezone);
+  if (!nextMorning) return { status: 'ready' };
+  if (nextMorning.getTime() > startAt.getTime() - 30 * 60_000) return { status: 'skipped_last_minute' };
+  return { status: 'deferred', scheduledAt: nextMorning };
+}
+
+/** 매장 시간대 21:00~08:00이면 다음 08:00을, 아니면 null을 돌려준다(사전 안내 발송 시점, M8-R9 사후 문자). */
+export async function quietHoursNextMorning(client: PoolClient, now: Date, timezone: string): Promise<Date | null> {
+  const { rows: [row] } = await client.query<{ nextMorning: Date | null }>(
     `WITH local_clock AS (
        SELECT $1::timestamptz AT TIME ZONE $2::text AS wall_time
-     ), deferred AS (
-       SELECT CASE
-         WHEN wall_time::time < time '08:00' THEN (wall_time::date + time '08:00') AT TIME ZONE $2::text
-         WHEN wall_time::time >= time '21:00' THEN (wall_time::date + 1 + time '08:00') AT TIME ZONE $2::text
-       END AS next_morning FROM local_clock
      )
-     SELECT next_morning AS "nextMorning",
-       next_morning <= $3::timestamptz - interval '30 minutes' AS "canDefer" FROM deferred`,
-    [now, timezone, startAt],
+     SELECT CASE
+       WHEN wall_time::time < time '08:00' THEN (wall_time::date + time '08:00') AT TIME ZONE $2::text
+       WHEN wall_time::time >= time '21:00' THEN (wall_time::date + 1 + time '08:00') AT TIME ZONE $2::text
+     END AS "nextMorning" FROM local_clock`,
+    [now, timezone],
   );
-  if (!row!.nextMorning) return { status: 'ready' };
-  if (!row!.canDefer) return { status: 'skipped_last_minute' };
-  return { status: 'deferred', scheduledAt: row!.nextMorning };
+  return row!.nextMorning;
 }
