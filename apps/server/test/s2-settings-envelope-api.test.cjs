@@ -95,8 +95,8 @@ test('E1: 설정 6개는 세션 주소에서 공통 표현을 고르면 200을 �
   assert.deepEqual(savedDays.businessHours, HOURS, '요일 배열로 저장해도 같은 값, 응답은 지금 모양');
   assert.deepEqual((await call('GET', `${S}/business-hours`, { envelope: false })).body, { businessHours: HOURS, businessHoursByDay: DAYS });
 
-  assert.deepEqual(assertEnvelope(await call('PUT', `${S}/shop-info`, { body: INFO }), 200, ['shopInfo']).shopInfo, INFO);
-  assert.deepEqual(assertEnvelope(await call('GET', `${S}/shop-info`), 200, ['shopInfo']).shopInfo, INFO);
+  assert.deepEqual(assertEnvelope(await call('PUT', `${S}/shop-info`, { body: INFO }), 200, ['shopInfo']).shopInfo, { ...INFO, ownerContactPhone: null });
+  assert.deepEqual(assertEnvelope(await call('GET', `${S}/shop-info`), 200, ['shopInfo']).shopInfo, { ...INFO, ownerContactPhone: null });
 
   const rules = assertEnvelope(await call('PUT', `${S}/appointment-rules`, { body: { requireStaffSelection: true } }), 200, ['requireStaffSelection']);
   assert.equal(rules.requireStaffSelection, true);

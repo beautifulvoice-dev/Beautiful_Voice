@@ -109,11 +109,11 @@ test('쓰기는 Idempotency-Key 필수 — 없거나 잘못되면 400', async ()
 });
 
 test('매장 안내 정보: 5칸 저장 → 다시 읽어도 그대로, javascript: 링크는 422', async () => {
-  const empty = { refundPolicy: null, naverPlaceUrl: null, instagramUrl: null, landingUrl: null, locationText: null };
+  const empty = { refundPolicy: null, naverPlaceUrl: null, instagramUrl: null, landingUrl: null, locationText: null, ownerContactPhone: null };
   assert.deepEqual((await call('GET', `${A}/settings/shop-info`)).body, empty);
   const info = {
     refundPolicy: '하루 전까지 전액 환불\n당일 취소는 50%', naverPlaceUrl: 'https://example.com/place/1',
-    instagramUrl: 'https://example.com/ig', landingUrl: null, locationText: '합성시 합성로 1, 2층',
+    instagramUrl: 'https://example.com/ig', landingUrl: null, locationText: '합성시 합성로 1, 2층', ownerContactPhone: null,
   };
   const saved = await call('PUT', `${A}/settings/shop-info`, { body: { ...info, landingUrl: '  ' } });
   assert.equal(saved.status, 200);
@@ -124,6 +124,28 @@ test('매장 안내 정보: 5칸 저장 → 다시 읽어도 그대로, javascri
   assert.equal(bad.status, 422);
   assert.deepEqual(bad.body, { code: 'VALIDATION_FAILED', message: '입력값을 확인해 주세요.', details: { fields: [{ field: 'landingUrl', code: 'INVALID_URL' }] } });
   assert.deepEqual((await call('GET', `${A}/settings/shop-info`)).body, info);
+});
+
+test('원장 연락 번호(M6-R22): 하이픈 넣어도 숫자만 저장, 칸을 빼면 그대로, null이면 비움, 틀린 번호는 422', async () => {
+  const info = { refundPolicy: null, naverPlaceUrl: null, instagramUrl: null, landingUrl: null, locationText: null };
+  const saved = await call('PUT', `${A}/settings/shop-info`, { body: { ...info, ownerContactPhone: '010-0000-0001' } });
+  assert.deepEqual([saved.status, saved.body.ownerContactPhone], [200, '01000000001']);
+  // 칸이 없던 옛 웹이 저장해도 번호가 지워지지 않는다(설계 27 D8).
+  const legacy = await call('PUT', `${A}/settings/shop-info`, { body: { ...info, locationText: '합성로 2' } });
+  assert.deepEqual([legacy.body.ownerContactPhone, legacy.body.locationText], ['01000000001', '합성로 2']);
+  // 유선(매장 전화)도 받는다.
+  assert.equal((await call('PUT', `${A}/settings/shop-info`, { body: { ...info, ownerContactPhone: '02 000 0000' } })).body.ownerContactPhone, '020000000');
+  for (const wrong of ['1588-0000', '010-0000-000o', 12345]) {
+    const bad = await call('PUT', `${A}/settings/shop-info`, { body: { ...info, ownerContactPhone: wrong } });
+    assert.equal(bad.status, 422, String(wrong));
+    assert.equal(bad.body.details.fields[0].field, 'ownerContactPhone');
+  }
+  assert.equal((await call('GET', `${A}/settings/shop-info`)).body.ownerContactPhone, '020000000', '실패한 저장은 아무것도 안 바꾼다');
+  for (const clear of [null, '  ']) {
+    assert.equal((await call('PUT', `${A}/settings/shop-info`, { body: { ...info, ownerContactPhone: clear } })).body.ownerContactPhone, null);
+  }
+  // 다른 매장 번호는 보이지 않는다.
+  assert.equal((await call('GET', `${A}/settings/shop-info`, { cookie: ownerB })).body.ownerContactPhone, null);
 });
 
 test('휴무: 요일 휴무와 날짜 구간 휴가 추가·목록·삭제', async () => {

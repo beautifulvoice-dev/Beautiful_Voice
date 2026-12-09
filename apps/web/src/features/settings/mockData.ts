@@ -23,6 +23,7 @@ export function seedSettings(): SettingsSeed {
       instagramUrl: 'https://instagram.com/example.beauty',
       landingUrl: null,
       refundPolicy: '예약 하루 전까지 취소하면 전액 돌려드려요.',
+      ownerContactPhone: '01000000000',
     },
     closures: [
       { id: 'closure-1', kind: 'weekly', weekday: 1, note: null },
