@@ -10,6 +10,10 @@ paths:
         - { in: query, name: tool, required: true, schema: { type: string, enum: [trace] } }
         - { in: query, name: shop_id, required: true, schema: { type: string, format: uuid } }
         - { in: query, name: trace_id, required: true, schema: { type: string, format: uuid } }
+      description: |
+        Accept에 application/vnd.beautifulvoice.envelope+json을 넣으면 성공은 {success:true, data:{events}, error:null},
+        실패는 {success:false, data:null, error}로 감싼다(HTTP 상태는 같다). trace_id는 요청 주소에 있어 data에 되풀이하지 않는다(api-rules R4).
+        넣지 않으면 지금 모양({trace_id, events}, 오류 {code, message, details}) 그대로다.
       responses:
         '200':
           description: 해당 매장에 속한 최근 90일의 이벤트
@@ -20,39 +24,50 @@ paths:
                 required: [trace_id, events]
                 properties:
                   trace_id: { type: string, format: uuid }
-                  events:
-                    type: array
-                    items:
-                      type: object
-                      # B8 문맥 칸은 늘 오고, 남기지 않은 사건(이전 기록 포함)은 null이다. 이름·번호·원문은 없다.
-                      required: [event_id, causation_id, event_type, result_code, recorded_at, actor, channel,
-                                 target_kind, target_id, contact_id, before_ref, after_ref, reason_code, rule_version, elapsed_ms]
-                      properties:
-                        event_id: { type: string, format: uuid }
-                        # 같은 trace의 바로 앞 업무 사건. 조회 범위(90일) 밖이면 null.
-                        causation_id: { type: string, format: uuid, nullable: true }
-                        event_type: { type: string }
-                        result_code: { type: string }
-                        recorded_at: { type: string, format: date-time }
-                        actor: { type: string, enum: [owner, system, agent, operator], nullable: true }
-                        channel:
-                          type: string
-                          nullable: true
-                          enum: [web_manual, app_manual, voice, sms, naver, naver_talktalk, call, kakao, csv, onboarding]
-                        target_kind: { $ref: '#/components/schemas/TargetKind' }
-                        target_id: { type: string, format: uuid, nullable: true }
-                        contact_id: { type: string, format: uuid, nullable: true }
-                        before_ref: { $ref: '#/components/schemas/Ref' }
-                        after_ref: { $ref: '#/components/schemas/Ref' }
-                        reason_code: { type: string, nullable: true, pattern: '^[a-z][a-z0-9_.]{0,63}$' }
-                        rule_version: { type: string, nullable: true }
-                        elapsed_ms: { type: integer, minimum: 0, nullable: true }
-        '401': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/Error' }
-        '422': { $ref: '#/components/responses/Error' }
-        '503': { $ref: '#/components/responses/Error' }
+                  events: { type: array, items: { $ref: '#/components/schemas/TraceEvent' } }
+            application/vnd.beautifulvoice.envelope+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/JsonSuccess'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        additionalProperties: false
+                        required: [events]
+                        properties:
+                          events: { type: array, items: { $ref: '#/components/schemas/TraceEvent' } }
+        '401': { $ref: '#/components/responses/NegotiatedError' }
+        '404': { $ref: '#/components/responses/NegotiatedError' }
+        '422': { $ref: '#/components/responses/NegotiatedError' }
+        '503': { $ref: '#/components/responses/NegotiatedError' }
 components:
   schemas:
+    TraceEvent:
+      type: object
+      # B8 문맥 칸은 늘 오고, 남기지 않은 사건(이전 기록 포함)은 null이다. 이름·번호·원문은 없다.
+      required: [event_id, causation_id, event_type, result_code, recorded_at, actor, channel,
+                 target_kind, target_id, contact_id, before_ref, after_ref, reason_code, rule_version, elapsed_ms]
+      properties:
+        event_id: { type: string, format: uuid }
+        # 같은 trace의 바로 앞 업무 사건. 조회 범위(90일) 밖이면 null.
+        causation_id: { type: string, format: uuid, nullable: true }
+        event_type: { type: string }
+        result_code: { type: string }
+        recorded_at: { type: string, format: date-time }
+        actor: { type: string, enum: [owner, system, agent, operator], nullable: true }
+        channel:
+          type: string
+          nullable: true
+          enum: [web_manual, app_manual, voice, sms, naver, naver_talktalk, call, kakao, csv, onboarding]
+        target_kind: { $ref: '#/components/schemas/TargetKind' }
+        target_id: { type: string, format: uuid, nullable: true }
+        contact_id: { type: string, format: uuid, nullable: true }
+        before_ref: { $ref: '#/components/schemas/Ref' }
+        after_ref: { $ref: '#/components/schemas/Ref' }
+        reason_code: { type: string, nullable: true, pattern: '^[a-z][a-z0-9_.]{0,63}$' }
+        rule_version: { type: string, nullable: true }
+        elapsed_ms: { type: integer, minimum: 0, nullable: true }
     TargetKind:
       type: string
       nullable: true
@@ -67,17 +82,26 @@ components:
         kind: { type: string, enum: [contact, action_card, appointment, customer, customer_note, calendar_block, sms_message, wallet_entry, naver_job] }
         id: { type: string, format: uuid }
         version: { type: integer, minimum: 1 }
+    Error:
+      type: object
+      required: [code, message, details]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        details: { type: object, additionalProperties: true }
+    JsonSuccess:
+      type: object
+      required: [success, data, error]
+      properties: { success: { type: boolean, enum: [true] }, error: { nullable: true, enum: [null] } }
+    JsonFailure:
+      type: object
+      required: [success, data, error]
+      properties: { success: { type: boolean, enum: [false] }, data: { nullable: true, enum: [null] }, error: { $ref: '#/components/schemas/Error' } }
   securitySchemes:
     OpsBearer: { type: http, scheme: bearer }
   responses:
-    Error:
-      description: 공통 오류
+    NegotiatedError:
+      description: Accept가 application/vnd.beautifulvoice.envelope+json이면 {success:false, data:null, error}, 아니면 {code, message, details}. HTTP 상태는 같다
       content:
-        application/json:
-          schema:
-            type: object
-            required: [code, message, details]
-            properties:
-              code: { type: string }
-              message: { type: string }
-              details: { type: object, additionalProperties: true }
+        application/json: { schema: { $ref: '#/components/schemas/Error' } }
+        application/vnd.beautifulvoice.envelope+json: { schema: { $ref: '#/components/schemas/JsonFailure' } }
