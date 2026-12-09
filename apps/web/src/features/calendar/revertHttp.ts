@@ -2,7 +2,6 @@
 // 되돌리기 PATCH /api/appointments/{id} { version, status: 'voided' }. 매장은 세션 쿠키로 정해진다.
 import type { BookingWarning, RevertibleAppointmentListResponse, UndoBlockedDetails } from '@bv/contracts';
 import { HttpError, NetworkError, sessionPath, type Http } from '@/lib/http';
-import { warningsData } from './httpApi';
 import type { RevertApi, RevertReject } from './revert';
 
 const BLOCKED: readonly unknown[] = ['NOT_REVERTIBLE', 'TARGET_CHANGED', 'EXPIRED'] satisfies UndoBlockedDetails['reason'][];
@@ -30,10 +29,11 @@ export function createHttpRevert(http: Http): RevertApi {
     },
     async revert(id, version, idempotencyKey) {
       try {
-        const saved = await http.send<{ warnings?: BookingWarning[] }>('PATCH', sessionPath('appointments', id), {
-          envelope: warningsData, body: { version, status: 'voided' }, idempotencyKey,
+        // 공통 응답이면 data({ appointment, warnings }), 옛 JSON이면 예약 + warnings — 어느 쪽이든 warnings만 읽는다.
+        const saved = await http.send<{ warnings?: BookingWarning[] } | null>('PATCH', sessionPath('appointments', id), {
+          envelope: true, body: { version, status: 'voided' }, idempotencyKey,
         });
-        return { ok: true, warnings: saved.warnings ?? [] };
+        return { ok: true, warnings: saved?.warnings ?? [] };
       } catch (err) {
         return { ok: false, reason: toReject(err) };
       }
