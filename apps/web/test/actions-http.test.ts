@@ -69,7 +69,7 @@ describe('완료 카드 HTTP 어댑터', () => {
     expect(sent[0]!.headers['Idempotency-Key']).toBeUndefined();
   });
 
-  it('허가는 확인한 차감안·버전을 보내고 Idempotency-Key를 붙인다. 빈 번호는 보내지 않는다', async () => {
+  it('수락은 확인한 차감안·버전을 보내고 Idempotency-Key를 붙인다. 빈 번호는 보내지 않는다', async () => {
     const { api, sent } = fakeFetch(ok(resolved));
     expect(await api.resolve(CARD, request, 'key-1')).toEqual(resolved);
     expect(sent[0]).toMatchObject({ url: '/api/actions/card-1/resolve', method: 'POST', headers: { 'Idempotency-Key': 'key-1' } });
@@ -77,6 +77,14 @@ describe('완료 카드 HTTP 어댑터', () => {
     expect(sent[0]!.body).toEqual({ action: 'approve', completionStep: 'all', cardVersion: 3, customerVersion: 7, customerName: '고객A',
       expectedDeduction: { instrument: 'pass', passId: 'pass-1', quantity: 1 } });
     expect(sent[0]!.body).not.toHaveProperty('customerPhone');
+  });
+
+  it('[치우기]는 본 카드 버전을 soft로 보내고 키를 붙인다. 이미 처리된 카드는 "그사이 바뀜"으로 바꾼다', async () => {
+    const { api, sent } = fakeFetch(ok({ status: 'dismissing', undoUntil: '2026-12-08T03:00:03.000Z', cardVersion: 4 }), fail(409, 'INVALID_TRANSITION'));
+    await api.dismiss(CARD, 3, 'key-d');
+    expect(sent[0]).toMatchObject({ url: '/api/actions/card-1/dismiss', method: 'POST', headers: { 'Idempotency-Key': 'key-d' },
+      body: { mode: 'soft', cardVersion: 3 } });
+    await expect(api.dismiss(CARD, 3, 'key-e')).rejects.toMatchObject({ status: 409, code: 'VERSION_CONFLICT' });
   });
 
   it('결과 모름은 같은 키로, 서버가 분명히 거절하면 새 키로 다시 보낸다', async () => {
@@ -99,7 +107,7 @@ describe('완료 카드 HTTP 어댑터', () => {
     [fail(409, 'INVALID_TRANSITION'), 409, 'VERSION_CONFLICT', { reason: 'INVALID_TRANSITION' }],
     [fail(404, 'NOT_FOUND'), 409, 'VERSION_CONFLICT', { reason: 'NOT_FOUND' }],
     [fail(422, 'VALIDATION_FAILED', { fields: [{ field: 'customerPhone', code: 'INVALID' }] }), 422, 'VALIDATION_FAILED', { fields: [{ field: 'customerPhone', code: 'INVALID' }] }],
-  ])('허가 실패는 화면이 아는 코드로 바꾼다 (%#)', async (reply, status, code, details) => {
+  ])('수락 실패는 화면이 아는 코드로 바꾼다 (%#)', async (reply, status, code, details) => {
     const { api } = fakeFetch(reply);
     const error = await api.resolve(CARD, request, 'key-1').catch((e: unknown) => e);
     expect(error).toBeInstanceOf(HttpError);
@@ -116,7 +124,7 @@ describe('완료 카드 HTTP 어댑터', () => {
     const wallet = { prepaidBalance: 20_000, passes: [
       { id: 'pass-1', name: '윤곽 관리 10회권', menuId: null, menuName: null, isPrimary: true, version: 1, remainingSessions: 6 },
     ] };
-    const { api, sent } = fakeFetch(json(200, customer), json(200, { success: true, data: wallet, error: null }));
+    const { api, sent } = fakeFetch(json(200, customer), json(200, { success: true, data: { wallet }, error: null }));
     expect(await Promise.all([api.phone(card), api.wallet(card.customerId)])).toEqual(['010-0000-0000', wallet]);
     expect(sent.map(({ method, url }) => `${method} ${url}`)).toEqual(['GET /api/customers/cust-1', 'GET /api/customers/cust-1/wallet']);
   });

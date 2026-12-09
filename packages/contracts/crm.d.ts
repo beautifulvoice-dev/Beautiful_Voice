@@ -49,7 +49,12 @@ export interface ShopInfo {
   instagramUrl: string | null;
   landingUrl: string | null;
   locationText: string | null;
+  /** 원장 연락 번호(숫자만, 정본 M6-R22). 모든 문자 꼬리말("문의 …")에 쓰고, null이면 문자를 보내지 않는다(D-38·D-73). */
+  ownerContactPhone: string | null;
 }
+
+/** PUT 본문. ownerContactPhone을 빼면 지금 값을 그대로 둔다(칸이 없던 옛 웹 호환), null·빈 글이면 비운다. */
+export type ShopInfoInput = Omit<ShopInfo, 'ownerContactPhone'> & { ownerContactPhone?: string | null };
 
 /**
  * 예약 규칙(GET/PUT settings/appointment-rules, S3 rev.3.1 §3.2). 매장당 한 행.

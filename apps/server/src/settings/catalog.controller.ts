@@ -9,8 +9,9 @@ import { CatalogService } from './catalog.service';
 const menusData = ({ items }: { items: Menu[] }) => ({ menus: items });
 const menuData = (menu: Menu) => ({ menu });
 const staffData = ({ items }: { items: Staff[] }) => ({ staff: items });
-// staff는 단수·복수가 같아 하나일 때는 staffMember로 구분한다(메뉴·담당자 PR 설계 D2).
-const staffMemberData = (staffMember: Staff) => ({ staffMember });
+// staff는 단수·복수가 같은 낱말이라 하나일 때도 staff다(목록은 배열, 하나는 객체 — api-rules R4).
+// 1단계 호환: 배포 전에 열어 둔 웹은 staffMember를 읽는다. 웹이 모두 staff를 읽게 된 뒤 2단계에서 staffMember를 뺀다.
+const staffMemberData = (staff: Staff) => ({ staff, staffMember: staff });
 
 // 계약 #42 "설정" 묶음 중 BEA-167(메뉴·담당자). version과 숨김(active)이 있어 영업시간·휴무와 따로 둔다(설계 D2).
 // 세션 주소(/api/menus, /api/staff)만 받는다. 매장은 세션으로 정한다(ADR-0009).

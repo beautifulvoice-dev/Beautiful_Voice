@@ -1,0 +1,24 @@
+{
+  "name": "@bv/judgment",
+  "version": "0.0.0",
+  "private": true,
+  "description": "받은 연락 판정 요청 조립과 모델 답 읽기(B3 공통 결과) — 순수 함수, DB 없음",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    "./call": "./src/call-judgment.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
+    "eval:calls": "node eval/run-calls.ts"
+  },
+  "dependencies": {
+    "@bv/contracts": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0"
+  }
+}

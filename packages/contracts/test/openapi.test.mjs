@@ -117,11 +117,11 @@ test('영업시간 요일 배열은 GET 응답에만 추가한다', () => {
   assert.deepEqual(byDay.properties.businessHoursByDay.type, ['array', 'null']);
 });
 
-test('영업시간 1단계: 공통 응답은 지금 모양 그대로(배포 중 옛 웹 호환), PUT 본문은 요일 배열과 옛 객체를 둘 다 받는다', () => {
+test('영업시간 2단계: 공통 응답은 요일 배열 하나, 옛 JSON은 그대로, PUT 본문은 요일 배열과 옛 객체를 둘 다 받는다', () => {
   const hours = crm.paths['/api/settings/business-hours'];
   const dataOf = (op) => op.responses['200'].content[ENVELOPE].schema.allOf[1].properties.data.$ref;
-  assert.equal(dataOf(hours.get), '#/components/schemas/BusinessHoursResponse');
-  assert.equal(dataOf(hours.put), '#/components/schemas/BusinessHoursBody');
+  assert.equal(dataOf(hours.get), '#/components/schemas/BusinessHoursData');
+  assert.equal(dataOf(hours.put), '#/components/schemas/BusinessHoursData');
   const data = crm.components.schemas.BusinessHoursData;
   assert.deepEqual(data.required, ['businessHours']);
   assert.equal(data.properties.businessHours.items.$ref, '#/components/schemas/BusinessHoursDay');
@@ -179,7 +179,7 @@ test('고객·메모 9개(조회 4 + 쓰기 5)는 공통 응답(success·data·e
 
 test('설정 6개(영업시간·매장 정보·예약 규칙 GET·PUT)와 휴무 목록·추가, 메뉴·담당자 6개는 공통 응답을 함께 적고, data 안은 지금 본문 또는 리소스 이름이다', () => {
   const expected = {
-    'get /api/settings/business-hours': ['businessHours', 'businessHoursByDay'],
+    'get /api/settings/business-hours': ['businessHours'],
     'put /api/settings/business-hours': ['businessHours'],
     'get /api/settings/shop-info': ['shopInfo'],
     'put /api/settings/shop-info': ['shopInfo'],
@@ -191,8 +191,9 @@ test('설정 6개(영업시간·매장 정보·예약 규칙 GET·PUT)와 휴무
     'post /api/menus': ['menu'],
     'patch /api/menus/{menuId}': ['menu'],
     'get /api/staff': ['staff'],
-    'post /api/staff': ['staffMember'],
-    'patch /api/staff/{staffId}': ['staffMember'],
+    // 1단계 호환: 하나도 staff로 감싸되 옛 웹이 읽는 staffMember를 함께 준다(2단계에서 뺀다).
+    'post /api/staff': ['staff', 'staffMember'],
+    'patch /api/staff/{staffId}': ['staff', 'staffMember'],
   };
   const required = (schema) => schema.$ref ? required(resolve(crm, schema.$ref))
     : schema.allOf ? schema.allOf.flatMap(required) : schema.required;
@@ -270,16 +271,22 @@ test('기록 응답 칸 = 계약 칸 — 출처(createdSource)는 응답에 없�
   assert.deepEqual(Object.keys(note.properties), fields);
 });
 
-test('매장 안내 정보(shop_settings)는 5칸을 모두 주고받고, 링크는 http·https만 받는다', () => {
+test('매장 안내 정보(shop_settings)는 5칸 + 원장 연락 번호를 주고, 링크는 http·https만, PUT은 원장 번호를 빼도 된다', () => {
   const info = crm.components.schemas.ShopInfo;
   const fields = ['refundPolicy', 'naverPlaceUrl', 'instagramUrl', 'landingUrl', 'locationText'];
-  assert.deepEqual([...info.required].sort(), [...fields].sort());
-  assert.deepEqual(Object.keys(info.properties).sort(), [...fields].sort());
+  assert.deepEqual([...info.required].sort(), [...fields, 'ownerContactPhone'].sort());
+  assert.deepEqual(Object.keys(info.properties).sort(), [...fields, 'ownerContactPhone'].sort());
   const link = new RegExp(crm.components.schemas.WebLink.pattern);
   assert.ok(link.test('https://example.com/shop'));
   assert.ok(!link.test('javascript:alert(1)'));
+  // 응답 번호는 숫자만 — DB CHECK(034)와 같은 모양.
+  const digits = new RegExp(info.properties.ownerContactPhone.pattern);
+  assert.ok(digits.test('01000000000') && digits.test('0200000000') && !digits.test('010-0000-0000'));
   const put = crm.paths['/api/settings/shop-info'].put;
-  assert.equal(put.requestBody.content['application/json'].schema.$ref, '#/components/schemas/ShopInfo');
+  assert.equal(put.requestBody.content['application/json'].schema.$ref, '#/components/schemas/ShopInfoInput');
+  const input = crm.components.schemas.ShopInfoInput;
+  assert.deepEqual([...input.required].sort(), [...fields].sort());
+  assert.ok('ownerContactPhone' in input.properties);
 });
 
 test('동명이인 후보는 비활성 고객도 active로 구분해 보낸다', () => {
@@ -618,12 +625,28 @@ test('운영 trace 사건 칸은 서버 응답 칸과 같고 모두 늘 온다 (
   const fields = ['event_id', 'causation_id', 'event_type', 'result_code', 'recorded_at', 'actor', 'channel',
     'target_kind', 'target_id', 'contact_id', 'before_ref', 'after_ref', 'reason_code', 'rule_version', 'elapsed_ms'];
   const doc = load('ops-logs.openapi.yaml');
-  const item = doc.paths['/api/ops/logs'].get.responses['200'].content['application/json'].schema.properties.events.items;
+  const ok = doc.paths['/api/ops/logs'].get.responses['200'].content;
+  assert.deepEqual(ok['application/json'].schema.properties.events.items, { $ref: '#/components/schemas/TraceEvent' });
+  const item = doc.components.schemas.TraceEvent;
   assert.deepEqual(Object.keys(item.properties).sort(), [...fields].sort());
   assert.deepEqual([...item.required].sort(), [...fields].sort());
   const ref = doc.components.schemas.Ref;
   assert.equal(ref.additionalProperties, false);
   assert.deepEqual(Object.keys(ref.properties).sort(), ['id', 'kind', 'version']);
+});
+
+test('운영 trace 조회도 공통 응답을 고를 수 있다 — data.events만, 실패는 같은 상태로 감싼다 (api-rules R4)', () => {
+  const doc = load('ops-logs.openapi.yaml');
+  const get = doc.paths['/api/ops/logs'].get;
+  const ok = get.responses['200'].content;
+  assert.deepEqual(ok['application/json'].schema.required, ['trace_id', 'events'], '고르지 않으면 지금 모양 그대로');
+  const [success, shape] = ok[ENVELOPE].schema.allOf;
+  assert.deepEqual(success, { $ref: '#/components/schemas/JsonSuccess' });
+  assert.deepEqual(shape.properties.data.required, ['events']);
+  assert.equal(shape.properties.data.properties.trace_id, undefined, '주소에 있는 trace_id는 되풀이하지 않는다');
+  assert.deepEqual(shape.properties.data.properties.events.items, { $ref: '#/components/schemas/TraceEvent' });
+  for (const status of ['401', '404', '422', '503']) assert.deepEqual(get.responses[status], { $ref: '#/components/responses/NegotiatedError' });
+  assert.deepEqual(doc.components.responses.NegotiatedError.content[ENVELOPE].schema, { $ref: '#/components/schemas/JsonFailure' });
 });
 
 test('매장은 세션 주소 GET /api/shop으로만 읽는다 — 웹과 앱 인증, Shop을 공통 응답 data.shop으로도 준다', () => {

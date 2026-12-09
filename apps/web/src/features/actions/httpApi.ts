@@ -1,6 +1,6 @@
 // 완료 카드(S6)의 실제 API 구현(서버 #121, actions.openapi.yaml). 카드 경로는 세션으로 매장이 정해진다(ADR-0009).
 // 화면은 HttpError의 VERSION_CONFLICT·COMPLETION_PREVIEW_REQUIRED만 구분하므로 서버 코드를 그 둘에 맞춘다.
-import type { ActionCard, ActionListData, CompletionActionPage, CompletionPreview, CompletionResolveResult } from '@bv/contracts';
+import type { ActionCard, ActionListData, CompletionActionPage, CompletionPreview, CompletionResolveResult, DismissingResult, DismissRequest } from '@bv/contracts';
 import { createHttpCustomerApi } from '@/features/customers/httpApi';
 import { createHttpWalletApi } from '@/features/wallet/httpApi';
 import { HttpError, sessionPath, type Http } from '@/lib/http';
@@ -45,6 +45,10 @@ export function createHttpActionsApi(http: Http): ActionsApi {
     },
     fillIn(id, request, key) {
       return mapped(http.send<CompletionResolveResult>('POST', sessionPath('actions', id, 'resolve'), { body: request, envelope: true, idempotencyKey: key }));
+    },
+    async dismiss(id, cardVersion, key) {
+      const body: DismissRequest = { mode: 'soft', cardVersion };
+      await mapped(http.send<DismissingResult>('POST', sessionPath('actions', id, 'dismiss'), { body, envelope: true, idempotencyKey: key }));
     },
     async phone(card) {
       return (await customers.get(card.customerId))?.phone ?? null;
