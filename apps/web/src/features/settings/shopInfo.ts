@@ -24,9 +24,12 @@ export const SHOP_INFO_LABEL: Record<keyof ShopInfo, string> = {
   instagramUrl: '인스타그램',
   landingUrl: '홈페이지',
   refundPolicy: '환불 정책',
+  ownerContactPhone: '원장 연락 번호',
 };
 
 export const SHOP_INFO_ERROR: Record<string, string> = {
   INVALID_URL: '주소를 확인해 주세요. 예: naver.me/abc, @아이디',
   INVALID_TEXT: '글자를 확인해 주세요.',
+  PHONE_INVALID_CHARACTERS: '번호는 숫자와 - 만 적어 주세요.',
+  PHONE_INVALID_FORMAT: '휴대폰이나 매장 전화번호를 적어 주세요. 예: 010-0000-0000',
 };

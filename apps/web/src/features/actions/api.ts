@@ -12,6 +12,8 @@ export interface ActionsApi {
   resolve(id: string, request: CompletionResolveRequest, key: string): Promise<CompletionResolveResult>;
   /** S6-12 [빈칸 채우기]·[다시 보내기] 카드 보완 발송 — 같은 /resolve에 action=submit_fill_in. */
   fillIn(id: string, request: FillInRequest, key: string): Promise<CompletionResolveResult>;
+  /** 완료 카드 [치우기](D-133, S10 dismiss). 화면이 3초 실행 취소를 지난 뒤에만 보낸다 — 예약·문의 카드와 같은 방식. */
+  dismiss(id: string, cardVersion: number, key: string): Promise<void>;
   phone(card: CompletionAction): Promise<string | null>;
   wallet(customerId: string): Promise<CustomerWalletSummary>;
 }

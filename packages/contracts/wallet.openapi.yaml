@@ -195,7 +195,14 @@ components:
       required: [success, data, error]
       properties:
         success: {const: true}
-        data: {$ref: '#/components/schemas/CustomerWalletSummary'}
+        data:
+          description: 하나라서 wallet으로 감싼다. 1단계 호환으로 옛 칸(prepaidBalance·passes)도 함께 주며 2단계에서 뺀다
+          type: object
+          required: [wallet, prepaidBalance, passes]
+          properties:
+            wallet: {$ref: '#/components/schemas/CustomerWalletSummary'}
+            prepaidBalance: {type: integer, deprecated: true}
+            passes: {type: array, deprecated: true, items: {$ref: '#/components/schemas/PassSummary'}}
         error: {type: 'null'}
     CustomerWalletSummary:
       type: object

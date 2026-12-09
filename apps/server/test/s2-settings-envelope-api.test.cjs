@@ -95,8 +95,8 @@ test('E1: 설정 6개는 세션 주소에서 공통 표현을 고르면 200을 �
   assert.deepEqual(savedDays.businessHours, HOURS, '요일 배열로 저장해도 같은 값, 응답은 지금 모양');
   assert.deepEqual((await call('GET', `${S}/business-hours`, { envelope: false })).body, { businessHours: HOURS, businessHoursByDay: DAYS });
 
-  assert.deepEqual(assertEnvelope(await call('PUT', `${S}/shop-info`, { body: INFO }), 200, ['shopInfo']).shopInfo, INFO);
-  assert.deepEqual(assertEnvelope(await call('GET', `${S}/shop-info`), 200, ['shopInfo']).shopInfo, INFO);
+  assert.deepEqual(assertEnvelope(await call('PUT', `${S}/shop-info`, { body: INFO }), 200, ['shopInfo']).shopInfo, { ...INFO, ownerContactPhone: null });
+  assert.deepEqual(assertEnvelope(await call('GET', `${S}/shop-info`), 200, ['shopInfo']).shopInfo, { ...INFO, ownerContactPhone: null });
 
   const rules = assertEnvelope(await call('PUT', `${S}/appointment-rules`, { body: { requireStaffSelection: true } }), 200, ['requireStaffSelection']);
   assert.equal(rules.requireStaffSelection, true);
@@ -221,7 +221,7 @@ test('C4: 옛 표현으로 추가한 휴무를 공통 표현으로 재시도하�
   assertFailure(await call('POST', CLOSURES, { raw: JSON.stringify({ note: '합'.repeat(60_000) }) }), 413, 'PAYLOAD_TOO_LARGE');
 });
 
-test('M1: 메뉴·담당자 6개는 세션 주소에서 공통 표현을 고르면 목록 menus·staff, 하나는 menu·staffMember로 감싼다', async () => {
+test('M1: 메뉴·담당자 6개는 세션 주소에서 공통 표현을 고르면 목록 menus·staff, 하나는 menu·staff로 감싼다(1단계: 옛 staffMember도 같은 값)', async () => {
   const menu = assertEnvelope(await call('POST', '/api/menus', { body: { name: '합성 페이셜', defaultDurationMin: 60 } }), 201, ['menu']).menu;
   assert.deepEqual([menu.name, menu.defaultDurationMin, menu.version], ['합성 페이셜', 60, 1]);
   const hidden = assertEnvelope(await call('PATCH', `/api/menus/${menu.id}`, { body: { version: 1, active: false } }), 200, ['menu']).menu;
@@ -229,8 +229,12 @@ test('M1: 메뉴·담당자 6개는 세션 주소에서 공통 표현을 고르�
   assert.deepEqual(assertEnvelope(await call('GET', '/api/menus'), 200, ['menus']).menus, []);
   assert.deepEqual(assertEnvelope(await call('GET', '/api/menus?includeInactive=true'), 200, ['menus']).menus, [hidden]);
 
-  const member = assertEnvelope(await call('POST', '/api/staff', { body: { name: '합성 담당' } }), 201, ['staffMember']).staffMember;
-  const renamed = assertEnvelope(await call('PATCH', `/api/staff/${member.id}`, { body: { version: 1, name: '합성 담당2' } }), 200, ['staffMember']).staffMember;
+  const added = assertEnvelope(await call('POST', '/api/staff', { body: { name: '합성 담당' } }), 201, ['staff', 'staffMember']);
+  const member = added.staff;
+  const patched = assertEnvelope(await call('PATCH', `/api/staff/${member.id}`, { body: { version: 1, name: '합성 담당2' } }), 200, ['staff', 'staffMember']);
+  const renamed = patched.staff;
+  // 배포 전에 열어 둔 웹은 staffMember를 읽는다 — 두 키가 같은 담당자여야 한다.
+  assert.deepEqual([added.staffMember, patched.staffMember], [member, renamed]);
   assert.deepEqual([renamed.name, renamed.version], ['합성 담당2', 2]);
   assert.deepEqual(assertEnvelope(await call('GET', '/api/staff'), 200, ['staff']).staff, [renamed]);
 });

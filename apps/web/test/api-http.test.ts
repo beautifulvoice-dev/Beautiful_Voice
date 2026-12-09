@@ -339,7 +339,7 @@ describe('설정 실제 어댑터 — 세션 주소·공통 응답(success·data
   const ok = (data: unknown) =>
     new Response(JSON.stringify({ success: true, data, error: null }), { status: 200, headers: { 'Content-Type': ENVELOPE } });
   const hours = { '1': [{ open: '10:00', close: '19:00' }] };
-  const info = { refundPolicy: '합성 환불', naverPlaceUrl: null, instagramUrl: null, landingUrl: null, locationText: null };
+  const info = { refundPolicy: '합성 환불', naverPlaceUrl: null, instagramUrl: null, landingUrl: null, locationText: null, ownerContactPhone: '01000000000' };
 
   it('SW1: 설정 6개는 세션 주소로 공통 표현을 요청하고, data를 풀어 지금과 같은 값을 돌려준다', async () => {
     const { fetcher, sent } = fakeFetch(
@@ -401,10 +401,10 @@ describe('설정 실제 어댑터 — 세션 주소·공통 응답(success·data
     expect(sent[1]!.headers['Idempotency-Key']).toBe('k-c');
   });
 
-  it('SW4: 메뉴·담당자 6개는 세션 주소로 공통 표현을 요청하고, menus·menu·staff·staffMember를 풀어 지금과 같은 값을 돌려준다', async () => {
+  it('SW4: 메뉴·담당자 6개는 세션 주소로 공통 표현을 요청하고, menus·menu·staff(목록·하나)를 풀어 지금과 같은 값을 돌려준다', async () => {
     const menu = { id: 'm-1', name: '합성 메뉴', active: true, version: 1 };
     const member = { id: 'st-1', name: '합성 담당', active: true, version: 1 };
-    const { fetcher, sent } = fakeFetch(ok({ menus: [menu] }), ok({ menu }), ok({ menu }), ok({ staff: [member] }), ok({ staffMember: member }), ok({ staffMember: member }), ok({ staff: member }));
+    const { fetcher, sent } = fakeFetch(ok({ menus: [menu] }), ok({ menu }), ok({ menu }), ok({ staff: [member] }), ok({ staff: member }), ok({ staff: member }), ok({ staff: member }));
     const api = createHttpSettingsApi(createHttp(fetcher));
     expect(await api.listMenus({ includeInactive: true })).toEqual([menu]);
     expect(await api.addMenu({ name: '합성 메뉴' }, { idempotencyKey: 'k-m' })).toEqual(menu);
@@ -418,6 +418,13 @@ describe('설정 실제 어댑터 — 세션 주소·공통 응답(success·data
     ]);
     for (const s of sent) expect(s.headers.Accept).toBe(`${ENVELOPE}, application/json;q=0.9`);
     expect(sent[1]!.headers['Idempotency-Key']).toBe('k-m');
+  });
+
+  it('SW4 1단계 호환: 담당자 하나는 옛 서버(staffMember만)·전환 서버(둘 다)·새 서버(staff만) 응답을 모두 읽는다', async () => {
+    const member = { id: 'st-1', name: '합성 담당', active: true, version: 1 };
+    const { fetcher } = fakeFetch(ok({ staffMember: member }), ok({ staff: member, staffMember: member }), ok({ staff: member }));
+    const api = createHttpSettingsApi(createHttp(fetcher));
+    for (let i = 0; i < 3; i++) expect(await api.addStaff({ name: '합성 담당' })).toEqual(member);
   });
 });
 

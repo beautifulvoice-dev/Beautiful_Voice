@@ -119,8 +119,8 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
   };
   // 완료 카드 + S6-12 보완 카드([빈칸 채우기]·[다시 보내기]·병합 선택) + 예약·문의 카드(F01). 모르는 종류는 건너뛴다.
   const cards = state.status === 'ok'
-    ? state.data.items.filter((item) => isHomeCard(item) ? !!cardsApi && !hidden.includes(item.id)
-      : item.kind === 'completion_cycle' || item.kind === 'sms_follow_up' || item.kind === 'choice') : [];
+    ? state.data.items.filter((item) => !hidden.includes(item.id) && (isHomeCard(item) ? !!cardsApi
+      : item.kind === 'completion_cycle' || item.kind === 'sms_follow_up' || item.kind === 'choice')) : [];
   const card = cards.find(({ id }) => id === selected);
   // 열어 둔 카드가 다른 기기에서 처리돼 새 목록에서 빠졌다 — 상세가 말없이 사라지지 않게 안내한다(입력값은 버린다).
   const gone = selected !== undefined && state.status === 'ok' && !card;
@@ -176,15 +176,17 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
   }
   const acceptCard = (target: HomeCard, body: BookingAcceptRequest) =>
     void sendAccept({ cardId: target.id, body, key: randomKey(), label: `${customerText(target.customer)}님` });
-  function sendCard(cardsApi: CardsApi, action: 'complete' | 'dismiss', target: HomeCard): Promise<void> {
-    const slot = `${action}:${target.id}:${target.cardVersion}`;
+  function sendOnce(slot: string, send: (key: string) => Promise<void>): Promise<void> {
     const key = unsettled.current.get(slot) ?? randomKey();
     unsettled.current.set(slot, key);
-    const sent = action === 'complete' ? cardsApi.complete(target.id, target.cardVersion, key) : cardsApi.dismiss(target.id, target.cardVersion, key);
-    return sent.then(() => { unsettled.current.delete(slot); }, (error: unknown) => {
+    return send(key).then(() => { unsettled.current.delete(slot); }, (error: unknown) => {
       if (error instanceof HttpError && error.status < 500) unsettled.current.delete(slot);
       throw error;
     });
+  }
+  function sendCard(cardsApi: CardsApi, action: 'complete' | 'dismiss', target: HomeCard): Promise<void> {
+    return sendOnce(`${action}:${target.id}:${target.cardVersion}`, (key) => action === 'complete'
+      ? cardsApi.complete(target.id, target.cardVersion, key) : cardsApi.dismiss(target.id, target.cardVersion, key));
   }
   // 문의 [문자 앱 열기] → 완료로 내림(D-117). 실패해도 문자 앱은 이미 열렸다 — 목록을 다시 읽어 맞춘다.
   function completeInquiry(target: HomeCard) {
@@ -201,14 +203,18 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
     if (document.activeElement?.id === undoId(id)) queueHeading.current?.focus();
     setUndoables((list) => list.filter((undo) => undo.id !== id));
   };
-  function dismissCard(target: HomeCard) {
-    if (!cardsApi || pendingDismiss.current.has(target.id)) return;
-    const api = cardsApi;
+  // 완료 카드도 같은 [치우기]·3초 실행 취소(D-133). 서버 S10 dismiss는 3초가 지난 뒤 한 번만 보낸다.
+  function dismissCard(target: HomeCard | CompletionAction) {
+    if (pendingDismiss.current.has(target.id)) return;
+    const request = !isHomeCard(target)
+      ? () => sendOnce(`dismiss:${target.id}:${target.cardVersion}`, (key) => api.dismiss(target.id, target.cardVersion, key))
+      : cardsApi && (() => sendCard(cardsApi, 'dismiss', target));
+    if (!request) return;
     const send = () => {
       clearTimeout(timer);
       pendingDismiss.current.delete(target.id);
       dropUndo(target.id);
-      sendCard(api, 'dismiss', target)
+      request()
         .catch((error: unknown) => {
           unhide(target.id);
           notify({ alert: true, text: error instanceof HttpError && error.status < 500 ? '그사이 바뀐 카드예요. 목록을 다시 불러왔어요.' : '치우지 못했어요. 다시 눌러 주세요.' });
@@ -218,7 +224,8 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
     const timer = setTimeout(send, UNDO_MS);
     pendingDismiss.current.set(target.id, { timer, send });
     setHidden((ids) => [...ids, target.id]);
-    setUndoables((list) => [...list, { id: target.id, label: `${customerText(target.customer)}님 ${target.kind === 'inquiry' ? '문의' : '예약 카드'}` }]);
+    const label = isHomeCard(target) ? `${customerText(target.customer)}님 ${target.kind === 'inquiry' ? '문의' : '예약 카드'}` : `${target.customerName}님 완료 카드`;
+    setUndoables((list) => [...list, { id: target.id, label }]);
     select((id) => id === target.id ? undefined : id);
     // 누른 [치우기]가 사라진다 — 키보드·화면 읽기 사용자가 3초 안에 닿게 [실행 취소](없으면 목록 제목)로 옮긴다.
     requestAnimationFrame(() => (document.getElementById(undoId(target.id)) ?? queueHeading.current)?.focus());
@@ -329,7 +336,7 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
             ? <BookingInspector key={`${card.id}:${card.cardVersion}`} card={card} pending={pendingAccepts[card.id]} preview={preview}
               onAccept={(body) => acceptCard(card, body)} onRetry={() => { const entry = pendingAccepts[card.id]; if (entry) void sendAccept(entry); }} onDismiss={() => dismissCard(card)} />
             : card.kind === 'inquiry' ? <InquiryInspector key={`${card.id}:${card.cardVersion}`} card={card} onOpened={() => completeInquiry(card)} onDismiss={() => dismissCard(card)} />
-            : card.kind === 'completion_cycle' ? <Inspector key={card.id} api={api} card={card} report={report} />
+            : card.kind === 'completion_cycle' ? <Inspector key={card.id} api={api} card={card} report={report} onDismiss={dismissCard} />
             : <FollowUpInspector key={card.id} api={api} card={card} report={report} />)}
         {gone && (
           <p role="status" className="border-t border-line p-4 text-sm text-ink-soft md:border-t-0 md:border-l">
@@ -356,7 +363,9 @@ function appendPage(first: HomePage, next: HomePage): HomePage {
 const MAX_USUAL_AMOUNT = 10_000_000;
 const MAX_USUAL_SESSIONS = 100;
 
-function Inspector({ api, card: latestCard, report }: { api: ActionsApi; card: CompletionAction; report: (notice: Notice, close?: boolean) => void }) {
+function Inspector({ api, card: latestCard, report, onDismiss }: {
+  api: ActionsApi; card: CompletionAction; report: (notice: Notice, close?: boolean) => void; onDismiss: (card: CompletionAction) => void;
+}) {
   // 상세를 열 때 본 버전을 유지해 편집 중 다른 변경이 일어나면 서버가 충돌을 알려준다.
   const [card] = useState(latestCard);
   const [name, setName] = useState<string>();
@@ -370,7 +379,7 @@ function Inspector({ api, card: latestCard, report }: { api: ActionsApi; card: C
   const [revision, refresh] = useState(0);
   const [notice, notify] = useState<Notice>();
   const [sending, setSending] = useState(false);
-  // 비정상으로 큰 수치는 허가 전에 한 번 묻는다. 확인한 수단·수치는 다시 묻지 않는다.
+  // 비정상으로 큰 수치는 수락 전에 한 번 묻는다. 확인한 수단·수치는 다시 묻지 않는다.
   const [confirming, setConfirming] = useState(false);
   const [confirmedLarge, setConfirmedLarge] = useState<string>();
   const busy = useRef(false);
@@ -463,9 +472,9 @@ function Inspector({ api, card: latestCard, report }: { api: ActionsApi; card: C
       if (error instanceof HttpError && error.status < 500) retryKey.settle();
       if (error instanceof HttpError && error.code === 'VERSION_CONFLICT') report({ alert: true, text: versionMessage }, true);
       else if (error instanceof HttpError && error.code === 'COMPLETION_PREVIEW_REQUIRED') {
-        notify({ alert: true, text: '차감안이 바뀌었어요. 새 차감안과 문자를 확인한 뒤 다시 허가해 주세요.' });
+        notify({ alert: true, text: '차감안이 바뀌었어요. 새 차감안과 문자를 확인한 뒤 다시 수락해 주세요.' });
         refresh((value) => value + 1);
-      } else notify({ alert: true, text: '허가 결과를 확인하지 못했어요. 다시 시도해 주세요.' });
+      } else notify({ alert: true, text: '수락 결과를 확인하지 못했어요. 다시 시도해 주세요.' });
     } finally { busy.current = false; setSending(false); }
   }
 
@@ -474,8 +483,8 @@ function Inspector({ api, card: latestCard, report }: { api: ActionsApi; card: C
       <h2 className="border-b border-line bg-neutral-weak px-4 py-3 text-base font-bold">상세</h2>
       <div className="space-y-4 p-4">
         <Badge.Root tone="brand" variant="weak" size="large"><Badge.Label className="text-sm">종료 5분 전 자동 준비</Badge.Label></Badge.Root>
-        {/* 승인 전 카드라 '관리 완료'로 읽히지 않게 — 허가하면 바뀐다는 뜻으로 쓴다(QA#17). */}
-        <p className="text-sm text-ink-soft">{[date.format(new Date(card.appointmentStartAt)), card.menuName, '허가하면 관리 완료'].filter(Boolean).join(' · ')}</p>
+        {/* 승인 전 카드라 '관리 완료'로 읽히지 않게 — 수락하면 바뀐다는 뜻으로 쓴다(QA#17). */}
+        <p className="text-sm text-ink-soft">{[date.format(new Date(card.appointmentStartAt)), card.menuName, '수락하면 관리 완료'].filter(Boolean).join(' · ')}</p>
         <fieldset disabled={sending} className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2">
             <TextBox label="고객 이름" value={name ?? card.customerName} onChange={setName} />
@@ -550,20 +559,22 @@ function Inspector({ api, card: latestCard, report }: { api: ActionsApi; card: C
           </div>
         </section>
         {notice && <p role={notice.alert ? 'alert' : 'status'} className="text-sm text-critical-text">{notice.text}</p>}
-        <ActionButton variant="brandSolid" size="large" className="w-full rounded-lg" disabled={!canApprove} onClick={requestApprove}>전부 허가</ActionButton>
+        <ActionButton variant="brandSolid" size="large" className="w-full rounded-lg" disabled={!canApprove} onClick={requestApprove}>수락</ActionButton>
+        {/* 상세를 연 때의 버전으로 치운다 — 그사이 바뀌었으면 서버가 409로 알려 목록을 다시 불러온다. */}
+        {!sending && <ActionButton variant="ghost" size="medium" className="w-full" onClick={() => onDismiss(card)}>치우기</ActionButton>}
         <AlertDialog.Root open={confirming} onOpenChange={setConfirming}>
           <AlertDialog.Backdrop />
           <AlertDialog.Positioner>
             <AlertDialog.Content>
               <AlertDialog.Header>
                 <ConfirmTitle>{plan && `${plan.quantity.toLocaleString('ko-KR')}${unit}`} 차감이 맞나요?</ConfirmTitle>
-                <AlertDialog.Description>평소보다 아주 큰 값이에요. 맞으면 그대로 허가해 주세요.</AlertDialog.Description>
+                <AlertDialog.Description>평소보다 아주 큰 값이에요. 맞으면 그대로 수락해 주세요.</AlertDialog.Description>
               </AlertDialog.Header>
               <AlertDialog.Footer className="gap-[5px]">
                 <AlertDialog.Action asChild>
                   <ActionButton variant="neutralWeak" size="large" flexGrow={1}>고치기</ActionButton>
                 </AlertDialog.Action>
-                <ActionButton variant="brandSolid" size="large" flexGrow={1} onClick={() => void approve()}>그대로 허가</ActionButton>
+                <ActionButton variant="brandSolid" size="large" flexGrow={1} onClick={() => void approve()}>수락</ActionButton>
               </AlertDialog.Footer>
             </AlertDialog.Content>
           </AlertDialog.Positioner>

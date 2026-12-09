@@ -15,7 +15,8 @@
     "./completion": "./src/completion.ts",
     "./appointment-status": "./src/appointment-status.ts",
     "./shop-settings": "./src/shop-settings.ts",
-    "./card-acceptance": "./src/card-acceptance.ts"
+    "./card-acceptance": "./src/card-acceptance.ts",
+    "./target-match": "./src/target-match.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

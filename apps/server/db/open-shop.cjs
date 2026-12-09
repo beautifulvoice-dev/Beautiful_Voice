@@ -1,5 +1,5 @@
 // A1 매장 열기 운영 명령(M01 O-3). 운영자만 서버에서 돌린다(bv_provision 접속, ADR-0007 SSM 세션).
-//   pnpm --filter @bv/server shop:open --name "매장 이름"
+//   pnpm --filter @bv/server shop:open --name "매장 이름" [--owner-phone 010-0000-0000]   (원장 연락 번호: 문자 꼬리말, 비면 문자 안 나감)
 //   pnpm --filter @bv/server shop:open --reissue <매장 ID>   (초대 만료·분실 때 다시 발급)
 // 습관대로 `shop:open -- --name …`처럼 `--`를 넣어도 pnpm이 그대로 넘기므로, 맨 앞 `--` 하나는 건너뛴다.
 // 초대 코드는 화면에 한 번만 나온다. 로그·채팅에 붙이지 말고 원장에게 직접 전한다.
@@ -38,7 +38,7 @@ function printInvite(invite) {
 async function main() {
   const args = process.argv.slice(2);
   if (args[0] === '--') args.shift();
-  const { values } = parseArgs({ args, options: { name: { type: 'string' }, reissue: { type: 'string' } } });
+  const { values } = parseArgs({ args, options: { name: { type: 'string' }, reissue: { type: 'string' }, 'owner-phone': { type: 'string' } } });
   if ((values.name === undefined) === (values.reissue === undefined)) {
     throw new Error('Pass exactly one of --name "<shop name>" or --reissue <shop id>');
   }
@@ -53,8 +53,9 @@ async function main() {
     if (!role?.provision || role.rolsuper || role.rolbypassrls) {
       throw new Error('DATABASE_PROVISION_URL must log in as a bv_provision member without superuser or BYPASSRLS');
     }
+    if (values['owner-phone'] !== undefined && values.name === undefined) throw new Error('--owner-phone goes with --name');
     if (values.name !== undefined) {
-      const { shopId, invite } = await inTransaction(client, (tx) => openShop(tx, { name: values.name }));
+      const { shopId, invite } = await inTransaction(client, (tx) => openShop(tx, { name: values.name, ownerContactPhone: values['owner-phone'] }));
       console.log(`shop_id: ${shopId}`);
       printInvite(invite);
     } else {

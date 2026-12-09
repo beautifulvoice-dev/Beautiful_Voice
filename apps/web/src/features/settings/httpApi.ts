@@ -51,7 +51,8 @@ export const rulesData = (data: unknown) => {
 const shopInfoData = resourceOf('shopInfo');
 const closureData = resourceOf('closure');
 const menuData = resourceOf('menu');
-const staffMemberData = resourceOf('staffMember');
+// 1단계 호환: 옛 서버는 담당자 하나를 staffMember로 준다. 서버 2단계(staff만) 전에 웹이 먼저 나가도 읽는다.
+const staffMemberData = (data: unknown) => resourceOf(isRecord(data) && isRecord(data.staff) ? 'staff' : 'staffMember')(data);
 
 export function createHttpSettingsApi(http: Http): SettingsApi {
   // 설정 6개·휴무 3개·메뉴·담당자 6개는 세션 주소 + 공통 응답. 캘린더(calendar/httpApi)도 같은 도우미로 공통 응답을 읽는다.
