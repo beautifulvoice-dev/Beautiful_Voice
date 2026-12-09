@@ -278,7 +278,7 @@ export function VoidEntryDialog({ title, ...props }: PatchProps & { title: strin
   }
 
   return (
-    <Dialog id="wallet-void" title="거래 지우기" submit="지움" saving={save.saving} dirty={false} submitDisabled={save.stale} onClose={props.onClose} onSubmit={submit}>
+    <Dialog id="wallet-void" title="거래 지우기" submit="지움" danger saving={save.saving} dirty={false} submitDisabled={save.stale} onClose={props.onClose} onSubmit={submit}>
       <p className="text-base text-ink">이 거래를 지울까요?</p>
       <p className="text-base text-ink">{entryLine(props.entry)}</p>
       <p className="text-sm text-ink-soft">내역에서 사라지고 {title} 잔액에서 빠져요. 지운 거래는 되살릴 수 없으니, 잘못 지웠으면 새로 기록해 주세요.</p>
@@ -290,8 +290,10 @@ export function VoidEntryDialog({ title, ...props }: PatchProps & { title: strin
 /** 드롭다운 목록을 창 안에 그린다 — 창 밖(body)에 그리면 모달이 가려서 화면 읽기 프로그램이 항목을 못 읽는다. */
 const DialogBox = createContext<RefObject<HTMLDivElement | null> | undefined>(undefined);
 
-function Dialog({ id, title, submit, saving, dirty, submitDisabled = false, onClose, onSubmit, children }: {
+function Dialog({ id, title, submit, saving, dirty, submitDisabled = false, danger = false, onClose, onSubmit, children }: {
   id: string; title: string; submit: string; saving: boolean; dirty: boolean; submitDisabled?: boolean;
+  /** 되돌릴 수 없는 동작(지움)의 확인 버튼 — "변경 버리기"와 같은 빨간 버튼. */
+  danger?: boolean;
   onClose: () => void; onSubmit: (e: FormEvent) => Promise<void | (() => void)>; children: ReactNode;
 }) {
   // 창 칸이 붙은 뒤에 목록을 만든다 — 붙기 전에 만들면 목록이 다시 body로 간다.
@@ -340,7 +342,7 @@ function Dialog({ id, title, submit, saving, dirty, submitDisabled = false, onCl
             </ResponsiveDialog.Body>
           </form>
           <ResponsiveDialog.Footer>
-            <ActionButton type="submit" form={id} variant="brandSolid" size="large" loading={saving} disabled={submitDisabled} className="w-full">{submit}</ActionButton>
+            <ActionButton type="submit" form={id} variant={danger ? 'criticalSolid' : 'brandSolid'} size="large" loading={saving} disabled={submitDisabled} className="w-full">{submit}</ActionButton>
           </ResponsiveDialog.Footer>
           <UnsavedChangesDialog open={asking || blocked} leaving={blocked && !closingWithBack} returnFocus={lastInput} onKeep={keep} onDiscard={discard} />
         </ResponsiveDialog.Content>

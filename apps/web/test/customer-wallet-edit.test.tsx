@@ -116,6 +116,8 @@ describe('지갑 — 거래 고치기·지움', () => {
     const dialog = await screen.findByRole('dialog', { name: '거래 지우기' });
     expect(dialog).toHaveTextContent('내역에서 사라지고 선불금 잔액에서 빠져요.');
     expect(patch).not.toHaveBeenCalled();
+    // 되돌릴 수 없는 동작이라 확인 버튼만 빨간색이다("변경 버리기"와 같은 모양).
+    expect(within(dialog).getByRole('button', { name: '지움' })).toHaveClass('seed-action-button--variant_criticalSolid');
     await userEvent.click(within(dialog).getByRole('button', { name: '지움' }));
 
     expect(patch).toHaveBeenCalledWith('c1', expect.any(String), { version: 1, voided: true }, { idempotencyKey: expect.any(String) });
