@@ -91,7 +91,7 @@ test('처리 가능한 카드만 승인하고 제외 사유별로 세며, 같은
   const optedOut = await card(s, 'Synthetic opted out', { optOut: true });
   const inProgress = await card(s, 'Synthetic in progress', { startedAgo: '30 min' });
   const negative = await card(s, 'Synthetic negative', { balance: 10000 });
-  const noPhone = await card(s, 'Synthetic no phone', { phone: null });
+  const invalidPhone = await card(s, 'Synthetic invalid phone', { phone: '0101234' });
   const switched = await card(s, 'Synthetic switched', { initial: { instrument: 'pass', quantity: 1, passId: randomUUID() } });
   const amount = await card(s, 'Synthetic amount', { initial: { instrument: 'prepaid', quantity: 20000 } });
   const moved = await card(s, 'Synthetic moved');
@@ -110,7 +110,7 @@ test('처리 가능한 카드만 승인하고 제외 사유별로 세며, 같은
   assert.deepEqual(await cardState(ready.cardId), { status: 'resolved', debit: 1, sms: 1 });
   assert.deepEqual(await cardState(optedOut.cardId), { status: 'resolved', debit: 1, sms: 0 });
   assert.deepEqual(await cardState(moved.cardId), { status: 'failed', debit: 0, sms: 0 });
-  for (const skipped of [inProgress, negative, noPhone, switched, amount]) {
+  for (const skipped of [inProgress, negative, invalidPhone, switched, amount]) {
     assert.deepEqual(await cardState(skipped.cardId), { status: 'pending', debit: 0, sms: 0 });
   }
   const { rows: [{ count }] } = await admin.query(
@@ -125,15 +125,38 @@ test('처리 가능한 카드만 승인하고 제외 사유별로 세며, 같은
   await assert.rejects(batch(s.shop, { mode: 'all_ready', dateScope: 'today' }, { key }), { status: 422, code: 'IDEMPOTENCY_KEY_REUSED' });
 });
 
-test('문자를 받지 않는 고객은 문자 정보가 없어도 승인한다', async () => {
+test('문자를 받지 않거나 번호가 없는 고객은 양식이 없어도 승인한다', async () => {
   const s = await newShop();
   const optedOut = await card(s, 'Synthetic optional', { phone: null, optOut: true });
+  const noPhone = await card(s, 'Synthetic no phone', { phone: null, startedAgo: '80 min' });
   await card(s, 'Synthetic required');
   await admin.query('DELETE FROM crm.sms_templates WHERE shop_id = $1', [s.shop]);
   const { result } = await batch(s.shop);
-  assert.deepEqual(result.completedWithoutSms, [{ cardId: optedOut.cardId, customerName: optedOut.name }]);
+  assert.deepEqual(result.completedWithoutSms, [
+    { cardId: noPhone.cardId, customerName: noPhone.name }, { cardId: optedOut.cardId, customerName: optedOut.name }]);
   assert.deepEqual(result.skippedCounts, { MISSING_INFO: 1 });
   assert.deepEqual(await cardState(optedOut.cardId), { status: 'resolved', debit: 1, sms: 0 });
+  assert.deepEqual(await cardState(noPhone.cardId), { status: 'resolved', debit: 1, sms: 0 });
+});
+
+test('번호 없는 손님은 완료·차감하고 사후 문자 대신 연락처 채우기 카드를 남긴다(D-121), 틀린 번호는 건너뛴다', async () => {
+  const s = await newShop();
+  const noPhone = await card(s, 'Synthetic no phone', { phone: null, startedAgo: '80 min' });
+  const invalidPhone = await card(s, 'Synthetic invalid phone', { phone: '0101234' });
+  const { result } = await batch(s.shop);
+  assert.deepEqual(result.queued, []);
+  assert.deepEqual(result.completedWithoutSms, [{ cardId: noPhone.cardId, customerName: noPhone.name }]);
+  assert.deepEqual(result.skippedCounts, { MISSING_INFO: 1 });
+
+  assert.deepEqual(await cardState(noPhone.cardId), { status: 'resolved', debit: 1, sms: 0 });
+  assert.deepEqual(await cardState(invalidPhone.cardId), { status: 'pending', debit: 0, sms: 0 });
+  const { rows: follows } = await admin.query(`SELECT c.kind, a.status AS appointment
+    FROM crm.action_cards c JOIN crm.appointment_m1 a ON a.id = $2 WHERE c.source_action_card_id = $1`,
+  [noPhone.cardId, noPhone.appointmentId]);
+  assert.deepEqual(follows, [{ kind: 'sms_follow_up', appointment: 'completed' }]);
+  const { rows: [{ count }] } = await admin.query(
+    "SELECT count(*)::integer FROM crm.action_logs WHERE shop_id = $1 AND event_type = 'completion_batch_skip'", [s.shop]);
+  assert.equal(count, 1, '틀린 번호만 제외 기록');
 });
 
 test('승인 중 문자 보완이 필요해진 카드만 되돌리고 다음 카드는 승인한다', async () => {

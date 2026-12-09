@@ -353,12 +353,15 @@ test('번호 변경 → 차감취소 → 번호 재변경: [다시 보내기] �
   assert.deepEqual((await smsOf(card.appointmentId)).map(({ status, reason }) => `${status}:${reason}`), ['cancelled:phone_changed']);
 });
 
+// 이틀쯤 뒤 서울 12:00(UTC 03:00): 사후 문자 밤 규칙(21:00~08:00)에 걸리지 않게 CI가 도는 시각과 상관없이 낮으로 고정한다.
+const daytimeLater = new Date((Math.floor(Date.now() / 86_400_000) + 2) * 86_400_000 + 3 * 3_600_000);
+
 test('취소가 먼저면 발송 워커는 그 회차 사후 문자를 보내지 않는다(취소하지 않은 다른 예약 문자는 보낸다)', async () => {
   const [cancelled, control] = [await approved({ phone: '01000000860' }), await approved({ phone: '01000000861' })];
   assert.equal((await cancel(cancelled.debitId)).status, 201);
   const sent = [];
   const deliver = async ({ id }) => { sent.push(id); return { status: 'sent', providerId: `synthetic-${id}` }; };
-  const later = () => new Date(Date.now() + 2 * 86_400_000);
+  const later = () => daytimeLater;
   for (const testRecipient of ['01000000860', '01000000861']) await dispatchSmsForShop(systemDb, shop, deliver, { clock: later, testRecipient });
   assert.deepEqual(sent, (await smsOf(control.appointmentId)).map(({ id }) => id));
   assert.deepEqual((await smsOf(cancelled.appointmentId)).map(({ status, reason }) => `${status}:${reason}`), ['cancelled:deduction_cancelled']);
@@ -385,7 +388,7 @@ test('반대 거래를 넣은 뒤 사후 문자 취소가 실패하면 전체가
 test('워커 선점이 먼저이고 그사이 취소 → 통신사 거절(429)로 대기에 돌아온 문자는 다음 선점에서 보내지 않고 취소된다', async () => {
   const card = await approved({ phone: '01000000880' });
   const [message] = await smsOf(card.appointmentId);
-  const later = new Date(Date.now() + 2 * 86_400_000);
+  const later = daytimeLater;
   let response;
   await dispatchSmsForShop(systemDb, shop, async ({ id }) => {
     assert.equal(id, message.id);

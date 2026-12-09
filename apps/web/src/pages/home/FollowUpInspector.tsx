@@ -86,7 +86,7 @@ export function FollowUpInspector({ api, card: latestCard, report }: {
           <p className="text-sm text-ink-soft">
             {card.conflictingCustomer?.name}
             {card.conflictingCustomer?.phone && `(${formatPhone(card.conflictingCustomer.phone)})`} 고객과 번호가 같아요.
-            번호 합치기는 아직 준비 중이에요. 완료 카드에서 다른 번호로 다시 허가하거나 고객 화면에서 번호를 정리해 주세요.
+            번호 합치기는 아직 준비 중이에요. 완료 카드에서 다른 번호로 다시 수락하거나 고객 화면에서 번호를 정리해 주세요.
           </p>
         ) : (
           <>

@@ -3,6 +3,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { DatabaseService } from '../database.service';
 import { ApiError } from './api-error';
+import { JsonRepresentation } from './json-representation';
 
 const UUID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const digest = (token: string) => createHash('sha256').update(token).digest();
@@ -31,8 +32,10 @@ interface TraceEvent {
 export class ActionTraceController {
   constructor(private readonly db: DatabaseService) {}
 
+  // 공통 응답을 고르면 data는 events만 — trace_id는 요청 주소에 이미 있다(api-rules R4). 고르지 않으면 지금 모양 그대로다.
   @Get()
   @Header('Cache-Control', 'no-store')
+  @JsonRepresentation(({ events }: { events: unknown[] }) => ({ events }))
   async trace(@Req() request: IncomingMessage, @Query('tool') tool: unknown,
     @Query('shop_id') shopId: unknown, @Query('trace_id') traceId: unknown) {
     // Dedicated service credential for ops tooling. The owner session grants no ops access.

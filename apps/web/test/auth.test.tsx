@@ -26,6 +26,25 @@ describe('로그인 확인', () => {
     expect(screen.queryByRole('navigation', { name: '주 메뉴' })).not.toBeInTheDocument();
   });
 
+  it('카카오 로그인이 거절돼 돌아오면 코드별 안내를 보여 준다(#191 리뷰)', async () => {
+    renderAt('/login?error=OWNER_INVITE_EXPIRED', async () => null);
+    expect(await screen.findByRole('alert')).toHaveTextContent('초대 링크 기한이 지났어요. 새 링크를 받아 주세요.');
+    expect(screen.getByRole('link', { name: '카카오 로그인' })).toBeInTheDocument();
+  });
+
+  it('모르는 오류 코드는 주소 글자를 그대로 보이지 않고 공통 문구만, 오류가 없으면 안내도 없다', async () => {
+    renderAt('/login?error=%3Cb%3E%EC%95%85%EC%84%B1%3C%2Fb%3E', async () => null);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('로그인하지 못했어요. 다시 시도해 주세요.');
+    expect(alert).not.toHaveTextContent('악성');
+  });
+
+  it('오류 없이 열면 안내가 없다', async () => {
+    renderAt('/login', async () => null);
+    await screen.findByRole('link', { name: '카카오 로그인' });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
   it('로그인했으면 원래 화면을 보여 준다', async () => {
     const router = renderAt('/customers', async () => ({ shopId: 'shop-1' }));
     expect(await screen.findByRole('navigation', { name: '주 메뉴' })).toBeInTheDocument();

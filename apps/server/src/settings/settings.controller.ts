@@ -1,4 +1,5 @@
 import type { AppointmentRules, BusinessHoursBody, BusinessHoursResponse, Closure, ShopInfo } from '@bv/contracts';
+import { toDayList } from '@bv/scheduling/shop-settings';
 import { Body, Controller, Delete, Get, Header, Param, Post, Put, Req, Res, UseGuards } from '@nestjs/common';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
 import { JsonRepresentation } from '../common/json-representation';
@@ -7,6 +8,8 @@ import { DatabaseService } from '../database.service';
 import { SettingsService } from './settings.service';
 
 const shopInfoData = (shopInfo: ShopInfo) => ({ shopInfo });
+// 영업시간 2단계: 공통 응답은 요일 배열 하나만 준다. 옛 JSON(앱)은 요일 키 객체(+ GET의 businessHoursByDay) 그대로다.
+const hoursData = ({ businessHours }: BusinessHoursBody) => ({ businessHours: toDayList(businessHours) });
 const closuresData = ({ items }: { items: Closure[] }) => ({ closures: items });
 const closureData = (closure: Closure) => ({ closure });
 
@@ -19,14 +22,14 @@ export class SettingsController {
   constructor(private readonly database: DatabaseService, private readonly settings: SettingsService) {}
 
   @Get('settings/business-hours')
-  @JsonRepresentation()
+  @JsonRepresentation(hoursData)
   @Header('Cache-Control', 'no-store')
   businessHours(@OwnerShopId() shopId: string): Promise<BusinessHoursResponse> {
     return this.database.withShop(shopId, (client) => this.settings.businessHours(client, shopId));
   }
 
   @Put('settings/business-hours')
-  @JsonRepresentation()
+  @JsonRepresentation(hoursData)
   saveBusinessHours(
     @OwnerShopId() shopId: string, @Body() body: { businessHours?: unknown } | undefined,
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,

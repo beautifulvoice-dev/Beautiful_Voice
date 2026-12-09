@@ -24,7 +24,11 @@ export class OwnerAuthController {
   @Header('Cache-Control', 'no-store')
   // 초대 링크(?invite=)는 주소에 코드가 있다. 카카오로 넘어갈 때 Referer로 새지 않게 한다.
   @Header('Referrer-Policy', 'no-referrer')
-  start(@Res({ passthrough: true }) response: ServerResponse, @Query('invite') invite?: unknown): { url: string } {
+  start(@Res({ passthrough: true }) response: ServerResponse, @Query('invite') invite?: unknown): Promise<{ url: string }> {
+    return orLoginError(() => this.startLogin(response, invite));
+  }
+
+  private startLogin(response: ServerResponse, invite: unknown): { url: string } {
     const config = requireConfig();
     ownerConsent();
     if (invite !== undefined && !isInviteToken(invite)) throw inviteInvalid();
@@ -44,7 +48,11 @@ export class OwnerAuthController {
     @Res({ passthrough: true }) response: ServerResponse,
     @Query('code') code: unknown,
     @Query('state') state: unknown,
-  ): Promise<void> {
+  ): Promise<{ url: string } | void> {
+    return orLoginError(() => this.finishLogin(request, response, code, state));
+  }
+
+  private async finishLogin(request: IncomingMessage, response: ServerResponse, code: unknown, state: unknown): Promise<void> {
     const config = requireConfig();
     const clearState = makeCookie(STATE_COOKIE, '', 0, CALLBACK_PATH, config.secure);
     response.setHeader('Set-Cookie', clearState);
@@ -119,6 +127,20 @@ function requireConfig() {
   const config = authConfig();
   if (!config) throw new ApiError(503, 'AUTH_UNAVAILABLE', '로그인을 사용할 수 없습니다.');
   return config;
+}
+
+/**
+ * 카카오 시작·콜백은 브라우저가 직접 여는 주소라, 거절을 JSON으로 주면 원장 화면에 글자만 보인다(#191 리뷰).
+ * ApiError면 로그인 화면으로 돌려보내고 코드만 싣는다 — 화면이 아는 코드만 문구로 바꾼다. 초대 코드·개인정보는 주소에 넣지 않는다.
+ * 예상 못 한 오류(500)는 그대로 올린다.
+ */
+async function orLoginError<T extends { url: string } | void>(work: () => T | Promise<T>): Promise<T | { url: string }> {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof ApiError) return { url: `/login?error=${encodeURIComponent(error.code)}` };
+    throw error;
+  }
 }
 
 function unauthorized(): ApiError<'UNAUTHENTICATED'> {
