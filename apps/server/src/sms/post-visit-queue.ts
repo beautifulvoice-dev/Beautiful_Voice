@@ -68,14 +68,15 @@ export async function queueApprovedPostVisit(
       AND card.kind = 'completion_cycle' AND card.status = 'resolved'`, [shopId, appointmentId, cardId, slot]);
   if (!snapshot) throw new Error('Post-visit message requires the approved card for the completed appointment');
   if (snapshot.already_queued) return { outcome: 'already_queued' };
-  // M7-R14: 원장 연락 번호가 없으면 문자를 만들지 않는다. 완료·차감은 그대로 진행한다(D-73).
-  if (!snapshot.owner_contact_phone) return { outcome: 'skipped', reason: 'missing_owner_phone' };
   if (snapshot.sms_opt_out) return { outcome: 'skipped', reason: 'opted_out' };
   if (!snapshot.active) return { outcome: 'skipped', reason: 'inactive_customer' };
   if (!snapshot.phone) return { outcome: 'needs_input', reason: 'missing_phone' };
   const recipient = normalizePhone(snapshot.phone);
   if (!recipient.ok) return { outcome: 'needs_input', reason: 'invalid_phone' };
   if (recipient.kind !== 'mobile') return { outcome: 'skipped', reason: 'landline' };
+  // M7-R14: 원장 연락 번호가 없으면 문자를 만들지 않는다. 완료·차감은 그대로 진행한다(D-73).
+  // 손님 번호 검사 뒤에 둔다 — 둘 다 비면 연락처 채우기 카드(D-121)는 그대로 생겨야 한다.
+  if (!snapshot.owner_contact_phone) return { outcome: 'skipped', reason: 'missing_owner_phone' };
   if (!snapshot.template_body) return { outcome: 'needs_input', reason: 'missing_template' };
 
   const rendered = renderSmsTemplate(slot, snapshot.template_body, {

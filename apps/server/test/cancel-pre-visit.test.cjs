@@ -175,7 +175,7 @@ test('customer phone changes cancel queued post-visit retries and preserve provi
   }
 });
 
-test('editing the pre-visit template revives future reminders without rescheduling them', async () => {
+test('editing the pre-visit template revives held reminders and re-plans only those whose send time passed', async () => {
   const client = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
   await client.connect();
   const upcoming = new Date();
@@ -195,11 +195,12 @@ test('editing the pre-visit template revives future reminders without rescheduli
     await lockShopWrites(client, shop.shopId);
     await syncPreVisit(client, shop.shopId, future.appointmentId);
     await syncPreVisit(client, shop.shopId, overdue.appointmentId);
-    await client.query("UPDATE crm.sms_messages SET scheduled_at = clock_timestamp() - interval '1 minute' WHERE shop_id = $1 AND appointment_id = $2",
-      [shop.shopId, overdue.appointmentId]);
     const reminder = async ({ appointmentId }) => (await client.query(`
       SELECT id, status, scheduled_at, quiet_hour_adjusted, rendered_body, claimed_at, quota_reserved_at
       FROM crm.sms_messages WHERE shop_id = $1 AND appointment_id = $2`, [shop.shopId, appointmentId])).rows[0];
+    const planned = await reminder(overdue);
+    await client.query("UPDATE crm.sms_messages SET scheduled_at = clock_timestamp() - interval '1 minute' WHERE shop_id = $1 AND appointment_id = $2",
+      [shop.shopId, overdue.appointmentId]);
     const blocked = await reminder(future);
     assert.equal(blocked.status, 'blocked_missing_vars');
     assert.equal(blocked.quiet_hour_adjusted, true);
@@ -210,13 +211,14 @@ test('editing the pre-visit template revives future reminders without rescheduli
     await templates.update(client, shop.shopId, template.id, { version: unchanged.version, body: '예약 안내' });
 
     assert.deepEqual(await reminder(future), { ...blocked, status: 'scheduled', rendered_body: '예약 안내\n문의 010-0000-0000' });
-    assert.equal((await reminder(overdue)).status, 'blocked_missing_vars');
+    // 보류된 사이 보낼 때가 지난 줄은 다시 잡는다(M7-R11). 이 예약은 제 시각이 아직 남아 그 시각으로 돌아간다.
+    assert.deepEqual(await reminder(overdue), { ...planned, status: 'scheduled', rendered_body: '예약 안내\n문의 010-0000-0000' });
   } finally {
     await client.query('ROLLBACK').finally(() => client.end());
   }
 });
 
-test('M7-R14: without an owner contact phone the reminder is held, and filling the phone revives only future ones', async () => {
+test('M7-R14: without an owner contact phone the reminder is held, and filling the phone revives it even after its send time passed', async () => {
   const client = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
   await client.connect();
   const upcoming = new Date();
@@ -234,6 +236,9 @@ test('M7-R14: without an owner contact phone the reminder is held, and filling t
     await lockShopWrites(client, shop.shopId);
     await syncPreVisit(client, shop.shopId, future.appointmentId);
     await syncPreVisit(client, shop.shopId, overdue.appointmentId);
+    const sendAt = async ({ appointmentId }) => (await client.query(
+      'SELECT scheduled_at FROM crm.sms_messages WHERE shop_id = $1 AND appointment_id = $2', [shop.shopId, appointmentId])).rows[0].scheduled_at;
+    const planned = await sendAt(overdue);
     await client.query("UPDATE crm.sms_messages SET scheduled_at = clock_timestamp() - interval '1 minute' WHERE shop_id = $1 AND appointment_id = $2",
       [shop.shopId, overdue.appointmentId]);
     const reminder = async ({ appointmentId }) => (await client.query(
@@ -246,7 +251,9 @@ test('M7-R14: without an owner contact phone the reminder is held, and filling t
     assert.equal((await reminder(future)).status, 'blocked_missing_vars', 'a save without the phone keeps it empty');
     await settings.saveShopInfo(client, shop.shopId, { ...info, ownerContactPhone: '02-0000-0000' });
     assert.deepEqual(await reminder(future), { status: 'scheduled', rendered_body: '예약 안내\n문의 02-0000-0000' });
-    assert.equal((await reminder(overdue)).status, 'blocked_missing_vars');
+    // 처음부터 보류로 만들어져 보낼 때가 지난 줄도 되살아난다 — 제 시각이 아직 남아 그 시각으로 다시 잡힌다(M7-R11).
+    assert.deepEqual(await reminder(overdue), { status: 'scheduled', rendered_body: '예약 안내\n문의 02-0000-0000' });
+    assert.deepEqual(await sendAt(overdue), planned);
   } finally {
     await client.query('ROLLBACK').finally(() => client.end());
   }

@@ -18,11 +18,13 @@ export async function recordActionLog(
   traceId: string,
   { eventType, resultCode }: ActionEvent,
   causationId: string | null = null,
+  /** 짧은 영문 코드만(예: missing_owner_phone). 자유 문장은 DB가 거절한다. */
+  reasonCode: string | null = null,
 ): Promise<string> {
   const { rows: [inserted] } = await client.query<{ id: string }>(`
-    INSERT INTO crm.action_logs (shop_id, trace_id, causation_id, event_type, result_code)
-    VALUES ($1, $2, $3, $4, $5)
-    RETURNING id`, [shopId, traceId, causationId, eventType, resultCode]);
+    INSERT INTO crm.action_logs (shop_id, trace_id, causation_id, event_type, result_code, reason_code)
+    VALUES ($1, $2, $3, $4, $5, $6)
+    RETURNING id`, [shopId, traceId, causationId, eventType, resultCode, reasonCode]);
   return inserted!.id;
 }
 

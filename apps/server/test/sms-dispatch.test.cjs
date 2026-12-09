@@ -6,6 +6,7 @@ const { Pool } = require('pg');
 const { planPreVisit } = require('../dist/sms/pre-visit-schedule.js');
 const { dispatchSmsForShop } = require('../dist/sms/sms-dispatch.js');
 const { syncPreVisit } = require('../dist/sms/pre-visit-sync.js');
+const { SettingsService } = require('../dist/settings/settings.service.js');
 
 const pool = new Pool({ connectionString: process.env.DATABASE_MIGRATION_URL });
 after(() => pool.end());
@@ -31,7 +32,24 @@ const db = {
   },
 };
 
-async function fixture(t) {
+// 웹·카드 수락 쓰기와 같은 권한(bv_app + 매장 범위)으로 돌린다.
+async function asApp(shopId, run) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SET LOCAL ROLE bv_app');
+    await client.query("SELECT set_config('app.shop_id', $1, true)", [shopId]);
+    await run(client);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function fixture(t, startAt = start) {
   const [shopId, customerId, appointmentId] = Array.from({ length: 3 }, () => randomUUID());
   t.after(async () => {
     for (const table of ['action_logs', 'sms_messages', 'action_cards', 'sms_templates', 'appointment_m1', 'customer', 'shop_settings']) {
@@ -45,10 +63,14 @@ async function fixture(t) {
   await pool.query("INSERT INTO crm.customer (id, shop_id, name, phone, created_source) VALUES ($1,$2,'Fixture',$3,'web_manual')",
     [customerId, shopId, phone]);
   await pool.query("INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, start_at, duration_min, created_source) VALUES ($1,$2,$3,$4,60,'web_manual')",
-    [appointmentId, shopId, customerId, start]);
+    [appointmentId, shopId, customerId, startAt]);
   return {
     shopId,
     clearOwnerPhone: () => pool.query('UPDATE crm.shop_settings SET owner_contact_phone = NULL WHERE shop_id = $1', [shopId]),
+    // 설정 화면 저장과 같은 길 — 번호를 채우면 보류된 사전 안내 되살리기까지 돈다.
+    fillOwnerPhone: () => asApp(shopId, (client) => new SettingsService().saveShopInfo(client, shopId, {
+      refundPolicy: null, naverPlaceUrl: null, instagramUrl: null, landingUrl: null, locationText: null, ownerContactPhone: '010-0000-0000',
+    })),
     editTemplate: (body) => pool.query("UPDATE crm.sms_templates SET body = $2 WHERE shop_id = $1 AND template_key = 'pre_visit'", [shopId, body]),
     async seedApproved() {
       await pool.query("UPDATE crm.appointment_m1 SET status = 'completed' WHERE shop_id = $1 AND id = $2", [shopId, appointmentId]);
@@ -69,7 +91,7 @@ async function fixture(t) {
          SELECT $1,$2,$3,gen_random_uuid()::text,'pre_visit_auto',$4,$5,$6,$7,'Reminder',8,'SMS',$8,
            CASE WHEN $4 = 'sent' THEN $5::timestamptz ELSE $8::timestamptz END
          FROM generate_series(1,$9::integer) RETURNING id`,
-        [shopId, customerId, appointmentId, status, now, start, recipient, claimed, reservations]);
+        [shopId, customerId, appointmentId, status, now, startAt, recipient, claimed, reservations]);
       return rows[0].id;
     },
   };
@@ -171,20 +193,7 @@ test('a Naver booking with a mobile number gets the same pre-visit schedule (S6-
     [customerId, shopId, phone]);
   await pool.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, start_at, duration_min, created_source)
     VALUES ($1,$2,$3,$4,60,'naver')`, [appointmentId, shopId, customerId, startAt]);
-  const client = await pool.connect();
-  try {
-    // 웹·카드 수락 쓰기와 같은 권한(bv_app + 매장 범위)으로 돌린다.
-    await client.query('BEGIN');
-    await client.query('SET LOCAL ROLE bv_app');
-    await client.query("SELECT set_config('app.shop_id', $1, true)", [shopId]);
-    await syncPreVisit(client, shopId, appointmentId);
-    await client.query('COMMIT');
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
+  await asApp(shopId, (client) => syncPreVisit(client, shopId, appointmentId));
   const { rows } = await pool.query(`SELECT status, scheduled_at FROM crm.sms_messages
     WHERE shop_id = $1 AND appointment_id = $2 AND kind = 'pre_visit_auto'`, [shopId, appointmentId]);
   assert.equal(rows.length, 1);
@@ -371,4 +380,27 @@ test('S5-R9: a cleared owner contact phone holds the reminder and cancels claime
   const { rows } = await pool.query(`SELECT shop_id, count(*)::int AS n FROM crm.action_logs
     WHERE shop_id = ANY($1::uuid[]) AND result_code = 'owner_phone_missing' GROUP BY shop_id`, [[shop.shopId, approved.shopId]]);
   assert.deepEqual(Object.fromEntries(rows.map(({ shop_id, n }) => [shop_id, n])), { [shop.shopId]: 2, [approved.shopId]: 1 });
+});
+
+test('M7-R14: a reminder held at dispatch is re-planned once the owner phone is filled after its send time (M7-R11)', async (t) => {
+  // 되살리기는 실제 시계로 돈다. 사흘 뒤 서울 15:00 예약에 168시간 전 안내 → 보낼 때는 이미 지났고 당일 08:00이 남는다.
+  const day = new Date(Date.now() + 3 * 86400_000).toLocaleDateString('en-CA', { timeZone: 'Asia/Seoul' });
+  const later = await fixture(t, kst(day + 'T15:00'));
+  await pool.query('UPDATE crm.shop_settings SET pre_visit_hours = 168 WHERE shop_id = $1', [later.shopId]);
+  // 20분 뒤 예약은 당일 08:00이 시작 30분 전보다 늦어(또는 이미 지나) 건너뛴다.
+  const soon = await fixture(t, new Date(Date.now() + 20 * 60_000));
+  const ids = [await later.seed(), await soon.seed()];
+  for (const shop of [later, soon]) {
+    await shop.clearOwnerPhone();
+    await dispatchSmsForShop(db, shop.shopId, async () => ({ status: 'sent', providerId: 'must-not-send' }), { clock: () => new Date() });
+  }
+  const held = await Promise.all(ids.map(state));
+  assert.deepEqual(held.map(({ status, scheduled_at }) => [status, scheduled_at]),
+    [['blocked_missing_vars', now], ['blocked_missing_vars', now]]);
+
+  for (const shop of [later, soon]) await shop.fillOwnerPhone();
+  const [revived, skipped] = await Promise.all(ids.map(state));
+  assert.deepEqual([revived.status, revived.scheduled_at, revived.rendered_body],
+    ['scheduled', kst(day + 'T08:00'), 'Reminder\n문의 010-0000-0000']);
+  assert.equal(skipped.status, 'skipped_last_minute');
 });
