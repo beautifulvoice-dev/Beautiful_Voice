@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import yaml from 'js-yaml';
+import Ajv from 'ajv';
 
 const load = (f) => yaml.load(readFileSync(new URL(`../${f}`, import.meta.url), 'utf8'));
 const crm = load('crm.openapi.yaml');
@@ -355,7 +356,7 @@ test('S10 카드 동작: 보류 목록·치우기·실행 취소·다시 열기�
   assert.deepEqual(schemas.CardVersionRequest.required, ['cardVersion']);
   assert.equal(actions.paths['/api/actions/{id}/reopen'].post.responses['200'].content['application/json'].schema.$ref,
     '#/components/schemas/CompletionAction');
-  assert.deepEqual(schemas.CardActionConflict.allOf[1].properties.code.enum, ['VERSION_CONFLICT', 'INVALID_TRANSITION', 'UNDO_EXPIRED', 'CARD_EXPIRED']);
+  assert.deepEqual(schemas.CardActionConflict.allOf[1].properties.code.enum, ['VERSION_CONFLICT', 'INVALID_TRANSITION', 'UNDO_EXPIRED', 'CARD_EXPIRED', 'CARD_NOT_CLEAN']);
   assert.deepEqual(schemas.DismissedCompletion.properties.dismissReason.enum, ['user']);
   for (const s of ['CardVersionRequest', 'DismissRequest', 'ResolveBatchRequest']) assert.equal(schemas[s].additionalProperties, false, s);
   assert.deepEqual(schemas.ResolveBatchRequest.required, ['mode', 'dateScope']);
@@ -371,7 +372,7 @@ test('카드 9개 경로는 공통 응답을 함께 적는다 — 목록은 data
     '/api/actions': ['get', '#/components/schemas/ActionListData'],
     '/api/actions/{id}/preview': ['post', null],
     '/api/actions/{id}/accept': ['post', '#/components/schemas/BookingAccepted'],
-    '/api/actions/{id}/complete': ['post', '#/components/schemas/InquiryCompleted'],
+    '/api/actions/{id}/reply': ['post', '#/components/schemas/InquiryReplied'],
     '/api/actions/{id}/resolve': ['post', null],
     '/api/actions/resolve-batch': ['post', '#/components/schemas/ResolveBatchResult'],
     '/api/actions/{id}/dismiss': ['post', '#/components/schemas/DismissingResult'],
@@ -643,7 +644,7 @@ test('S05 예약·문의 카드: 같은 대기 목록에 섞이고, 수락·문�
   assert.equal(items.discriminator.mapping.inquiry, '#/components/schemas/InquiryCard');
   assert.ok(s.ActionListData.properties.actions.items.anyOf.some(({ $ref }) => $ref.endsWith('/BookingCard')));
 
-  for (const path of ['/api/actions/{id}/accept', '/api/actions/{id}/complete']) {
+  for (const path of ['/api/actions/{id}/accept', '/api/actions/{id}/reply']) {
     const op = actions.paths[path].post;
     assert.ok(op.parameters.some(({ $ref }) => $ref === '#/components/parameters/IdempotencyKey'), path);
     assert.equal(op.responses['409'].$ref, '#/components/responses/CardConflict', path);
@@ -652,12 +653,16 @@ test('S05 예약·문의 카드: 같은 대기 목록에 섞이고, 수락·문�
 
   // 웹 가정(apps/web features/cards/api.ts)의 칸이 모두 있다. 서버가 더한 칸(expiresAt, hidden)은 추가뿐이다.
   const base = s.CardBase.required;
-  for (const field of ['id', 'status', 'cardVersion', 'channel', 'receivedAt', 'summary', 'customer', 'expiresAt']) assert.ok(base.includes(field), field);
+  for (const field of ['id', 'status', 'cardVersion', 'channel', 'receivedAt', 'summary', 'customer', 'expiresAt', 'quickAcceptable']) assert.ok(base.includes(field), field);
   assert.deepEqual(s.BookingCard.allOf[1].required, ['kind', 'startAt', 'durationMin', 'menu', 'timeCheck', 'warnings']);
-  assert.deepEqual(s.InquiryCard.allOf[1].required, ['kind', 'askedStartAt', 'suggestedReply']);
+  assert.deepEqual(s.InquiryCard.allOf[1].required, ['kind', 'askedStartAt', 'suggestedReply', 'replyDraft']);
+  // 카드 경고는 CRM BookingWarning과 같은 모양(#229 리뷰)
+  const crm = load('crm.openapi.yaml').components.schemas.BookingWarning;
+  assert.deepEqual(s.BookingWarningItem.required, crm.required);
+  for (const code of s.BookingWarningItem.properties.code.enum) assert.ok(crm.properties.code.enum.includes(code), code);
   for (const field of ['customerName', 'customerPhone', 'startAt']) assert.ok(s.BookingChanges.properties[field], field);
   assert.equal(s.BookingChanges.additionalProperties, false);
-  assert.deepEqual(s.BookingAccepted.allOf[1].required, ['outcome', 'appointmentId', 'customerId', 'startAt', 'warnings', 'confirmationSms']);
+  assert.deepEqual(s.BookingAccepted.allOf[1].required, ['outcome', 'appointmentId', 'appointmentVersion', 'customerId', 'startAt', 'warnings', 'confirmationSms']);
 
   // 빈 칸 확인(M5-R17)과 결과(M5-R19)
   assert.deepEqual(s.BlankField.enum, ['customerName', 'customerPhone', 'menu']);
@@ -669,5 +674,32 @@ test('S05 예약·문의 카드: 같은 대기 목록에 섞이고, 수락·문�
   assert.deepEqual(preview.requestBody.content['application/json'].schema.oneOf.map(({ $ref }) => $ref.split('/').pop()),
     ['PreviewRequest', 'BookingAcceptPreviewRequest']);
   assert.equal(preview.parameters, undefined);
+  assert.equal(preview.responses['409'].$ref, '#/components/responses/CardConflict');
+});
+
+test('S05 수락 본문은 하나의 object라 빈 칸 확인(clearedBlanks)과 출처(via)를 실제 검증기로도 보낼 수 있다 (#229 리뷰)', () => {
+  const actions = load('actions.openapi.yaml');
+  const s = actions.components.schemas;
+  // 3.0 $ref를 풀어 draft-07 스키마로 만든다(이 본문에는 nullable이 없다).
+  const inline = (node) => {
+    if (Array.isArray(node)) return node.map(inline);
+    if (node && typeof node === 'object') {
+      if (node.$ref) return inline(s[node.$ref.split('/').pop()]);
+      return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, inline(v)]));
+    }
+    return node;
+  };
+  const ajv = new Ajv({ strict: false });
+  const validate = ajv.compile(inline(s.BookingAcceptRequest));
+  const id = '00000000-0000-4000-8000-000000000001';
+  assert.ok(validate({ cardVersion: 3, changes: {}, via: 'web', clearedBlanks: ['menu'] }), JSON.stringify(validate.errors));
+  assert.ok(validate({ cardVersion: 3, changes: { startAt: '2026-12-10T05:00:00Z', menuId: id }, via: 'notification' }));
+  assert.equal(validate({ cardVersion: 3, changes: {}, clearedBlanks: ['menu'] }), false, 'via는 필수');
+  assert.equal(validate({ cardVersion: 3, changes: {}, via: 'web', extra: 1 }), false, '모르는 칸은 거절');
+  assert.equal(validate({ cardVersion: 3, changes: { unknown: 1 }, via: 'web' }), false);
+  assert.equal(validate({ cardVersion: 3, changes: {}, via: 'web', clearedBlanks: ['startAt'] }), false, '날짜·시각은 비울 수 없다');
+  const accept = actions.paths['/api/actions/{id}/accept'].post;
+  assert.deepEqual(accept.responses['422'].content['application/json'].schema.oneOf.map(({ $ref }) => $ref.split('/').pop()),
+    ['BlanksUnconfirmed', 'AcceptValidationFailed']);
 });
 

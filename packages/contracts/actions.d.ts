@@ -185,8 +185,10 @@ export type CardActionConflict =
   | ErrorResponse<'UNDO_EXPIRED'>
   /** S05 예약·문의 카드가 만료됐다(M5-R5). */
   | ErrorResponse<'CARD_EXPIRED'>
+  /** S05 알림 수락(via notification)인데 깨끗한 카드가 아니다(ST-M5-12·13). */
+  | (ErrorResponse<'CARD_NOT_CLEAN'> & { details: { reasons: ('WARNINGS' | 'BLANKS' | 'TIME_CHECK' | 'CHANGES')[] } })
   | (ErrorResponse<'INVALID_TRANSITION'> & {
-      details: { reason?: 'NOT_DISMISSED' | 'APPOINTMENT_NOT_SCHEDULED' | 'ACTIVE_CARD_EXISTS' };
+      details: { reason?: 'NOT_DISMISSED' | 'APPOINTMENT_NOT_SCHEDULED' | 'ACTIVE_CARD_EXISTS' | 'WRONG_KIND' };
     });
 
 export interface ResolveBatchRequest {
@@ -232,7 +234,8 @@ export type UndoBlocked = ErrorResponse<'UNDO_BLOCKED'> & {
 
 // ── S05 예약·문의 카드(M5-F1·F2·F5·F6·F11). 웹 가정(apps/web features/cards/api.ts)과 같은 모양 ──
 
-export type CardChannel = 'sms' | 'call' | 'naver';
+/** 출처 목록(SOURCE_CHANNELS)의 일부. 원장 명령으로 생긴 카드는 null. */
+export type CardChannel = 'sms' | 'call' | 'naver' | 'naver_talktalk' | 'kakao' | null;
 
 /** 고객 후보(M5-R6). id가 null이면 처음 보는 손님 — 수락할 때 등록한다. */
 export interface CardCustomer {
@@ -244,9 +247,10 @@ export interface CardCustomer {
   hidden: boolean;
 }
 
+/** crm BookingWarning과 같은 모양(카드에는 겹침·영업시간·휴무만). */
 export interface BookingWarningItem {
-  code: string;
-  relatedIds?: string[];
+  code: 'OVERLAP_APPOINTMENT' | 'OVERLAP_BLOCK' | 'OUTSIDE_BUSINESS_HOURS' | 'CLOSED_DAY';
+  relatedIds: string[];
 }
 
 interface CardBase {
@@ -254,11 +258,14 @@ interface CardBase {
   status: 'pending';
   cardVersion: number;
   channel: CardChannel;
+  /** 마지막 연락을 받은 시각(표시용, 정렬 키 아님). */
   receivedAt: string;
-  /** 예약 카드는 제안 시각, 문의 카드는 48시간 뒤(M5-R5). */
+  /** 예약 카드는 제안 시각, 문의 카드는 48시간 뒤(M5-R5). timeCheck 카드는 두 후보 중 늦은 시각. */
   expiresAt: string;
   summary: string;
   customer: CardCustomer;
+  /** 폰 알림에서 바로 [수락]을 보여 줘도 되는지(목록 시점 서버 판정). */
+  quickAcceptable: boolean;
 }
 
 export interface BookingCard extends CardBase {
@@ -275,12 +282,18 @@ export interface InquiryCard extends CardBase {
   kind: 'inquiry';
   askedStartAt: string | null;
   suggestedReply: 'available' | 'other_time';
+  /** 서버가 템플릿으로 만든 답장 초안(ST-M5-38). */
+  replyDraft: string;
 }
 
 export type HomeCard = BookingCard | InquiryCard;
 
-/** status=pending 목록 한 쪽: 완료·보완 카드와 예약·문의 카드가 섞여 온다. */
+/**
+ * status=pending 대기 목록 전체: 완료 계열 카드 다음에 예약·문의 카드(S05). 순서는 서버가 정한다.
+ * 웹이 가정 타입(features/cards/api.ts)을 이 계약으로 바꾸는 PR에서 CompletionActionPage를 이것으로 합친다.
+ */
 export type PendingActionPage = Page<ActionCard | HomeCard>;
+
 
 export type BlankField = 'customerName' | 'customerPhone' | 'menu';
 
@@ -302,14 +315,18 @@ export interface BookingAcceptPreviewRequest {
   changes: BookingChanges;
 }
 
+export type AcceptVia = 'web' | 'app' | 'notification';
+
 export interface BookingAcceptRequest extends BookingAcceptPreviewRequest {
+  /** 어디서 눌렀는지. notification이면 서버가 깨끗한 카드인지 다시 판정한다. */
+  via: AcceptVia;
   /** 원장이 "비우기"로 확인한 빈 칸. 남은 빈 칸이 모두 있어야 한다(M5-R17). */
   clearedBlanks?: BlankField[];
 }
 
 export interface ConfirmationSmsPlan {
   willSend: boolean;
-  reason: 'missing_phone' | 'invalid_phone' | 'opted_out' | 'missing_owner_phone' | 'turned_off' | null;
+  reason: 'missing_phone' | 'invalid_phone' | 'landline' | 'opted_out' | 'missing_owner_phone' | 'turned_off' | null;
   /** 밤에 수락하면 08:00(ST-M5-23). */
   scheduledAt: string | null;
 }
@@ -333,17 +350,23 @@ export interface BookingAcceptPreview extends AcceptResult {
 export interface BookingAccepted extends AcceptResult {
   outcome: 'accepted';
   appointmentId: string;
+  /** 수락 직후 [되돌리기](PATCH status voided)에 보낼 예약 버전. */
+  appointmentVersion: number;
   customerId: string;
   startAt: string;
   warnings: BookingWarningItem[];
   confirmationSms: ConfirmationSmsPlan;
 }
 
-export interface InquiryCompleted {
+export interface InquiryReplied {
   status: 'resolved';
-  cardVersion: number;
 }
 
 /** 422 BLANKS_UNCONFIRMED: 확인하지 않은 빈 칸. */
 export type BlanksUnconfirmed = ErrorResponse<'BLANKS_UNCONFIRMED'> & { details: { fields: BlankField[] } };
+
+/** 422 VALIDATION_FAILED(수락 본문). */
+export type AcceptValidationFailed = ErrorResponse<'VALIDATION_FAILED'> & {
+  details: { field: string; reason: 'REQUIRED' | 'NOT_BLANK' | 'BOTH_FILLED_AND_CLEARED' | 'CUSTOMER_LOCKED' | 'INVALID' };
+};
 
