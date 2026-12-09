@@ -343,7 +343,7 @@ describe('설정 실제 어댑터 — 세션 주소·공통 응답(success·data
 
   it('SW1: 설정 6개는 세션 주소로 공통 표현을 요청하고, data를 풀어 지금과 같은 값을 돌려준다', async () => {
     const { fetcher, sent } = fakeFetch(
-      ok({ businessHours: hours, businessHoursByDay: [{ weekday: 1, windows: hours['1'] }] }),
+      ok({ businessHours: [{ weekday: 1, windows: hours['1'] }] }),
       ok({ businessHours: null }),
       ok({ shopInfo: info }),
       ok({ shopInfo: info }),
@@ -366,13 +366,14 @@ describe('설정 실제 어댑터 — 세션 주소·공통 응답(success·data
     expect(sent[1]!.headers['Idempotency-Key']).toBe('k-h');
   });
 
-  it('SW1-b(#209 1단계): 2단계 모양(businessHours = 요일 배열 하나)도 읽고, 저장 본문은 아직 요일 키 객체로 보낸다', async () => {
+  it('SW1-b(영업시간 2단계): 저장 본문은 요일 배열(월요일부터, 빈 요일 뺌)로 보내고, 1단계 서버 모양(요일 키 객체)도 읽는다', async () => {
     const days = [{ weekday: 1, windows: hours['1'] }];
     const { fetcher, sent } = fakeFetch(ok({ businessHours: days }), ok({ businessHours: hours }), ok({ businessHours: [] }));
     const api = createHttpSettingsApi(createHttp(fetcher));
     expect(await api.getBusinessHours()).toEqual(hours);
-    expect(await api.putBusinessHours(hours, { idempotencyKey: 'k-h' })).toEqual(hours);
-    expect(sent[1]!.body).toEqual({ businessHours: hours });
+    const mixed = { '6': [{ open: '11:00', close: '17:00' }], '3': [], ...hours };
+    expect(await api.putBusinessHours(mixed, { idempotencyKey: 'k-h' })).toEqual(hours);
+    expect(sent[1]!.body).toEqual({ businessHours: [...days, { weekday: 6, windows: mixed['6'] }] });
     expect(await api.getBusinessHours()).toEqual({});
   });
 
@@ -401,10 +402,10 @@ describe('설정 실제 어댑터 — 세션 주소·공통 응답(success·data
     expect(sent[1]!.headers['Idempotency-Key']).toBe('k-c');
   });
 
-  it('SW4: 메뉴·담당자 6개는 세션 주소로 공통 표현을 요청하고, menus·menu·staff·staffMember를 풀어 지금과 같은 값을 돌려준다', async () => {
+  it('SW4: 메뉴·담당자 6개는 세션 주소로 공통 표현을 요청하고, menus·menu·staff(목록·하나)를 풀어 지금과 같은 값을 돌려준다', async () => {
     const menu = { id: 'm-1', name: '합성 메뉴', active: true, version: 1 };
     const member = { id: 'st-1', name: '합성 담당', active: true, version: 1 };
-    const { fetcher, sent } = fakeFetch(ok({ menus: [menu] }), ok({ menu }), ok({ menu }), ok({ staff: [member] }), ok({ staffMember: member }), ok({ staffMember: member }), ok({ staff: member }));
+    const { fetcher, sent } = fakeFetch(ok({ menus: [menu] }), ok({ menu }), ok({ menu }), ok({ staff: [member] }), ok({ staff: member }), ok({ staff: member }), ok({ staff: member }));
     const api = createHttpSettingsApi(createHttp(fetcher));
     expect(await api.listMenus({ includeInactive: true })).toEqual([menu]);
     expect(await api.addMenu({ name: '합성 메뉴' }, { idempotencyKey: 'k-m' })).toEqual(menu);
@@ -418,6 +419,13 @@ describe('설정 실제 어댑터 — 세션 주소·공통 응답(success·data
     ]);
     for (const s of sent) expect(s.headers.Accept).toBe(`${ENVELOPE}, application/json;q=0.9`);
     expect(sent[1]!.headers['Idempotency-Key']).toBe('k-m');
+  });
+
+  it('SW4 1단계 호환: 담당자 하나는 옛 서버(staffMember만)·전환 서버(둘 다)·새 서버(staff만) 응답을 모두 읽는다', async () => {
+    const member = { id: 'st-1', name: '합성 담당', active: true, version: 1 };
+    const { fetcher } = fakeFetch(ok({ staffMember: member }), ok({ staff: member, staffMember: member }), ok({ staff: member }));
+    const api = createHttpSettingsApi(createHttp(fetcher));
+    for (let i = 0; i < 3; i++) expect(await api.addStaff({ name: '합성 담당' })).toEqual(member);
   });
 });
 

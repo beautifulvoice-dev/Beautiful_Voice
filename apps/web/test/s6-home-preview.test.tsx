@@ -9,7 +9,8 @@ import { setTestWidth } from './setup';
 
 // 홈 목록에는 예약·문의 카드(F01)도 섞인다 — 완료·보완 카드만 이름 칸이 있다.
 const nameOf = (item: HomePage['items'][number]) => ('customerName' in item ? item.customerName : undefined);
-const button = () => screen.getByRole('button', { name: '전부 허가' });
+// D-133: 완료 카드 핵심 버튼도 [수락]. 확인 창의 [수락]과 헷갈리지 않게 상세 칸 안에서 찾는다.
+const button = () => within(screen.getByRole('complementary', { name: /카드 상세/ })).getByRole('button', { name: '수락' });
 async function open(name: string, user = userEvent.setup()) {
   await user.click(await screen.findByRole('button', { name: new RegExp(name) }));
   await screen.findByRole('complementary', { name: /카드 상세/ });
@@ -88,7 +89,7 @@ it('자동 갱신의 두 번째 쪽이 실패해도 열어 둔 카드와 이전 
   expect(screen.getByLabelText('고객 이름')).toHaveValue('고객B');
 });
 
-it('승인 미리 보기 실패 중에는 허가를 막고 재시도가 성공하면 허용한다', async () => {
+it('승인 미리 보기 실패 중에는 수락를 막고 재시도가 성공하면 허용한다', async () => {
   const api = createMockActions();
   vi.spyOn(api, 'preview').mockRejectedValueOnce(new HttpError(503, 'UNAVAILABLE'));
   const resolve = vi.spyOn(api, 'resolve');
@@ -114,7 +115,7 @@ it('앞 회차 차감이 남아 있으면 상세의 차감안에 경고를 보�
   expect(await screen.findByText('중복 차감 주의 · 앞 회차 차감이 남아 있어요')).toBeInTheDocument();
 });
 
-it('확인한 차감안으로 한 장만 허가하고 그 카드를 목록에서 뺀다', async () => {
+it('확인한 차감안으로 한 장만 수락하고 그 카드를 목록에서 뺀다', async () => {
   const api = createMockActions();
   const resolve = vi.spyOn(api, 'resolve');
   render(<CompletionHomePreview api={api} />);
@@ -130,7 +131,7 @@ it('확인한 차감안으로 한 장만 허가하고 그 카드를 목록에서
   expect(resolve.mock.calls[0]?.[2]).toBeTruthy();
 });
 
-it('409 뒤 새 차감안을 보여 주고 두 번째 허가를 새 키로 보낸다', async () => {
+it('409 뒤 새 차감안을 보여 주고 두 번째 수락를 새 키로 보낸다', async () => {
   const api = createMockActions();
   const resolve = vi.spyOn(api, 'resolve');
   render(<CompletionHomePreview api={api} />);
@@ -146,7 +147,7 @@ it('409 뒤 새 차감안을 보여 주고 두 번째 허가를 새 키로 보�
   expect(resolve.mock.calls[1]?.[2]).not.toEqual(resolve.mock.calls[0]?.[2]);
 });
 
-it('선택이 필요한 카드는 차감 방법을 정한 뒤에만 허가할 수 있다', async () => {
+it('선택이 필요한 카드는 차감 방법을 정한 뒤에만 수락할 수 있다', async () => {
   render(<CompletionHomePreview api={createMockActions()} />);
   const user = await open('고객C');
   expect(button()).toBeDisabled();
@@ -218,7 +219,7 @@ it('번호 칸을 비우면 번호를 지우지 않도록 customerPhone을 보�
   expect(resolve.mock.calls[0]?.[1].customerPhone).toBeUndefined(); // JSON으로 보낼 때 빠진다(null 아님)
 });
 
-it('평소엔 [변경]만 보이고, 금액을 비우면 허가할 수 없으며 0을 적으면 차감 안 함으로 바뀐다', async () => {
+it('평소엔 [변경]만 보이고, 금액을 비우면 수락할 수 없으며 0을 적으면 차감 안 함으로 바뀐다', async () => {
   render(<CompletionHomePreview api={createMockActions()} />);
   const user = await open('고객B');
   expect(screen.queryByLabelText('차감 방법')).not.toBeInTheDocument();
@@ -235,7 +236,7 @@ it('평소엔 [변경]만 보이고, 금액을 비우면 허가할 수 없으며
   await waitFor(() => expect(button()).toBeEnabled());
 });
 
-it('고른 횟수권의 잔여보다 많이 적어도 허가할 수 있고 잔액 부족을 횟수로 경고한다', async () => {
+it('고른 횟수권의 잔여보다 많이 적어도 수락할 수 있고 잔액 부족을 횟수로 경고한다', async () => {
   const api = createMockActions();
   const resolve = vi.spyOn(api, 'resolve');
   render(<CompletionHomePreview api={api} />);
@@ -251,7 +252,7 @@ it('고른 횟수권의 잔여보다 많이 적어도 허가할 수 있고 잔�
   expect(resolve.mock.calls[0]?.[1].walletOverride).toMatchObject({ instrument: 'pass', sessions: 7 });
 });
 
-it('1,000만 원을 넘는 금액은 한 번 확인한 뒤에만 허가한다', async () => {
+it('1,000만 원을 넘는 금액은 한 번 확인한 뒤에만 수락한다', async () => {
   const api = createMockActions();
   const resolve = vi.spyOn(api, 'resolve');
   render(<CompletionHomePreview api={api} />);
@@ -264,7 +265,7 @@ it('1,000만 원을 넘는 금액은 한 번 확인한 뒤에만 허가한다', 
   await user.click(button());
   expect(await screen.findByRole('alertdialog')).toHaveTextContent('10,000,001원 차감이 맞나요?');
   expect(resolve).not.toHaveBeenCalled();
-  await user.click(screen.getByRole('button', { name: '그대로 허가' }));
+  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '수락' }));
   expect(await screen.findByRole('status')).toHaveTextContent('예약을 완료');
   expect(resolve.mock.calls[0]?.[1].walletOverride).toEqual({ instrument: 'prepaid', amount: 10_000_001 });
 });
@@ -325,11 +326,11 @@ describe('S6-12 보완 카드·홈 표시(QA#9·10·15·17·18)', () => {
     expect(within(panel).queryByRole('button')).not.toBeInTheDocument();
   });
 
-  it('승인 전 카드는 "허가하면 관리 완료"로 쓰고 번호는 하이픈으로 보인다', async () => {
+  it('승인 전 카드는 "수락하면 관리 완료"로 쓰고 번호는 하이픈으로 보인다', async () => {
     render(<CompletionHomePreview api={createMockActions()} />);
     await open('고객A');
     const panel = screen.getByRole('complementary', { name: '완료 카드 상세' });
-    expect(panel).toHaveTextContent('허가하면 관리 완료');
+    expect(panel).toHaveTextContent('수락하면 관리 완료');
     await waitFor(() => expect(within(panel).getByLabelText('전화번호')).toHaveValue('010-0000-0000'));
   });
 
@@ -460,4 +461,32 @@ describe('S6-12 보완 카드·홈 표시(QA#9·10·15·17·18)', () => {
       vi.useRealTimers();
     }
   });
+});
+
+it('완료 카드 [치우기](D-133): 바로 빠지고 3초 안에 [실행 취소]하면 아무것도 보내지 않는다. 3초가 지나면 본 버전으로 보낸다', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const api = createMockActions();
+    const dismiss = vi.spyOn(api, 'dismiss');
+    render(<CompletionHomePreview api={api} />);
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    // 목록 행(이름으로 시작)만 — [실행 취소]의 이름 "고객A님 …"은 빼고 찾는다.
+    const row = () => screen.queryByRole('button', { name: /^고객A(?!님)/ });
+    const panel = () => screen.getByRole('complementary', { name: /카드 상세/ });
+    await open('고객A', user);
+    await user.click(within(panel()).getByRole('button', { name: '치우기' }));
+    expect(row()).not.toBeInTheDocument();
+    expect(screen.getByText('고객A님 완료 카드를 치웠어요.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /실행 취소/ }));
+    expect(row()).toBeInTheDocument();
+    await act(async () => { vi.advanceTimersByTime(3_200); });
+    expect(dismiss).not.toHaveBeenCalled();
+    await open('^고객A(?!님)', user);
+    await user.click(within(panel()).getByRole('button', { name: '치우기' }));
+    await act(async () => { vi.advanceTimersByTime(3_000); });
+    expect(dismiss).toHaveBeenCalledWith(expect.any(String), 1, expect.any(String));
+    expect((await api.list()).items.some((item) => nameOf(item) === '고객A')).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
 });

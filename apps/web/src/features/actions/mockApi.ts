@@ -89,6 +89,11 @@ export function createMockActions(homeCards: () => HomeCard[] = () => []): Actio
       replays.set(key, result);
       return result;
     },
+    async dismiss(cardId, cardVersion) {
+      const card = pending.get(cardId);
+      if (!card || card.cardVersion !== cardVersion) throw new HttpError(409, 'VERSION_CONFLICT');
+      pending.delete(cardId);
+    },
     phone: async (card) => phoneOf(card.id),
     wallet: async () => ({ prepaidBalance: 20_000, passes: [
       { id: pass.passId, name: '윤곽 관리 10회권', remainingSessions: 6, menuId: null, menuName: null, isPrimary: true, version: 1 },
