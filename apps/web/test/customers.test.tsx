@@ -78,12 +78,68 @@ describe('고객 목록·검색', () => {
   it('불러오기에 실패하면 다시 시도할 수 있다', async () => {
     const real = createMemoryCustomerApi();
     let fail = true;
-    const api: CustomerApi = { ...real, list: (q) => (fail ? Promise.reject(new Error('offline')) : real.list(q)) };
+    const api: CustomerApi = { ...real, listPage: (q, o) => (fail ? Promise.reject(new Error('offline')) : real.listPage(q, o)) };
     renderAt('/customers', api);
     expect(await screen.findByRole('alert')).toHaveTextContent('불러오지 못했어요');
     fail = false;
     await userEvent.click(screen.getByRole('button', { name: '다시 시도' }));
     expect(await screen.findByRole('list', { name: '고객 목록' })).toBeInTheDocument();
+  });
+});
+
+describe('고객 목록 더 보기', () => {
+  const many = (n: number, active = true) =>
+    Array.from({ length: n }, (_, i) => ({
+      id: `m${i}`, name: `합성${String(i).padStart(3, '0')}`, phone: null, memo: null, birthdate: null, address: null,
+      neighborhood: null, version: 1, active, smsOptOut: false, phoneKind: null,
+    }));
+
+  it('처음 50명과 "50명+"를 보이고, 더 보기로 이어 붙이며 다 읽으면 버튼과 "+"가 사라진다', async () => {
+    renderAt('/customers', createMemoryCustomerApi({ customers: many(70), visits: {} }));
+    await waitFor(() => expect(names()).toHaveLength(50));
+    expect(screen.getByText('활성 고객 50명+')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '더 보기' }));
+    await waitFor(() => expect(names()).toHaveLength(70));
+    expect(names()[50]).toBe('합성050연락처 미등록');
+    expect(screen.getByText('활성 고객 70명')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '더 보기' })).not.toBeInTheDocument();
+  });
+
+  it('더 보기가 실패하면 보인 목록은 그대로 두고 다시 시도할 수 있다', async () => {
+    const real = createMemoryCustomerApi({ customers: many(60), visits: {} });
+    let fail = false;
+    const api: CustomerApi = { ...real, listPage: (q, o) => (fail ? Promise.reject(new Error('offline')) : real.listPage(q, o)) };
+    renderAt('/customers', api);
+    await waitFor(() => expect(names()).toHaveLength(50));
+    fail = true;
+    await userEvent.click(screen.getByRole('button', { name: '더 보기' }));
+    expect(await screen.findByText(/고객을 더 불러오지 못했어요/)).toBeInTheDocument();
+    expect(names()).toHaveLength(50);
+    fail = false;
+    await userEvent.click(screen.getByRole('button', { name: '다시 시도' }));
+    await waitFor(() => expect(names()).toHaveLength(60));
+  });
+
+  it('검색어를 바꾸면 더 본 고객을 버리고 첫 쪽부터 다시 읽는다', async () => {
+    renderAt('/customers', createMemoryCustomerApi({ customers: many(70), visits: {} }));
+    await waitFor(() => expect(names()).toHaveLength(50));
+    await userEvent.click(screen.getByRole('button', { name: '더 보기' }));
+    await waitFor(() => expect(names()).toHaveLength(70));
+    await userEvent.type(screen.getByRole('searchbox', { name: '고객 검색' }), '합성06');
+    await waitFor(() => expect(names()).toHaveLength(10));
+    expect(screen.getByText('찾은 고객 10명')).toBeInTheDocument();
+  });
+
+  it('비활성 보기는 서버 거르기로 비활성 고객만 쪽마다 받는다', async () => {
+    const real = createMemoryCustomerApi({ customers: [...many(60), ...many(3, false).map((c, i) => ({ ...c, id: `x${i}`, name: `비활성${i}` }))], visits: {} });
+    const asked: (boolean | undefined)[] = [];
+    const api: CustomerApi = { ...real, listPage: (q, o) => (asked.push(o?.active), real.listPage(q, o)) };
+    renderAt('/customers', api);
+    await waitFor(() => expect(names()).toHaveLength(50));
+    await userEvent.click(screen.getByRole('radio', { name: '비활성' }));
+    await waitFor(() => expect(names()).toEqual(['비활성0연락처 미등록', '비활성1연락처 미등록', '비활성2연락처 미등록']));
+    expect(screen.getByText('비활성 고객 3명')).toBeInTheDocument();
+    expect(asked).toEqual([true, false]);
   });
 });
 

@@ -152,3 +152,57 @@ test('다른 매장·없는 고객은 404', async () => {
   assert.equal((await optOut(randomUUID(), { version: 1, smsOptOut: true })).status, 404);
   assert.deepEqual(calls, []);
 });
+
+// ── 고객 PATCH로 옮긴 숨김·수신 거부(api-rules R2). 옛 PUT은 위 테스트가 계속 지킨다(deprecated). ──
+const patch = (id, body, opts) => call('PATCH', `${C}/${id}`, { body, ...opts });
+
+test('P1: PATCH { smsOptOut }도 켜면 취소 → 카드 무효, 끄면 사전 안내 다시 만들기 — 같은 트랜잭션, version은 1씩', async () => {
+  const c = await add({ name: '패치거부 합성', phone: '01000000211' });
+  calls.length = 0;
+  const on = await patch(c.id, { version: 1, smsOptOut: true });
+  assert.deepEqual([on.status, on.body.smsOptOut, on.body.version], [200, true, 2]);
+  assert.deepEqual(calls.map((x) => [x.name, x.reason, x.inShopTx]), [['cancelPendingSms', 'sms_opt_out', true], ['invalidateSmsCards', 'sms_opt_out', true]]);
+  calls.length = 0;
+  const off = await patch(c.id, { version: 2, smsOptOut: false });
+  assert.deepEqual([off.status, off.body.smsOptOut, off.body.version], [200, false, 3]);
+  assert.deepEqual(names(), ['resyncPreVisit']);
+});
+
+test('P2: PATCH로 이미 그 값이면 200 지금 행(version 그대로, 함수 안 불림), 불린이 아니면 422 INVALID_BOOLEAN', async () => {
+  const c = await add({ name: '패치같음 합성' });
+  calls.length = 0;
+  const same = await patch(c.id, { version: 1, smsOptOut: false, active: true });
+  assert.deepEqual([same.status, same.body.version], [200, 1]);
+  const bad = await patch(c.id, { version: 1, smsOptOut: 'yes', active: 1 });
+  assert.equal(bad.status, 422);
+  assert.deepEqual(bad.body.details.fields, [{ field: 'active', code: 'INVALID_BOOLEAN' }, { field: 'smsOptOut', code: 'INVALID_BOOLEAN' }]);
+  assert.deepEqual(calls, []);
+});
+
+test('P3: 번호와 수신 거부를 한 PATCH로 바꾸면 UPDATE 한 번(version +1), 수신 거부 정리가 번호 정리보다 먼저', async () => {
+  const c = await add({ name: '패치둘 합성', phone: '01000000212' });
+  calls.length = 0;
+  const both = await patch(c.id, { version: 1, phone: '01000000213', smsOptOut: true });
+  assert.deepEqual([both.status, both.body.phone, both.body.smsOptOut, both.body.version], [200, '01000000213', true, 2]);
+  assert.deepEqual(names(), ['cancelPendingSms', 'invalidateSmsCards', 'cancelPendingSms', 'invalidateSmsCards', 'reissueApprovedPostVisit', 'resyncPreVisit']);
+  assert.deepEqual(calls.slice(0, 4).map((x) => x.reason), ['sms_opt_out', 'sms_opt_out', 'phone_changed', 'phone_changed']);
+});
+
+test('P4: PATCH 수신 거부의 문자 쪽 함수가 실패하면 함께 보낸 칸까지 전부 되돌린다', async () => {
+  const c = await add({ name: '패치되돌림 합성', phone: '01000000214' });
+  fail = 'invalidateSmsCards';
+  assert.equal((await patch(c.id, { version: 1, smsOptOut: true, neighborhood: '합성동' })).status, 500);
+  const now = (await call('GET', `${C}/${c.id}`)).body;
+  assert.deepEqual([now.smsOptOut, now.neighborhood, now.version], [false, null, 1]);
+});
+
+test('P5: PATCH { active }로 숨기고 되살린다 — 다른 칸과 같이 바꿔도 version +1, 문자 함수는 안 불림, 다른 매장은 404', async () => {
+  const c = await add({ name: '패치숨김 합성' });
+  calls.length = 0;
+  const off = await patch(c.id, { version: 1, active: false, memo: '합성 메모' });
+  assert.deepEqual([off.status, off.body.active, off.body.memo, off.body.version, typeof off.body.deactivatedAt], [200, false, '합성 메모', 2, 'string']);
+  const on = await patch(c.id, { version: 2, active: true });
+  assert.deepEqual([on.body.active, on.body.deactivatedAt, on.body.version], [true, null, 3]);
+  assert.equal((await patch(c.id, { version: 3, active: false }, { cookie: ownerB })).status, 404);
+  assert.deepEqual(calls, []);
+});

@@ -38,7 +38,7 @@ before(async () => {
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic XA'), ($2, 'Synthetic XB')", [shopA, shopB]);
   await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
   await admin.query(`INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES
-    ($1, $4, '합성 고객', 'manual'), ($2, $4, '합성 고객 둘', 'manual'), ($3, $5, '합성 B', 'manual')`, [customerA, customerA2, customerB, shopA, shopB]);
+    ($1, $4, '합성 고객', 'web_manual'), ($2, $4, '합성 고객 둘', 'web_manual'), ($3, $5, '합성 B', 'web_manual')`, [customerA, customerA2, customerB, shopA, shopB]);
   await admin.query("INSERT INTO crm.menu (id, shop_id, name) VALUES ($1, $3, '합성 윤곽관리'), ($2, $4, '합성 B 메뉴')", [menuA, menuB, shopA, shopB]);
   class TestModule {}
   Module({ controllers: [WalletController], providers: [DatabaseService, WalletService] })(TestModule);
@@ -82,7 +82,10 @@ const issue = (body, opts) => call('POST', '/api/passes', { body: { customerId: 
 const record = (body, opts) => call('POST', '/api/wallet-entries', { body: { customerId: customerA, unitType: 'amount', label: 'payment', value: 1000, ...body }, ...opts });
 // 고객 아래 조회는 공통 응답이다 — 성공이면 data, 실패면 error를 본문으로 풀어 본다.
 const unwrap = (res) => ({ ...res, body: res.body.success ? res.body.data : res.body.error });
-const summary = async (customerId, opts) => unwrap(await call('GET', `/api/customers/${customerId}/wallet`, opts));
+const summary = async (customerId, opts) => {
+  const res = unwrap(await call('GET', `/api/customers/${customerId}/wallet`, opts));
+  return res.status === 200 ? { ...res, body: res.body.wallet } : res;
+};
 const entries = async ({ customerId, ...query }, opts) =>
   unwrap(await call('GET', `/api/customers/${customerId}/wallet/entries?${new URLSearchParams(query)}`, opts));
 const fieldCodes = (res) => res.body.details.fields.map((f) => `${f.field}:${f.code}`).sort();
@@ -163,7 +166,11 @@ test('고객 하위 GET은 공통 응답으로 지갑·거래를 읽고 부모 I
   const path = `/api/customers/${customerA}/wallet`;
   const nested = await call('GET', path);
   assert.deepEqual([nested.status, nested.body.success, nested.body.error], [200, true, null]);
-  assert.ok(!Object.hasOwn(nested.body.data, 'customerId'));
+  assert.deepEqual(Object.keys(nested.body.data), ['wallet', 'prepaidBalance', 'passes']);
+  assert.ok(!Object.hasOwn(nested.body.data.wallet, 'customerId'));
+  // 1단계 호환: 배포 전에 열어 둔 웹이 읽는 옛 칸도 같은 값이다.
+  const { wallet, ...old } = nested.body.data;
+  assert.deepEqual(old, wallet);
 
   const pass = await issue({});
   await record({ unitType: 'sessions', passId: pass.body.id, label: 'deduct', value: 1 });
@@ -240,7 +247,7 @@ test('멱등: 키 없으면 400, 같은 키·같은 요청은 처음 응답을 �
   assert.equal((await issue({}, { key: null })).body.code, 'INVALID_IDEMPOTENCY_KEY');
 
   const customer = randomUUID();
-  await admin.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, '합성 멱등', 'manual')", [customer, shopA]);
+  await admin.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, '합성 멱등', 'web_manual')", [customer, shopA]);
   const key = randomUUID();
   const firstPay = await record({ customerId: customer, value: 5000 }, { key });
   const againPay = await record({ customerId: customer, value: 5000 }, { key });
@@ -257,7 +264,7 @@ test('멱등: 키 없으면 400, 같은 키·같은 요청은 처음 응답을 �
 
 test('쓰기 공통 응답: envelope Accept면 data.walletEntry·data.pass, application/json이면 그대로(주소는 같다)', async () => {
   const customer = randomUUID();
-  await admin.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, '합성 공통 응답', 'manual')", [customer, shopA]);
+  await admin.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, '합성 공통 응답', 'web_manual')", [customer, shopA]);
   const pass = await issue({ customerId: customer }, { accept: ENVELOPE });
   assert.deepEqual([pass.status, pass.type, pass.body.success, pass.body.error], [201, ENVELOPE, true, null]);
   assert.deepEqual(Object.keys(pass.body.data), ['pass']);
@@ -301,7 +308,7 @@ test('쓰기 공통 응답 오류: 401·다른 매장 고객·입력 오류·깨
 
 test('쓰기 공통 응답 멱등: 일반 JSON으로 저장한 키를 envelope로 다시 보내면 감싼 재생(중복 거래 없음), 다른 본문은 422', async () => {
   const customer = randomUUID();
-  await admin.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, '합성 재생', 'manual')", [customer, shopA]);
+  await admin.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, '합성 재생', 'web_manual')", [customer, shopA]);
   const key = randomUUID();
   const first = await record({ customerId: customer, value: 7000 }, { key, accept: 'application/json' });
   const again = await record({ customerId: customer, value: 7000 }, { key, accept: ENVELOPE });

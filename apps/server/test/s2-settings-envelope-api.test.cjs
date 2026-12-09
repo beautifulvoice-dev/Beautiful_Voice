@@ -85,13 +85,24 @@ function assertFailure(res, status, code) {
 }
 
 test('E1: 설정 6개는 세션 주소에서 공통 표현을 고르면 200을 지키며 data에 감싼다', async () => {
+  // 영업시간 2단계: 공통 응답은 요일 배열 하나. 저장 본문은 요일 배열(권장)과 옛 요일 키 객체를 둘 다 받는다.
+  // 옛 JSON(앱)은 요일 키 객체 + businessHoursByDay 그대로다.
+  const DAYS = [{ weekday: 1, windows: HOURS[1] }];
   const savedHours = assertEnvelope(await call('PUT', `${S}/business-hours`, { body: { businessHours: HOURS } }), 200, ['businessHours']);
-  assert.deepEqual(savedHours.businessHours, HOURS);
-  const hours = assertEnvelope(await call('GET', `${S}/business-hours`), 200, ['businessHours', 'businessHoursByDay']);
-  assert.deepEqual(hours.businessHoursByDay, [{ weekday: 1, windows: HOURS[1] }]);
+  assert.deepEqual(savedHours.businessHours, DAYS, '옛 객체로 저장해도 공통 응답은 요일 배열');
+  assert.deepEqual(assertEnvelope(await call('GET', `${S}/business-hours`), 200, ['businessHours']), { businessHours: DAYS });
+  const savedDays = assertEnvelope(await call('PUT', `${S}/business-hours`, { body: { businessHours: DAYS } }), 200, ['businessHours']);
+  assert.deepEqual(savedDays.businessHours, DAYS);
+  assert.deepEqual((await call('GET', `${S}/business-hours`, { envelope: false })).body, { businessHours: HOURS, businessHoursByDay: DAYS });
+  const savedPlain = await call('PUT', `${S}/business-hours`, { body: { businessHours: DAYS }, envelope: false });
+  assert.deepEqual([savedPlain.status, savedPlain.body], [200, { businessHours: HOURS }], '옛 JSON 저장 응답은 요일 키 객체 그대로');
+  // 모든 요일 휴무(빈 배열)와 미설정(null)은 공통 응답에서도 구분된다.
+  assert.deepEqual(assertEnvelope(await call('PUT', `${S}/business-hours`, { body: { businessHours: [] } }), 200, ['businessHours']), { businessHours: [] });
+  assert.deepEqual(assertEnvelope(await call('PUT', `${S}/business-hours`, { body: { businessHours: null } }), 200, ['businessHours']), { businessHours: null });
+  assert.deepEqual(assertEnvelope(await call('PUT', `${S}/business-hours`, { body: { businessHours: DAYS } }), 200, ['businessHours']), { businessHours: DAYS });
 
-  assert.deepEqual(assertEnvelope(await call('PUT', `${S}/shop-info`, { body: INFO }), 200, ['shopInfo']).shopInfo, INFO);
-  assert.deepEqual(assertEnvelope(await call('GET', `${S}/shop-info`), 200, ['shopInfo']).shopInfo, INFO);
+  assert.deepEqual(assertEnvelope(await call('PUT', `${S}/shop-info`, { body: INFO }), 200, ['shopInfo']).shopInfo, { ...INFO, ownerContactPhone: null });
+  assert.deepEqual(assertEnvelope(await call('GET', `${S}/shop-info`), 200, ['shopInfo']).shopInfo, { ...INFO, ownerContactPhone: null });
 
   const rules = assertEnvelope(await call('PUT', `${S}/appointment-rules`, { body: { requireStaffSelection: true } }), 200, ['requireStaffSelection']);
   assert.equal(rules.requireStaffSelection, true);
@@ -104,8 +115,8 @@ test('E2: Accept가 application/json이면 지금 모양 그대로이고, 앱 Be
   assert.deepEqual(assertEnvelope(await call('GET', `${S}/shop-info`), 200, ['shopInfo']).shopInfo, plain.body);
 
   const bearer = signCookie(Buffer.from(SECRET, 'hex'), APP_SESSION_PURPOSE, `${userA}:${shopA}`, 600);
-  const viaApp = assertEnvelope(await call('GET', `${S}/business-hours`, { cookie: '', bearer }), 200, ['businessHours', 'businessHoursByDay']);
-  assert.deepEqual(viaApp, (await call('GET', `${S}/business-hours`, { envelope: false })).body);
+  const viaApp = assertEnvelope(await call('GET', `${S}/business-hours`, { cookie: '', bearer }), 200, ['businessHours']);
+  assert.deepEqual(viaApp.businessHours, (await call('GET', `${S}/business-hours`, { envelope: false })).body.businessHoursByDay);
 });
 
 test('E3: 미로그인은 401 공통 오류, 다른 매장 세션은 자기 매장 설정만 보고 바꾼다', async () => {
@@ -123,6 +134,14 @@ test('E3: 미로그인은 401 공통 오류, 다른 매장 세션은 자기 매�
 test('E4: 설정 오류 422는 공통 오류에 details를 그대로 싣는다', async () => {
   const hours = assertFailure(await call('PUT', `${S}/business-hours`, { body: { businessHours: { 2: [{ open: '18:00', close: '10:00' }] } } }), 422, 'SETTINGS_INVALID');
   assert.deepEqual(hours.details, { reason: 'OPEN_NOT_BEFORE_CLOSE', at: '2[0]' });
+  // 요일 배열 본문도 오류 위치는 요일 기준이고, 같은 요일 두 번은 INVALID_WEEKDAY다. 둘 다 저장하지 않는다.
+  const before = (await call('GET', `${S}/business-hours`, { envelope: false })).body;
+  const dayBad = assertFailure(await call('PUT', `${S}/business-hours`, { body: { businessHours: [{ weekday: 2, windows: [{ open: '18:00', close: '10:00' }] }] } }), 422, 'SETTINGS_INVALID');
+  assert.deepEqual(dayBad.details, { reason: 'OPEN_NOT_BEFORE_CLOSE', at: '2[0]' });
+  const twice = [{ weekday: 3, windows: [{ open: '10:00', close: '12:00' }] }, { weekday: 3, windows: [{ open: '13:00', close: '15:00' }] }];
+  const dup = assertFailure(await call('PUT', `${S}/business-hours`, { body: { businessHours: twice } }), 422, 'SETTINGS_INVALID');
+  assert.deepEqual(dup.details, { reason: 'INVALID_WEEKDAY', at: '3' });
+  assert.deepEqual((await call('GET', `${S}/business-hours`, { envelope: false })).body, before);
   const info = assertFailure(await call('PUT', `${S}/shop-info`, { body: { ...INFO, landingUrl: 'javascript:alert(1)' } }), 422, 'VALIDATION_FAILED');
   assert.deepEqual(info.details, { fields: [{ field: 'landingUrl', code: 'INVALID_URL' }] });
   assertFailure(await call('PUT', `${S}/appointment-rules`, { body: { requireStaffSelection: 'yes' } }), 422, 'VALIDATION_FAILED');
@@ -208,7 +227,7 @@ test('C4: 옛 표현으로 추가한 휴무를 공통 표현으로 재시도하�
   assertFailure(await call('POST', CLOSURES, { raw: JSON.stringify({ note: '합'.repeat(60_000) }) }), 413, 'PAYLOAD_TOO_LARGE');
 });
 
-test('M1: 메뉴·담당자 6개는 세션 주소에서 공통 표현을 고르면 목록 menus·staff, 하나는 menu·staffMember로 감싼다', async () => {
+test('M1: 메뉴·담당자 6개는 세션 주소에서 공통 표현을 고르면 목록 menus·staff, 하나는 menu·staff로 감싼다(1단계: 옛 staffMember도 같은 값)', async () => {
   const menu = assertEnvelope(await call('POST', '/api/menus', { body: { name: '합성 페이셜', defaultDurationMin: 60 } }), 201, ['menu']).menu;
   assert.deepEqual([menu.name, menu.defaultDurationMin, menu.version], ['합성 페이셜', 60, 1]);
   const hidden = assertEnvelope(await call('PATCH', `/api/menus/${menu.id}`, { body: { version: 1, active: false } }), 200, ['menu']).menu;
@@ -216,8 +235,12 @@ test('M1: 메뉴·담당자 6개는 세션 주소에서 공통 표현을 고르�
   assert.deepEqual(assertEnvelope(await call('GET', '/api/menus'), 200, ['menus']).menus, []);
   assert.deepEqual(assertEnvelope(await call('GET', '/api/menus?includeInactive=true'), 200, ['menus']).menus, [hidden]);
 
-  const member = assertEnvelope(await call('POST', '/api/staff', { body: { name: '합성 담당' } }), 201, ['staffMember']).staffMember;
-  const renamed = assertEnvelope(await call('PATCH', `/api/staff/${member.id}`, { body: { version: 1, name: '합성 담당2' } }), 200, ['staffMember']).staffMember;
+  const added = assertEnvelope(await call('POST', '/api/staff', { body: { name: '합성 담당' } }), 201, ['staff', 'staffMember']);
+  const member = added.staff;
+  const patched = assertEnvelope(await call('PATCH', `/api/staff/${member.id}`, { body: { version: 1, name: '합성 담당2' } }), 200, ['staff', 'staffMember']);
+  const renamed = patched.staff;
+  // 배포 전에 열어 둔 웹은 staffMember를 읽는다 — 두 키가 같은 담당자여야 한다.
+  assert.deepEqual([added.staffMember, patched.staffMember], [member, renamed]);
   assert.deepEqual([renamed.name, renamed.version], ['합성 담당2', 2]);
   assert.deepEqual(assertEnvelope(await call('GET', '/api/staff'), 200, ['staff']).staff, [renamed]);
 });

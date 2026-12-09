@@ -4,9 +4,16 @@
   "private": true,
   "types": "./index.d.ts",
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
     "js-yaml": "^4.3.2"
+  },
+  "exports": {
+    ".": {
+      "types": "./index.d.ts"
+    },
+    "./judgment": "./judgment.mts"
   }
 }

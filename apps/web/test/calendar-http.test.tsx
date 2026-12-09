@@ -1,4 +1,5 @@
 // 설계 04 보강·05 D3·D5: 캘린더 실제 어댑터(조회·설정 실패 분리·담당자 열·상태 version·재시도 키·거부 이유). 합성 데이터만.
+// 응답은 공통 응답({ success, data, error }) — 예약 목록 말고는 Accept로 고른다.
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter } from 'react-router';
@@ -9,7 +10,7 @@ import { CalendarApiProvider, createMemoryCalendarApi, type CalendarApi } from '
 import { rejectText } from '@/features/calendar/bookingText';
 import { createHttpCalendarApi } from '@/features/calendar/httpApi';
 import { seedCalendar } from '@/features/calendar/mockData';
-import { createHttp, type Fetcher } from '@/lib/http';
+import { createHttp, NetworkError, type Fetcher } from '@/lib/http';
 import { routes } from '@/routes';
 import { setTestWidth } from './setup';
 
@@ -18,6 +19,7 @@ interface Sent {
   url: string;
   method: string;
   key: string | undefined;
+  accept: string;
   body: unknown;
 }
 function fake(replies: Record<string, Reply[]>) {
@@ -25,7 +27,7 @@ function fake(replies: Record<string, Reply[]>) {
   const fetcher: Fetcher = async (url, init) => {
     const method = init.method ?? 'GET';
     const headers = init.headers as Record<string, string>;
-    sent.push({ url, method, key: headers['Idempotency-Key'], body: init.body ? JSON.parse(init.body as string) : undefined });
+    sent.push({ url, method, key: headers['Idempotency-Key'], accept: headers.Accept!, body: init.body ? JSON.parse(init.body as string) : undefined });
     const route = `${method} ${url.split('?')[0]!.replace(/^\/api/, '')}`;
     const next = replies[route]?.shift();
     if (!next) throw new Error(`준비한 응답이 없다: ${route}`);
@@ -35,15 +37,25 @@ function fake(replies: Record<string, Reply[]>) {
   };
   return { api: createHttpCalendarApi(createHttp(fetcher)), sent };
 }
+const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
-const fail = (status: number, code: string, details: unknown = {}) => json(status, { code, message: '서버 문구', details });
+const env = (status: number, data: unknown) =>
+  new Response(JSON.stringify({ success: true, data, error: null }), { status, headers: { 'Content-Type': ENVELOPE } });
+const fail = (status: number, code: string, details: unknown = {}) =>
+  new Response(JSON.stringify({ success: false, data: null, error: { code, message: '서버 문구', details } }), { status, headers: { 'Content-Type': ENVELOPE } });
 const meta = { createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z' };
 const staff = (id: string, active = true) => ({ id, name: `합성 ${id}`, active, version: 1, ...meta });
 const appt = (id: string, over: Record<string, unknown> = {}) => ({
   id, customerId: 'c1', customerName: '합성 고객', menuId: null, menuName: null, staffId: 's1',
   startAt: '2026-12-01T01:00:00.000Z', durationMin: 60, cleanupMin: 10, prepMin: 10, memo: null, status: 'scheduled', version: 1, blockedBy: [],
-  overlappingAppointmentIds: [], warnings: [], ...meta, ...over,
+  overlappingAppointmentIds: [], ...meta, ...over,
 });
+/** 예약 쓰기 응답 data.{appointment, warnings}. */
+const saved = (id: string, { warnings = [], ...over }: Record<string, unknown> = {}) => env(200, { appointment: appt(id, over), warnings });
+const one = (id: string, over: Record<string, unknown> = {}) => env(200, { appointment: appt(id, over) });
+const blocksPage = (rows: unknown[] = [], nextCursor: string | null = null) => env(200, { calendarBlocks: rows, nextCursor });
+const staffList = (rows: unknown[]) => env(200, { staff: rows });
+const noClosures = () => env(200, { closures: [] });
 const hours = { businessHours: { '2': [{ open: '10:00', close: '20:00' }] } };
 
 const block = { id: 'b1', startAt: '2026-12-01T01:00:00Z', endAt: '2026-12-01T02:00:00Z', allStaff: true, staffIds: [], memo: '합성 차단', version: 1, ...meta };
@@ -51,10 +63,10 @@ const appointments = (rows: unknown[] = [], nextCursor: string | null = null) =>
   json(200, { success: true, data: { appointments: rows, nextCursor }, error: null });
 const defaults = () => ({
   'GET /appointments': [appointments([appt('a1')])],
-  'GET /staff': [json(200, { items: [staff('s1')] })],
-  'GET /calendar-blocks': [json(200, { items: [block], nextCursor: null })],
-  'GET /settings/business-hours': [json(200, hours)],
-  'GET /closures': [json(200, { items: [] })],
+  'GET /staff': [staffList([staff('s1')])],
+  'GET /calendar-blocks': [blocksPage([block])],
+  'GET /settings/business-hours': [env(200, hours)],
+  'GET /closures': [noClosures()],
 });
 
 describe('캘린더 조회', () => {
@@ -64,8 +76,8 @@ describe('캘린더 조회', () => {
       'GET /appointments': [appointments([appt('a1')], 'a-next'), appointments([
         appt('a2', { staffId: 'off-shown' }), appt('a3', { staffId: 'off-cancelled', status: 'cancelled' }),
       ])],
-      'GET /staff': [json(200, { items: [staff('s1'), staff('off-shown', false), staff('off-cancelled', false)] })],
-      'GET /calendar-blocks': [json(200, { items: [], nextCursor: 'b-next' }), json(200, { items: [block], nextCursor: null })],
+      'GET /staff': [staffList([staff('s1'), staff('off-shown', false), staff('off-cancelled', false)])],
+      'GET /calendar-blocks': [blocksPage([], 'b-next'), blocksPage([block])],
     });
     const data = await api.range('2026-11-30', '2026-12-06');
     const range = 'from=2026-11-30&to=2026-12-06';
@@ -86,7 +98,7 @@ describe('캘린더 조회', () => {
   it.each(['appointments', 'blocks'] as const)('%s 다음 페이지 실패는 전체 목록 성공으로 취급하지 않는다', async (resource) => {
     const { api } = fake({
       'GET /appointments': [appointments([appt('a1')], 'next'), json(503, { success: false, data: null, error: { code: 'UNAVAILABLE' } })],
-      'GET /calendar-blocks': [json(200, { items: [block], nextCursor: 'next' }), fail(503, 'UNAVAILABLE')],
+      'GET /calendar-blocks': [blocksPage([block], 'next'), fail(503, 'UNAVAILABLE')],
     });
     await expect(api.reads![resource]('2026-12-01', '2026-12-01')).rejects.toMatchObject({ status: 503, code: 'UNAVAILABLE' });
   });
@@ -98,13 +110,23 @@ describe('캘린더 조회', () => {
   ])('요일 배열을 우선 읽고 빈 배열과 미설정을 구분한다 (%j)', async (businessHoursByDay, expected) => {
     const { api } = fake({
       ...defaults(),
-      'GET /calendar-blocks': [json(200, { items: [], nextCursor: null })],
-      'GET /settings/business-hours': [json(200, { ...hours, businessHoursByDay })],
-      'GET /closures': [json(200, { items: [] })],
+      'GET /calendar-blocks': [blocksPage()],
+      'GET /settings/business-hours': [env(200, { ...hours, businessHoursByDay })],
+      'GET /closures': [noClosures()],
     });
     const data = await api.range('2026-12-01', '2026-12-01');
     expect(data.businessHours).toEqual(expected);
     expect(data.blocksUnavailable).toBeUndefined();
+  });
+
+  it('2단계 모양(businessHours = 요일 배열 하나)도 요일 키로 바꿔 읽는다(#209 1단계)', async () => {
+    const { api } = fake({
+      ...defaults(),
+      'GET /calendar-blocks': [blocksPage()],
+      'GET /settings/business-hours': [env(200, { businessHours: [{ weekday: 2, windows: [{ open: '10:00', close: '20:00' }] }] })],
+      'GET /closures': [noClosures()],
+    });
+    expect((await api.range('2026-12-01', '2026-12-01')).businessHours).toEqual({ 2: [{ open: '10:00', close: '20:00' }] });
   });
 });
 
@@ -113,9 +135,7 @@ describe('상태 바꾸기', () => {
     const { api, sent } = fake({
       ...defaults(),
       'GET /appointments': [appointments([appt('a1', { version: 4 })])],
-      'GET /settings/business-hours': [json(200, hours)],
-      'GET /closures': [json(200, { items: [] })],
-      'PATCH /appointments/a1': [json(200, appt('a1', { status: 'cancelled', version: 5 })), json(200, appt('a1', { version: 6 }))],
+      'PATCH /appointments/a1': [saved('a1', { status: 'cancelled', version: 5 }), saved('a1', { version: 6 })],
     });
     await api.range('2026-12-01', '2026-12-01');
     expect(await api.setStatus('a1', 'cancelled')).toMatchObject({ ok: true, value: { status: 'cancelled', version: 5 } });
@@ -130,7 +150,7 @@ describe('상태 바꾸기', () => {
 
   it('처음 보는 예약은 상세를 읽고, 응답을 못 받으면 NETWORK → 같은 요청은 같은 키로 다시, 거절은 이유로', async () => {
     const { api, sent } = fake({
-      'GET /appointments/a9': [json(200, appt('a9', { version: 2 }))],
+      'GET /appointments/a9': [one('a9', { version: 2 })],
       'PATCH /appointments/a9': [
         new TypeError('Failed to fetch'),
         fail(409, 'INVALID_TRANSITION'),
@@ -154,13 +174,13 @@ describe('처리하지 않은 서버 오류(#73 리뷰)', () => {
     const { api, sent } = fake({
       ...defaults(),
       'GET /appointments': [response(1), response(2), response(3)],
-      'GET /staff': Array.from({ length: 3 }, () => json(200, { items: [staff('s1')] })),
-      'GET /calendar-blocks': Array.from({ length: 3 }, () => json(200, { items: [], nextCursor: null })),
-      'GET /settings/business-hours': [json(200, hours), json(200, hours), json(200, hours)],
-      'GET /closures': Array.from({ length: 3 }, () => json(200, { items: [] })),
+      'GET /staff': Array.from({ length: 3 }, () => staffList([staff('s1')])),
+      'GET /calendar-blocks': Array.from({ length: 3 }, () => blocksPage()),
+      'GET /settings/business-hours': Array.from({ length: 3 }, () => env(200, hours)),
+      'GET /closures': Array.from({ length: 3 }, noClosures),
       'PATCH /appointments/a1': [
         fail(409, 'VERSION_CONFLICT', { currentVersion: 2 }),
-        json(200, { ...booking, version: 3, status: 'completed' }),
+        saved('a1', { version: 3, status: 'completed' }),
       ],
     });
     const router = createMemoryRouter(routes, { initialEntries: ['/calendar?date=2026-12-01'] });
@@ -188,7 +208,7 @@ describe('처리하지 않은 서버 오류(#73 리뷰)', () => {
 
   it('500은 FAILED, 401은 UNAUTHENTICATED로 돌려준다 — 던지지 않는다', async () => {
     const { api } = fake({
-      'GET /appointments/a1': [json(200, appt('a1'))],
+      'GET /appointments/a1': [one('a1')],
       'PATCH /appointments/a1': [fail(500, 'INTERNAL'), fail(401, 'UNAUTHENTICATED')],
     });
     expect(await api.setStatus('a1', 'completed')).toEqual({ ok: false, reason: 'FAILED' });
@@ -225,7 +245,7 @@ describe('예약 바꾸기(W2 바꾸기)', () => {
   it('상세 404는 null, PATCH는 version과 바뀐 칸만 — 화면 표시용 이름은 보내지 않는다', async () => {
     const { api, sent } = fake({
       'GET /appointments/none': [fail(404, 'NOT_FOUND')],
-      'PATCH /appointments/a1': [json(200, appt('a1', { version: 3, startAt: '2026-12-01T06:00:00.000Z' })), fail(409, 'VERSION_CONFLICT', { currentVersion: 4 })],
+      'PATCH /appointments/a1': [saved('a1', { version: 3, startAt: '2026-12-01T06:00:00.000Z' }), fail(409, 'VERSION_CONFLICT', { currentVersion: 4 })],
     });
     expect(await api.appointment('none')).toBeNull();
     const r = await api.updateAppointment('a1', { version: 2, startAt: '2026-12-01T06:00:00.000Z', customerId: 'c2', customerName: '합성 둘', menuName: null }, { idempotencyKey: 'k-e' });
@@ -237,15 +257,15 @@ describe('예약 바꾸기(W2 바꾸기)', () => {
 
   it('메뉴에 안 정한 시간은 null 그대로 넘긴다(06 D3). 정리 시간은 새 이름 defaultCleanupMin', async () => {
     const menu = { id: 'm1', name: '상담', defaultDurationMin: null, defaultCleanupMin: 5, defaultPrepMin: 5, defaultPrice: 0, active: true, version: 1, ...meta };
-    const { api } = fake({ 'GET /menus': [json(200, { items: [menu] })] });
+    const { api } = fake({ 'GET /menus': [env(200, { menus: [menu] })] });
     expect(await api.menus()).toEqual([{ id: 'm1', name: '상담', durationMin: null, cleanupMin: 5 }]);
   });
 
   it('미지정 담당자는 null, 서버 겹침 id·저장 경고를 그대로 받는다', async () => {
     const warnings = [{ code: 'OVERLAP_APPOINTMENT', relatedIds: ['a2'] }];
     const { api } = fake({
-      'GET /appointments/a1': [json(200, appt('a1', { staffId: null, overlappingAppointmentIds: ['a2'] }))],
-      'PATCH /appointments/a1': [json(200, appt('a1', { version: 2, warnings }))],
+      'GET /appointments/a1': [one('a1', { staffId: null, overlappingAppointmentIds: ['a2'] })],
+      'PATCH /appointments/a1': [saved('a1', { version: 2, warnings })],
     });
     expect(await api.appointment('a1')).toMatchObject({ staffId: null, cleanupMin: 10, overlappingAppointmentIds: ['a2'] });
     expect(await api.updateAppointment('a1', { version: 1, staffId: 's1' })).toMatchObject({ ok: true, value: { warnings } });
@@ -254,8 +274,8 @@ describe('예약 바꾸기(W2 바꾸기)', () => {
   it('미리 보기는 키 없이 POST, 예약 규칙은 settings/appointment-rules', async () => {
     const warnings = [{ code: 'CLOSED_DAY', relatedIds: [] }];
     const { api, sent } = fake({
-      'POST /appointments/preview-warnings': [json(200, { warnings })],
-      'GET /settings/appointment-rules': [json(200, { requireStaffSelection: true })],
+      'POST /appointments/preview-warnings': [env(200, { warnings })],
+      'GET /settings/appointment-rules': [env(200, { requireStaffSelection: true })],
     });
     const body = { appointmentId: 'a1', version: 2, startAt: '2026-12-01T06:00:00.000Z' };
     expect(await api.previewWarnings(body)).toEqual(warnings);
@@ -268,7 +288,7 @@ describe('예약 등록', () => {
   it('메뉴 id·정리 시간(새 이름)을 그대로 보내고, 담당자 필수·입력 오류는 이유로 돌려준다', async () => {
     const { api, sent } = fake({
       'POST /appointments': [
-        json(201, appt('n1', { menuId: 'm1', menuName: '합성 관리' })),
+        env(201, { appointment: appt('n1', { menuId: 'm1', menuName: '합성 관리' }), warnings: [] }),
         fail(422, 'VALIDATION_FAILED', { fields: [{ field: 'staffId', code: 'REQUIRED' }] }),
         fail(422, 'VALIDATION_FAILED', { fields: [{ field: 'menuId', code: 'NOT_FOUND' }] }),
       ],
@@ -295,6 +315,57 @@ describe('예약 등록', () => {
   });
 });
 
+describe('공통 응답(success·data·error)', () => {
+  it('예약 목록 말고는 Accept로 공통 응답을 고른다', async () => {
+    const menu = { id: 'm1', name: '상담', defaultDurationMin: 60, defaultCleanupMin: 0, defaultPrice: 0, active: true, version: 1, ...meta };
+    const { api, sent } = fake({
+      ...defaults(),
+      'GET /menus': [env(200, { menus: [menu] })],
+      'GET /settings/appointment-rules': [env(200, { requireStaffSelection: false })],
+      'POST /appointments/preview-warnings': [env(200, { warnings: [] })],
+      'GET /appointments/a9': [one('a9')],
+      'PATCH /appointments/a9': [saved('a9', { version: 2 })],
+      'POST /calendar-blocks': [env(201, { calendarBlock: block })],
+      'DELETE /calendar-blocks/b1': [new Response(null, { status: 204 })],
+    });
+    await api.range('2026-12-01', '2026-12-01');
+    await api.menus();
+    await api.appointmentRules();
+    expect(await api.previewWarnings({ startAt: '2026-12-01T06:00:00.000Z' } as never)).toEqual([]);
+    expect(await api.setStatus('a9', 'completed')).toMatchObject({ ok: true, value: { version: 2 } });
+    expect(await api.createBlock({ startAt: block.startAt, endAt: block.endAt, allStaff: true, staffIds: [], memo: null })).toMatchObject({ id: 'b1' });
+    expect(await api.removeBlock('b1', 1)).toEqual({ ok: true, value: null });
+    const accept = (s: Sent) => `${s.method} ${s.url.split('?')[0]} ${s.accept.startsWith(ENVELOPE) ? 'envelope' : s.accept}`;
+    expect(sent.map(accept).sort()).toEqual([
+      'DELETE /api/calendar-blocks/b1 envelope',
+      'GET /api/appointments application/json',
+      'GET /api/appointments/a9 envelope',
+      'GET /api/calendar-blocks envelope',
+      'GET /api/closures envelope',
+      'GET /api/menus envelope',
+      'GET /api/settings/appointment-rules envelope',
+      'GET /api/settings/business-hours envelope',
+      'GET /api/staff envelope',
+      'PATCH /api/appointments/a9 envelope',
+      'POST /api/appointments/preview-warnings envelope',
+      'POST /api/calendar-blocks envelope',
+    ]);
+  });
+
+  it('data 모양이 다르면 결과 모름(NETWORK) — 같은 상태 요청은 같은 키로 다시 보낸다', async () => {
+    const { api, sent } = fake({
+      'GET /appointments/a1': [one('a1')],
+      'PATCH /appointments/a1': [env(200, { warnings: [] }), saved('a1', { version: 2, status: 'completed' })],
+      'GET /calendar-blocks': [env(200, { items: [block], nextCursor: null })],
+    });
+    expect(await api.setStatus('a1', 'completed')).toEqual({ ok: false, reason: 'NETWORK' });
+    expect(await api.setStatus('a1', 'completed')).toMatchObject({ ok: true, value: { version: 2 } });
+    const patches = sent.filter((s) => s.method === 'PATCH');
+    expect(patches[1]!.key).toBe(patches[0]!.key);
+    await expect(api.reads!.blocks('2026-12-01', '2026-12-01')).rejects.toBeInstanceOf(NetworkError);
+  });
+});
+
 function renderCalendar(api: CalendarApi, view = 'week') {
   const router = createMemoryRouter(routes, { initialEntries: [`/calendar?view=${view}&date=2026-12-01`] });
   render(
@@ -313,7 +384,7 @@ describe('캘린더 화면의 독립 조회', () => {
     const replies = defaults();
     if (resource === 'staff') {
       replies['GET /appointments'] = [appointments([appt('a1'), appt('a2', { staffId: 's2', customerName: '두 번째 고객' })])];
-      replies['GET /staff'] = [json(200, { items: [staff('s1'), staff('s2')] })];
+      replies['GET /staff'] = [staffList([staff('s1'), staff('s2')])];
     }
     if (resource === 'calendar-blocks') replies['GET /appointments'].push(appointments([appt('a1', { blockedBy: ['b1'] })]));
     const route = `GET /${resource}` as keyof typeof replies;
@@ -342,7 +413,7 @@ describe('캘린더 화면의 독립 조회', () => {
     const replies = defaults();
     // 처음: 예약은 b1과 겹친다는 판정, 차단 조회는 503. 다시 불러오기: 차단은 b1이 지워진 결과, 예약은 503. 마지막: 예약 판정 갱신.
     replies['GET /appointments'] = [appointments([appt('a1', { blockedBy: ['b1'] })]), fail(503, 'UNAVAILABLE'), appointments([appt('a1')])];
-    replies['GET /calendar-blocks'] = [fail(503, 'UNAVAILABLE'), json(200, { items: [], nextCursor: null })];
+    replies['GET /calendar-blocks'] = [fail(503, 'UNAVAILABLE'), blocksPage()];
     const { api } = fake(replies);
     renderCalendar(api);
 

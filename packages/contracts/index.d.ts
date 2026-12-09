@@ -57,3 +57,4 @@ export * from './actions';
 export * from './wallet';
 export * from './sms';
 export * from './imports';
+export * from './contact-imports';

@@ -1,5 +1,5 @@
 import type {
-  CustomerPass, CustomerWalletEntries, CustomerWalletSummary, DeductCancelled, WalletEntryRecorded, WalletReadResponse,
+  CustomerPass, CustomerWalletEntries, CustomerWalletRead, DeductCancelled, WalletEntryRecorded, WalletReadResponse,
 } from '@bv/contracts';
 import { Body, Catch, Controller, Get, Header, Param, Post, Query, Req, Res, UseFilters, UseGuards } from '@nestjs/common';
 import { ApiExceptionFilter, type ErrorContext } from '../common/api-exception.filter';
@@ -30,11 +30,12 @@ export class WalletController {
   @UseFilters(WalletReadExceptionFilter)
   async customerSummary(
     @Req() session: OwnerSessionRequest, @Param('customerId') id: string,
-  ): Promise<WalletReadResponse<CustomerWalletSummary>> {
+  ): Promise<WalletReadResponse<CustomerWalletRead>> {
     const { shopId } = session.ownerSession;
     // 고객 확인·선불 합계·횟수권 목록을 한 시점에서 읽는다(REPEATABLE READ READ ONLY).
-    const data = await this.database.withShopSnapshot(shopId, (client) => walletSummary(client, shopId, id));
-    return { success: true, data, error: null };
+    const { prepaidBalance, passes } = await this.database.withShopSnapshot(shopId, (client) => walletSummary(client, shopId, id));
+    // 1단계 호환: 배포 전에 열어 둔 웹은 data.prepaidBalance·passes를 바로 읽는다. 2단계에서 wallet만 남긴다.
+    return { success: true, data: { wallet: { prepaidBalance, passes }, prepaidBalance, passes }, error: null };
   }
 
   @Get('customers/:customerId/wallet/entries')

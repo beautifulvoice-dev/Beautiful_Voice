@@ -4,6 +4,7 @@ import { Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { ApiError } from '../common/api-error';
 import { decodeCursor, parseLimit, toPage } from '../common/pagination';
+import type { SourceChannel } from '../common/source-channel';
 import { invalid, notFound, UUID } from './customer.service';
 
 // 고객 누적 기록(rev.3.1 §4.1, BEA-227 ③, 설계 D2). 쓰기만 — 고치기·지우기 API는 없고 DB 권한도 없다(016).
@@ -33,10 +34,10 @@ export class CustomerNoteService {
   }
 
   /** 기록 한 줄 추가. 숨김 고객에게도 쓸 수 있다(숨김은 삭제가 아니다, 결정 R30). */
-  async add(client: PoolClient, shopId: string, customerId: string, input: unknown): Promise<CustomerNote> {
+  async add(client: PoolClient, shopId: string, customerId: string, input: unknown, source: SourceChannel): Promise<CustomerNote> {
     const content = contentOf(input, 'content');
     await requireCustomer(client, shopId, customerId);
-    return insertNote(client, shopId, customerId, content);
+    return insertNote(client, shopId, customerId, content, source);
   }
 }
 
@@ -45,7 +46,7 @@ export class CustomerNoteService {
  * ASSUMPTION: created_by(쓴 원장)는 아직 비워 둔다. 1계정 1매장이라 지금은 원장이 한 명이고, 가드가 user_id를 넘기게 되면 채운다.
  */
 export async function insertNote(
-  client: PoolClient, shopId: string, customerId: string, content: string, source: 'manual' | 'csv_import' = 'manual',
+  client: PoolClient, shopId: string, customerId: string, content: string, source: SourceChannel,
 ): Promise<CustomerNote> {
   const { rows: [row] } = await client.query<CustomerNote>(
     `INSERT INTO crm.customer_notes (shop_id, customer_id, content, created_source)
@@ -70,9 +71,9 @@ async function requireCustomer(client: PoolClient, shopId: string, customerId: s
   if (rowCount === 0) throw notFound();
 }
 
-const NOTE_COLUMNS = `id, customer_id AS "customerId", content, created_source AS "createdSource", created_at AS "createdAt"`;
+const NOTE_COLUMNS = `id, content, created_at AS "createdAt"`;
 const CURSOR_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
 type NoteRow = CustomerNote & { cursorAt: string };
 const toNote = (row: NoteRow): CustomerNote => ({
-  id: row.id, customerId: row.customerId, content: row.content, createdSource: row.createdSource, createdAt: row.createdAt,
+  id: row.id, content: row.content, createdAt: row.createdAt,
 });

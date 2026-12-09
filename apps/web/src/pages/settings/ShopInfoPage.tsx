@@ -2,12 +2,14 @@
 // 서버 #45 GET/PUT settings/shop-info(version 없음, 통째로 저장). 링크는 계약상 http(s)만 — `naver.me/abc`·`@아이디`는
 // 화면에서 https 주소로 보완해 보낸다(11/22 옵마 결정). 저장 중 두 번 누름 막기·재시도 키는 다른 설정 화면과 같은 useSaveAction.
 // 이 값들은 문자 변수 "매장 위치·링크"의 출처다(명세 W13).
-import type { ShopInfo } from '@bv/contracts';
+// 원장 연락 번호(정본 M6-R22): 모든 문자 끝 "문의 …" 꼬리말에 쓰고, 비어 있으면 문자가 나가지 않는다(D-73). 서버는 숫자만 저장한다.
+import type { ShopInfo, ShopInfoInput } from '@bv/contracts';
 import { ActionButton, Field, TextField } from '@seed-design/react';
 import { useCallback, useState } from 'react';
 import { Link } from 'react-router';
 import { useShopName } from '@/components/layout/AppShell';
 import { ErrorState } from '@/components/states/DataState';
+import { formatPhone } from '@/features/customers/model';
 import { FieldsInvalidError, useSettingsApi } from '@/features/settings/api';
 import { hoursSummary, weeklyDaysOf } from '@/features/settings/hours';
 import { completeLink, SHOP_INFO_ERROR, SHOP_INFO_LABEL, type LinkField } from '@/features/settings/shopInfo';
@@ -16,6 +18,8 @@ import { useIsPhone } from '@/lib/useLayout';
 import { useLoad } from '@/lib/useLoad';
 
 export const SHOP_INFO_SAVED_TEXT = '매장 정보를 저장했어요.';
+const OWNER_PHONE_HELP = '손님에게 가는 모든 문자 끝에 "문의 이 번호"로 붙어요.';
+export const OWNER_PHONE_EMPTY = '비어 있으면 손님에게 문자가 나가지 않아요.';
 
 export function ShopInfoPage() {
   const api = useSettingsApi();
@@ -55,6 +59,7 @@ const toDraft = (i: ShopInfo): Draft => ({
   instagramUrl: i.instagramUrl ?? '',
   landingUrl: i.landingUrl ?? '',
   refundPolicy: i.refundPolicy ?? '',
+  ownerContactPhone: i.ownerContactPhone ? formatPhone(i.ownerContactPhone) : '',
 });
 
 function ShopInfoForm({ shopName, initial, hours, reload }: { shopName: string; initial: ShopInfo; hours: string; reload: () => void }) {
@@ -73,12 +78,13 @@ function ShopInfoForm({ shopName, initial, hours, reload }: { shopName: string; 
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    const info: ShopInfo = {
+    const info: Required<ShopInfoInput> = {
       locationText: draft.locationText.trim() || null,
       naverPlaceUrl: completeLink('naverPlaceUrl', draft.naverPlaceUrl),
       instagramUrl: completeLink('instagramUrl', draft.instagramUrl),
       landingUrl: completeLink('landingUrl', draft.landingUrl),
       refundPolicy: draft.refundPolicy.trim() || null,
+      ownerContactPhone: draft.ownerContactPhone.trim() || null,
     };
     const result = await save.run(async (key) => {
       try {
@@ -138,6 +144,30 @@ function ShopInfoForm({ shopName, initial, hours, reload }: { shopName: string; 
           </div>
         </dl>
 
+        <Field.Root invalid={!!fieldErrors.ownerContactPhone}>
+          <Field.Header>
+            <Field.Label>{SHOP_INFO_LABEL.ownerContactPhone}</Field.Label>
+          </Field.Header>
+          <TextField.Root size="large">
+            <TextField.Input
+              type="tel"
+              inputMode="tel"
+              autoComplete="off"
+              placeholder="010-0000-0000"
+              value={draft.ownerContactPhone}
+              onChange={(e) => change('ownerContactPhone', e.target.value)}
+            />
+          </TextField.Root>
+          <Field.Footer>
+            {fieldErrors.ownerContactPhone ? (
+              <Field.ErrorMessage>{fieldErrors.ownerContactPhone}</Field.ErrorMessage>
+            ) : (
+              <Field.Description>
+                {draft.ownerContactPhone.trim() ? OWNER_PHONE_HELP : OWNER_PHONE_EMPTY}
+              </Field.Description>
+            )}
+          </Field.Footer>
+        </Field.Root>
         <TextRow label={SHOP_INFO_LABEL.locationText} value={draft.locationText} error={fieldErrors.locationText} onChange={(v) => change('locationText', v)} />
         {LINKS.map(({ field, placeholder }) => (
           <TextRow

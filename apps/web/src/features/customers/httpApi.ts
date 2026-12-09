@@ -6,9 +6,8 @@ import { randomKey } from '@/features/settings/useSaveAction';
 import { CustomerConflictError, CustomerPhoneInUseError, CustomerValidationError, NoteContentError, type CustomerApi } from './api';
 import type { Customer, CustomerNote } from './model';
 
-/** 목록을 끝까지 따라가는 상한. 1인 매장 M1 규모에서 100명 × 20쪽이면 충분하다. ASSUMPTION: 화면 쪽수 나누기는 후속. */
+/** list의 기본 한 쪽 크기(서버 최대 100). 목록 화면은 listPage로 쪽마다 더 본다. */
 const PAGE = 100;
-const MAX_PAGES = 20;
 
 const toCustomer = (c: ContractCustomer): Customer => ({
   id: c.id,
@@ -24,7 +23,7 @@ const toCustomer = (c: ContractCustomer): Customer => ({
   phoneKind: c.phoneKind ?? null,
 });
 
-const toNote = (n: ContractNote): CustomerNote => ({ id: n.id, content: n.content, createdSource: n.createdSource, createdAt: n.createdAt });
+const toNote = (n: ContractNote): CustomerNote => ({ id: n.id, content: n.content, createdAt: n.createdAt });
 
 function toCustomerError(err: unknown): unknown {
   if (!(err instanceof HttpError)) return err;
@@ -44,7 +43,7 @@ function toCustomerError(err: unknown): unknown {
 // 공통 응답({ success, data, error })을 고른다. data 안의 리소스 이름을 지금 타입으로 풀어 화면 코드는 바뀌지 않는다.
 // 서버가 옛 JSON으로 답해도(전환 중) 같은 값으로 읽는다(lib/http).
 // 이름이 없거나 모양이 다르면 던진다 — lib/http가 연결 실패(NetworkError)로 바꿔, 화면은 "다시 시도"를 보인다(#168 리뷰 🟡1).
-const pageOf = (name: string) => (data: unknown) => {
+export const pageOf = (name: string) => (data: unknown) => {
   const items = isRecord(data) ? data[name] : undefined;
   const nextCursor = isRecord(data) ? data.nextCursor : undefined;
   if (!Array.isArray(items) || (nextCursor !== null && typeof nextCursor !== 'string')) throw new Error(`공통 응답 data에 ${name} 목록이 없다`);
@@ -55,22 +54,27 @@ const customerData = resourceOf('customer');
 export function createHttpCustomerApi(http: Http): CustomerApi {
   const path = (...s: string[]) => sessionPath('customers', ...s);
   const mapped = <T,>(p: Promise<T>) => p.catch((e: unknown) => Promise.reject(toCustomerError(e)));
+  const patchFlag = async (id: string, flag: { active: boolean } | { smsOptOut: boolean }, version: number, idempotencyKey?: string) =>
+    toCustomer(await mapped(http.send<ContractCustomer>('PATCH', path(id), {
+      envelope: customerData, body: { ...flag, version }, idempotencyKey: idempotencyKey ?? randomKey(),
+    })));
+  const getPage = async (
+    query: string, extra: { limit?: number; cursor?: string | null; includeInactive?: string; active?: boolean },
+  ): Promise<{ items: Customer[]; nextCursor: string | null }> => {
+    const page: { items: ContractCustomer[]; nextCursor: string | null } = await http.get(path(), {
+      envelope: pageOf('customers'),
+      query: { q: query.trim(), ...extra, limit: extra.limit ?? PAGE },
+    });
+    return { items: page.items.map(toCustomer), nextCursor: page.nextCursor };
+  };
 
   return {
     async list(query, options) {
-      const limit = options?.limit;
-      const out: Customer[] = [];
-      let cursor: string | null = null;
-      for (let i = 0; i < MAX_PAGES; i++) {
-        const page: { items: ContractCustomer[]; nextCursor: string | null } = await http.get(path(), {
-          envelope: pageOf('customers'),
-          query: { q: query.trim(), limit: limit ?? PAGE, cursor, includeInactive: options?.includeInactive ? 'true' : undefined },
-        });
-        out.push(...page.items.map(toCustomer));
-        cursor = page.nextCursor;
-        if (!cursor || limit !== undefined) break;
-      }
-      return out;
+      const page = await getPage(query, { limit: options?.limit, includeInactive: options?.includeInactive ? 'true' : undefined });
+      return page.items;
+    },
+    async listPage(query, options) {
+      return getPage(query, { limit: options?.limit, cursor: options?.cursor ?? null, active: options?.active });
     },
     async get(id) {
       try {
@@ -104,20 +108,10 @@ export function createHttpCustomerApi(http: Http): CustomerApi {
       );
       return toCustomer(saved);
     },
+    // 숨김·수신 거부도 고객 PATCH의 칸이다(api-rules R2). 이미 그 값이면 서버가 지금 행을 그대로 돌려준다.
     async setActive(id, active, options) {
       if (options?.version === undefined) throw new Error('활성 바꾸기에는 읽은 version이 필요하다');
-      try {
-        const saved = await http.send<ContractCustomer>('PUT', path(id, 'active'), {
-          envelope: customerData,
-          body: { version: options.version, active },
-          idempotencyKey: options.idempotencyKey ?? randomKey(),
-        });
-        return toCustomer(saved);
-      } catch (err) {
-        // 이미 그 상태(다른 기기에서 먼저 바꿈) — 실패로 보지 않고 최신 행을 돌려준다.
-        if (err instanceof HttpError && err.code === 'NO_CHANGE') return toCustomer(await http.get<ContractCustomer>(path(id), { envelope: customerData }));
-        throw toCustomerError(err);
-      }
+      return patchFlag(id, { active }, options.version, options.idempotencyKey);
     },
     async listNotes(customerId, cursor) {
       const page = await http.get<Page<ContractNote>>(path(customerId, 'notes'), { envelope: pageOf('notes'), query: { limit: 20, cursor: cursor ?? null } });
@@ -131,17 +125,7 @@ export function createHttpCustomerApi(http: Http): CustomerApi {
     },
     async setSmsOptOut(id, smsOptOut, options) {
       if (options?.version === undefined) throw new Error('수신 거부 바꾸기에는 읽은 version이 필요하다');
-      try {
-        const saved = await http.send<ContractCustomer>('PUT', path(id, 'sms-opt-out'), {
-          envelope: customerData,
-          body: { version: options.version, smsOptOut },
-          idempotencyKey: options.idempotencyKey ?? randomKey(),
-        });
-        return toCustomer(saved);
-      } catch (err) {
-        if (err instanceof HttpError && err.code === 'NO_CHANGE') return toCustomer(await http.get<ContractCustomer>(path(id), { envelope: customerData }));
-        throw toCustomerError(err);
-      }
+      return patchFlag(id, { smsOptOut }, options.version, options.idempotencyKey);
     },
   };
 }

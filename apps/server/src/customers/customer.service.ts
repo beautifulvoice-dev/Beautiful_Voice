@@ -10,6 +10,7 @@ import type { PoolClient } from 'pg';
 import { ApiError } from '../common/api-error';
 import { decodeCursor, parseLimit, toPage } from '../common/pagination';
 import { lockShopWrites } from '../common/shop-lock';
+import type { SourceChannel } from '../common/source-channel';
 import { contentOf, insertNote } from './customer-notes.service';
 import { CustomerSmsSync } from './customer-sms-sync';
 
@@ -26,12 +27,17 @@ export class CustomerService {
    * 이름(띄어쓰기·대소문자 무시) 또는 전화번호 숫자 3자리 이상, 부분 일치. 이름순 + keyset 커서(설계 D1·D2).
    * 전화는 전체 번호면 등록과 같은 normalizePhone으로 맞춘다("+82 10-…"로 등록·검색해도 찾음).
    * 인덱스 없이 매장 고객을 훑는다 — 1인 매장 규모(수백~수천 명)에서 충분. 커지면 name_key + pg_trgm(스키마 변경).
+   * active=true|false면 그 상태만 돌려준다(비활성 보기가 쪽마다 비지 않게). 없으면 includeInactive를 따른다.
    */
   async list(
     client: PoolClient, shopId: string,
-    query: { q?: string; includeInactive?: string; cursor?: string; limit?: string },
+    query: { q?: string; includeInactive?: string; active?: string; cursor?: string; limit?: string },
   ): Promise<Page<Customer>> {
     const limit = parseLimit(query.limit);
+    if (query.active !== undefined && query.active !== 'true' && query.active !== 'false') {
+      throw new ApiError(400, 'INVALID_ACTIVE', 'active must be true or false');
+    }
+    const active = query.active === undefined ? null : query.active === 'true';
     const cursor = decodeCursor(query.cursor);
     if (cursor && (typeof cursor.v !== 'string' || !UUID.test(cursor.id))) throw new ApiError(400, 'INVALID_CURSOR', 'cursor is invalid');
     const q = typeof query.q === 'string' ? query.q.trim() : '';
@@ -43,12 +49,12 @@ export class CustomerService {
     const { rows } = await client.query<CustomerRow>(
       `SELECT ${COLUMNS} FROM crm.customer
         WHERE shop_id = $1
-          AND (active OR $2)
+          AND (CASE WHEN $8::boolean IS NULL THEN active OR $2 ELSE active = $8 END)
           AND ($3::text IS NULL OR ${NAME_KEY_SQL} LIKE $3 ESCAPE '\\' OR ($4::text IS NOT NULL AND phone LIKE $4))
           AND ($5::text IS NULL OR (name COLLATE "C", id) > ($5::text COLLATE "C", $6::uuid))
         ORDER BY name COLLATE "C", id
         LIMIT $7`,
-      [shopId, query.includeInactive === 'true', key, phone, cursor?.v ?? null, cursor?.id ?? null, limit + 1]);
+      [shopId, query.includeInactive === 'true', key, phone, cursor?.v ?? null, cursor?.id ?? null, limit + 1, active]);
     return toPage(rows.map(toCustomer), limit, (c) => ({ v: c.name, id: c.id }));
   }
 
@@ -61,7 +67,7 @@ export class CustomerService {
   }
 
   /** 이름만 있어도 등록된다. 동명이인은 막지 않는다 — 화면이 먼저 sameNameCheck로 묻는다. 같은 번호는 409(rev.3.1 AC-MS-09). */
-  async create(client: PoolClient, shopId: string, input: unknown): Promise<Customer> {
+  async create(client: PoolClient, shopId: string, input: unknown, source: SourceChannel): Promise<Customer> {
     const body = objectOf(input);
     const typeErrors: FieldError[] = [];
     const checked = validateNewCustomer({
@@ -76,10 +82,10 @@ export class CustomerService {
     if (typeErrors.length > 0 || !checked.ok) throw invalid([...typeErrors, ...(checked.ok ? [] : checked.errors)]);
     const v = checked.value;
     if (v.phone !== null) await this.refuseTakenPhone(client, shopId, v.phone, null);
-    // created_source는 서버가 정한다: 원장 웹 등록 = manual(계약 #42).
-    const row = await insertCustomer(client, shopId, v, 'manual');
+    // 출처는 서버가 정한다(M12-R8, 설계 22 D8): 손 입력은 인증 종류로 web_manual/app_manual. 첫 기록도 같은 출처.
+    const row = await insertCustomer(client, shopId, v, source);
     // 같은 트랜잭션: 등록이 거부되면 첫 기록도 남지 않는다.
-    if (firstNote !== null) await insertNote(client, shopId, row.id, firstNote);
+    if (firstNote !== null) await insertNote(client, shopId, row.id, firstNote, source);
     return toCustomer(row);
   }
 
@@ -105,13 +111,18 @@ export class CustomerService {
    * 보낸 칸만 바꾼다(null = 비우기, 이름은 비울 수 없음). 행을 잠그고 받은 version을 확인해
    * 두 화면에서 같은 고객을 고치면 뒤의 저장을 409로 거부한다(BEA-172 수용 기준).
    * 바뀐 값이 없으면 저장하지 않고 지금 값을 돌려준다 — version이 오르지 않는다(설계 D5).
+   * active(숨김·되살리기)·smsOptOut(수신 거부)도 여기서 바꾼다(api-rules R2). 여러 칸을 바꿔도 UPDATE 한 번이라 version은 1만 오른다.
    */
   async update(client: PoolClient, shopId: string, customerId: string, input: unknown): Promise<Customer> {
     const body = objectOf(input);
-    // 번호를 보낸 수정은 행 잠금 전에 매장 잠금부터(shop-lock 규칙). 거꾸로 잡으면 예약 저장(매장 잠금 → 고객 FK 잠금)과 서로 기다릴 수 있다.
-    if (body.phone !== undefined) await lockShopWrites(client, shopId);
+    // 번호·수신 거부를 보낸 수정은 행 잠금 전에 매장 잠금부터(shop-lock 규칙) — 문자·카드 행을 건드린다.
+    // 거꾸로 잡으면 예약 저장(매장 잠금 → 고객 FK 잠금)과 서로 기다릴 수 있다.
+    if (body.phone !== undefined || body.smsOptOut !== undefined) await lockShopWrites(client, shopId);
     const current = await this.lock(client, shopId, customerId, body.version);
     const typeErrors: FieldError[] = [];
+    for (const field of ['active', 'smsOptOut'] as const) {
+      if (body[field] !== undefined && typeof body[field] !== 'boolean') typeErrors.push({ field, code: 'INVALID_BOOLEAN' });
+    }
     const patch: PatchValues = {};
     for (const field of FIELDS) {
       if (body[field] === undefined) continue;
@@ -126,19 +137,35 @@ export class CustomerService {
       neighborhood: current.neighborhood,
     };
     const after = applyPatch(before, checked.value);
-    if (FIELDS.every((f) => (after[f] ?? null) === (before[f] ?? null))) return toCustomer(current);
+    // 숨김은 삭제가 아니다 — 고객 행만 바꾸고 예약·지갑은 그대로(결정 R30·S4). 이미 그 상태면 바뀐 칸이 아니다(PATCH 규칙).
+    const active = typeof body.active === 'boolean' ? body.active : current.active;
+    const smsOptOut = typeof body.smsOptOut === 'boolean' ? body.smsOptOut : current.smsOptOut;
+    const activeChanged = active !== current.active;
+    const optOutChanged = smsOptOut !== current.smsOptOut;
+    if (FIELDS.every((f) => (after[f] ?? null) === (before[f] ?? null)) && !activeChanged && !optOutChanged) return toCustomer(current);
     // 번호가 바뀔 때만 검사한다 — 자기 번호 그대로이거나 비우는 수정은 걸리지 않는다.
     if (after.phone !== null && after.phone !== before.phone) await this.refuseTakenPhone(client, shopId, after.phone, customerId);
     const { rows: [row] } = await client.query<CustomerRow>(
-      `UPDATE crm.customer SET name = $3, phone = $4, notes = $5, birthdate = $6, address = $7, neighborhood = $8
+      `UPDATE crm.customer SET name = $3, phone = $4, notes = $5, birthdate = $6, address = $7, neighborhood = $8,
+              active = $9, deactivated_at = CASE WHEN NOT $10 THEN deactivated_at WHEN $9 THEN NULL ELSE now() END, sms_opt_out = $11
         WHERE shop_id = $1 AND id = $2 RETURNING ${COLUMNS}`,
       [shopId, customerId, after.name, after.phone, after.memo, after.birthdate ?? null, after.address ?? null,
-        after.neighborhood ?? null]).catch(phoneRace);
+        after.neighborhood ?? null, active, activeChanged, smsOptOut]).catch(phoneRace);
+    // 수신 거부를 켜면 대기 문자 취소·미승인 문자 카드 무효(설계 D5). 번호 정리보다 먼저 한다 — 같은 요청에 번호도 오면
+    // 대기 문자가 phone_changed로 먼저 취소돼, 나중에 거부를 끄고 번호를 또 바꿀 때 [다시 보내기] 후보로 되살아나기 때문이다(#210 리뷰).
+    // 이렇게 하면 뒤의 번호 정리는 취소할 대기 문자가 없고, 다시 보내기·사전 안내 다시 만들기도 수신 거부를 보고 멈춘다.
+    if (optOutChanged && smsOptOut) {
+      await this.smsSync.cancelPendingSms(client, shopId, customerId, 'sms_opt_out');
+      await this.smsSync.invalidateSmsCards(client, shopId, customerId, 'sms_opt_out');
+    }
     // 번호가 바뀌면 옛 번호로 잡힌 문자·카드를 정리하고 사전 안내를 새 번호로 다시 만든다(명세 §4.1, 설계 D9). 같은 트랜잭션.
     if (after.phone !== before.phone) {
       await this.smsSync.cancelPendingSms(client, shopId, customerId, 'phone_changed');
       await this.smsSync.invalidateSmsCards(client, shopId, customerId, 'phone_changed');
       await this.smsSync.reissueApprovedPostVisit(client, shopId, customerId);
+      await this.smsSync.resyncPreVisit(client, shopId, customerId);
+    } else if (optOutChanged && !smsOptOut) {
+      // 수신 거부를 끄면 앞으로 예약의 사전 안내를 다시 만든다. 번호도 바뀌었으면 위에서 이미 다시 만들었다.
       await this.smsSync.resyncPreVisit(client, shopId, customerId);
     }
     return toCustomer(row!);
@@ -147,6 +174,7 @@ export class CustomerService {
   /**
    * 비활성화(삭제 대신)·재활성화(BEA-173, 결정 R30·S4). **고객 행만 바꾼다** — 예약·지갑은 건드리지 않아
    * 예약이 자동 취소되지 않고(AC-CRM-4) 기록·잔액이 그대로 보인다. 이미 그 상태면 409 NO_CHANGE.
+   * deprecated: 옛 PUT …/active 전용. 새 호출은 PATCH { active }(update). 앱이 쓰지 않는 것을 확인한 뒤 지운다.
    */
   async setActive(client: PoolClient, shopId: string, customerId: string, input: unknown): Promise<Customer> {
     const body = objectOf(input);
@@ -167,6 +195,7 @@ export class CustomerService {
    * 문자 수신 거부 켜기·끄기(rev.3.1 §4.1, 설계 D5). 켜면 같은 저장 안에서 대기 문자 취소·미승인 문자 카드 무효,
    * 끄면 앞으로 예약의 사전 안내를 다시 만든다 — 발송함·홈 카드에 "보낼 예정" 거짓 상태가 남지 않게.
    * 문자 쪽이 실패하면 수신 거부 저장까지 되돌아간다. 이미 그 상태면 409 NO_CHANGE.
+   * deprecated: 옛 PUT …/sms-opt-out 전용. 새 호출은 PATCH { smsOptOut }(update).
    */
   async setSmsOptOut(client: PoolClient, shopId: string, customerId: string, input: unknown): Promise<Customer> {
     const body = objectOf(input);
@@ -220,7 +249,7 @@ export class CustomerService {
  * 같은 번호 검사·매장 쓰기 잠금은 부르는 쪽이 먼저 한다. 잠금을 우회한 쓰기와 부딪히면 DB UNIQUE가 409로 막는다.
  */
 export async function insertCustomer(
-  client: PoolClient, shopId: string, v: CustomerValues, source: 'manual' | 'csv_import',
+  client: PoolClient, shopId: string, v: CustomerValues, source: SourceChannel,
 ): Promise<CustomerRow> {
   const { rows: [row] } = await client.query<CustomerRow>(
     `INSERT INTO crm.customer (shop_id, name, phone, notes, birthdate, address, neighborhood, created_source)

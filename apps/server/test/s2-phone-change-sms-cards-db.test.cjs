@@ -56,7 +56,7 @@ after(async () => {
 
 async function customer(phone = null, customerShop = shop) {
   const id = randomUUID();
-  await admin.query("INSERT INTO crm.customer (id, shop_id, name, phone, created_source) VALUES ($1, $2, 'Synthetic', $3, 'manual')",
+  await admin.query("INSERT INTO crm.customer (id, shop_id, name, phone, created_source) VALUES ($1, $2, 'Synthetic', $3, 'web_manual')",
     [id, customerShop, phone]);
   return id;
 }
@@ -65,8 +65,8 @@ async function fixture(phone = null, quantity = 30000) {
   const customerId = await customer(phone);
   const appointmentId = randomUUID();
   const cardId = randomUUID();
-  await admin.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, menu_id, start_at, duration_min)
-    VALUES ($1, $2, $3, $4, now() - interval '56 min', 60)`, [appointmentId, shop, customerId, menu]);
+  await admin.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
+    VALUES ($1, $2, $3, $4, now() - interval '56 min', 60, 'web_manual')`, [appointmentId, shop, customerId, menu]);
   await admin.query(`INSERT INTO crm.action_cards (id, shop_id, customer_id, appointment_id, appointment_version, available_at, initial_deduction)
     VALUES ($1, $2, $3, $4, 1, now(), $5)`, [cardId, shop, customerId, appointmentId, { instrument: 'prepaid', quantity }]);
   await database.withShop(shop, (tx) => wallet.recordManual(tx, shop, { customerId, unitType: 'amount', label: 'payment', value: 50000 }));
@@ -191,6 +191,21 @@ test('수신 거부를 켜면 그 고객의 미승인 문자 카드가 전부 �
   await optOut(card.customerId, false);
   await changePhone(card.customerId, '01000000353');
   assert.equal((await cardsOf(card.customerId)).length, 1, '수신 거부로 닫힌 문자는 다시 만들지 않는다');
+});
+
+test('PATCH 한 번에 번호 변경과 수신 거부 켜기가 오면 수신 거부 취소가 먼저다 — 거부를 끄고 번호를 또 바꿔도 [다시 보내기]가 생기지 않는다', async () => {
+  const card = await approvedWithQueuedSms('01000000361');
+  const patch = async (body) => database.withShop(shop, async (tx) =>
+    customers.update(tx, shop, card.customerId, { version: await version(card.customerId), ...body }));
+  const saved = await patch({ phone: '01000000362', smsOptOut: true });
+  assert.deepEqual([saved.phone, saved.smsOptOut], ['01000000362', true]);
+  const { rows } = await admin.query(`SELECT status, cancel_reason FROM crm.sms_messages WHERE appointment_id = $1 ORDER BY created_at`,
+    [card.appointmentId]);
+  assert.deepEqual(rows, [{ status: 'cancelled', cancel_reason: 'sms_opt_out' }]);
+  assert.deepEqual(await cardsOf(card.customerId), []);
+  await patch({ smsOptOut: false });
+  await patch({ phone: '01000000363' });
+  assert.deepEqual(await cardsOf(card.customerId), [], '수신 거부로 닫힌 문자는 다시 만들지 않는다');
 });
 
 test('미접수 재시도 대기 중인 사후 문자도 번호를 바꾸면 취소되고 [다시 보내기] 카드가 한 장만 생긴다', async () => {

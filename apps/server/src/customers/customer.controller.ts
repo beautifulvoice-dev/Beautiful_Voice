@@ -2,7 +2,8 @@ import type { Customer, CustomerNote, Page, SameNameCheckResponse } from '@bv/co
 import { Body, Controller, Get, Header, HttpCode, Param, Patch, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
 import { JsonRepresentation, pageData } from '../common/json-representation';
-import { ShopSessionGuard, OwnerShopId } from '../common/owner-shop.guard';
+import { ManualSource, ShopSessionGuard, OwnerShopId } from '../common/owner-shop.guard';
+import type { SourceChannel } from '../common/source-channel';
 import { DatabaseService } from '../database.service';
 import { CustomerNoteService } from './customer-notes.service';
 import { CustomerService } from './customer.service';
@@ -24,7 +25,7 @@ export class CustomerController {
   @Header('Cache-Control', 'no-store')
   list(
     @OwnerShopId() shopId: string,
-    @Query() query: { q?: string; includeInactive?: string; cursor?: string; limit?: string },
+    @Query() query: { q?: string; includeInactive?: string; active?: string; cursor?: string; limit?: string },
   ): Promise<Page<Customer>> {
     return this.database.withShop(shopId, (client) => this.customers.list(client, shopId, query));
   }
@@ -32,10 +33,11 @@ export class CustomerController {
   @JsonRepresentation(customerData)
   @Post()
   create(
-    @OwnerShopId() shopId: string, @Body() body: unknown,
+    @OwnerShopId() shopId: string, @Body() body: unknown, @ManualSource() source: SourceChannel,
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
   ): Promise<Customer> {
-    return idempotentWrite(this.database, shopId, request, response, 201, (client) => this.customers.create(client, shopId, body));
+    return idempotentWrite(this.database, shopId, request, response, 201,
+      (client) => this.customers.create(client, shopId, body, source));
   }
 
   // 저장하지 않는 조회라 POST지만 Idempotency-Key가 없다(계약 #42).
@@ -64,6 +66,7 @@ export class CustomerController {
       (client) => this.customers.update(client, shopId, customerId, body));
   }
 
+  // 옛 동작 주소(deprecated) — 새 호출은 PATCH { active } / { smsOptOut }. 앱이 쓰지 않는 것을 확인한 뒤 지운다.
   // 삭제 대신 비활성화, 다시 살리기. 예약은 자동 취소하지 않는다(결정 R30·S4).
   @JsonRepresentation(customerData)
   @Put(':customerId/active')
@@ -100,10 +103,11 @@ export class CustomerController {
   @Post(':customerId/notes')
   addNote(
     @OwnerShopId() shopId: string, @Param('customerId') customerId: string, @Body() body: unknown,
+    @ManualSource() source: SourceChannel,
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
   ): Promise<CustomerNote> {
     return idempotentWrite(this.database, shopId, request, response, 201,
-      (client) => this.notes.add(client, shopId, customerId, body));
+      (client) => this.notes.add(client, shopId, customerId, body, source));
   }
 }
 

@@ -65,20 +65,32 @@ export interface CustomerWriteOptions {
   version?: number;
 }
 
+export interface CustomerPageOptions {
+  active?: boolean;
+  cursor?: string | null;
+  limit?: number;
+}
+export interface CustomerPage {
+  items: Customer[];
+  nextCursor: string | null;
+}
+
 export interface CustomerApi {
   /**
    * 이름(띄어쓰기 무시) 또는 전화번호 숫자 일부로 찾는다. 빈 검색어는 전체.
    * 기본은 활성 고객만. includeInactive면 비활성도 **포함**한다(서버 #48 includeInactive와 같은 뜻) — 비활성만 보기는 화면이 거른다.
-   * limit을 주면 첫 페이지만 읽는다.
+   * 첫 쪽만 읽는다(limit 기본 100). 끝까지 따라가지 않는다 — 목록 화면은 listPage로 더 본다.
    */
   list(query: string, options?: { includeInactive?: boolean; limit?: number }): Promise<Customer[]>;
+  /** 한 쪽씩 읽는다. active를 주면 그 상태 고객만(서버 active 거르기). nextCursor가 있으면 더 보기. */
+  listPage(query: string, options?: CustomerPageOptions): Promise<CustomerPage>;
   get(id: string): Promise<CustomerDetail | null>;
   checkSameName(subject: Subject): Promise<SameNameCheck>;
   create(input: NewCustomerInput, options?: CustomerWriteOptions): Promise<Customer>;
   update(id: string, patch: CustomerPatch, options?: CustomerWriteOptions): Promise<Customer>;
   /**
-   * 비활성화(삭제 대신)·재활성화(BEA-173, 서버 #48 PUT …/active). 예약·지갑 기록은 그대로, 예약은 취소되지 않는다(결정 R30·S4).
-   * 이미 그 상태면(409 NO_CHANGE) 최신 행을 돌려준다 — 다른 기기에서 먼저 바꾼 경우.
+   * 비활성화(삭제 대신)·재활성화(BEA-173, 고객 PATCH { active }). 예약·지갑 기록은 그대로, 예약은 취소되지 않는다(결정 R30·S4).
+   * 이미 그 상태면 최신 행을 돌려준다.
    */
   setActive(id: string, active: boolean, options?: CustomerWriteOptions): Promise<Customer>;
   /** 누적 기록, 최신순(서버 #105). nextCursor가 있으면 더 보기. */
@@ -86,8 +98,8 @@ export interface CustomerApi {
   /** 기록 한 줄 추가. 비었으면 NoteContentError. */
   addNote(customerId: string, content: string, options?: CustomerWriteOptions): Promise<CustomerNote>;
   /**
-   * 문자 수신 거부 켜기·끄기(서버 #106). 켜면 서버가 같은 저장 안에서 대기 문자·문자 카드를 정리한다.
-   * 이미 그 상태면(409 NO_CHANGE) 최신 행을 돌려준다.
+   * 문자 수신 거부 켜기·끄기(고객 PATCH { smsOptOut }). 켜면 서버가 같은 저장 안에서 대기 문자·문자 카드를 정리한다.
+   * 이미 그 상태면 최신 행을 돌려준다.
    */
   setSmsOptOut(id: string, smsOptOut: boolean, options?: CustomerWriteOptions): Promise<Customer>;
 }
@@ -117,26 +129,34 @@ export function createMemoryCustomerApi(seed: MemorySeed = seedCustomers()): Cus
   const notes: Record<string, CustomerNote[]> = Object.fromEntries(Object.entries(seed.notes ?? {}).map(([k, v]) => [k, [...v]]));
   // 016과 같게: 예전 특이사항(memo)이 있고 기록이 없으면 첫 기록(migrated)으로 보인다.
   for (const c of customers) {
-    if (c.memo && !notes[c.id]) notes[c.id] = [{ id: `n-mig-${c.id}`, content: c.memo, createdSource: 'migrated', createdAt: '2026-11-01T00:00:00Z' }];
+    if (c.memo && !notes[c.id]) notes[c.id] = [{ id: `n-mig-${c.id}`, content: c.memo, createdAt: '2026-11-01T00:00:00Z' }];
   }
   let nextNote = 1;
+  const search = (query: string, keep: (c: Customer) => boolean) => {
+    const q = query.trim();
+    const key = nameKey(q);
+    const digits = q.replace(/\D/g, '');
+    return customers
+      .filter(keep)
+      .filter((c) => !q || nameKey(c.name).includes(key) || (digits.length >= 3 && (c.phone ?? '').includes(digits)))
+      .sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+  };
   const pushNote = (customerId: string, content: string) => {
-    const note: CustomerNote = { id: `n-mem-${nextNote++}`, content, createdSource: 'manual', createdAt: new Date().toISOString() };
+    const note: CustomerNote = { id: `n-mem-${nextNote++}`, content, createdAt: new Date().toISOString() };
     (notes[customerId] ??= []).push(note);
     return note;
   };
 
   return {
     async list(query, options) {
-      const q = query.trim();
-      const key = nameKey(q);
-      const digits = q.replace(/\D/g, '');
-      return customers
-        .filter((c) => options?.includeInactive || c.active !== false)
-        .filter((c) => !q || nameKey(c.name).includes(key) || (digits.length >= 3 && (c.phone ?? '').includes(digits)))
-        .sort((a, b) => a.name.localeCompare(b.name, 'ko'))
-        .slice(0, options?.limit)
-        .map(out);
+      return search(query, (c) => options?.includeInactive || c.active !== false).slice(0, options?.limit ?? 100).map(out);
+    },
+    async listPage(query, options) {
+      // 커서는 앞에서 몇 명째인지(메모리 저장소 전용). 실제 서버는 이름순 keyset 커서.
+      const all = search(query, (c) => options?.active === undefined || (c.active !== false) === options.active);
+      const from = Number(options?.cursor ?? 0);
+      const to = from + (options?.limit ?? 100);
+      return { items: all.slice(from, to).map(out), nextCursor: to < all.length ? String(to) : null };
     },
     async get(id) {
       const c = find(id);

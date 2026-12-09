@@ -93,11 +93,6 @@ components:
     TemplateId: { in: path, name: templateId, required: true, schema: { $ref: '#/components/schemas/Id' } }
     IdempotencyKey: { in: header, name: Idempotency-Key, required: true, schema: { type: string } }
   responses:
-    Error:
-      description: 공통 오류
-      content:
-        application/json:
-          schema: { $ref: '#/components/schemas/Error' }
     NegotiatedError:
       description: Accept가 application/vnd.beautifulvoice.envelope+json이면 {success:false, data:null, error}, 아니면 {code, message, details}. HTTP 상태는 같다
       content:

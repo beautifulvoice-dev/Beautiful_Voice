@@ -3,6 +3,7 @@ import type { IncomingMessage } from 'node:http';
 import { DatabaseService } from '../database.service';
 import { APP_SESSION_PURPOSE, authConfig, ownerConsent, readCookie, SESSION_COOKIE, verifyCookie } from '../owner-session';
 import { ApiError } from './api-error';
+import type { SourceChannel } from './source-channel';
 
 // 로그인한 원장의 매장을 확인한다. 쿠키 서명·만료를 보고, 지금도 그 매장 소속인지 DB에서 다시 확인한다.
 export async function requireOwnerShop(database: DatabaseService, request: IncomingMessage): Promise<string> {
@@ -25,13 +26,30 @@ interface OwnerIdentity {
 
 export type OwnerSessionRequest = IncomingMessage & { ownerSession: OwnerIdentity };
 
-type ShopSessionRequest = OwnerSessionRequest & {
+/** 인증 종류(설계 22 D8): 웹 쿠키 = web, 앱 Bearer = app. 가드가 요청에 남긴다. */
+export type OwnerSurface = 'web' | 'app';
+type SurfaceRequest = IncomingMessage & { ownerSurface?: OwnerSurface };
+
+type ShopSessionRequest = OwnerSessionRequest & SurfaceRequest & {
   ownerShopId?: string;
   fingerprintAsLegacy?: boolean;
 };
 
 export const OwnerShopId = createParamDecorator((_data: unknown, context: ExecutionContext): string => {
   return context.switchToHttp().getRequest<{ ownerShopId: string }>().ownerShopId;
+});
+
+/**
+ * 손 입력의 출처(M12-R8, 설계 22 D8): 웹 쿠키 = web_manual, 앱 Bearer = app_manual.
+ * 가드가 ownerSurface를 남기지 않았으면 가드를 빠뜨린 것이다 — 조용히 web_manual을 고르지 않고 500(D5와 같은 이유).
+ */
+export function manualSourceOf(request: { ownerSurface?: OwnerSurface }): SourceChannel {
+  if (!request.ownerSurface) throw new Error('ownerSurface missing: guard did not record the auth surface');
+  return request.ownerSurface === 'app' ? 'app_manual' : 'web_manual';
+}
+
+export const ManualSource = createParamDecorator((_data: unknown, context: ExecutionContext): SourceChannel => {
+  return manualSourceOf(context.switchToHttp().getRequest<SurfaceRequest>());
 });
 
 export function requireOwnerIdentity(database: DatabaseService, request: IncomingMessage): Promise<OwnerIdentity> {
@@ -55,7 +73,7 @@ export class OwnerSessionGuard implements CanActivate {
   constructor(protected readonly database: DatabaseService) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const request = context.switchToHttp().getRequest<IncomingMessage & { ownerSession?: OwnerIdentity }>();
+    const request = context.switchToHttp().getRequest<SurfaceRequest & { ownerSession?: OwnerIdentity }>();
     const authorization = request.headers.authorization;
     if ((request.headersDistinct?.authorization?.length ?? 0) > 1) throw unauthorized();
 
@@ -64,6 +82,7 @@ export class OwnerSessionGuard implements CanActivate {
       : await verifyOwnerIdentity(this.database, /^Bearer ([^\s]+)$/i.exec(authorization)?.[1] ?? '', APP_SESSION_PURPOSE);
     await requireOwnerConsent(this.database, identity.userId);
     request.ownerSession = identity;
+    request.ownerSurface = authorization === undefined ? 'web' : 'app';
     return true;
   }
 }

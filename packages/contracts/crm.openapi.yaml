@@ -9,7 +9,7 @@ info:
     동시 수정: 고칠 수 있는 행은 version을 돌려주고, 수정 요청에 받은 version을 실어 보낸다. 다르면 409 VERSION_CONFLICT.
     설정은 사람만 바꾼다(결정 R0). 이 경로들은 원장 세션 전용이고 AI 실행기는 쓰지 않는다.
     DB(#43, 스키마 crm): 예약은 appointment_m1. 메뉴·담당자·고객·예약의 version·updatedAt은 수정 때 DB 트리거가 올린다. 매장 설정 행은 매장을 만들 때 DB가 만든다.
-    고객 created_source는 서버가 채운다(웹 등록 = manual) — 계약에는 없다.
+    고객·기록의 출처(created_source)는 서버가 정하고 응답에 없다(M12-R8).
 paths:
   # ── 설정 (BEA-166·167, 2A-1) ───────────────────────────
   /api/settings/business-hours:
@@ -17,16 +17,16 @@ paths:
       security: [{ownerSession: []}, {appBearer: []}]
       summary: 영업시간 읽기 (null = 아직 넣지 않음 → 예약 저장 때 영업시간 검사 안 함)
       responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/BusinessHoursResponse'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {$ref: '#/components/schemas/BusinessHoursResponse'}}}]}}}}
+        '200': {description: 'OK. 공통 응답은 요일 배열 하나(BusinessHoursData), 옛 JSON은 요일 키 객체와 businessHoursByDay', content: {application/json: {schema: {$ref: '#/components/schemas/BusinessHoursResponse'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {$ref: '#/components/schemas/BusinessHoursData'}}}]}}}}
         default: {$ref: '#/components/responses/NegotiatedError'}
     put:
       security: [{ownerSession: []}, {appBearer: []}]
-      summary: 영업시간 통째로 바꾸기. 이미 있는 예약은 그대로 둔다(파생 S2)
+      summary: 영업시간 통째로 바꾸기. 이미 있는 예약은 그대로 둔다(파생 S2). 본문은 요일 배열(권장) 또는 요일 키 객체(옛 모양)
       parameters: &settings_put_parameters [{$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/BusinessHoursBody'}}}}
+      requestBody: {required: true, content: {application/json: {schema: {anyOf: [{$ref: '#/components/schemas/BusinessHoursData'}, {$ref: '#/components/schemas/BusinessHoursBody'}]}}}}
       responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/BusinessHoursBody'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {$ref: '#/components/schemas/BusinessHoursBody'}}}]}}}}
-        '422': {$ref: '#/components/responses/NegotiatedError'} # SETTINGS_INVALID, details {reason, at}
+        '200': {description: 'OK. 공통 응답은 요일 배열 하나(BusinessHoursData), 옛 JSON은 요일 키 객체', content: {application/json: {schema: {$ref: '#/components/schemas/BusinessHoursBody'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {$ref: '#/components/schemas/BusinessHoursData'}}}]}}}}
+        '422': {$ref: '#/components/responses/NegotiatedError'} # SETTINGS_INVALID, details {reason, at}. 배열 본문의 같은 요일 두 번은 INVALID_WEEKDAY(at = 그 요일)
         default: {$ref: '#/components/responses/NegotiatedError'}
   /api/settings/shop-info:
     # shop_settings의 환불 정책·매장 링크·위치(BEA-166). 영업시간처럼 매장당 한 행이라 통째로 바꾸고 version은 없다(마지막 저장이 남음).
@@ -40,7 +40,7 @@ paths:
       security: [{ownerSession: []}, {appBearer: []}]
       summary: 매장 안내 정보 통째로 바꾸기 (null = 비우기)
       parameters: *settings_put_parameters
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ShopInfo'}}}}
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ShopInfoInput'}}}}
       responses:
         '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/ShopInfo'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [shopInfo], properties: {shopInfo: {$ref: '#/components/schemas/ShopInfo'}}}}}]}}}}
         '422': {$ref: '#/components/responses/NegotiatedError'} # VALIDATION_FAILED, details.fields [{field, code}]
@@ -132,7 +132,7 @@ paths:
       parameters: *catalog_write_parameters
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [name], properties: {name: {type: string}}}}}}
       responses:
-        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/Staff'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [staffMember], properties: {staffMember: {$ref: '#/components/schemas/Staff'}}}}}]}}}}
+        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/Staff'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [staff, staffMember], properties: {staff: {$ref: '#/components/schemas/Staff'}, staffMember: {deprecated: true, description: '1단계 호환(옛 웹). 2단계에서 뺀다', allOf: [{$ref: '#/components/schemas/Staff'}]}}}}}]}}}}
         '422': {$ref: '#/components/responses/NegotiatedError'}
         default: {$ref: '#/components/responses/NegotiatedError'}
   /api/staff/{staffId}:
@@ -143,7 +143,7 @@ paths:
       parameters: *catalog_write_parameters
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [version], properties: {version: {type: integer}, name: {type: string}, active: {type: boolean}}}}}}
       responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Staff'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [staffMember], properties: {staffMember: {$ref: '#/components/schemas/Staff'}}}}}]}}}}
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Staff'}}, application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [staff, staffMember], properties: {staff: {$ref: '#/components/schemas/Staff'}, staffMember: {deprecated: true, description: '1단계 호환(옛 웹). 2단계에서 뺀다', allOf: [{$ref: '#/components/schemas/Staff'}]}}}}}]}}}}
         '409': {$ref: '#/components/responses/NegotiatedError'}
         '422': {$ref: '#/components/responses/NegotiatedError'}
         default: {$ref: '#/components/responses/NegotiatedError'}
@@ -156,6 +156,7 @@ paths:
       parameters:
         - {in: query, name: q, schema: {type: string}}
         - {$ref: '#/components/parameters/IncludeInactive'}
+        - {in: query, name: active, schema: {type: boolean}, description: '주면 그 상태 고객만(false = 비활성만). 주면 includeInactive는 무시. true·false 아니면 400 INVALID_ACTIVE'}
         - {in: query, name: cursor, schema: {type: string}}
         - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
       responses:
@@ -205,7 +206,7 @@ paths:
         default: {$ref: '#/components/responses/NegotiatedError'}
     patch:
       security: [{ownerSession: []}, {appBearer: []}]
-      summary: 고객 고치기. 보낸 필드만 바뀐다. null은 비우기. 다른 고객의 번호로 바꾸면 409 PHONE_IN_USE
+      summary: 고객 고치기. 보낸 필드만 바뀐다. null은 비우기. 다른 고객의 번호로 바꾸면 409 PHONE_IN_USE. active(숨김·되살리기)·smsOptOut(수신 거부)도 여기서 바꾼다 — 수신 거부를 켜면 같은 저장 안에서 대기 문자 취소·미승인 문자 카드 무효, 끄면 사전 안내 다시 만들기. 이미 그 값이면 바뀐 칸이 아니다(409 아님)
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CustomerPatch'}}}}
       responses:
@@ -220,8 +221,9 @@ paths:
   /api/customers/{customerId}/active:
     parameters: [{$ref: '#/components/parameters/CustomerId'}]
     put:
+      deprecated: true
       security: [{ownerSession: []}, {appBearer: []}]
-      summary: 비활성화(삭제 대신)·재활성화. 예약은 자동 취소하지 않는다(결정 R30·S4)
+      summary: '옛 동작 주소 — PATCH /api/customers/{customerId} { active }를 쓴다. 비활성화(삭제 대신)·재활성화. 예약은 자동 취소하지 않는다(결정 R30·S4)'
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [version, active], properties: {version: {type: integer}, active: {type: boolean}}}}}}
       responses:
@@ -236,8 +238,9 @@ paths:
   /api/customers/{customerId}/sms-opt-out:
     parameters: [{$ref: '#/components/parameters/CustomerId'}]
     put:
+      deprecated: true
       security: [{ownerSession: []}, {appBearer: []}]
-      summary: 문자 수신 거부 켜기·끄기(rev.3.1 §4.1). 켜면 같은 저장 안에서 그 고객의 대기 문자 취소·미승인 문자 카드 무효, 끄면 앞으로 예약의 사전 안내 다시 만들기(설계 D5)
+      summary: 옛 동작 주소 — PATCH /api/customers/{customerId} { smsOptOut }를 쓴다. 문자 수신 거부 켜기·끄기(rev.3.1 §4.1). 켜면 같은 저장 안에서 그 고객의 대기 문자 취소·미승인 문자 카드 무효, 끄면 앞으로 예약의 사전 안내 다시 만들기(설계 D5)
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [version, smsOptOut], properties: {version: {type: integer}, smsOptOut: {type: boolean}}}}}}
       responses:
@@ -280,11 +283,16 @@ paths:
   /api/appointments:
     get:
       security: [{ownerSession: []}, {appBearer: []}]
-      summary: 캘린더 기간과 겹치는 예약 목록
-      description: 매장 날짜 양 끝 포함 최대 42일. 시술·정리 점유가 기간에 걸친 예약을 시작·ID 오름차순으로 반환한다. 취소·무효 및 예약·차단 겹침 정보는 캘린더 집계와 같은 기준이다.
+      summary: 캘린더 기간과 겹치는 예약 목록, 또는 지금 되돌릴 수 있는 예약 목록(revertible=true)
+      description: |
+        기간 조회(from·to 필수): 매장 날짜 양 끝 포함 최대 42일. 시술·정리 점유가 기간에 걸친 예약을 시작·ID 오름차순으로 반환한다. 취소·무효 및 예약·차단 겹침 정보는 캘린더 집계와 같은 기준이다.
+        되돌리기 조회(revertible=true, from·to 없음): 카드 수락 등으로 등록돼 24시간 되돌리기 대상이고, 아직 scheduled이며,
+        손님·시작·시술 시간·정리 시간·담당자가 등록 때와 같고, 기한(revertibleUntil)이 지나지 않은 예약만. 판정은 PATCH status voided와 같다.
+        revertibleUntil 내림차순·ID 오름차순이고 항목은 RevertibleAppointment다. from·to와 함께 보내면 422 VALIDATION_FAILED(fields from·to NOT_ALLOWED).
       parameters:
-        - {in: query, name: from, required: true, schema: {type: string, format: date}}
-        - {in: query, name: to, required: true, schema: {type: string, format: date}}
+        - {in: query, name: from, schema: {type: string, format: date}, description: 'revertible=true가 아니면 필수'}
+        - {in: query, name: to, schema: {type: string, format: date}, description: 'revertible=true가 아니면 필수'}
+        - {in: query, name: revertible, schema: {type: boolean, enum: [true]}, description: 'true만 받는다(다른 값은 422 VALIDATION_FAILED)'}
         - {in: query, name: cursor, schema: {type: string}, description: 같은 기간의 이전 페이지가 돌려준 불투명 커서}
         - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
       responses:
@@ -301,10 +309,14 @@ paths:
                     type: object
                     required: [appointments, nextCursor]
                     properties:
-                      appointments: {type: array, items: {$ref: '#/components/schemas/Appointment'}}
+                      appointments:
+                        type: array
+                        description: revertible=true면 항목은 RevertibleAppointment
+                        items: {anyOf: [{$ref: '#/components/schemas/RevertibleAppointment'}, {$ref: '#/components/schemas/Appointment'}]}
                       nextCursor: {type: [string, 'null']}
                   error: {type: 'null'}
         '400': {$ref: '#/components/responses/AppointmentListError'} # INVALID_RANGE / INVALID_CURSOR / INVALID_LIMIT
+        '422': {$ref: '#/components/responses/AppointmentListError'} # VALIDATION_FAILED — revertible 값, revertible과 from·to를 함께 보냄
         '401': {$ref: '#/components/responses/AppointmentListError'}
         default: {$ref: '#/components/responses/AppointmentListError'}
     post:
@@ -354,8 +366,15 @@ paths:
         default: {$ref: '#/components/responses/NegotiatedError'}
     patch:
       security: [{ownerSession: []}, {appBearer: []}]
-      summary: 예약 일반 수정 또는 상태 변경
-      description: 상태 변경은 version과 status만 보낸다. 일반 수정 필드와 섞으면 422다. 기존 예약 경고·상태 전이 규칙을 각각 적용한다.
+      summary: 예약 일반 수정 또는 상태 변경(되돌리기 status voided 포함)
+      description: |
+        상태 변경은 version과 status만 보낸다. 일반 수정 필드와 섞으면 422다. 기존 예약 경고·상태 전이 규칙을 각각 적용한다.
+        되돌리기(status voided): 카드 수락 등으로 등록된 예약을 등록 뒤 24시간 안에 없던 일로 만든다(D-118·M6-R25). 서버가 매장 쓰기 잠금 안에서 판정하고,
+        안 나간 확정·사전 안내 문자는 취소하고(BOOKING_SMS_CANCELLED), 확정·사전 안내 중 한 통이라도 나갔으면 취소 문자 카드 한 장을 만든다(CANCEL_SMS_CARD_CREATED, D-143).
+        그 카드는 원래 예약 시각이 지나면 알림 없이 만료된다(D-144). 수락 때 등록·복구된 고객은 그대로 둔다(D-142).
+        잠금 안 판정 순서: 409 VERSION_CONFLICT → 409 NO_CHANGE(이미 voided) → 409 UNDO_BLOCKED(details.reason NOT_REVERTIBLE → TARGET_CHANGED → EXPIRED).
+        문자 경고(BOOKING_SMS_CANCELLED·CANCEL_SMS_CARD_CREATED)는 확정 문자 정리 단계가 채운다. 그 단계가 들어올 때 PATCH를 연다.
+        voided는 이 PATCH에서만 받는다. 서버가 확정 문자 취소·발송 워커 확인을 갖추기 전에는 422 VALIDATION_FAILED(status INVALID_STATUS)다.
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody:
         required: true
@@ -372,7 +391,7 @@ paths:
             application/json: {schema: {$ref: '#/components/schemas/AppointmentSaved'}}
             application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [appointment, warnings], properties: {appointment: {$ref: '#/components/schemas/Appointment'}, warnings: {type: array, items: {$ref: '#/components/schemas/BookingWarning'}}}}}}]}}
         '404': {$ref: '#/components/responses/NegotiatedError'} # 경로의 예약 id가 이 매장에 없음(다른 매장 것이든 없는 id든)
-        '409': {$ref: '#/components/responses/NegotiatedError'} # VERSION_CONFLICT · NO_CHANGE · INVALID_TRANSITION
+        '409': {$ref: '#/components/responses/NegotiatedError'} # VERSION_CONFLICT · NO_CHANGE · INVALID_TRANSITION · UNDO_BLOCKED(details UndoBlockedDetails)
         '422': {$ref: '#/components/responses/NegotiatedError'}
         default: {$ref: '#/components/responses/NegotiatedError'}
   # 차단 API는 calendar_block 테이블이 생기는 BEA-179에서 구현한다(#43 시연 범위 밖). 11/25 시연에는 없다.
@@ -515,7 +534,20 @@ components:
           type: [object, 'null']
           propertyNames: {pattern: '^[1-7]$'}
           additionalProperties: {type: array, items: {$ref: '#/components/schemas/OpenWindow'}}
+    BusinessHoursDay:
+      type: object
+      required: [weekday, windows]
+      properties:
+        weekday: {type: integer, minimum: 1, maximum: 7, description: '1은 월요일, 7은 일요일'}
+        windows: {type: array, minItems: 1, items: {$ref: '#/components/schemas/OpenWindow'}}
+    BusinessHoursData:
+      description: 영업시간(요일 배열) — 저장 본문(권장)이자 공통 응답 data(2단계). 영업하는 요일만 월요일부터 순서대로. 빈 배열은 모든 요일 휴무, null은 미설정
+      type: object
+      required: [businessHours]
+      properties:
+        businessHours: {type: [array, 'null'], maxItems: 7, items: {$ref: '#/components/schemas/BusinessHoursDay'}}
     BusinessHoursResponse:
+      description: 옛 JSON(Accept application/json) 영업시간 응답 — 앱 호환으로 요일 키 객체와 요일 배열을 둘 다 준다. 공통 응답은 BusinessHoursData
       allOf:
         - $ref: '#/components/schemas/BusinessHoursBody'
         - type: object
@@ -525,22 +557,29 @@ components:
               description: 영업하는 요일만 월요일부터 순서대로 반환. 빈 배열은 모든 요일 휴무, null은 미설정.
               type: [array, 'null']
               maxItems: 7
-              items:
-                type: object
-                required: [weekday, windows]
-                properties:
-                  weekday: {type: integer, minimum: 1, maximum: 7, description: '1은 월요일, 7은 일요일'}
-                  windows: {type: array, minItems: 1, items: {$ref: '#/components/schemas/OpenWindow'}}
+              items: {$ref: '#/components/schemas/BusinessHoursDay'}
     ShopInfo:
       type: object
       description: "ASSUMPTION: 링크는 http·https 주소만 받는다(고객에게 보여 줄 링크라서). 길이 제한은 명세에 없어 정하지 않았다."
-      required: [refundPolicy, naverPlaceUrl, instagramUrl, landingUrl, locationText]
+      required: [refundPolicy, naverPlaceUrl, instagramUrl, landingUrl, locationText, ownerContactPhone]
       properties:
         refundPolicy: {type: [string, 'null'], description: '환불 정책 (shop_settings.refund_policy)'}
         naverPlaceUrl: {$ref: '#/components/schemas/WebLink'}
         instagramUrl: {$ref: '#/components/schemas/WebLink'}
         landingUrl: {$ref: '#/components/schemas/WebLink'}
         locationText: {type: [string, 'null'], description: '위치 안내 글 (shop_settings.location_text)'}
+        ownerContactPhone: {type: [string, 'null'], pattern: '^0[0-9]{8,10}$', description: '원장 연락 번호, 숫자만 (shop_settings.owner_contact_phone, 정본 M6-R22). 모든 문자 꼬리말에 쓰고 null이면 문자를 보내지 않는다(D-38·D-73)'}
+    ShopInfoInput:
+      type: object
+      description: "PUT 본문. ownerContactPhone을 빼면 지금 값 유지(옛 웹 호환), null·빈 글이면 비운다. 번호는 휴대폰·유선(하이픈·공백·+82 허용)을 받아 숫자만 저장한다. 틀리면 422 fields[].code = PHONE_INVALID_CHARACTERS / PHONE_INVALID_FORMAT."
+      required: [refundPolicy, naverPlaceUrl, instagramUrl, landingUrl, locationText]
+      properties:
+        refundPolicy: {type: [string, 'null']}
+        naverPlaceUrl: {$ref: '#/components/schemas/WebLink'}
+        instagramUrl: {$ref: '#/components/schemas/WebLink'}
+        landingUrl: {$ref: '#/components/schemas/WebLink'}
+        locationText: {type: [string, 'null']}
+        ownerContactPhone: {type: [string, 'null']}
     WebLink: {type: [string, 'null'], format: uri, pattern: '^https?://'}
     ClosureInput:
       oneOf:
@@ -577,12 +616,11 @@ components:
       allOf: [{$ref: '#/components/schemas/CustomerFields'}, {type: object, required: [name], properties: {firstNote: {type: [string, 'null'], description: '등록 화면 특이사항 → 같은 저장에서 첫 기록(설계 D8). 비었으면 기록 없음'}}}]
     CustomerNote:
       type: object
-      required: [id, customerId, content, createdSource, createdAt]
+      description: '부모 고객 id는 주소(/api/customers/{customerId}/notes)에 있어 응답에 다시 싣지 않는다'
+      required: [id, content, createdAt]
       properties:
         id: {type: string, format: uuid}
-        customerId: {type: string, format: uuid}
         content: {type: string}
-        createdSource: {enum: [manual, voice_task, csv_import, migrated]}
         createdAt: {type: string, format: date-time}
     CustomerFields:
       type: object
@@ -594,13 +632,13 @@ components:
         address: {type: [string, 'null'], deprecated: true, description: '거주지(자유 글). neighborhood로 바뀌어 화면 전환 뒤 지움(설계 D10)'}
         neighborhood: {type: [string, 'null'], description: '동네(rev.3.1 §4.1, 화면 이름 "거주지")'}
     CustomerPatch:
-      allOf: [{$ref: '#/components/schemas/CustomerFields'}, {type: object, required: [version], properties: {version: {type: integer}}}]
-      description: version만 필수, 나머지는 보낸 것만 바뀐다
+      allOf: [{$ref: '#/components/schemas/CustomerFields'}, {type: object, required: [version], properties: {version: {type: integer}, active: {type: boolean}, smsOptOut: {type: boolean}}}]
+      description: version만 필수, 나머지는 보낸 것만 바뀐다. 여러 칸을 바꿔도 version은 1만 오른다
     Customer:
       allOf:
         - {$ref: '#/components/schemas/CustomerFields'}
         - {$ref: '#/components/schemas/RowMeta'}
-        - {type: object, required: [name, phone, memo, birthdate, address, neighborhood, active, deactivatedAt, smsOptOut, phoneKind], properties: {active: {type: boolean}, deactivatedAt: {type: [string, 'null'], format: date-time}, smsOptOut: {type: boolean, description: '문자 수신 거부. 바꾸기는 PUT …/sms-opt-out'}, phoneKind: {enum: [mobile, landline, null], description: '서버가 번호로 계산(저장 안 함). landline이면 문자 수신 불가 번호'}}}
+        - {type: object, required: [name, phone, memo, birthdate, address, neighborhood, active, deactivatedAt, smsOptOut, phoneKind], properties: {active: {type: boolean}, deactivatedAt: {type: [string, 'null'], format: date-time}, smsOptOut: {type: boolean, description: '문자 수신 거부. 바꾸기는 PATCH { smsOptOut }'}, phoneKind: {enum: [mobile, landline, null], description: '서버가 번호로 계산(저장 안 함). landline이면 문자 수신 불가 번호'}}}
     AppointmentStatus: {enum: [scheduled, completed, cancelled, no_show, voided]}
     AppointmentInput:
       allOf: [{$ref: '#/components/schemas/AppointmentFields'}, {type: object, required: [customerId, startAt, durationMin]}]
@@ -625,7 +663,7 @@ components:
       required: [version, status]
       properties:
         version: {type: integer, minimum: 1}
-        status: {enum: [scheduled, completed, cancelled, no_show]}
+        status: {enum: [scheduled, completed, cancelled, no_show, voided], description: 'voided = 24시간 되돌리기(되돌리기 대상 예약만, PATCH에서만)'}
     Appointment:
       allOf:
         - {$ref: '#/components/schemas/AppointmentFields'}
@@ -638,6 +676,17 @@ components:
             menuName: {type: [string, 'null'], description: '예약에 저장한 메뉴 이름(등록·메뉴 변경 때의 이름). 메뉴가 없으면 null'}
             blockedBy: {type: array, items: {type: string, format: uuid}, description: '이 예약과 겹치는 활성 차단 id(충돌 표시, AC-CRM-3). 미지정 예약은 모든 차단이 대상'}
             overlappingAppointmentIds: {type: array, items: {type: string, format: uuid}, description: '조회 시점에 점유가 겹치는 다른 점유 예약 id(같은 담당자이거나 한쪽이 미지정). 취소·무효는 빈 배열'}
+    RevertibleAppointment:
+      description: 되돌리기 목록(GET /api/appointments?revertible=true) 항목. 다른 응답의 Appointment에는 revertibleUntil이 없다
+      allOf:
+        - {$ref: '#/components/schemas/Appointment'}
+        - {type: object, required: [revertibleUntil], properties: {revertibleUntil: {type: string, format: date-time, description: '이 시각 전까지 되돌릴 수 있다(등록 때 DB 시각 + 24시간, 이 시각 정각은 안 됨)'}}}
+    UndoBlockedDetails:
+      description: '409 UNDO_BLOCKED의 details. NOT_REVERTIBLE = 되돌리기 대상이 아닌 예약(손 입력 등), TARGET_CHANGED = 등록 뒤 상태나 손님·시작·시술 시간·정리 시간·담당자가 바뀜, EXPIRED = 기한 지남'
+      type: object
+      required: [reason]
+      properties:
+        reason: {enum: [NOT_REVERTIBLE, TARGET_CHANGED, EXPIRED]}
     AppointmentSaved:
       description: 쓰기 응답 = 예약 + 그 저장 시점에 판정한 경고(없으면 빈 배열). 같은 Idempotency-Key 재전송은 처음 응답을 그대로 재생한다
       allOf:
@@ -648,7 +697,13 @@ components:
       required: [code, relatedIds]
       description: '순서는 예약 겹침 → 차단 겹침 → 영업시간 밖/휴무. 영업시간·휴무는 시술 구간 기준(ASSUMPTION: 정리 시간 제외, M1 유지)'
       properties:
-        code: {enum: [OVERLAP_APPOINTMENT, OVERLAP_BLOCK, OUTSIDE_BUSINESS_HOURS, CLOSED_DAY, PRE_VISIT_ALREADY_SENT, LINKED_DEDUCTION_REMAINS, POST_VISIT_ALREADY_SENT], description: '뒤 둘은 상태 API에서 관리 완료를 되돌릴 때만(rev.3.1 §5.3). LINKED_DEDUCTION_REMAINS는 남은 차감 거래 id, POST_VISIT_ALREADY_SENT는 이미 나갔거나 나가는 중인 사후 문자 id'}
+        code:
+          enum: [OVERLAP_APPOINTMENT, OVERLAP_BLOCK, OUTSIDE_BUSINESS_HOURS, CLOSED_DAY, PRE_VISIT_ALREADY_SENT, LINKED_DEDUCTION_REMAINS, POST_VISIT_ALREADY_SENT, BOOKING_SMS_CANCELLED, CANCEL_SMS_CARD_CREATED]
+          description: |
+            LINKED_DEDUCTION_REMAINS·POST_VISIT_ALREADY_SENT는 상태 API에서 관리 완료를 되돌릴 때만(rev.3.1 §5.3). LINKED_DEDUCTION_REMAINS는 남은 차감 거래 id, POST_VISIT_ALREADY_SENT는 이미 나갔거나 나가는 중인 사후 문자 id.
+            뒤 둘은 되돌리기(status voided)에서만. BOOKING_SMS_CANCELLED는 취소한 안 나간 확정·사전 안내 문자 id,
+            CANCEL_SMS_CARD_CREATED는 확정·사전 안내 중 한 통이라도 나갔을 때 만든 취소 문자 카드 id(D-143, 원래 예약 시각에 만료 D-144).
+            되돌리기 경고는 모두 확정 문자 정리 단계(PATCH를 여는 PR)가 채운다
         relatedIds: {type: array, items: {type: string, format: uuid}, description: '겹치는 예약 id 또는 차단 id(같은 매장). 영업시간·휴무는 빈 배열'}
     AppointmentPreviewRequest:
       description: 'appointmentId가 없으면 새 예약(startAt·durationMin 필수, customerId는 선택), 있으면 기존 예약 수정(version 필수, 나머지는 바꿀 필드만)'

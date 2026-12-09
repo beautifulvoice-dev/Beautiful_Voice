@@ -26,9 +26,17 @@ export interface BusinessHoursBody {
   /** null = 아직 넣지 않음 → 예약 저장 때 영업시간 검사 안 함 */
   businessHours: BusinessHours | null;
 }
+export interface BusinessHoursDay {
+  weekday: 1 | 2 | 3 | 4 | 5 | 6 | 7;
+  windows: OpenWindow[];
+}
+/** 저장 본문의 영업시간: 요일 배열. 빈 배열은 모두 휴무, null은 미설정. 2단계에서 공통 응답도 이 모양 하나가 된다. */
+export interface BusinessHoursData {
+  businessHours: BusinessHoursDay[] | null;
+}
+/** 영업시간 응답(옛 JSON·공통 응답 같은 모양). 요일 키 객체는 2단계에서 공통 응답에서 뺀다. */
 export interface BusinessHoursResponse extends BusinessHoursBody {
-  /** 월~일 순서로 영업하는 요일만 포함. 빈 배열은 모두 휴무, null은 미설정. */
-  businessHoursByDay: { weekday: 1 | 2 | 3 | 4 | 5 | 6 | 7; windows: OpenWindow[] }[] | null;
+  businessHoursByDay: BusinessHoursDay[] | null;
 }
 
 /**
@@ -41,7 +49,12 @@ export interface ShopInfo {
   instagramUrl: string | null;
   landingUrl: string | null;
   locationText: string | null;
+  /** 원장 연락 번호(숫자만, 정본 M6-R22). 모든 문자 꼬리말("문의 …")에 쓰고, null이면 문자를 보내지 않는다(D-38·D-73). */
+  ownerContactPhone: string | null;
 }
+
+/** PUT 본문. ownerContactPhone을 빼면 지금 값을 그대로 둔다(칸이 없던 옛 웹 호환), null·빈 글이면 비운다. */
+export type ShopInfoInput = Omit<ShopInfo, 'ownerContactPhone'> & { ownerContactPhone?: string | null };
 
 /**
  * 예약 규칙(GET/PUT settings/appointment-rules, S3 rev.3.1 §3.2). 매장당 한 행.
@@ -101,8 +114,9 @@ export type CustomerInput = Pick<CustomerFields, 'name'> & Partial<Omit<Customer
   /** 등록 화면 "특이사항" → 같은 저장에서 첫 기록 1건(설계 D8). 비었으면 기록 없음. */
   firstNote?: string | null;
 };
-export type CustomerPatch = PatchOf<CustomerFields>;
-/** created_source(manual·voice_task·onboarding)는 서버가 채우고 응답에 넣지 않는다. 웹 등록은 manual. */
+/** active(숨김·되살리기)·smsOptOut(수신 거부)도 PATCH로 바꾼다. 옛 PUT …/active·…/sms-opt-out은 deprecated. */
+export type CustomerPatch = PatchOf<CustomerFields> & { active?: boolean; smsOptOut?: boolean };
+/** 출처(created_source)는 서버가 정하고 응답에 넣지 않는다(M12-R8). */
 export interface Customer extends CustomerFields, RowMeta {
   active: boolean;
   deactivatedAt: string | null;
@@ -111,13 +125,10 @@ export interface Customer extends CustomerFields, RowMeta {
   /** 서버가 번호로 계산(저장 안 함). landline이면 화면이 "문자 수신 불가 번호" 표시. 번호 없거나 알 수 없으면 null. */
   phoneKind: 'mobile' | 'landline' | null;
 }
-/** 고객 누적 기록(customer_notes). 쓰기만 — 고치기·지우기 없음. */
+/** 고객 누적 기록(customer_notes). 쓰기만 — 고치기·지우기 없음. 출처는 응답에 없다(M12-R8). */
 export interface CustomerNote {
   id: string;
-  customerId: string;
   content: string;
-  /** manual(원장 웹) · voice_task · csv_import · migrated(M1 특이사항에서 옮김) */
-  createdSource: 'manual' | 'voice_task' | 'csv_import' | 'migrated';
   createdAt: string;
 }
 export interface CustomerNoteInput {
@@ -168,9 +179,10 @@ interface LegacyAppointmentFields {
 export type AppointmentInput = Pick<AppointmentFields, 'customerId' | 'startAt' | 'durationMin'> &
   Partial<Omit<AppointmentFields, 'customerId' | 'startAt' | 'durationMin'> & LegacyAppointmentFields>;
 export type AppointmentPatch = PatchOf<AppointmentFields & LegacyAppointmentFields> & { status?: never };
+/** PATCH appointments/{id} 상태 변경. voided = 24시간 되돌리기(되돌리기 대상 예약만, 이 PATCH에서만). */
 export interface AppointmentStatusPatch {
   version: number;
-  status: Exclude<AppointmentStatus, 'voided'>;
+  status: AppointmentStatus;
 }
 export interface Appointment extends AppointmentFields, LegacyAppointmentFields, RowMeta {
   status: AppointmentStatus;
@@ -183,11 +195,29 @@ export interface Appointment extends AppointmentFields, LegacyAppointmentFields,
   overlappingAppointmentIds: string[];
 }
 
+/** 되돌리기 목록(GET appointments?revertible=true) 항목. 다른 응답의 Appointment에는 없다. */
+export interface RevertibleAppointment extends Appointment {
+  /** 이 시각 전까지 되돌릴 수 있다(등록 때 DB 시각 + 24시간, 정각은 안 됨). */
+  revertibleUntil: string;
+}
+export interface RevertibleAppointmentListResponse {
+  success: true;
+  data: { appointments: RevertibleAppointment[]; nextCursor: string | null };
+  error: null;
+}
+/** 409 UNDO_BLOCKED의 details. */
+export interface UndoBlockedDetails {
+  /** NOT_REVERTIBLE 대상 아님(손 입력 등) · TARGET_CHANGED 등록 뒤 상태나 다섯 칸이 바뀜 · EXPIRED 기한 지남 */
+  reason: 'NOT_REVERTIBLE' | 'TARGET_CHANGED' | 'EXPIRED';
+}
+
 /** 저장 판정 경고(rev.3.1 §4.2). 순서: 예약 겹침 → 차단 겹침 → 영업시간 밖/휴무. */
 export interface BookingWarning {
   code: 'OVERLAP_APPOINTMENT' | 'OVERLAP_BLOCK' | 'OUTSIDE_BUSINESS_HOURS' | 'CLOSED_DAY' | 'PRE_VISIT_ALREADY_SENT'
     /** 관리 완료 되돌리기(상태 API)만: 남은 차감 거래 id / 이미 나간 사후 문자 id (rev.3.1 §5.3). */
-    | 'LINKED_DEDUCTION_REMAINS' | 'POST_VISIT_ALREADY_SENT';
+    | 'LINKED_DEDUCTION_REMAINS' | 'POST_VISIT_ALREADY_SENT'
+    /** 24시간 되돌리기(status voided)만: 취소한 안 나간 확정·사전 안내 문자 id / 한 통이라도 나갔을 때 만든 취소 문자 카드 id(D-143, 원래 예약 시각에 만료 D-144) */
+    | 'BOOKING_SMS_CANCELLED' | 'CANCEL_SMS_CARD_CREATED';
   /** 겹치는 예약·차단 id(같은 매장). 영업시간·휴무는 빈 배열 */
   relatedIds: string[];
 }
@@ -239,6 +269,7 @@ export type CrmErrorCode =
   | 'NO_CHANGE' // 409
   | 'PHONE_IN_USE' // 409, 같은 매장에 같은 번호 고객(숨김 포함). details: {customerId, active} — 이름·번호는 넣지 않음
   | 'INVALID_TRANSITION' // 409
+  | 'UNDO_BLOCKED' // 409, details: UndoBlockedDetails
   // S3 rev.3.1부터 예약 쓰기는 아래 네 코드로 거부하지 않는다(warnings로 알림). 웹 전환(S3 ③) 뒤 지운다.
   | 'STAFF_OVERLAP'
   | 'BLOCKED'

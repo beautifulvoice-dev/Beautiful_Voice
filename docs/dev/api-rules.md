@@ -29,7 +29,8 @@
 - 여러 리소스를 한 번에 바꾸는 일: 완료 카드 일괄 처리
 - 따로 감사 기록이나 확인 절차가 꼭 필요한 변경
 
-이미 있는 동작 주소(`active`, `sms-opt-out`, `same-name-check` 등)는 당장 고치지 않고 정리 목록으로 둔다.
+이미 있는 동작 주소(`same-name-check` 등)는 당장 고치지 않고 정리 목록으로 둔다.
+- `active`·`sms-opt-out`은 2026-12-07에 고객 `PATCH`의 칸(`{ active }`, `{ smsOptOut }`)으로 옮겼다. 옛 `PUT` 두 주소는 `deprecated`로 남기고, 앱이 쓰지 않는 것을 확인한 뒤 지운다.
 
 ## R3. 조회는 리소스별로 나눈다 🟡
 
@@ -48,6 +49,8 @@
   - 서버는 핸들러에 `@JsonRepresentation(shape)`를 붙인다. 목록은 `pageData('customers')`를 쓴다. 웹은 `http` 호출에 `envelope` 옵션을 붙인다. ✅
   - 라우팅 전에 본문 파서가 거절하는 400·413도 같은 모양이 되도록, 옮긴 쓰기 경로를 `api-exception.filter.ts`의 `NEGOTIATED_JSON_INPUTS`에 **메서드와 경로를 짝지어** 더한다. ✅
 - `data` 안 이름은 리소스 이름이다. 하나면 단수(`customer`), 목록이면 복수(`customers`)다. `items`는 쓰지 않는다. 🟡
+  - 단수·복수가 같은 낱말은 둘 다 그 이름이다: 담당자는 목록·하나 모두 `staff`(목록은 배열, 하나는 객체). 고객마다 하나뿐인 하위 리소스도 감싼다: `data: { wallet: { prepaidBalance, passes } }`.
+  - 이미 쓰는 응답의 키를 바꿀 때는 두 단계로 나눈다. 1단계는 서버가 옛 키와 새 키를 함께 주고, 웹은 두 모양을 다 읽는다. 2단계는 웹 배포 뒤에 옛 키를 뺀다. 이렇게 하면 배포 순서나 열어 둔 탭과 상관없이 깨지지 않는다. 지금 1단계인 곳: 담당자 하나의 `staffMember`, 고객 지갑의 `data.prepaidBalance`·`data.passes`.
 - 목록 커서는 목록 옆에 둔다: `data: { customers: [...], nextCursor }`. ✅
 - HTTP 상태 코드는 감싸도 그대로다(201 만들기, 204 지우기는 본문 없음, 4xx·5xx 실패). ✅
 - 응답에는 요청한 쪽이 모르는 값만 넣는다. 주소에 이미 있는 ID는 다시 넣지 않는다. 🟡

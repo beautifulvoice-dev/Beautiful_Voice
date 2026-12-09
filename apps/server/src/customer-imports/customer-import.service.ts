@@ -52,9 +52,10 @@ export class CustomerImportService {
     }
 
     const plan = planned(content, await loadExisting(client, shopId));
+    // 출처는 상수 csv(M12-R8, 설계 22 D8). ASSUMPTION: 옛 값 csv_import → csv.
     for (const customer of plan.customers) {
-      const { id } = await insertCustomer(client, shopId, customer.values, 'csv_import');
-      for (const note of customer.notes) await insertNote(client, shopId, id, note, 'csv_import');
+      const { id } = await insertCustomer(client, shopId, customer.values, 'csv');
+      for (const note of customer.notes) await insertNote(client, shopId, id, note, 'csv');
       if (customer.prepaidBalance) {
         await this.wallet.recordOpeningBalance(client, shopId, { customerId: id, item: { unitType: 'amount' }, value: customer.prepaidBalance });
       }

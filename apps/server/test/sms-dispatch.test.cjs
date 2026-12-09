@@ -5,6 +5,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { Pool } = require('pg');
 const { planPreVisit } = require('../dist/sms/pre-visit-schedule.js');
 const { dispatchSmsForShop } = require('../dist/sms/sms-dispatch.js');
+const { syncPreVisit } = require('../dist/sms/pre-visit-sync.js');
 
 const pool = new Pool({ connectionString: process.env.DATABASE_MIGRATION_URL });
 after(() => pool.end());
@@ -40,9 +41,9 @@ async function fixture(t) {
   });
   await pool.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic dispatch')", [shopId]);
   await pool.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'pre_visit', 'Reminder')", [shopId]);
-  await pool.query("INSERT INTO crm.customer (id, shop_id, name, phone, created_source) VALUES ($1,$2,'Fixture',$3,'manual')",
+  await pool.query("INSERT INTO crm.customer (id, shop_id, name, phone, created_source) VALUES ($1,$2,'Fixture',$3,'web_manual')",
     [customerId, shopId, phone]);
-  await pool.query('INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, start_at, duration_min) VALUES ($1,$2,$3,$4,60)',
+  await pool.query("INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, start_at, duration_min, created_source) VALUES ($1,$2,$3,$4,60,'web_manual')",
     [appointmentId, shopId, customerId, start]);
   return {
     shopId,
@@ -88,12 +89,103 @@ test('pre-visit scheduling applies AI undo after the quiet-hours adjustment', as
   }), {
     status: 'scheduled', scheduledAt: new Date('2026-11-30T11:05:00Z'), quietHourAdjusted: true,
   });
-  assert.equal((await planPreVisit(pool, {
+  // 늦춘 11:05(서울 20:05)도 지났으면 D-115로 예약 당일(12/1) 서울 08:00에 보낸다(예약은 서울 21:00).
+  assert.deepEqual(await planPreVisit(pool, {
     ...time, aiAppliedAt: createdAt, now: new Date('2026-11-30T11:06:00Z'),
-  })).status, 'skipped_last_minute');
+  }), { status: 'scheduled', scheduledAt: new Date('2026-11-30T23:00:00Z'), quietHourAdjusted: false });
   assert.equal((await planPreVisit(pool, time)).scheduledAt.toISOString(), '2026-11-30T11:00:00.000Z');
   const past = new Date('2026-11-30T11:01:00Z');
-  assert.equal((await planPreVisit(pool, { ...time, now: past, aiAppliedAt: past })).status, 'skipped_last_minute');
+  assert.deepEqual(await planPreVisit(pool, { ...time, now: past, aiAppliedAt: past }),
+    { status: 'scheduled', scheduledAt: new Date('2026-11-30T23:00:00Z'), quietHourAdjusted: false });
+});
+
+// 서울 = UTC+9. kst('2026-12-09T08:00') → 그 시각의 UTC Date.
+const kst = (local) => new Date(local + ':00+09:00');
+const plan = (startLocal, nowLocal, extra = {}) =>
+  planPreVisit(pool, { startAt: kst(startLocal), now: kst(nowLocal), timezone: 'Asia/Seoul', ...extra });
+
+test('pre-visit pulls a night send time back to the preceding 20:00 (AC-M7-4)', async () => {
+  // 12/8 10:00 저장, 예약 12/10 07:00 → 보낼 때가 내일(12/9) 07:00 → 오늘(12/8) 20:00.
+  assert.deepEqual(await plan('2026-12-10T07:00', '2026-12-08T10:00'), {
+    status: 'scheduled', scheduledAt: kst('2026-12-08T20:00'), quietHourAdjusted: true,
+  });
+});
+
+test('a pre-visit whose send time already passed goes out at 08:00 on the appointment day (D-115)', async () => {
+  // AC-M7-20: 12/8 15:00·20:30에 12/9 11:00 예약 → 24시간 전(12/8 11:00)은 지났지만 12/9 08:00.
+  for (const saved of ['2026-12-08T15:00', '2026-12-08T20:30']) {
+    assert.deepEqual(await plan('2026-12-09T11:00', saved), {
+      status: 'scheduled', scheduledAt: kst('2026-12-09T08:00'), quietHourAdjusted: false,
+    }, saved);
+  }
+  // AC-M7-21: 밤 12/8 22:30에 잡아도 12/9 08:00.
+  assert.deepEqual(await plan('2026-12-09T11:00', '2026-12-08T22:30'), {
+    status: 'scheduled', scheduledAt: kst('2026-12-09T08:00'), quietHourAdjusted: false,
+  });
+  // 밤으로 당긴 20:00이 지난 경우도 같다(2시간 전 매장, 09:00 예약을 06:00에 저장).
+  assert.deepEqual(await plan('2026-12-09T09:00', '2026-12-09T06:00', { leadHours: 2 }), {
+    status: 'scheduled', scheduledAt: kst('2026-12-09T08:00'), quietHourAdjusted: false,
+  });
+});
+
+test('the same-day 08:00 fallback skips when 08:00 passed or is later than 30 minutes before start (AC-M7-22)', async () => {
+  assert.equal((await plan('2026-12-09T11:00', '2026-12-09T08:10')).status, 'skipped_last_minute');
+  assert.equal((await plan('2026-12-09T08:20', '2026-12-08T20:30')).status, 'skipped_last_minute');
+  // 경계: 시작 08:30이면 08:00이 딱 30분 전이라 보낸다, 08:29면 건너뛴다.
+  assert.deepEqual(await plan('2026-12-09T08:30', '2026-12-08T20:30'), {
+    status: 'scheduled', scheduledAt: kst('2026-12-09T08:00'), quietHourAdjusted: false,
+  });
+  assert.equal((await plan('2026-12-09T08:29', '2026-12-08T20:30')).status, 'skipped_last_minute');
+  // 지금이 정확히 08:00이면 이미 지난 것으로 본다(now < 당일 08:00).
+  assert.equal((await plan('2026-12-09T11:00', '2026-12-09T08:00')).status, 'skipped_last_minute');
+});
+
+test('an AI-applied booking delays the same-day 08:00 pre-visit by 10 minutes and rechecks the 30-minute rule', async () => {
+  const appliedAt = kst('2026-12-09T07:55');
+  assert.deepEqual(await plan('2026-12-09T10:00', '2026-12-09T07:55', { aiAppliedAt: appliedAt }), {
+    status: 'scheduled', scheduledAt: kst('2026-12-09T08:05'), quietHourAdjusted: false,
+  });
+  // 08:05는 08:30 예약의 30분 전(08:00)보다 늦다 → 건너뜀.
+  assert.equal((await plan('2026-12-09T08:30', '2026-12-09T07:55', { aiAppliedAt: appliedAt })).status,
+    'skipped_last_minute');
+});
+
+test('a Naver booking with a mobile number gets the same pre-visit schedule (S6-R4)', async (t) => {
+  const [shopId, customerId, appointmentId] = Array.from({ length: 3 }, () => randomUUID());
+  t.after(async () => {
+    for (const table of ['sms_messages', 'sms_templates', 'appointment_m1', 'customer', 'shop_settings']) {
+      await pool.query('DELETE FROM crm.' + table + ' WHERE shop_id = $1', [shopId]);
+    }
+    await pool.query('DELETE FROM crm.shop WHERE id = $1', [shopId]);
+  });
+  // 실제 시계로 도는 함수라 사흘 뒤 서울 14:00 예약을 쓴다 → 24시간 전 14:00, 밤이 아니다.
+  const day = new Date(Date.now() + 3 * 86400_000).toLocaleDateString('en-CA', { timeZone: 'Asia/Seoul' });
+  const startAt = kst(day + 'T14:00');
+  await pool.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic naver')", [shopId]);
+  await pool.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'pre_visit', 'Reminder')", [shopId]);
+  await pool.query("INSERT INTO crm.customer (id, shop_id, name, phone, created_source) VALUES ($1,$2,'Fixture',$3,'naver')",
+    [customerId, shopId, phone]);
+  await pool.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, start_at, duration_min, created_source)
+    VALUES ($1,$2,$3,$4,60,'naver')`, [appointmentId, shopId, customerId, startAt]);
+  const client = await pool.connect();
+  try {
+    // 웹·카드 수락 쓰기와 같은 권한(bv_app + 매장 범위)으로 돌린다.
+    await client.query('BEGIN');
+    await client.query('SET LOCAL ROLE bv_app');
+    await client.query("SELECT set_config('app.shop_id', $1, true)", [shopId]);
+    await syncPreVisit(client, shopId, appointmentId);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+  const { rows } = await pool.query(`SELECT status, scheduled_at FROM crm.sms_messages
+    WHERE shop_id = $1 AND appointment_id = $2 AND kind = 'pre_visit_auto'`, [shopId, appointmentId]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].status, 'scheduled');
+  assert.equal(rows[0].scheduled_at.getTime(), startAt.getTime() - 24 * 3600_000);
 });
 
 test('two PostgreSQL workers claim the same reminder only once', async (t) => {
@@ -183,6 +275,33 @@ test('first claim uses the saved template and freezes it across retries', async 
   }, { clock: () => snapshot.scheduled_at });
   assert.deepEqual(attempts.map(({ body, type, title }) => [body, type, title]),
     Array.from({ length: 2 }, () => [body, 'LMS', 'Synthetic dispatch']));
+});
+
+test('M8-R9: an approved post-visit SMS due at night waits as queued until 08:00 in the shop timezone', async (t) => {
+  const shop = await fixture(t);
+  const id = await shop.seedApproved();
+  const sent = [];
+  const deliver = async (message) => {
+    sent.push(message.body);
+    return { status: 'sent', providerId: 'synthetic-night' };
+  };
+  // 21:30 KST에 차례가 오면 다음 날 08:00, 07:30 KST에 차례가 오면 그날 08:00으로 미룬다.
+  for (const [clock, morning] of [['2026-11-30T12:30:00Z', '2026-11-30T23:00:00.000Z'], ['2026-11-30T22:30:00Z', '2026-11-30T23:00:00.000Z']]) {
+    await pool.query('UPDATE crm.sms_messages SET scheduled_at = $2 WHERE id = $1', [id, clock]);
+    await dispatchSmsForShop(db, shop.shopId, deliver, { clock: () => new Date(clock) });
+    const held = await state(id);
+    assert.equal(held.status, 'queued');
+    assert.equal(held.scheduled_at.toISOString(), morning);
+    assert.equal(held.quota_reserved_at, null);
+  }
+  assert.deepEqual(sent, []);
+  const { rows: logs } = await pool.query(
+    "SELECT result_code FROM crm.action_logs WHERE shop_id = $1 AND event_type = 'post_visit_dispatch'", [shop.shopId]);
+  assert.deepEqual(logs.map((row) => row.result_code), ['quiet_hours', 'quiet_hours']);
+
+  await dispatchSmsForShop(db, shop.shopId, deliver, { clock: () => new Date('2026-11-30T23:00:00Z') });
+  assert.deepEqual(sent, ['Approved']);
+  assert.equal((await state(id)).status, 'sent');
 });
 
 test('missing substitutions block the reminder and do not rewrite approved post-visit SMS', async (t) => {
