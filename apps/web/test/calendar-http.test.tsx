@@ -255,6 +255,18 @@ describe('예약 바꾸기(W2 바꾸기)', () => {
     expect(await api.updateAppointment('a1', { version: 2, memo: 'x' })).toMatchObject({ ok: false, reason: 'VERSION_CONFLICT' });
   });
 
+  it('되돌리기 기한은 되돌리기 목록에서 찾는다(D-148 안내용) — 다음 쪽까지 보고, 목록에 없으면 null', async () => {
+    const until = '2026-12-10T01:00:00.000Z';
+    const { api, sent } = fake({ 'GET /appointments': [
+      appointments([appt('a1', { revertibleUntil: until })], 'c2'), appointments([appt('a2', { revertibleUntil: until })]), appointments(),
+    ] });
+    expect(await api.revertibleUntil!('a2')).toBe(until);
+    expect(await api.revertibleUntil!('a2')).toBeNull();
+    expect(sent.map(({ url }) => url)).toEqual([
+      '/api/appointments?revertible=true&limit=100', '/api/appointments?revertible=true&cursor=c2&limit=100', '/api/appointments?revertible=true&limit=100',
+    ]);
+  });
+
   it('메뉴에 안 정한 시간은 null 그대로 넘긴다(06 D3). 정리 시간은 새 이름 defaultCleanupMin', async () => {
     const menu = { id: 'm1', name: '상담', defaultDurationMin: null, defaultCleanupMin: 5, defaultPrepMin: 5, defaultPrice: 0, active: true, version: 1, ...meta };
     const { api } = fake({ 'GET /menus': [env(200, { menus: [menu] })] });

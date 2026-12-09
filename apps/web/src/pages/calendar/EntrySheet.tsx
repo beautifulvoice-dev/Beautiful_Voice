@@ -299,6 +299,9 @@ function AppointmentForm({
   const staff = allStaff.filter((s) => s.active !== false || s.id === base?.staffId);
   const { state: menuState, reload: reloadMenus } = useLoad(useCallback(() => api.menus(), [api]));
   const menus = menuState.status === 'ok' ? menuState.data : [];
+  // 24시간 되돌리기 기한(D-148 안내용). 못 읽으면 안내만 없다 — 저장은 막지 않는다.
+  const { state: revertState } = useLoad(useCallback(
+    async () => (start.editId && api.revertibleUntil ? api.revertibleUntil(start.editId) : null), [api, start.editId]));
   const [query, setQuery] = useState('');
   const [picked, setPicked] = useState<Picked | null>(start.customer ?? null);
   const searchTerm = picked ? '' : query.trim();
@@ -760,6 +763,12 @@ function AppointmentForm({
               ))}
             </Chip.RadioRoot>
           </div>
+        )}
+
+        {/* 되돌릴 수 있는 예약의 메뉴를 골라 시술·정리 시간이 실제로 바뀌면 알린다(D-148). 시간이 그대로면 되돌리기도 그대로다. */}
+        {base && revertState.status === 'ok' && revertState.data !== null && Date.parse(revertState.data) > Date.now()
+          && menuId !== (base.menuId ?? '') && (duration !== base.durationMin || cleanup !== base.cleanupMin) && (
+          <p role="status" className="text-sm text-ink-soft">시술 시간도 바뀌어 되돌리기가 막혀요</p>
         )}
 
         {pendingStart && (
