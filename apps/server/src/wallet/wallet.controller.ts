@@ -8,7 +8,7 @@ import { JsonRepresentation } from '../common/json-representation';
 import { ManualSource, OwnerSessionGuard, type OwnerSessionRequest } from '../common/owner-shop.guard';
 import type { SourceChannel } from '../common/source-channel';
 import { DatabaseService } from '../database.service';
-import { cancelPostVisitForCycle, postVisitAlreadySent } from './deduct-cancel-sms';
+import { cancelPostVisitForCycle } from './deduct-cancel-sms';
 import { walletEntries, walletSummary } from './wallet-queries';
 import { WalletService, type CustomerPassRecord, type WalletEntryRecord } from './wallet.service';
 
@@ -66,11 +66,9 @@ export class WalletController {
     const { shopId, userId } = session.ownerSession;
     const data = await idempotentWrite(this.database, shopId, request, response, 200, async (client): Promise<WalletEntryPatched> => {
       // 고객은 경로에 있어 응답에서 뺀다(목록과 같은 모양).
-      const { changed, balanceAfter, customerId: _inPath, ...walletEntry } =
+      const { warnings, balanceAfter, customerId: _inPath, ...walletEntry } =
         await this.wallet.patchEntry(client, shopId, { userId, channel }, customerId, entryId, body);
       void _inPath;
-      const linked = changed && walletEntry.label === 'deduct' && walletEntry.appointmentId !== null;
-      const warnings = linked ? await postVisitAlreadySent(client, shopId, walletEntry.appointmentId!, walletEntry.cycleSeq!) : [];
       return { walletEntry, balanceAfter, warnings };
     });
     return { success: true, data, error: null };

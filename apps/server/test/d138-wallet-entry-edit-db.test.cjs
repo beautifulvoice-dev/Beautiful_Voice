@@ -213,7 +213,7 @@ test('고친 완료 차감: 이미 나간 사후 문자 경고, 카드 trace에 
   assert.equal((await admin.query("SELECT 1 FROM crm.wallet_entry WHERE appointment_id = $1 AND deleted_at IS NULL", [voided.appointmentId])).rowCount, 0);
 });
 
-test('차감취소 거래와 이미 취소된 차감은 고치기·지움을 막는다(PM 답 전 기본값)', async () => {
+test('차감취소 거래와 이미 취소된 차감은 고치기·지움을 막는다(D-149)', async () => {
   const card = await completionDeduct();
   const cancelled = (await cancel(card.debitId, 1)).body;
   for (const [id, body] of [[card.debitId, { version: 1, value: 1000 }], [cancelled.id, { version: 1, voided: true }]]) {

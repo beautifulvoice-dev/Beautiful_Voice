@@ -60,6 +60,8 @@ paths:
         단위·횟수권·고객은 못 바꾼다(지우고 새로). 바뀐 값이 없으면 version을 올리지 않고 200.
         지움 {version, voided: true}: 행은 남기고 잔액 합계와 목록에서 뺀다. 다른 칸과 함께 보낼 수 없다.
         고치거나 지운 완료 카드 차감은 차감취소가 막힌다(cancellableUntil = null). 변경 전후 값은 서버가 지갑 쪽에 남긴다.
+        완료 카드 차감을 고치거나 지우면(D-151) 차감취소와 같게, 같은 트랜잭션에서 그 예약·회차의 보내기 전 사후 문자(queued)를 취소하고
+        대기 보완 카드를 치운다. 이미 나갔거나 나가는 중인 문자는 warnings로만 알린다.
         경로의 고객에게 없는 거래·이미 지운 거래·UUID 아님은 404.
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/WalletEntryPatch'}}}}
@@ -297,7 +299,7 @@ components:
       properties:
         walletEntry: {$ref: '#/components/schemas/CustomerWalletEntry'}
         balanceAfter: {type: integer, description: '적용 직후 그 항목의 선불 잔액(원) 또는 잔여 횟수. 음수 가능'}
-        warnings: {type: array, items: {$ref: '#/components/schemas/DeductCancelWarning'}, description: '완료 카드 차감이면 POST_VISIT_ALREADY_SENT — 이미 나간 사후 문자의 잔액·횟수 안내와 달라진다'}
+        warnings: {type: array, items: {$ref: '#/components/schemas/DeductCancelWarning'}, description: '완료 카드 차감을 실제로 고치거나 지웠을 때만 채운다(D-151). 코드는 차감취소와 같다 — POST_VISIT_ALREADY_SENT는 이미 나간 사후 문자의 잔액·횟수 안내와 달라진다는 뜻'}
     DeductCancelInput:
       type: object
       additionalProperties: false

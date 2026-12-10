@@ -4,6 +4,7 @@ import type { PoolClient } from 'pg';
 import { invalid, notFound, UUID, type FieldError } from '../appointments-m1/appointment-m1.service';
 import { ApiError } from '../common/api-error';
 import { decodeCursor, parseLimit, toPage } from '../common/pagination';
+import { entryRevised } from './deduct-cancel-sms';
 
 // 지갑 읽기(설계 13 §3 D5). 고객 상세는 요약을 먼저 읽고, 원장이 항목을 누르면 그 항목의 거래만 읽는다.
 // 잔액은 삭제 표시가 없는 원장 행의 합계다(음수 그대로).
@@ -76,7 +77,7 @@ export async function walletEntries(
             (label = 'deduct' AND appointment_id IS NOT NULL AND NOT EXISTS (
               SELECT 1 FROM crm.wallet_entry c WHERE c.shop_id = e.shop_id AND c.reverses_entry_id = e.id)
               -- 고친 차감은 차감취소가 막힌다(D-138).
-              AND NOT EXISTS (SELECT 1 FROM crm.wallet_entry_revision r WHERE r.shop_id = e.shop_id AND r.entry_id = e.id)) AS cancellable
+              AND NOT ${entryRevised('e')}) AS cancellable
        FROM crm.wallet_entry e
       WHERE shop_id = $1 AND customer_id = $2 AND unit_type = $3 AND pass_id IS NOT DISTINCT FROM $4::uuid AND deleted_at IS NULL
         AND ($5::timestamptz IS NULL OR (created_at, id) < ($5::timestamptz, $6::uuid))

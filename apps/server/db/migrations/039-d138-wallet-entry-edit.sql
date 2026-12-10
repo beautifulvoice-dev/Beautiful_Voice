@@ -1,6 +1,5 @@
 -- D-138 지갑 거래 고치기·지움 표시(M6-R16). 원장이 웹에서 잘못 넣은 거래의 금액·메모·같은 부호 종류를 고치거나 지움 표시한다.
 -- 변경 전후 값은 여기(지갑 쪽)에 기한 없이 남긴다 — 행동 기록은 참조만 담고 90일 뒤 지워진다.
--- 038은 열린 PR(#228)이 쓰고 있어 039를 쓴다. 머지 직전에 main의 마지막 번호를 다시 확인한다.
 
 -- 거래 하나를 고치거나 지울 때마다 한 줄. 고치지 않는다(INSERT·SELECT 권한만).
 CREATE TABLE crm.wallet_entry_revision (
@@ -28,6 +27,9 @@ CREATE POLICY supervisor_read ON crm.wallet_entry_revision FOR SELECT TO bv_ops 
 -- AI 실행기(bv_ai_executor)에는 아무것도 주지 않는다 — AI는 기존 거래를 고치거나 지우지 못한다(절대 규칙 3).
 GRANT SELECT, INSERT ON crm.wallet_entry_revision TO bv_app;
 GRANT SELECT ON crm.wallet_entry_revision TO bv_ops;
+-- 발송기(bv_system)는 "그 회차 차감을 고쳤거나 지웠나"만 본다(D-151): 거래 id와 리비전이 있는지. 값(before·after)은 못 읽는다.
+GRANT SELECT (id) ON crm.wallet_entry TO bv_system;
+GRANT SELECT (shop_id, entry_id) ON crm.wallet_entry_revision TO bv_system;
 
 -- 앱 역할: 고치기에 필요한 칸만. 고객·단위·횟수권·예약 연결은 못 바꾼다(지우고 새로). version·시각은 트리거가 올린다.
 GRANT UPDATE (label, signed_delta, memo, deleted_at, deleted_by, before_delete_snapshot_json) ON crm.wallet_entry TO bv_app;
