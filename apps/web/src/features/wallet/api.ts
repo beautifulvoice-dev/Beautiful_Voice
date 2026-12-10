@@ -48,8 +48,10 @@ export function toWalletProblem(err: unknown): WalletProblem {
   if (err instanceof HttpError && err.code === 'VALIDATION_FAILED' && Array.isArray(err.details.fields)) {
     const fields = err.details.fields as { field: string; code: string }[];
     const has = (field: string, code?: string) => fields.some((f) => f.field === field && (!code || f.code === code));
-    // 차감취소 거래와 이미 취소된 차감은 고치기·지움을 막는다(답 전 기본값, BVphaseweb#91).
+    // 차감취소 거래와 이미 취소된 차감은 고치기·지움을 막는다(D-149).
     if (has('entryId', 'NOT_ALLOWED')) return { message: '되돌린 차감은 고칠 수 없어요.', reload: true };
+    // 화면이 고르게 둔 종류를 서버가 거절했다 — 그사이 거래가 달라진 것이라 다시 시도해도 계속 실패한다.
+    if (has('label', 'NOT_ALLOWED')) return { message: '이 거래는 종류를 바꿀 수 없어요. 최신 내역을 다시 불러왔으니 확인해 주세요.', reload: true };
     if (has('passId', 'NOT_FOUND')) return { message: '횟수권을 찾지 못했어요. 다시 골라 주세요.', reload: true };
     if (has('menuId', 'NOT_FOUND')) return { message: '메뉴를 찾지 못했어요. 다시 골라 주세요.' };
     if (has('customerId', 'NOT_FOUND')) return { message: '고객 정보를 찾지 못했어요. 고객 목록에서 다시 열어 주세요.' };
@@ -170,8 +172,10 @@ export function createMemoryWalletApi(seed: MemoryWalletSeed = seedWallet()): Wa
         if (row.version !== patch.version) throw new HttpError(409, 'VERSION_CONFLICT', { currentVersion: row.version });
         if (row.label === 'deduct_cancel' || entries.some((e) => e.reversesEntryId === row.id)) throw invalid('entryId', 'NOT_ALLOWED');
         // 지운 거래는 서버에서도 다시 읽히지 않는다(내역·잔액·차감취소 모두 404) — 가짜는 그냥 뺀다.
-        if (checked.value.voided) entries.splice(at, 1);
-        else {
+        if (checked.value.voided) {
+          entries.splice(at, 1);
+          edited.add(row.id);
+        } else {
           const next = applyEntryEdit(row, checked.value);
           if (!next.ok) throw new HttpError(422, 'VALIDATION_FAILED', { fields: next.errors });
           const { changed, ...values } = next.value;
@@ -180,7 +184,8 @@ export function createMemoryWalletApi(seed: MemoryWalletSeed = seedWallet()): Wa
             edited.add(row.id);
           }
         }
-        return { walletEntry: { ...view(row), cancellableUntil: null }, balanceAfter: sum(customerId, row.passId), warnings: [] };
+        // 서버처럼: 고쳤거나 지운 거래만 마감이 사라진다(바뀐 게 없으면 그대로).
+        return { walletEntry: view(row), balanceAfter: sum(customerId, row.passId), warnings: [] };
       });
     },
   };

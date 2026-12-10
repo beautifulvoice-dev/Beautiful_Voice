@@ -218,7 +218,7 @@ function History({ customerId, item, title, onAct }: {
                 {reversed && <span className="text-ink-soft">취소됨</span>}
                 <span className="ml-auto flex gap-3">
                   {canCancel(e) && <button type="button" className={ROW_ACTION} aria-label={`${row} 취소`} onClick={() => onAct('cancel', e)}>차감취소</button>}
-                  {/* 되돌린 차감 한 쌍(차감취소 거래와 그 원래 차감)은 고치지도 지우지도 못한다(답 전 기본값, BVphaseweb#91). */}
+                  {/* 되돌린 차감 한 쌍(차감취소 거래와 그 원래 차감)은 고치지도 지우지도 못한다(D-149). */}
                   {e.label !== 'deduct_cancel' && !reversed && (
                     <>
                       <button type="button" className={ROW_ACTION} aria-label={`${row} 고치기`} onClick={() => onAct('edit', e)}>고치기</button>

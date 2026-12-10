@@ -8,6 +8,7 @@ import { SessionLoaderProvider } from '@/features/auth/session';
 import { createMemoryCustomerApi, CustomerApiProvider } from '@/features/customers/api';
 import { createMemoryWalletApi, toWalletProblem, WalletApiProvider, type MemoryWalletSeed, type WalletApi } from '@/features/wallet/api';
 import { createHttpWalletApi } from '@/features/wallet/httpApi';
+import { patchNotice } from '@/features/wallet/model';
 import { createHttp, HttpError } from '@/lib/http';
 import { routes } from '@/routes';
 
@@ -174,6 +175,15 @@ describe('지갑 — 거래 고치기·지움', () => {
     expect(await patchError(api, 'none', { version: 1, voided: true }, 'k3')).toEqual([404, 'NOT_FOUND', undefined]);
     const same = await api.patchEntry('c1', id, { version: 1, value: 50_000 }, { idempotencyKey: 'k4' });
     expect(same).toMatchObject({ walletEntry: { version: 1, signedDelta: 50_000 }, balanceAfter: -1_000, warnings: [] });
+  });
+
+  it('안 나간 사후 문자를 취소했거나 보완 카드를 치웠으면 저장 뒤에 알린다(D-151). 종류 변경 거절(422)은 다시 읽기다', () => {
+    const warnings = (['POST_VISIT_CANCELLED', 'POST_VISIT_FOLLOW_UP_DISMISSED', 'POST_VISIT_SEND_UNCONFIRMED'] as const)
+      .map((code) => ({ code, relatedIds: ['x1'] }));
+    expect(patchNotice(false, warnings)).toBe('거래를 고쳤어요. 보내기 전이던 사후 문자도 취소했어요. '
+      + '아직 못 보낸 사후 문자의 보완 카드(연락처 채우기 등)도 치웠어요. 차감 안내 문자의 발송 여부를 확인할 수 없어요. 필요하면 손님에게 직접 알려 주세요.');
+    expect(toWalletProblem(new HttpError(422, 'VALIDATION_FAILED', { fields: [{ field: 'label', code: 'NOT_ALLOWED' }] })))
+      .toEqual({ message: '이 거래는 종류를 바꿀 수 없어요. 최신 내역을 다시 불러왔으니 확인해 주세요.', reload: true });
   });
 });
 
