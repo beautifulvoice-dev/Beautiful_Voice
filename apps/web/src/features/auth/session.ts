@@ -9,11 +9,20 @@ export type SessionLoader = () => Promise<Session | null>;
 
 export const KAKAO_START_URL = '/api/auth/kakao/start';
 
+const ENVELOPE_MEDIA_TYPE = 'application/vnd.beautifulvoice.envelope+json';
+
+/**
+ * 공통 응답({success, data:{session}, error})을 요청하고, 예전 서버의 JSON({shopId, consent?})도 같은 값으로 읽는다.
+ * 모양이 계약과 다르면 로그인 안 됨(null)이 아니라 실패로 던진다 — 로그인 화면이 아니라 "다시 시도"로 보낸다.
+ */
 export async function fetchSession(): Promise<Session | null> {
-  const response = await fetch('/api/auth/session', { headers: { Accept: 'application/json' } });
+  const response = await fetch('/api/auth/session', { headers: { Accept: `${ENVELOPE_MEDIA_TYPE}, application/json;q=0.9` } });
   if (response.status === 401) return null;
   if (!response.ok) throw new Error(`SESSION_${response.status}`);
-  return (await response.json()) as Session;
+  const body = (await response.json()) as { data?: { session?: unknown } } | null;
+  const session = response.headers.get('content-type')?.split(';')[0] === ENVELOPE_MEDIA_TYPE ? body?.data?.session : body;
+  if (typeof (session as Partial<Session> | null | undefined)?.shopId !== 'string') throw new Error('SESSION_SHAPE');
+  return session as Session;
 }
 
 /**

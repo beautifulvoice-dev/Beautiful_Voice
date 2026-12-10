@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { ApiError } from './common/api-error';
 import type { KakaoLoginConfig } from './kakao-login';
 
@@ -8,6 +8,29 @@ export const STATE_COOKIE = 'bv_oauth_state';
 export const SESSION_SECONDS = 30 * 24 * 60 * 60;
 export const STATE_SECONDS = 5 * 60;
 export const CALLBACK_PATH = '/api/auth/kakao/callback';
+
+/** 앱 세션은 쓸 때마다 마지막 사용 뒤 90일로 늘린다(D-134·D-141). 웹은 로그인 뒤 30일 고정(SESSION_SECONDS). */
+export const APP_SESSION_SECONDS = 90 * 24 * 60 * 60;
+/**
+ * ASSUMPTION: 마지막 사용·만료 연장은 하루에 한 번만 쓴다. 요청마다 쓰면 DB 쓰기가 요청 수만큼 늘고,
+ * 90일 기준에서 하루 차이는 의미가 없다.
+ */
+export const SESSION_TOUCH_SECONDS = 24 * 60 * 60;
+
+export type SessionSurface = 'web' | 'app';
+
+/** 세션 토큰: 랜덤 32바이트(base64url 43자). 원문은 클라이언트만 갖고 DB에는 SHA-256 해시만 둔다. */
+export function newSessionToken(): string {
+  return randomBytes(32).toString('base64url');
+}
+
+export function isSessionToken(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
+}
+
+export function hashSessionToken(token: string): Buffer {
+  return createHash('sha256').update(token).digest();
+}
 
 export function ownerConsent() {
   const { BV_OWNER_CONSENT_VERSION, BV_OWNER_CONSENT_TEXT } = process.env;

@@ -22,6 +22,6 @@ export const TEMPLATE_ORDER: readonly SmsTemplateKey[] = ['pre_visit', 'post_ses
 /** 변수 칩 10종(명세 §7.1 이름, 디자인 칩 순서). 어떤 종류에 쓸 수 있는지는 규칙 함수가 정한다(rules.ts). */
 export const TEMPLATE_VARIABLES = [
   '고객 이름', '매장 이름', '예약 날짜·시간', '메뉴', '매장 위치·링크',
-  '오늘 차감 금액', '지갑 잔액', '오늘 차감 횟수', '남은 횟수', '횟수권 이름',
+  '오늘 차감 금액', '지갑 잔액', '오늘 차감 횟수', '남은 횟수', '횟수권 이름', '원장 연락 번호',
 ] as const;
 export type TemplateVariable = (typeof TEMPLATE_VARIABLES)[number];

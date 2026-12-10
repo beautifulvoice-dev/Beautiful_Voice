@@ -23,6 +23,7 @@ import { randomKey } from '@/features/settings/useSaveAction';
 import { HttpError, isRecord, listOf, NetworkError, resourceOf, sessionPath, type Http } from '@/lib/http';
 import type { CalendarApi, CalendarReads, SavedAppointment, SaveReject, SaveResult } from './api';
 import { visibleStaff, type CalendarAppointment, type CalendarBlock, type Menu, type Staff } from './model';
+import { createHttpRevert } from './revertHttp';
 
 const REJECTS: readonly string[] = ['INVALID_TRANSITION', 'NO_CHANGE', 'VERSION_CONFLICT', 'NOT_FOUND'] satisfies SaveReject[];
 
@@ -66,7 +67,8 @@ const warningsData = (data: unknown) => {
 
 /**
  * 서버 거절 → 저장 결과. 던지지 않는다 — 화면(W2·W3)이 저장 중 상태에서 멈추지 않게(#73 리뷰).
- * 응답을 못 받으면 NETWORK, 로그인 만료는 UNAUTHENTICATED, 그 밖(500 등)은 FAILED(다시 시도할 수 있음).
+ * 응답을 못 받으면 NETWORK, 그 밖(500 등)은 FAILED(다시 시도할 수 있음).
+ * 로그인 만료(401)는 lib/http가 로그인 화면으로 보낸다(RequireSession) — 여기서는 FAILED와 같다.
  */
 function toReject(err: unknown): SaveResult<never> {
   const fail = (reason: SaveReject): SaveResult<never> => ({ ok: false, reason });
@@ -76,7 +78,6 @@ function toReject(err: unknown): SaveResult<never> {
     const fields = Array.isArray(err.details.fields) ? (err.details.fields as { field?: string; code?: string }[]) : [];
     return fail(fields.some((f) => f.field === 'staffId' && f.code === 'REQUIRED') ? 'STAFF_REQUIRED' : 'INVALID_INPUT');
   }
-  if (err instanceof HttpError && err.status === 401) return fail('UNAUTHENTICATED');
   return fail('FAILED');
 }
 
@@ -121,7 +122,7 @@ export function createHttpCalendarApi(http: Http): CalendarApi {
       return items.map(({ id, name, active }) => ({ id, name, active }));
     },
     async businessHours() {
-      // 지금 모양(객체 + 요일 배열)과 2단계 모양(요일 배열 하나) 모두 hoursData가 요일 키 객체로 바꾼다(설정 화면과 같은 도우미).
+      // 2단계 모양(요일 배열 하나)과 1단계 모양(객체 + 요일 배열) 모두 hoursData가 요일 키 객체로 바꾼다(설정 화면과 같은 도우미).
       return (await http.get<BusinessHoursBody>(path('settings', 'business-hours'), { envelope: hoursData })).businessHours;
     },
     async closures() {
@@ -190,6 +191,11 @@ export function createHttpCalendarApi(http: Http): CalendarApi {
         if (err instanceof HttpError && err.status === 404) return null;
         throw err;
       }
+    },
+    async revertibleUntil(id) {
+      // shortcut: 예약 상세 응답에는 revertibleUntil이 없어(계약) 되돌리기 목록에서 찾는다. 상세 응답에 생기면 그 값을 쓴다.
+      const items = await list((cursor) => createHttpRevert(http).listRevertible(cursor));
+      return items.find((a) => a.id === id)?.revertibleUntil ?? null;
     },
     async updateAppointment(id, change, options) {
       // 화면 표시용 이름 칸은 보내지 않는다 — 계약에 없는 칸은 서버가 거부한다(UNKNOWN_FIELD).

@@ -26,6 +26,7 @@ function renderAt(calendar: CalendarApi, customers: CustomerApi = createMemoryCu
       </CalendarApiProvider>
     </SessionLoaderProvider>,
   );
+  return router;
 }
 const calendarApi = () => createMemoryCalendarApi(seedCalendar('2026-11-18'));
 
@@ -51,6 +52,29 @@ async function fill(sheet: HTMLElement, { name, newCustomer = false, date = '202
 const save = (sheet: HTMLElement) => userEvent.click(within(sheet).getByRole('button', { name: '저장' }));
 
 describe('W3 저장 흐름(설계 06)', () => {
+  it('저장 중에 로그인이 끝나(401) 입력을 바꾼 상태여도 막지 않고 로그인 화면으로 간다(#236 리뷰 🔴, M2-R10)', async () => {
+    const cal = calendarApi();
+    const expired = createHttp(async () => new Response(JSON.stringify({ code: 'UNAUTHENTICATED', message: '', details: {} }), { status: 401 }));
+    const calendar: CalendarApi = {
+      ...cal,
+      // 실제 창구처럼 lib/http를 거쳐 401을 받는다 — 화면은 아직 저장 중(busy)이고 입력은 바뀐(dirty) 상태다.
+      async createAppointment() {
+        await expired.send('POST', '/api/appointments', { body: {} }).catch(() => undefined);
+        return { ok: false, reason: 'FAILED' };
+      },
+    };
+    const router = renderAt(calendar);
+    const sheet = await openSheet();
+    await fill(sheet, { name: '박지민' });
+    await save(sheet);
+    expect(await screen.findByRole('link', { name: '카카오 로그인' })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe('/login');
+    expect(router.state.location.search).toBe('?error=UNAUTHENTICATED');
+    expect(screen.getByRole('alert')).toHaveTextContent('다시 로그인해 주세요.');
+    expect(screen.queryByRole('dialog', { name: '예약 넣기' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
   it('미리 보기에 없던 겹침이 저장 응답에 오면 "저장했어요 · 새로 겹치는 예약 1건", 누르면 상세의 기존 예약 탭(설계 12 §5-1)', async () => {
     const cal = calendarApi();
     // 미리 보기 뒤 다른 곳에서 같은 시각 예약이 생긴 경우를 흉내 낸다: 미리 보기는 빈 목록, 저장은 a3(박지민)과 겹침.
