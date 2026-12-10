@@ -76,7 +76,7 @@ export async function walletEntries(
             created_at, updated_at, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at,
             (label = 'deduct' AND appointment_id IS NOT NULL AND NOT EXISTS (
               SELECT 1 FROM crm.wallet_entry c WHERE c.shop_id = e.shop_id AND c.reverses_entry_id = e.id)
-              -- 고친 차감은 차감취소가 막힌다(D-138).
+              -- 값을 고친 차감은 차감취소가 막힌다(D-138. 메모만 고친 것은 아니다, D-156).
               AND NOT ${entryRevised('e')}) AS cancellable
        FROM crm.wallet_entry e
       WHERE shop_id = $1 AND customer_id = $2 AND unit_type = $3 AND pass_id IS NOT DISTINCT FROM $4::uuid AND deleted_at IS NULL

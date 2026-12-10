@@ -96,7 +96,7 @@ interface EntryWrite {
 }
 
 const ENTRY_COLUMNS = `id, customer_id, unit_type, pass_id, label, signed_delta, appointment_id, cycle_seq, reverses_entry_id, memo, version, created_at, updated_at`;
-/** 거래(e)와 함께 읽는 상태: 이 차감을 되돌린 차감취소 거래, 고친 적이 있는지(D-138). */
+/** 거래(e)와 함께 읽는 상태: 이 차감을 되돌린 차감취소 거래, 금액·횟수·종류를 고친 적이 있는지(D-138. 메모만 고친 것은 아니다, D-156). */
 const ENTRY_STATE = `${ENTRY_COLUMNS},
   (SELECT c.id FROM crm.wallet_entry c WHERE c.shop_id = e.shop_id AND c.reverses_entry_id = e.id) AS cancel_id,
   ${entryRevised('e')} AS edited`;
@@ -252,6 +252,7 @@ export class WalletService {
    * 판정 순서: 404(경로의 고객에게 없는 거래·지운 거래) → 422 본문 → 409 버전 → 422 고칠 수 없는 거래·못 바꾸는 종류.
    * 바뀐 값이 없으면 저장하지 않는다(version 그대로, 경고 없음). 변경 전후는 wallet_entry_revision에, 행동 기록에는 참조만 남긴다.
    * 완료 카드 차감이면 같은 트랜잭션에서 그 회차의 안 나간 사후 문자를 취소하고 결과를 warnings로 돌려준다(D-151).
+   * 메모만 고친 수정은 이력만 남긴다 — 차감취소를 막지 않고 사후 문자도 건드리지 않는다(D-156).
    */
   async patchEntry(
     client: PoolClient, shopId: string, actor: { userId: string; channel: SourceChannel }, customerId: string, entryId: string, input: unknown,
@@ -286,10 +287,11 @@ export class WalletService {
       `UPDATE crm.wallet_entry e SET ${change.set} WHERE e.shop_id = $1 AND e.id = $2 RETURNING ${ENTRY_COLUMNS}`,
       [shopId, entryId, ...change.values]);
     const saved = rows[0]!;
-    await client.query(
+    const { rows: [revision] } = await client.query<{ value_changed: boolean }>(
       `INSERT INTO crm.wallet_entry_revision (shop_id, entry_id, seq, kind, before_json, after_json, actor_id)
        SELECT $1::uuid, $2::uuid, coalesce(max(seq), 0) + 1, $3::text, $4::jsonb, $5::jsonb, $6::uuid
-         FROM crm.wallet_entry_revision WHERE shop_id = $1::uuid AND entry_id = $2::uuid`,
+         FROM crm.wallet_entry_revision WHERE shop_id = $1::uuid AND entry_id = $2::uuid
+       RETURNING value_changed`,
       [shopId, entryId, voided ? 'void' : 'edit', revisionValues(current), { ...revisionValues(saved), ...(voided ? { voided: true } : {}) }, actor.userId]);
     // 완료 카드 차감이면 그 카드의 trace에 잇는다(카드가 예약·회차를 가리킨다). 손으로 넣은 거래는 거래 id가 trace다.
     const { rows: [card] } = await client.query<{ id: string }>(
@@ -301,12 +303,13 @@ export class WalletService {
     await recordFlowEvent(client, shopId, card?.id ?? saved.id, event,
       { actor: 'owner', channel: actor.channel, target: ref(saved.version), before: ref(current.version), after: ref(saved.version) });
     // D-151: 저장된 차감 값으로 만든 사후 문자는 이제 틀린 안내다 — 차감취소(D-119)와 같게 안 나간 문자를 취소하고 원장에게 알린다.
-    const warnings = saved.label === 'deduct' && saved.appointment_id !== null
+    const valueChanged = revision!.value_changed;
+    const warnings = valueChanged && saved.label === 'deduct' && saved.appointment_id !== null
       ? await cancelPostVisitForCycle(client, shopId, saved.appointment_id, saved.cycle_seq!, event.eventType) : [];
-    return { ...this.patched(saved, await this.balance(client, shopId, customerId, itemOf(saved)), true), warnings };
+    return { ...this.patched(saved, await this.balance(client, shopId, customerId, itemOf(saved)), current.edited || valueChanged), warnings };
   }
 
-  /** 고친 적이 있는 차감은 차감취소가 막힌다(cancellableUntil = null). */
+  /** 값을 고친 적이 있는 차감은 차감취소가 막힌다(cancellableUntil = null). */
   private patched(row: EntryRow, balanceAfter: number, edited: boolean): WalletEntryRecord {
     const entry = toEntry(row, balanceAfter);
     return edited ? { ...entry, cancellableUntil: null } : entry;

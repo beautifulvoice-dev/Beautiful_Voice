@@ -3,14 +3,14 @@ import type { PoolClient } from 'pg';
 import { ROOT_CARD_OF_SENDER, recordAfter } from '../common/action-log';
 
 /**
- * 거래를 한 번이라도 고쳤거나 지웠나(D-138): 리비전이 한 줄이라도 있다. 메모만 고쳐도 참이다.
- * 차감취소 막힘(M6-R16)과 사후 문자 정리(D-151)가 모두 이 기준 하나를 본다 — 기준을 바꾸려면 여기만 고친다.
+ * 거래의 금액·횟수·종류를 고쳤거나 거래를 지웠나(D-138). 메모만 고친 리비전은 세지 않는다(D-156) — 판정은 039의 value_changed 칸이 한다.
+ * 차감취소 막힘(M6-R16)과 사후 문자 정리(D-151)가 모두 이 기준 하나를 본다.
  */
 export const entryRevised = (entry: string) =>
-  `EXISTS (SELECT 1 FROM crm.wallet_entry_revision rev WHERE rev.shop_id = ${entry}.shop_id AND rev.entry_id = ${entry}.id)`;
+  `EXISTS (SELECT 1 FROM crm.wallet_entry_revision rev WHERE rev.shop_id = ${entry}.shop_id AND rev.entry_id = ${entry}.id AND rev.value_changed)`;
 
 /**
- * 그 예약·회차의 완료 카드 차감이 승인 때 그대로가 아니다: 차감취소했거나(F02-a) 고쳤거나 지웠다(D-151).
+ * 그 예약·회차의 완료 카드 차감이 승인 때 그대로가 아니다: 차감취소했거나(F02-a) 값을 고쳤거나 지웠다(D-151. 메모만 고친 것은 그대로다).
  * 참이면 저장된 차감 값으로 사후 문자를 보내거나 다시 만들지 않는다. 발송기·보완 카드·번호 변경 재생성이 같이 쓴다.
  */
 export const cycleDeductionChanged = (shop: string, appointment: string, cycle: string) =>

@@ -53,6 +53,17 @@ test('AppModule: 깨진 JSON 본문은 400 BAD_REQUEST 형식으로 답한다', 
   });
 });
 
+test('AppModule: 지갑 거래 고치기(PATCH)는 늘 공통 응답이라 Accept가 없어도 깨진 JSON에 {success, data, error} 400으로 답한다', async () => {
+  await withApp(AppModule, async (url) => {
+    const response = await fetch(url + '/api/customers/c1/wallet/entries/e1', {
+      method: 'PATCH', headers: { 'content-type': 'application/json' }, body: '{"version":',
+    });
+    const body = await response.json();
+    assert.deepEqual([response.status, response.headers.get('content-type').split(';')[0], response.headers.get('vary') ?? '', body.success, body.data, body.error.code],
+      [400, 'application/json', '', false, null, 'BAD_REQUEST']);
+  });
+});
+
 // .cjs에서는 데코레이터 문법을 쓸 수 없어 함수로 직접 적용한다.
 class ThrowingController {
   domain() {
