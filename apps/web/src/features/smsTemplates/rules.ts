@@ -33,6 +33,8 @@ const SAMPLE = {
   deductedSessions: 1,
   remainingSessions: 5,
   passName: '윤곽관리 10회권',
+  // 모든 문자 끝 꼬리말 "문의 …"에 들어간다(M7-R1). 실제 번호는 매장 정보 칸 값.
+  ownerContactPhone: '01000000000',
 };
 
 /** @bv/sms 오류 → 원장이 읽는 문장. 위치는 사람 기준(1부터)으로 보여 준다. */

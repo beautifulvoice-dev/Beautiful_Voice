@@ -28,6 +28,7 @@ before(async () => {
   await admin.connect();
   await database.onModuleInit();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'S2-14 shop'), ($2, 'S2-14 other shop')", shops);
+  await admin.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = ANY($1::uuid[])", [shops]);
   await admin.query("INSERT INTO crm.menu (id, shop_id, name, default_price) VALUES ($1, $2, 'Synthetic menu', 30000)", [menu, shop]);
   await admin.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'post_amount', '{오늘 차감 금액} / {지갑 잔액}')", [shop]);
   await admin.query("INSERT INTO crm.shop_settings (shop_id) VALUES ($1) ON CONFLICT DO NOTHING", [shop]);
@@ -120,7 +121,7 @@ test('번호를 바꾸면 대기 중이던 승인 사후 문자마다 새 번호
   assert.deepEqual(await cardsOf(card.customerId), [{ reason: 'phone_changed', status: 'pending', dismiss_reason: null }]);
   const item = (await list()).items.find((i) => i.customerId === card.customerId);
   assert.deepEqual([item.kind, item.category, item.customerPhone, item.messagePreview],
-    ['sms_follow_up', 'phone_changed', '01000000302', '30,000원 / 20,000원']);
+    ['sms_follow_up', 'phone_changed', '01000000302', '30,000원 / 20,000원\n문의 010-0000-0000']);
   const key = randomUUID();
   const body = { action: 'submit_fill_in', cardVersion: item.cardVersion, customerVersion: item.customerVersion };
   const result = await fillIn(item.id, {}, key, body);
@@ -129,8 +130,8 @@ test('번호를 바꾸면 대기 중이던 승인 사후 문자마다 새 번호
   const { rows } = await admin.query(`SELECT recipient_phone, rendered_body, status, cancel_reason FROM crm.sms_messages
     WHERE appointment_id = $1 ORDER BY created_at`, [card.appointmentId]);
   assert.deepEqual(rows, [
-    { recipient_phone: '01000000301', rendered_body: '30,000원 / 20,000원', status: 'cancelled', cancel_reason: 'phone_changed' },
-    { recipient_phone: '01000000302', rendered_body: '30,000원 / 20,000원', status: 'queued', cancel_reason: null },
+    { recipient_phone: '01000000301', rendered_body: '30,000원 / 20,000원\n문의 010-0000-0000', status: 'cancelled', cancel_reason: 'phone_changed' },
+    { recipient_phone: '01000000302', rendered_body: '30,000원 / 20,000원\n문의 010-0000-0000', status: 'queued', cancel_reason: null },
   ]);
 });
 

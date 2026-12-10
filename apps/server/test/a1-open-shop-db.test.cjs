@@ -2,7 +2,8 @@ const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const { after, before, test } = require('node:test');
 const { Client } = require('pg');
-const { openShop, reissueOwnerInvite, INVITE_DAYS } = require('../dist/provisioning/open-shop.js');
+const { openShop, recordOperatorConsent, reissueOwnerInvite, INVITE_DAYS } = require('../dist/provisioning/open-shop.js');
+const { DEFAULT_SMS_TEMPLATES } = require('@bv/sms');
 
 // A1 매장 열기(정본 M1 O-3, AC-O-3-1): 운영자 명령 한 번으로 매장·원장 자리·기본 문자 양식·설정 행·초대를 만든다.
 const admin = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
@@ -13,6 +14,8 @@ before(() => admin.connect());
 
 after(async () => {
   try {
+    await admin.query(`DELETE FROM crm.owner_consent WHERE user_id IN
+      (SELECT user_id FROM crm.user_membership WHERE shop_id = ANY($1))`, [created]);
     for (const table of ['owner_invite', 'sms_templates', 'shop_settings', 'user_membership']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [created]);
     }
@@ -48,15 +51,9 @@ test('명령 한 번으로 매장·설정 행·기본 문자 양식·원장 자�
   assert.deepEqual(shop, { name: 'A1 합성 매장', timezone: 'Asia/Seoul' });
   const settings = await admin.query('SELECT 1 FROM crm.shop_settings WHERE shop_id = $1', [shopId]);
   assert.equal(settings.rowCount, 1);
-  // 기본 문구(정본 부록 91.1, D-96·D-116): 메뉴·금액·"오늘" 없이, 사후 세 칸은 같은 문구.
-  const after = '[{매장 이름}] {고객 이름}님, 방문 감사합니다.';
-  const templates = await admin.query('SELECT template_key, body FROM crm.sms_templates WHERE shop_id = $1 ORDER BY 1', [shopId]);
-  assert.deepEqual(templates.rows, [
-    { template_key: 'post_amount', body: after },
-    { template_key: 'post_general', body: after },
-    { template_key: 'post_session', body: after },
-    { template_key: 'pre_visit', body: '[{매장 이름}] {고객 이름}님, {예약 날짜·시간} 약속이세요. 감사합니다.' },
-  ]);
+  // 기본 문구(정본 부록 91.1, D-96·D-116)는 빈 메뉴 대체 문구(D-123, @bv/sms)와 같다.
+  const templates = await admin.query('SELECT template_key, body FROM crm.sms_templates WHERE shop_id = $1', [shopId]);
+  assert.deepEqual(Object.fromEntries(templates.rows.map(({ template_key, body }) => [template_key, body])), { ...DEFAULT_SMS_TEMPLATES });
   const { rows: [owner] } = await admin.query('SELECT user_id, kakao_user_id FROM crm.user_membership WHERE shop_id = $1', [shopId]);
   assert.ok(owner.user_id);
   assert.equal(owner.kakao_user_id, null, '원장 카카오 계정은 초대를 쓸 때 묶인다');
@@ -176,3 +173,51 @@ test('이미 있는 매장은 019·027 기본 문구 그대로인 칸만 새 기
     { template_key: 'pre_visit', body: '[{매장 이름}] {고객 이름}님, {예약 날짜·시간} 약속이세요. 감사합니다.', version: 2 },
   ]);
 });
+
+// D-131 전환기: 대면 서명을 받은 매장은 운영자 명령으로 원장 동의를 기록한다. 원장이 초대를 쓰기 전에도 된다.
+const CONSENT = { version: 'synthetic-consent-v1', text: '합성 동의 문구' };
+
+test('D-131: 운영자 명령으로 원장 동의를 기록하고, 다시 돌려도 한 줄이며, 앱 역할은 그 동의를 읽는다', async () => {
+  const { shopId } = await open();
+  const first = await asProvisioner((client) => recordOperatorConsent(client, shopId, CONSENT));
+  assert.equal(first.recorded, true);
+  const again = await asProvisioner((client) => recordOperatorConsent(client, shopId, CONSENT));
+  assert.deepEqual(again, { userId: first.userId, recorded: false });
+  const { rows } = await admin.query('SELECT version, consent_text, source FROM crm.owner_consent WHERE user_id = $1', [first.userId]);
+  assert.deepEqual(rows, [{ version: CONSENT.version, consent_text: CONSENT.text, source: 'operator' }]);
+
+  // 서버 동의 검사(bv_app, 로그인한 원장 본인)가 이 기록을 본다.
+  await admin.query('BEGIN');
+  try {
+    await admin.query('SET LOCAL ROLE bv_app');
+    await admin.query("SELECT set_config('app.authenticated_user_id', $1, true)", [first.userId]);
+    const seen = await admin.query('SELECT version FROM crm.owner_consent WHERE user_id = $1', [first.userId]);
+    assert.deepEqual(seen.rows, [{ version: CONSENT.version }]);
+  } finally {
+    await admin.query('ROLLBACK');
+  }
+});
+
+test('D-131: 없는 매장이면 SHOP_NOT_FOUND이고 아무것도 남지 않는다', async () => {
+  await assert.rejects(asProvisioner((client) => recordOperatorConsent(client, '00000000-0000-4000-8000-000000000000', CONSENT)),
+    { code: 'SHOP_NOT_FOUND' });
+});
+
+test('D-131: 앱 역할은 운영자 동의(source operator)를 쓸 수 없고, 운영 역할은 원장 자리 밖 사용자에게 쓸 수 없다', async () => {
+  const { shopId } = await open();
+  const { rows: [{ user_id: userId }] } = await admin.query('SELECT user_id FROM crm.user_membership WHERE shop_id = $1', [shopId]);
+  await admin.query('BEGIN');
+  try {
+    await admin.query('SET LOCAL ROLE bv_app');
+    await admin.query("SELECT set_config('app.authenticated_user_id', $1, true)", [userId]);
+    await assert.rejects(admin.query(
+      "INSERT INTO crm.owner_consent (user_id, version, consent_text, source) VALUES ($1, 'v', 't', 'operator')", [userId]),
+    { code: '42501' });
+  } finally {
+    await admin.query('ROLLBACK');
+  }
+  await assert.rejects(asProvisioner((client) => client.query(
+    "INSERT INTO crm.owner_consent (user_id, version, consent_text, source) VALUES ($1, 'v', 't', 'operator')",
+    ['00000000-0000-4000-8000-000000000001'])), { code: '42501' });
+});
+

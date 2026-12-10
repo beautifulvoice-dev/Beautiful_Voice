@@ -37,10 +37,10 @@ describe('문자 양식 — 목록과 편집', () => {
     expect(within(list).getAllByRole('button').map((b) => b.querySelector('strong')?.textContent)).toEqual([
       '사전 예약 안내', '사후 완료 (횟수권 차감)', '사후 완료 (금액권 차감)', '사후 완료 (일반 방문)',
     ]);
-    expect(((await editor()) as HTMLTextAreaElement).value).toContain('예약 안내드립니다');
+    expect(((await editor()) as HTMLTextAreaElement).value).toContain('약속이세요. 감사합니다.');
     await userEvent.click(within(list).getByRole('button', { name: /사후 완료 \(금액권 차감\)/ }));
     expect(screen.getByRole('heading', { level: 2, name: '사후 완료 (금액권 차감)' })).toBeInTheDocument();
-    expect(((await editor()) as HTMLTextAreaElement).value).toContain('{오늘 차감 금액}');
+    expect(((await editor()) as HTMLTextAreaElement).value).toBe('[{매장 이름}] {고객 이름}님, 방문 감사합니다.');
   });
 
   it('변수 칩을 누르면 커서 자리에 넣고, 미리보기는 샘플 값으로 바뀐다({{ }}는 글자 그대로)', async () => {
@@ -97,13 +97,16 @@ describe('문자 양식 — 목록과 편집', () => {
 });
 
 describe('문자 양식 — @bv/sms 규칙(서버 #118과 같은 함수)', () => {
-  it('미리보기에 예시 기준 바이트·SMS/LMS가 보이고, 91바이트부터 LMS', async () => {
+  it('미리보기 끝에 "문의 번호" 꼬리말이 붙고, 꼬리말 포함 91바이트부터 LMS', async () => {
     renderAt('/settings/templates', createMemorySmsTemplateApi());
     const body = await editor();
     const preview = screen.getByRole('region', { name: '실시간 미리보기' });
-    expect(preview).toHaveTextContent(/예시 기준 \d+B · SMS/);
+    // 기본 사전 안내 문구는 꼬리말이 붙어 장문이 된다.
+    expect(preview).toHaveTextContent(/예시 기준 \d+B · LMS/);
     await userEvent.clear(body);
-    await userEvent.type(body, 'A'.repeat(90));
+    // 꼬리말 "\n문의 010-0000-0000" = 19B(M7-R1, 지울 수 없다)
+    await userEvent.type(body, 'A'.repeat(71));
+    expect(preview).toHaveTextContent('문의 010-0000-0000');
     expect(preview).toHaveTextContent('예시 기준 90B · SMS');
     await userEvent.type(body, 'A');
     expect(preview).toHaveTextContent('예시 기준 91B · LMS');

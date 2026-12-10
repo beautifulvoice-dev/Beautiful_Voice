@@ -1,5 +1,6 @@
 import type {
   Appointment, AppointmentListResponse, AppointmentSaved, AppointmentStatus, AppointmentStatusPatch, BookingWarning,
+  RevertibleAppointment, RevertibleAppointmentListResponse, UndoBlockedDetails,
 } from '@bv/contracts';
 import { changeStatus, OCCUPYING } from '@bv/scheduling/appointment-status';
 import type { Closure, Interval, ShopHours } from '@bv/scheduling/booking';
@@ -32,8 +33,9 @@ export class AppointmentM1Service {
   }
 
   async list(client: PoolClient, shopId: string, query: {
-    from: unknown; to: unknown; cursor?: string | string[]; limit?: string | string[];
-  }): Promise<AppointmentListResponse> {
+    from: unknown; to: unknown; revertible?: unknown; cursor?: string | string[]; limit?: string | string[];
+  }): Promise<AppointmentListResponse | RevertibleAppointmentListResponse> {
+    if (query.revertible !== undefined) return this.listRevertible(client, shopId, query);
     const range = readCalendarRange(query.from, query.to);
     const limit = parseLimit(query.limit);
     const cursor = decodeTimestampCursor(query.cursor);
@@ -43,19 +45,62 @@ export class AppointmentM1Service {
   }
 
   /**
+   * 지금 되돌릴 수 있는 예약(GET ?revertible=true, 설계 24 §5). 판정은 setStatus voided와 같은 REVERT_STATE다.
+   * 기한 내림차순·id 오름차순. 기간 조회 칸(from·to)과 함께 보내면 422.
+   */
+  async listRevertible(client: PoolClient, shopId: string, query: {
+    from: unknown; to: unknown; revertible?: unknown; cursor?: string | string[]; limit?: string | string[];
+  }): Promise<RevertibleAppointmentListResponse> {
+    const errors: FieldError[] = [];
+    if (query.revertible !== 'true') errors.push({ field: 'revertible', code: 'INVALID_VALUE' });
+    for (const field of ['from', 'to'] as const) if (query[field] !== undefined) errors.push({ field, code: 'NOT_ALLOWED' });
+    if (errors.length > 0) throw invalid(errors);
+    const limit = parseLimit(query.limit);
+    const cursor = decodeTimestampCursor(query.cursor);
+    const { rows } = await client.query<ViewRow & { until_cursor: string; revertible_until: Date }>(
+      `SELECT * FROM (SELECT ${VIEW_COLUMNS} ${REVERT_COLUMNS} ${VIEW_FROM} ${REVERT_JOIN}
+        WHERE a.shop_id = $1 AND a.revertible_until > clock_timestamp()) v
+        WHERE v.state = 'ok'
+          AND ($2::timestamptz IS NULL OR v.revertible_until < $2::timestamptz OR (v.revertible_until = $2::timestamptz AND v.id > $3::uuid))
+        ORDER BY v.revertible_until DESC, v.id LIMIT $4`,
+      [shopId, cursor?.v ?? null, cursor?.id ?? null, limit + 1]);
+    const { items, nextCursor } = toPage(rows, limit, (row) => ({ v: row.until_cursor, id: row.id }));
+    const appointments = await withConflicts(client, shopId, items);
+    return {
+      success: true,
+      data: {
+        appointments: appointments.map((a, i): RevertibleAppointment => ({ ...a, revertibleUntil: items[i]!.revertible_until.toISOString() })),
+        nextCursor,
+      },
+      error: null,
+    };
+  }
+
+  /**
    * 상태 바꾸기·정정(#42 PUT …/status, 설계 04 보강 §예약 취소와 상태 API). 판정은 @bv/scheduling changeStatus(결정 S5).
    * 취소를 되살리면 예약·차단 겹침을 warnings로 알리고 저장한다(설계 12 §3). 영업시간·휴무는 보지 않는다(Q2).
    * 예정 예약을 닫으면 같은 트랜잭션에서 미승인 완료 카드를 해제한다.
+   *
+   * 24시간 되돌리기(status voided, 설계 24 D5): options.revert를 넘긴 호출만 받는다(아니면 422 status INVALID_STATUS).
+   * 잠금 안에서 version → 이미 voided(NO_CHANGE) → UNDO_BLOCKED(NOT_REVERTIBLE → TARGET_CHANGED → EXPIRED) 순서로 본다.
+   * 문자 정리는 revert.settleSms(주드 S05·S06 몫)가 같은 트랜잭션에서 하고 경고를 돌려준다. 열려면 이 함수를 꼭 넘긴다.
+   * 안 나간 문자는 취소하고, 확정·사전 안내 중 한 통이라도 나갔으면 취소 문자 카드 한 장(D-143), 만료는 원래 예약 시각(D-144).
+   * PATCH는 settleSms와 발송 워커의 예약 상태 확인이 들어올 때까지 revert를 넘기지 않는다(설계 24 §7 J6).
    */
-  async setStatus(client: PoolClient, shopId: string, id: string, input: unknown): Promise<AppointmentSaved> {
+  async setStatus(
+    client: PoolClient, shopId: string, id: string, input: unknown,
+    options: { revert?: { settleSms: SettleRevertSms } } = {},
+  ): Promise<AppointmentSaved> {
     if (!UUID.test(id)) throw appointmentNotFound();
-    const { version, status } = readStatusInput(input);
+    const { version, status } = readStatusInput(input, options.revert !== undefined);
     await lockShopWrites(client, shopId);
     const cardId = status !== 'scheduled' ? await lockPendingCompletion(client, shopId, id) : undefined;
     const current = await loadCurrent(client, shopId, id, true);
     if (!current) throw appointmentNotFound();
     if (current.version !== version) throw versionConflict(current.version);
-    const change = changeStatus(current.status, status, { undoOfTask: false });
+    const revert = status === 'voided';
+    if (revert && current.status !== 'voided') await assertRevertible(client, shopId, id);
+    const change = changeStatus(current.status, status, { undoOfTask: revert });
     if (!change.ok) {
       throw change.error === 'NO_CHANGE'
         ? new ApiError(409, 'NO_CHANGE', '이미 같은 상태입니다.')
@@ -67,15 +112,21 @@ export class AppointmentM1Service {
     if (cardId && current.status === 'scheduled') await dismissPendingCompletion(client, shopId, cardId, 'status_changed');
     // 관리 완료에서 벗어나면 승인 카드·회차·대기 사후 문자를 정산하고, 남은 차감·이미 나간 문자를 경고로 알린다(§5.3).
     if (current.status === 'completed') warnings.push(...await revertCompletedCycle(client, shopId, id));
+    // 되돌리기: syncPreVisit보다 먼저(사유·id를 경고에 담게). 확정·사전 안내 중 한 통이라도 나갔으면 카드 한 장(D-143), 만료는 원래 예약 시각(D-144).
+    if (revert && options.revert) warnings.push(...await options.revert.settleSms(client, shopId, id));
     // 사전 안내는 완료면 취소, 그 밖(되돌리기 포함)이면 지금 상태로 다시 맞춘다(#135, §5.3-3).
     if (status !== 'completed') await syncPreVisit(client, shopId, id);
     else await cancelPreVisit(client, shopId, id);
     return saved(await this.find(client, shopId, id), warnings);
   }
 
-  /** source는 서버가 정한 출처(M12-R8, 설계 22 D8). 만든 뒤에는 바꾸지 않는다(D3). */
+  /**
+   * source는 서버가 정한 출처(M12-R8, 설계 22 D8). 만든 뒤에는 바꾸지 않는다(D3).
+   * revertible: 카드 수락·바로 반영 경로만 켠다 — 등록 때 DB 시각 + 24시간을 되돌리기 기한으로 남긴다(D-118, 설계 24 D4).
+   */
   async create(
     client: PoolClient, shopId: string, input: unknown, source: SourceChannel, aiAppliedAt: Date | null = null,
+    options: { revertible?: boolean } = {},
   ): Promise<AppointmentSaved> {
     const { values } = readInput(input, 'create');
     // 업무 조회 전에 매장 쓰기 잠금 — 차단 등록과 순서를 맞춘다(Q3). 이후 조회는 먼저 커밋된 예약·차단을 본다.
@@ -84,10 +135,13 @@ export class AppointmentM1Service {
     // 메뉴 이름은 저장 시점의 이름을 남긴다(menu_name_snapshot, 015) — 메뉴 이름이 나중에 바뀌어도 예약 쪽은 그대로.
     const { rows: [row] } = await client.query<{ id: string }>(
       `INSERT INTO crm.appointment_m1
-         (shop_id, customer_id, menu_id, staff_id, start_at, duration_min, cleanup_min, memo, menu_name_snapshot, created_source)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (SELECT m.name FROM crm.menu m WHERE m.shop_id = $1 AND m.id = $3), $9)
+         (shop_id, customer_id, menu_id, staff_id, start_at, duration_min, cleanup_min, memo, menu_name_snapshot, created_source,
+          revertible_until)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (SELECT m.name FROM crm.menu m WHERE m.shop_id = $1 AND m.id = $3), $9,
+               CASE WHEN $10::boolean THEN clock_timestamp() + interval '24 hours' END)
        RETURNING id`,
-      [shopId, next.customerId, next.menuId, next.staffId, next.start, next.durationMin, next.cleanupMin, next.memo, source]);
+      [shopId, next.customerId, next.menuId, next.staffId, next.start, next.durationMin, next.cleanupMin, next.memo, source,
+        options.revertible === true]);
     await syncPreVisit(client, shopId, row!.id, aiAppliedAt);
     return saved(await this.find(client, shopId, row!.id), warnings);
   }
@@ -343,7 +397,7 @@ export function parseInstant(value: unknown): Date | null {
 
 const SETTABLE: readonly AppointmentStatusPatch['status'][] = ['scheduled', 'completed', 'cancelled', 'no_show'];
 
-function readStatusInput(input: unknown): AppointmentStatusPatch {
+function readStatusInput(input: unknown, allowRevert: boolean): AppointmentStatusPatch {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) throw invalid([{ field: '', code: 'INVALID_SHAPE' }]);
   const body = input as Record<string, unknown>;
   const errors: FieldError[] = [];
@@ -352,8 +406,8 @@ function readStatusInput(input: unknown): AppointmentStatusPatch {
   if (!(typeof version === 'number' && Number.isInteger(version) && version >= 1)) {
     errors.push({ field: 'version', code: version === undefined ? 'REQUIRED' : 'INVALID_VERSION' });
   }
-  // 무효(voided)는 업무 되돌리기 전용이라 여기서 고를 수 없다(#42 enum).
-  const next = SETTABLE.find((candidate) => candidate === status);
+  // 무효(voided)는 24시간 되돌리기 전용이라 options.revert를 넘긴 호출만 고를 수 있다(설계 24 D5).
+  const next = [...SETTABLE, ...(allowRevert ? ['voided' as const] : [])].find((candidate) => candidate === status);
   if (!next) {
     errors.push({ field: 'status', code: status === undefined ? 'REQUIRED' : 'INVALID_STATUS' });
   }
@@ -361,13 +415,59 @@ function readStatusInput(input: unknown): AppointmentStatusPatch {
   return { version: version as number, status: next! };
 }
 
+// ── 24시간 되돌리기 판정(설계 24 D3-B·D4) ──
+/** 되돌리기 때 확정 문자 정리(주드 J2). 같은 트랜잭션에서 부르고, 응답에 실을 경고를 돌려준다. */
+export type SettleRevertSms = (client: PoolClient, shopId: string, appointmentId: string) => Promise<BookingWarning[]>;
+
+// 등록 스냅샷 = 이력 표(013)의 version 1 after_change(그 행의 칸 이름을 키로 쓰는 jsonb).
+// 손님·시작·시술 시간·정리 시간·담당자 다섯 칸과 상태만 본다. 메뉴·메모는 막지 않는다(D3-B).
+// 메뉴·메모만 고친 예약은 되돌릴 수 있다(D-145).
+// 상태가 한 번이라도 바뀌었으면(이력 status_changed) 지금 scheduled여도 막는다 — 완료 → 예정으로 바로잡은 예약은
+// 차감이 남아 있을 수 있어(revertCompletedCycle은 차감을 지우지 않음) 되돌리면 예약만 사라지고 차감은 남는다.
+// D-145의 "예약 상태가 바뀐 때"를 "한 번이라도 바뀜"으로 읽는다(완료를 거치면 차감이 남기 때문). 취소했다가 되살린 예약도 막힌다.
+
+const REVERT_JOIN = `LEFT JOIN crm.appointment_m1_event first_event
+  ON first_event.shop_id = a.shop_id AND first_event.appointment_id = a.id AND first_event.version = 1`;
+const REVERT_COLUMNS = `, a.revertible_until,
+  to_char(a.revertible_until AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS until_cursor,
+  CASE
+    WHEN a.revertible_until IS NULL THEN 'NOT_REVERTIBLE'
+    WHEN a.status <> 'scheduled' OR first_event.after_change IS NULL
+      OR (first_event.after_change->>'customer_id')::uuid IS DISTINCT FROM a.customer_id
+      OR (first_event.after_change->>'start_at')::timestamptz IS DISTINCT FROM a.start_at
+      OR (first_event.after_change->>'duration_min')::integer IS DISTINCT FROM a.duration_min
+      OR (first_event.after_change->>'cleanup_min')::integer IS DISTINCT FROM a.cleanup_min
+      OR (first_event.after_change->>'staff_id')::uuid IS DISTINCT FROM a.staff_id
+      OR EXISTS (SELECT 1 FROM crm.appointment_m1_event e
+                  WHERE e.shop_id = a.shop_id AND e.appointment_id = a.id AND e.event_type = 'status_changed') THEN 'TARGET_CHANGED'
+    WHEN clock_timestamp() >= a.revertible_until THEN 'EXPIRED'
+    ELSE 'ok'
+  END AS state`;
+
+const UNDO_MESSAGE: Record<UndoBlockedDetails['reason'], string> = {
+  NOT_REVERTIBLE: '되돌릴 수 있는 예약이 아니에요.',
+  TARGET_CHANGED: '등록 뒤 손님·시각·시술·정리 시간·담당자·상태가 바뀌어 되돌릴 수 없어요. 캘린더에서 직접 고쳐 주세요.',
+  EXPIRED: '등록 후 24시간이 지나 되돌릴 수 없어요. 캘린더에서 직접 고쳐 주세요.',
+};
+
+/** 잠금 안에서 부른다. 되돌릴 수 없으면 409 UNDO_BLOCKED(details.reason). */
+async function assertRevertible(client: PoolClient, shopId: string, id: string): Promise<void> {
+  const { rows: [row] } = await client.query<{ state: UndoBlockedDetails['reason'] | 'ok' }>(
+    `SELECT a.id ${REVERT_COLUMNS} FROM crm.appointment_m1 a ${REVERT_JOIN} WHERE a.shop_id = $1 AND a.id = $2`, [shopId, id]);
+  if (!row) throw appointmentNotFound();
+  if (row.state === 'ok') return;
+  const details: UndoBlockedDetails = { reason: row.state };
+  throw new ApiError(409, 'UNDO_BLOCKED', UNDO_MESSAGE[row.state], { ...details });
+}
+
 // ── 출력·오류 ──
 // 메뉴 이름은 예약에 저장한 스냅샷(015)이다 — 메뉴 이름이 나중에 바뀌어도 예약 카드는 그대로.
-const VIEW_SELECT = `SELECT to_char(a.start_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS start_cursor,
+const VIEW_COLUMNS = `to_char(a.start_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS start_cursor,
               a.id, a.customer_id, a.menu_id, a.staff_id, a.start_at, a.duration_min, a.cleanup_min, a.memo, a.status,
-              a.version, a.created_at, a.updated_at, c.name AS customer_name, a.menu_name_snapshot AS menu_name
-         FROM crm.appointment_m1 a
+              a.version, a.created_at, a.updated_at, c.name AS customer_name, a.menu_name_snapshot AS menu_name`;
+const VIEW_FROM = `FROM crm.appointment_m1 a
          JOIN crm.customer c ON c.shop_id = a.shop_id AND c.id = a.customer_id`;
+const VIEW_SELECT = `SELECT ${VIEW_COLUMNS} ${VIEW_FROM}`;
 
 export function versionConflict(currentVersion: number): ApiError<'VERSION_CONFLICT'> {
   return new ApiError(409, 'VERSION_CONFLICT', '다른 곳에서 먼저 고쳤습니다. 새로 불러와 주세요.', { currentVersion });

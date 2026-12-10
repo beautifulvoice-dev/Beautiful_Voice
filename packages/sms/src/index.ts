@@ -11,6 +11,7 @@ export const VARIABLE_KEYS = {
   '지갑 잔액': 'walletBalance',
   '오늘 차감 횟수': 'deductedSessions',
   '남은 횟수': 'remainingSessions',
+  '원장 연락 번호': 'ownerContactPhone',
 } as const;
 export type VariableName = keyof typeof VARIABLE_KEYS;
 export type VariableKey = (typeof VARIABLE_KEYS)[VariableName];
@@ -21,7 +22,7 @@ export type SmsTemplateValues = Partial<
   & { appointmentStart: Date | null; timezone: string }
 >;
 
-const COMMON: readonly VariableKey[] = ['customerName', 'shopName', 'shopLocation', 'appointmentStart', 'menuName'];
+const COMMON: readonly VariableKey[] = ['customerName', 'shopName', 'shopLocation', 'appointmentStart', 'menuName', 'ownerContactPhone'];
 const BALANCES: readonly VariableKey[] = ['passName', 'walletBalance', 'remainingSessions'];
 export const ALLOWED: Readonly<Record<SmsTemplateSlot, readonly VariableKey[]>> = {
   pre_visit: [...COMMON, ...BALANCES],
@@ -34,6 +35,11 @@ const SMS_MAX_BYTES = 90;
 const BODY_MAX_BYTES = 2000;
 const LMS_TITLE_MAX_BYTES = 40;
 const NUMBER = new Intl.NumberFormat('ko-KR');
+// 모든 문자 끝에 서버가 붙이는 꼬리말(M7-R1·D-38). 양식에서 지울 수 없고 길이에 들어간다.
+// ASSUMPTION: 줄바꿈 한 번 뒤 "문의 010-0000-0000". 정본은 "끝에 붙인다"만 정했다.
+const footer = (phone: string) => `\n문의 ${phone}`;
+// 양식 저장 때는 번호를 모르므로 가장 긴 꼴(하이픈 포함 13자)로 길이를 검사한다.
+const LONGEST_FOOTER = footer('000-0000-0000');
 
 export type TemplateError =
   | { code: 'EMPTY_BODY' | 'MISSING_TITLE' }
@@ -46,7 +52,12 @@ type Token = { literal: string } | { key: VariableKey; name: VariableName; index
 /** Errors identify UTF-16 offsets in the text the editor or preview displays. */
 export function validateSmsTemplate(slot: SmsTemplateSlot, body: string): Result<{ byteLength: number }> {
   const parsed = readTemplate(slot, body);
-  return parsed.ok ? { ok: true, value: { byteLength: parsed.value.byteLength } } : parsed;
+  if (!parsed.ok) return parsed;
+  const withFooter = measureText(body + LONGEST_FOOTER, 'body', BODY_MAX_BYTES);
+  if (withFooter.ok) return { ok: true, value: { byteLength: withFooter.value } };
+  return withFooter.error.code === 'BODY_TOO_LONG'
+    ? { ok: false, error: { ...withFooter.error, index: Math.min(withFooter.error.index, body.length) } }
+    : withFooter;
 }
 
 export type RenderedSms = {
@@ -55,10 +66,23 @@ export type RenderedSms = {
   negativeBalances: ('walletBalance' | 'remainingSessions')[];
 } & ({ messageType: 'SMS' } | { messageType: 'LMS'; title: string });
 
+const VISIT_THANKS = '[{매장 이름}] {고객 이름}님, 방문 감사합니다.';
+/** 정본 부록 91.1 기본 문구(D-96·D-116). 031 `crm.default_sms_templates()`와 같아야 한다(a1-open-shop-db 테스트가 비교). */
+export const DEFAULT_SMS_TEMPLATES: Readonly<Record<SmsTemplateSlot, string>> = {
+  pre_visit: '[{매장 이름}] {고객 이름}님, {예약 날짜·시간} 약속이세요. 감사합니다.',
+  post_session: VISIT_THANKS,
+  post_amount: VISIT_THANKS,
+  post_general: VISIT_THANKS,
+};
+
 /** Use the same renderer for a preview and for rendering immediately before queueing. */
 export function renderSmsTemplate(slot: SmsTemplateSlot, body: string, values: SmsTemplateValues): Result<RenderedSms> {
   const parsed = readTemplate(slot, body);
   if (!parsed.ok) return parsed;
+  // D-123: 메뉴가 빈 예약에 `{메뉴}` 양식이 걸리면 그 문자만 기본 문구로. 기본 문구엔 `{메뉴}`가 없어 한 번만 돈다.
+  if (!values.menuName?.trim() && parsed.value.tokens.some((token) => 'key' in token && token.key === 'menuName')) {
+    return renderSmsTemplate(slot, DEFAULT_SMS_TEMPLATES[slot], values);
+  }
   let rendered = '';
   const negativeBalances = new Set<'walletBalance' | 'remainingSessions'>();
   for (const token of parsed.value.tokens) {
@@ -79,6 +103,12 @@ export function renderSmsTemplate(slot: SmsTemplateSlot, body: string, values: S
     }
     rendered += formatted;
   }
+  // 원장 연락 번호가 없으면 어떤 문자도 만들지 않는다(M7-R14·D-73). 이유는 빠진 변수와 같게 돌려준다.
+  const owner = { variable: '원장 연락 번호', index: body.length };
+  if (!values.ownerContactPhone?.trim()) return { ok: false, error: { code: 'MISSING_VARIABLE', ...owner } };
+  const ownerPhone = formatValue('ownerContactPhone', values.ownerContactPhone);
+  if (ownerPhone === null) return { ok: false, error: { code: 'INVALID_VARIABLE_VALUE', ...owner } };
+  rendered += footer(ownerPhone);
   const measured = measureText(rendered, 'body', BODY_MAX_BYTES);
   if (!measured.ok) return measured;
   const result = { body: rendered, byteLength: measured.value, negativeBalances: [...negativeBalances] };
@@ -154,6 +184,13 @@ function formatValue(key: VariableKey, value: string | number | Date, timezone =
       if (typeof value !== 'number' || !Number.isSafeInteger(value)) return null;
       if ((key === 'deductedAmount' || key === 'deductedSessions') && value <= 0) return null;
       return NUMBER.format(value) + (key === 'deductedAmount' || key === 'walletBalance' ? '원' : '회');
+    }
+    case 'ownerContactPhone': {
+      // 숫자만 저장된 번호(034 CHECK)를 읽기 쉽게: 01000000000 → 010-0000-0000, 0200000000 → 02-0000-0000.
+      if (typeof value !== 'string' || !/^0\d{8,10}$/u.test(value)) return null;
+      return value.startsWith('02')
+        ? value.replace(/^(02)(\d{3,4})(\d{4})$/u, '$1-$2-$3')
+        : value.replace(/^(\d{3})(\d{3,4})(\d{4})$/u, '$1-$2-$3');
     }
     default:
       return typeof value === 'string' ? value : null;

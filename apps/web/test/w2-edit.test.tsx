@@ -200,3 +200,79 @@ describe('W2 바꾸기', () => {
     expect(sent[1]).toEqual(sent[0]);
   });
 });
+
+describe('되돌릴 수 있는 예약의 메뉴 고르기(D-148)', () => {
+  // 최유나 11:30은 메뉴가 비어 있고 시술 90분·정리 0분이다.
+  const MENUS = [
+    { id: 'same', name: '같은 시간 메뉴', durationMin: 90, cleanupMin: 0 },
+    { id: 'long', name: '긴 메뉴', durationMin: 120, cleanupMin: null },
+    { id: 'half', name: '정리 안 정한 메뉴', durationMin: 90, cleanupMin: null },
+    { id: 'full', name: '정리 있는 메뉴', durationMin: 120, cleanupMin: 10 },
+  ];
+  const NOTICE = '시술 시간도 바뀌어 되돌리기가 막혀요';
+  const HOUR = 3_600_000;
+  /** menuId를 주면 최유나 예약에 그 메뉴가 이미 붙어 있다. */
+  async function openRevertible(until: string | null, menuId?: string) {
+    const seed = seedCalendar('2026-11-18');
+    if (menuId) Object.assign(seed.appointments.find((item) => item.customerName === '최유나')!, { menuId, menuName: MENUS.find((m) => m.id === menuId)!.name });
+    const base = createMemoryCalendarApi(seed, MENUS);
+    const update = vi.spyOn(base, 'updateAppointment');
+    renderAt({ ...base, revertibleUntil: async () => until });
+    return { sheet: await openEdit(), update };
+  }
+  const pickMenu = (sheet: HTMLElement, name: string) => userEvent.click(within(sheet).getByRole('radio', { name }));
+
+  it('메뉴 기본값으로 시술 시간이 바뀌면 안내 한 줄을 보이고, 저장은 막지 않는다', async () => {
+    const { sheet, update } = await openRevertible(new Date(Date.now() + 5 * HOUR).toISOString());
+    expect(within(sheet).queryByText(NOTICE)).not.toBeInTheDocument();
+    await pickMenu(sheet, '긴 메뉴');
+    expect(await within(sheet).findByText(NOTICE)).toBeInTheDocument();
+    await save(sheet);
+    await closed();
+    expect(update.mock.calls[0]![1]).toMatchObject({ menuId: 'long', durationMin: 120 });
+  });
+
+  it('시술·정리 시간이 그대로인 메뉴면 안내가 없다. 시간이 바뀌는 메뉴로 바꾸면 그때 보인다', async () => {
+    const { sheet } = await openRevertible(new Date(Date.now() + 5 * HOUR).toISOString());
+    await pickMenu(sheet, '같은 시간 메뉴');
+    await waitFor(() => expect(within(sheet).getByRole('radio', { name: '같은 시간 메뉴' })).toBeChecked());
+    expect(within(sheet).queryByText(NOTICE)).not.toBeInTheDocument();
+    await pickMenu(sheet, '긴 메뉴');
+    expect(await within(sheet).findByText(NOTICE)).toBeInTheDocument();
+  });
+
+  it('원래 메뉴로 돌아와도 다른 메뉴가 넣은 정리 시간이 남아 있으면 안내를 유지하고, 시간이 원래대로면 숨긴다', async () => {
+    const { sheet } = await openRevertible(new Date(Date.now() + 5 * HOUR).toISOString(), 'half');
+    const cleanup = within(sheet).getByRole('group', { name: '정리 시간' });
+    await pickMenu(sheet, '정리 있는 메뉴');
+    expect(await within(sheet).findByText(NOTICE)).toBeInTheDocument();
+    // 원래 메뉴는 정리 시간을 안 정해서 10분이 남는다(시술 시간만 90분으로 돌아온다).
+    await pickMenu(sheet, '정리 안 정한 메뉴');
+    await waitFor(() => expect(within(sheet).getByRole('group', { name: '시술 시간' })).toHaveTextContent('90분'));
+    expect(cleanup).toHaveTextContent('10분');
+    expect(within(sheet).getByText(NOTICE)).toBeInTheDocument();
+    await pickMenu(sheet, '같은 시간 메뉴');
+    await waitFor(() => expect(within(sheet).queryByText(NOTICE)).not.toBeInTheDocument());
+    await pickMenu(sheet, '정리 안 정한 메뉴');
+    await waitFor(() => expect(within(sheet).getByRole('radio', { name: '정리 안 정한 메뉴' })).toBeChecked());
+    expect(within(sheet).queryByText(NOTICE)).not.toBeInTheDocument();
+  });
+
+  it('메뉴를 고르지 않고 시술 시간만 직접 고치면 안내가 없다(메뉴를 골라 바뀔 때의 안내)', async () => {
+    const { sheet } = await openRevertible(new Date(Date.now() + 5 * HOUR).toISOString());
+    const duration = within(sheet).getByRole('group', { name: '시술 시간' });
+    await userEvent.click(within(duration).getByRole('button', { name: /분 늘리기/ }));
+    await waitFor(() => expect(duration).not.toHaveTextContent('90분'));
+    expect(within(sheet).queryByText(NOTICE)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['되돌리기 대상이 아닌 예약', null],
+    ['기한이 지난 예약', new Date(Date.now() - HOUR).toISOString()],
+  ])('%s은 시간이 바뀌는 메뉴를 골라도 안내가 없다', async (_label, until) => {
+    const { sheet } = await openRevertible(until);
+    await pickMenu(sheet, '긴 메뉴');
+    await waitFor(() => expect(within(sheet).getByRole('group', { name: '시술 시간' })).toHaveTextContent('120분'));
+    expect(within(sheet).queryByText(NOTICE)).not.toBeInTheDocument();
+  });
+});
