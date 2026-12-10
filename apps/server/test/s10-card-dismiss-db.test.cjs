@@ -24,6 +24,7 @@ before(async () => {
   await admin.connect();
   await database.onModuleInit();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'S10 shop'), ($2, 'S10 other shop')", shops);
+  await admin.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = ANY($1::uuid[])", [shops]);
   await admin.query("INSERT INTO crm.menu (id, shop_id, name, default_price) VALUES ($1, $2, 'Synthetic menu', 30000)", [menu, shop]);
 });
 

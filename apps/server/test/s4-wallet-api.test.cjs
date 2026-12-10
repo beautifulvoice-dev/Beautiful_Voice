@@ -80,8 +80,14 @@ async function call(method, path, { cookie = ownerA, body, key = randomUUID(), a
 }
 const issue = (body, opts) => call('POST', '/api/passes', { body: { customerId: customerA, name: '합성 10회권', menuId: menuA, sessions: 10, ...body }, ...opts });
 const record = (body, opts) => call('POST', '/api/wallet-entries', { body: { customerId: customerA, unitType: 'amount', label: 'payment', value: 1000, ...body }, ...opts });
-const summary = (customerId, opts) => call('GET', `/api/wallets/${customerId}`, opts);
-const entries = (query, opts) => call('GET', `/api/wallet-entries?${new URLSearchParams(query)}`, opts);
+// 고객 아래 조회는 공통 응답이다 — 성공이면 data, 실패면 error를 본문으로 풀어 본다.
+const unwrap = (res) => ({ ...res, body: res.body.success ? res.body.data : res.body.error });
+const summary = async (customerId, opts) => {
+  const res = unwrap(await call('GET', `/api/customers/${customerId}/wallet`, opts));
+  return res.status === 200 ? { ...res, body: res.body.wallet } : res;
+};
+const entries = async ({ customerId, ...query }, opts) =>
+  unwrap(await call('GET', `/api/customers/${customerId}/wallet/entries?${new URLSearchParams(query)}`, opts));
 const fieldCodes = (res) => res.body.details.fields.map((f) => `${f.field}:${f.code}`).sort();
 
 test('세션이 없거나 위조면 모든 지갑 주소가 401', async () => {
@@ -98,7 +104,7 @@ test('세션이 없거나 위조면 모든 지갑 주소가 401', async () => {
 
 test('발급 → 요약 → 결제·차감 → 음수 허용, 응답에 적용 직후 값, 선불금은 발급과 무관', async () => {
   const empty = await summary(customerA2);
-  assert.deepEqual([empty.status, empty.body], [200, { customerId: customerA2, prepaidBalance: 0, passes: [] }]);
+  assert.deepEqual([empty.status, empty.body], [200, { prepaidBalance: 0, passes: [] }]);
 
   const pass = await issue({ customerId: customerA2, isPrimary: true });
   assert.equal(pass.status, 201);
@@ -131,34 +137,37 @@ test('거래 목록: 항목별·최신순·커서로 이어 읽고, 삭제 표�
 
   const first = await entries({ customerId: customerA, unitType: 'sessions', passId: pass.body.id, limit: '3' });
   assert.equal(first.status, 200);
-  assert.deepEqual(first.body.items.map((e) => e.id), [made[4], made[3], made[1]]);
+  assert.deepEqual(first.body.walletEntries.map((e) => e.id), [made[4], made[3], made[1]]);
   assert.ok(first.body.nextCursor);
   const second = await entries({ customerId: customerA, unitType: 'sessions', passId: pass.body.id, limit: '3', cursor: first.body.nextCursor });
-  assert.deepEqual(second.body.items.map((e) => [e.label, e.signedDelta]), [['deduct', -1], ['payment', 10]]);
+  assert.deepEqual(second.body.walletEntries.map((e) => [e.label, e.signedDelta]), [['deduct', -1], ['payment', 10]]);
   assert.equal(second.body.nextCursor, null);
-  assert.deepEqual(Object.keys(second.body.items[0]).sort(), ['appointmentId', 'cancellableUntil', 'createdAt', 'customerId', 'cycleSeq', 'id',
+  assert.deepEqual(Object.keys(second.body.walletEntries[0]).sort(), ['appointmentId', 'cancellableUntil', 'createdAt', 'cycleSeq', 'id',
     'label', 'memo', 'passId', 'reversesEntryId', 'signedDelta', 'unitType', 'updatedAt', 'version'].sort());
 
   const prepaid = await entries({ customerId: customerA, unitType: 'amount' });
-  assert.ok(prepaid.body.items.every((e) => e.unitType === 'amount' && e.passId === null));
-  assert.ok(prepaid.body.items.some((e) => e.signedDelta === 777));
+  assert.ok(prepaid.body.walletEntries.every((e) => e.unitType === 'amount' && e.passId === null));
+  assert.ok(prepaid.body.walletEntries.some((e) => e.signedDelta === 777));
 
   assert.deepEqual((await entries({ customerId: customerA, unitType: 'amount', cursor: 'not*valid' })).body.code, 'INVALID_CURSOR');
   assert.equal((await entries({ customerId: customerA, unitType: 'amount', limit: '0' })).body.code, 'INVALID_LIMIT');
   assert.deepEqual(fieldCodes(await entries({ customerId: customerA, unitType: 'sessions' })), ['passId:REQUIRED']);
   assert.deepEqual(fieldCodes(await entries({ customerId: customerA, unitType: 'amount', passId: pass.body.id })), ['passId:MUST_BE_EMPTY']);
-  assert.deepEqual(fieldCodes(await entries({ unitType: 'coins', shopId: shopB })), ['customerId:REQUIRED', 'shopId:UNKNOWN_FIELD', 'unitType:INVALID_VALUE']);
+  assert.deepEqual(fieldCodes(await entries({ customerId: customerA, unitType: 'coins', shopId: shopB })), ['shopId:UNKNOWN_FIELD', 'unitType:INVALID_VALUE']);
   assert.equal((await entries({ customerId: customerA2, unitType: 'sessions', passId: pass.body.id })).status, 404, '다른 고객의 횟수권');
 });
 
-test('고객 하위 GET은 같은 지갑·거래를 읽고 부모 ID 없이 커서를 연결한다', async () => {
+test('옛 지갑 조회 2개는 404 — 조회는 고객 아래 주소로만', async () => {
+  assert.equal((await call('GET', `/api/wallets/${customerA}`)).status, 404);
+  assert.equal((await call('GET', `/api/wallet-entries?customerId=${customerA}&unitType=amount`)).status, 404);
+});
+
+test('고객 하위 GET은 공통 응답으로 지갑·거래를 읽고 부모 ID 없이 커서를 연결한다', async () => {
   const path = `/api/customers/${customerA}/wallet`;
-  const legacy = await summary(customerA);
   const nested = await call('GET', path);
   assert.deepEqual([nested.status, nested.body.success, nested.body.error], [200, true, null]);
   assert.deepEqual(Object.keys(nested.body.data), ['wallet', 'prepaidBalance', 'passes']);
   assert.ok(!Object.hasOwn(nested.body.data.wallet, 'customerId'));
-  assert.deepEqual({ ...nested.body.data.wallet, customerId: customerA }, legacy.body);
   // 1단계 호환: 배포 전에 열어 둔 웹이 읽는 옛 칸도 같은 값이다.
   const { wallet, ...old } = nested.body.data;
   assert.deepEqual(old, wallet);
@@ -171,9 +180,7 @@ test('고객 하위 GET은 같은 지갑·거래를 읽고 부모 ID 없이 커�
   assert.equal(first.body.success, true);
   assert.equal(first.body.error, null);
   const walletEntries = [...first.body.data.walletEntries, ...next.body.data.walletEntries];
-  const previous = await entries({ customerId: customerA, unitType: 'sessions', passId: pass.body.id });
   assert.ok(walletEntries.every((entry) => !Object.hasOwn(entry, 'customerId')));
-  assert.deepEqual(walletEntries.map((entry) => ({ ...entry, customerId: customerA })), previous.body.items);
   assert.deepEqual(walletEntries.map(({ signedDelta }) => signedDelta), [-1, 10]);
   assert.equal(next.body.data.nextCursor, null);
 
@@ -232,7 +239,7 @@ test('다른 매장: 경로의 고객은 404, 본문의 고객은 422, 목록·�
   const cross = await record({ unitType: 'sessions', passId: pass.body.id, label: 'deduct' }, { cookie: ownerB });
   assert.deepEqual([cross.status, fieldCodes(cross)], [422, ['customerId:NOT_FOUND']]);
   assert.deepEqual(fieldCodes(await issue({}, { cookie: ownerB })), ['customerId:NOT_FOUND']);
-  assert.deepEqual((await summary(customerB, { cookie: ownerB })).body, { customerId: customerB, prepaidBalance: 0, passes: [] });
+  assert.deepEqual((await summary(customerB, { cookie: ownerB })).body, { prepaidBalance: 0, passes: [] });
 });
 
 test('멱등: 키 없으면 400, 같은 키·같은 요청은 처음 응답을 재생(한 번만 기록), 같은 키·다른 요청은 422', async () => {

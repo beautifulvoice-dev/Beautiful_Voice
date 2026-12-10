@@ -1,7 +1,7 @@
 // 문자 양식 창구(BEA-169). 화면은 이 인터페이스만 안다.
 // 실제 API는 `GET /api/sms-templates`, `PATCH /api/sms-templates/{id}`(계약 #116, 서버 #118) — httpApi.ts.
 import type { SmsTemplateInvalidReason } from '@bv/contracts';
-import { validateSmsTemplate } from '@bv/sms';
+import { DEFAULT_SMS_TEMPLATES, validateSmsTemplate } from '@bv/sms';
 import { createContext, useContext, useMemo } from 'react';
 import { FAKE_API } from '@/lib/apiMode';
 import { http } from '@/lib/http';
@@ -28,16 +28,9 @@ export interface SmsTemplateApi {
   update(id: string, body: string, options?: { version?: number; idempotencyKey?: string }): Promise<SmsTemplate>;
 }
 
-/** 합성 기본 문구(디자인 시안 예시). 실제 기본 문구는 매장을 만들 때 서버가 넣는다(T5). */
-const DEFAULTS: SmsTemplate[] = [
-  { id: 't-pre', key: 'pre_visit', version: 1, body: '[{매장 이름}] {고객 이름}님, {예약 날짜·시간} {메뉴} 예약 안내드립니다.' },
-  {
-    id: 't-session', key: 'post_session', version: 1,
-    body: '[{매장 이름}] {고객 이름}님, 오늘 {메뉴} 받으시느라 고생 많으셨습니다.\n오늘 {오늘 차감 횟수} 차감되어 남은 횟수는 {남은 횟수}입니다.',
-  },
-  { id: 't-amount', key: 'post_amount', version: 1, body: '[{매장 이름}] {고객 이름}님, 오늘 {오늘 차감 금액} 차감 후 잔액 {지갑 잔액}입니다.' },
-  { id: 't-general', key: 'post_general', version: 1, body: '[{매장 이름}] {고객 이름}님, 오늘 방문해 주셔서 감사합니다.' },
-];
+/** 기본 문구(정본 부록 91.1). 실제 기본 문구는 매장을 만들 때 서버가 같은 문구로 넣는다(031). */
+const DEFAULTS: SmsTemplate[] = ([['t-pre', 'pre_visit'], ['t-session', 'post_session'], ['t-amount', 'post_amount'], ['t-general', 'post_general']] as const)
+  .map(([id, key]) => ({ id, key, version: 1, body: DEFAULT_SMS_TEMPLATES[key] }));
 
 /** 서버 전 임시 저장소(브라우저 메모리). 한 매장 기준. */
 export function createMemorySmsTemplateApi(seed: SmsTemplate[] = DEFAULTS): SmsTemplateApi {

@@ -1,15 +1,16 @@
-import type { Page, PassSummary, WalletEntry, WalletSummary } from '@bv/contracts';
+import type { CustomerWalletSummary, Page, PassSummary, WalletEntry } from '@bv/contracts';
 import { deductCancelDeadline } from '@bv/wallet';
 import type { PoolClient } from 'pg';
 import { invalid, notFound, UUID, type FieldError } from '../appointments-m1/appointment-m1.service';
 import { ApiError } from '../common/api-error';
 import { decodeCursor, parseLimit, toPage } from '../common/pagination';
+import { entryRevised } from './deduct-cancel-sms';
 
 // 지갑 읽기(설계 13 §3 D5). 고객 상세는 요약을 먼저 읽고, 원장이 항목을 누르면 그 항목의 거래만 읽는다.
 // 잔액은 삭제 표시가 없는 원장 행의 합계다(음수 그대로).
 
-/** GET /api/wallets/{customerId} — 선불 잔액 + 보이는 횟수권(대표 먼저, 그다음 발급순). */
-export async function walletSummary(client: PoolClient, shopId: string, customerId: string): Promise<WalletSummary> {
+/** GET /api/customers/{customerId}/wallet — 선불 잔액 + 보이는 횟수권(대표 먼저, 그다음 발급순). */
+export async function walletSummary(client: PoolClient, shopId: string, customerId: string): Promise<CustomerWalletSummary> {
   await requireCustomerPath(client, shopId, customerId);
   const { rows: [prepaid] } = await client.query<{ total: string }>(
     `SELECT coalesce(sum(signed_delta), 0)::bigint AS total FROM crm.wallet_entry
@@ -24,13 +25,12 @@ export async function walletSummary(client: PoolClient, shopId: string, customer
       GROUP BY p.id
       ORDER BY p.is_primary DESC, p.created_at, p.id`, [shopId, customerId]);
   return {
-    customerId,
     prepaidBalance: Number(prepaid!.total),
     passes: passes.map((p) => ({ ...p, remainingSessions: Number(p.remainingSessions) })),
   };
 }
 
-const LIST_QUERY_FIELDS = new Set(['customerId', 'unitType', 'passId', 'cursor', 'limit']);
+const LIST_QUERY_FIELDS = new Set(['unitType', 'passId', 'cursor', 'limit']);
 const CURSOR_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
 
 function isWalletCursorTimestamp(value: string | number): boolean {
@@ -43,18 +43,15 @@ function isWalletCursorTimestamp(value: string | number): boolean {
   return !Number.isNaN(date.getTime()) && date.toISOString() === milliseconds;
 }
 
-/** GET /api/wallet-entries — 한 항목(선불금 또는 횟수권 하나)의 거래, 최신순. 커서 = (발생 시각 µs, id). */
+/** GET /api/customers/{customerId}/wallet/entries — 한 항목(선불금 또는 횟수권 하나)의 거래, 최신순. 커서 = (발생 시각 µs, id). */
 export async function walletEntries(
-  client: PoolClient, shopId: string, query: Record<string, string | string[] | undefined>, pathCustomerId?: string,
+  client: PoolClient, shopId: string, query: Record<string, string | string[] | undefined>, customerId: string,
 ): Promise<Page<WalletEntry>> {
-  if (pathCustomerId !== undefined && !UUID.test(pathCustomerId)) throw notFound('고객을 찾을 수 없습니다.');
+  if (!UUID.test(customerId)) throw notFound('고객을 찾을 수 없습니다.');
   const errors: FieldError[] = Object.keys(query)
-    .filter((k) => !LIST_QUERY_FIELDS.has(k) || (pathCustomerId !== undefined && k === 'customerId'))
+    .filter((k) => !LIST_QUERY_FIELDS.has(k))
     .map((field) => ({ field, code: 'UNKNOWN_FIELD' }));
   const { unitType, passId } = query;
-  const customerId = pathCustomerId ?? query.customerId;
-  if (customerId === undefined) errors.push({ field: 'customerId', code: 'REQUIRED' });
-  else if (typeof customerId !== 'string' || !UUID.test(customerId)) errors.push({ field: 'customerId', code: 'INVALID_ID' });
   if (unitType === undefined) errors.push({ field: 'unitType', code: 'REQUIRED' });
   else if (unitType !== 'amount' && unitType !== 'sessions') errors.push({ field: 'unitType', code: 'INVALID_VALUE' });
   if (unitType === 'sessions' && passId === undefined) errors.push({ field: 'passId', code: 'REQUIRED' });
@@ -67,7 +64,7 @@ export async function walletEntries(
     throw new ApiError(400, 'INVALID_CURSOR', 'cursor is invalid');
   }
 
-  await requireCustomerPath(client, shopId, customerId as string);
+  await requireCustomerPath(client, shopId, customerId);
   const pass = unitType === 'sessions' ? passId as string : null;
   if (pass !== null) {
     const { rowCount } = await client.query('SELECT 1 FROM crm.customer_pass WHERE shop_id = $1 AND customer_id = $2 AND id = $3',
@@ -78,7 +75,9 @@ export async function walletEntries(
     `SELECT id, customer_id, unit_type, pass_id, label, signed_delta, appointment_id, cycle_seq, reverses_entry_id, memo, version,
             created_at, updated_at, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at,
             (label = 'deduct' AND appointment_id IS NOT NULL AND NOT EXISTS (
-              SELECT 1 FROM crm.wallet_entry c WHERE c.shop_id = e.shop_id AND c.reverses_entry_id = e.id)) AS cancellable
+              SELECT 1 FROM crm.wallet_entry c WHERE c.shop_id = e.shop_id AND c.reverses_entry_id = e.id)
+              -- 값을 고친 차감은 차감취소가 막힌다(D-138. 메모만 고친 것은 아니다, D-156).
+              AND NOT ${entryRevised('e')}) AS cancellable
        FROM crm.wallet_entry e
       WHERE shop_id = $1 AND customer_id = $2 AND unit_type = $3 AND pass_id IS NOT DISTINCT FROM $4::uuid AND deleted_at IS NULL
         AND ($5::timestamptz IS NULL OR (created_at, id) < ($5::timestamptz, $6::uuid))
@@ -89,7 +88,7 @@ export async function walletEntries(
   return { items: page.items.map(toWalletEntry), nextCursor: page.nextCursor };
 }
 
-/** 경로·쿼리의 고객: 이 매장에 없으면 404(본문의 고객은 422 — 공통 지갑 함수가 정한다). */
+/** 경로의 고객: 이 매장에 없으면 404(본문의 고객은 422 — 공통 지갑 함수가 정한다). */
 async function requireCustomerPath(client: PoolClient, shopId: string, customerId: string): Promise<void> {
   if (!UUID.test(customerId)) throw notFound('고객을 찾을 수 없습니다.');
   const { rowCount } = await client.query('SELECT 1 FROM crm.customer WHERE shop_id = $1 AND id = $2', [shopId, customerId]);

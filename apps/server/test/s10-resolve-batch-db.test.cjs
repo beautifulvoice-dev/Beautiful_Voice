@@ -40,6 +40,7 @@ async function newShop() {
   const menu = randomUUID();
   shops.push(shop);
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'S10 batch shop')", [shop]);
+  await admin.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = ANY($1::uuid[])", [[shop]]);
   await admin.query("INSERT INTO crm.menu (id, shop_id, name, default_price) VALUES ($1, $2, 'Synthetic menu', 30000)", [menu, shop]);
   await admin.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'post_amount', '{오늘 차감 금액} / {지갑 잔액}')", [shop]);
   return { shop, menu };

@@ -1,4 +1,4 @@
-import type { CompletionAction, CompletionPreviewRequest, CompletionResolveRequest, CompletionWalletOverride } from '@bv/contracts';
+import type { ActionCard, CompletionAction, CompletionPreviewRequest, CompletionResolveRequest, CompletionWalletOverride } from '@bv/contracts';
 import type { CompletionPlan } from '@bv/contracts';
 import { ActionButton, AlertDialog, Badge, Field, Select, TextField } from '@seed-design/react';
 import { Check, ChevronDown, ChevronLeft } from 'lucide-react';
@@ -11,7 +11,8 @@ import { useActionsApi } from '@/features/actions/useActionsApi';
 import { acceptRejectText, confirmationSmsText, customerText, isHomeCard, type BookingAcceptRequest, type CardsApi, type HomeCard, type HomePage } from '@/features/cards/api';
 import { useCardsApi } from '@/features/cards/useCardsApi';
 import type { ContactsApi } from '@/features/contacts/api';
-import { shopDate } from '@/features/calendar/model';
+import type { RevertApi } from '@/features/calendar/revert';
+import { shopDate, smsQuietHoursMorning } from '@/features/calendar/model';
 import { randomKey } from '@/features/settings/useSaveAction';
 import { HttpError } from '@/lib/http';
 import { useRetryKey } from '@/lib/retryKey';
@@ -21,6 +22,7 @@ import { cn } from '@/lib/utils';
 import { BookingInspector, HomeCardRow, type PendingAccept } from './BookingInspector';
 import { FollowUpInspector } from './FollowUpInspector';
 import { InquiryInspector } from './InquiryInspector';
+import { RecentBookingsBanner } from './RecentBookings';
 import { UnreadContactsBanner } from './UnreadContacts';
 import { ConfirmTitle } from '@/components/ConfirmTitle';
 
@@ -39,6 +41,7 @@ const cardChangedMessage = '새 연락으로 카드가 바뀌었어요. 바뀐 �
 const warningText: Record<string, string> = {
   MENU_MISMATCH: '메뉴 불일치', INSUFFICIENT_BALANCE: '잔액 부족', INVALID_OVERRIDE: '차감 방법을 다시 골라 주세요',
   missing_phone: '전화번호를 채워 주세요', missing_template: '사후 문자 문구가 없어요',
+  missing_owner_phone: '원장 연락 번호가 없어 문자가 나가지 않아요',
   // 완료를 되돌린 뒤 다시 연 회차: 앞 회차 차감이 남아 있다(rev.3.1 §5.3-4).
   DUPLICATE_DEDUCTION: '중복 차감 주의 · 앞 회차 차감이 남아 있어요',
 };
@@ -50,8 +53,8 @@ const fieldButton = 'flex h-11 w-full items-center justify-between gap-2 rounded
 const sourceOf = (plan: CompletionPlan) => plan.needsChoice ? undefined
   : plan.instrument === 'pass' ? (plan.passId ? `pass:${plan.passId}` : undefined) : plan.instrument;
 
-export function CompletionHomePreview({ api: supplied, cards: suppliedCards, contacts }: {
-  api?: ActionsApi; cards?: CardsApi | null; contacts?: ContactsApi | null;
+export function CompletionHomePreview({ api: supplied, cards: suppliedCards, contacts, recent }: {
+  api?: ActionsApi; cards?: CardsApi | null; contacts?: ContactsApi | null; recent?: RevertApi | null;
 }) {
   // 실제·가짜는 다른 창구처럼 apiMode로 고른다. 테스트는 api를 주입한다.
   const api = useActionsApi(supplied);
@@ -119,7 +122,7 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
   };
   // 완료 카드 + S6-12 보완 카드([빈칸 채우기]·[다시 보내기]·병합 선택) + 예약·문의 카드(F01). 모르는 종류는 건너뛴다.
   const cards = state.status === 'ok'
-    ? state.data.items.filter((item) => !hidden.includes(item.id) && (isHomeCard(item) ? !!cardsApi
+    ? state.data.items.filter((item): item is ActionCard | HomeCard => !hidden.includes(item.id) && (isHomeCard(item) ? !!cardsApi
       : item.kind === 'completion_cycle' || item.kind === 'sms_follow_up' || item.kind === 'choice')) : [];
   const card = cards.find(({ id }) => id === selected);
   // 열어 둔 카드가 다른 기기에서 처리돼 새 목록에서 빠졌다 — 상세가 말없이 사라지지 않게 안내한다(입력값은 버린다).
@@ -140,6 +143,8 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
   const [reask, setReask] = useState(0);
   const orphans = Object.values(pendingAccepts).filter((entry) => entry.unknown && !cards.some(({ id }) => id === entry.cardId));
   const refreshList = () => { if (isLoading() || more.current) refreshAfter.current = true; else reload(); };
+  // 예약 카드 수락에 성공하면 "최근 등록한 예약" 띠도 바로 다시 읽는다(설계 24 §8-1, 10초를 기다리지 않게).
+  const [accepted, setAccepted] = useState(0);
   async function sendAccept(entry: PendingAccept) {
     if (!cardsApi || entry.sending) return;
     const put = (next?: PendingAccept) => setPendingAccepts((all) => {
@@ -152,6 +157,7 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
     try {
       const result = await cardsApi.accept(entry.cardId, entry.body, entry.key);
       put();
+      setAccepted((n) => n + 1);
       // 웹 수동 저장처럼 겹쳐도 넣고 알린다(rev.3.1 §4.2) — 원장이 수락한 것이므로 확인 카드로 되돌리지 않는다.
       const overlap = result.warnings.length ? ` 겹치는 일정·시간 경고 ${result.warnings.length}건이 있어요.` : '';
       notify({ text: `${entry.label} 예약을 넣었어요.${overlap}`, calendarDate: shopDate(Date.parse(result.startAt)), sub: confirmationSmsText(result.confirmationSms) });
@@ -274,6 +280,7 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
   return (
     <div className="px-4 py-6 md:px-6">
       <UnreadContactsBanner api={contacts} />
+      <RecentBookingsBanner api={recent} refresh={accepted} />
       {/* 웹 시트 12px 곡률, 안쪽은 1px 선으로만 나눈다(디자인 가이드 §3.2). */}
       <div className="grid items-start overflow-hidden rounded-xl border border-line md:grid-cols-[7fr_5fr]">
         <section aria-labelledby="completion-queue-heading" hidden={showMobileDetail}>
@@ -470,11 +477,16 @@ function Inspector({ api, card: latestCard, report, onDismiss }: {
     try {
       const result = await api.resolve(card.id, body, retryKey.keyFor(JSON.stringify([card.id, body])));
       retryKey.settle();
+      const morning = smsQuietHoursMorning(Date.now());
       if (result.outcome === 'needs_input') report({ alert: true, text: '같은 번호의 고객이 있어요. 전화번호를 다시 확인해 주세요.' });
       else if (result.outcome === 'failed') report({ alert: true, text: '예약이 바뀌어 처리하지 못했어요.' }, true);
       else report({ text: result.message.status === 'needs_input'
         ? '예약을 완료했어요. 문자를 보내려면 빠진 정보를 채워 주세요.'
-        : result.message.status === 'skipped' ? '예약을 완료했어요. 문자는 보내지 않았어요.' : '예약을 완료하고 문자를 보낼 준비를 했어요.' }, true);
+        : result.message.status === 'skipped' ? '예약을 완료했어요. 문자는 보내지 않았어요.'
+        // M8-R9·D-139·D-152: 밤에 수락해 새로 대기 등록된 사후 문자는 다음 08:00에 나간다 — 수락 직후 안내만 바꾼다(자정 전 "내일", 자정 뒤 "오늘").
+        // shortcut: 응답에 발송 예정 시각이 없어 기기 시계로 판정한다(21:00·08:00 앞뒤로 시계 오차만큼 어긋날 수 있다). 정확해야 하면 수락 응답에 예정 시각을 싣는다.
+        : result.message.status === 'queued' && morning ? `예약을 완료했어요. ${morning} 오전 8:00에 사후 문자를 보내요.`
+        : '예약을 완료하고 문자를 보낼 준비를 했어요.' }, true);
     } catch (error) {
       if (error instanceof HttpError && error.status < 500) retryKey.settle();
       if (error instanceof HttpError && error.code === 'VERSION_CONFLICT') report({ alert: true, text: versionMessage }, true);
