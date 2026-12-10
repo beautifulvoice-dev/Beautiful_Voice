@@ -1,9 +1,9 @@
 // 예약·문의 카드 가짜 저장소(합성 데이터). 수락하면 캘린더 가짜 저장소에 예약을 만든다(설계 20 D4) — 실제 구현은 캘린더를 부르지 않는다.
 import type { CalendarApi } from '@/features/calendar/api';
-import { shopIso } from '@/features/calendar/bookingText';
-import { addDays, shopDate } from '@/features/calendar/model';
+import { shopIso, shortDate } from '@/features/calendar/bookingText';
+import { addDays, shopDate, smsQuietHoursMorning } from '@/features/calendar/model';
 import { HttpError } from '@/lib/http';
-import { remainingBlanks, type BookingAcceptResult, type BookingCard, type BookingPreview, type CardCustomer, type CardsApi, type HomeCard, type InquiryCard } from './api';
+import { remainingBlanks, type BookingAcceptResult, type BookingCard, type BookingPreview, type CancelSmsResult, type CardCustomer, type CardsApi, type HomeCard, type InquiryCard } from './api';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
@@ -12,6 +12,8 @@ export interface MockCards extends CardsApi {
   pending(): HomeCard[];
   /** 새 연락이 온 것처럼 카드를 넣거나 바꾼다. 같은 손님의 예약 카드가 오면 그 손님의 문의는 대체돼 빠진다(M5-R16). */
   upsert(card: HomeCard): void;
+  /** 취소 문자 카드 [수락]의 가짜 결과를 고른다(테스트·캡처). 없으면 지금 시각으로 쌓음·밤을 가른다. */
+  cancelSmsResult?: CancelSmsResult;
 }
 
 export function seedHomeCards(today = shopDate(Date.now())): HomeCard[] {
@@ -46,6 +48,9 @@ export function seedHomeCards(today = shopDate(Date.now())): HomeCard[] {
       startAt: at(2, '16:00'), menu: { id: 'm2', name: '리프팅 관리' }, menuCheck: true, menuText: '리프팅' }),
     booking(208, { summary: '두피 케어 예약되나요', customer: { id: null, name: '고객V', phone: '01000000208', hidden: false },
       startAt: at(3, '11:00'), menuCheck: true, menuText: '두피 케어' }),
+    // 취소 문자 카드(D-143): 되돌리기 가짜 저장소(revertMock)의 고객B 예약 id(901)·카드 id(961)과 맞춘다. 문구는 가짜 예시다(실제 문구는 서버가 만든다).
+    { id: id(961), kind: 'booking_revert_sms', status: 'pending', cardVersion: 1, customer: { name: '고객B' }, appointment: { id: id(901), startAt: at(1, '11:00') },
+      smsText: `[가짜 매장] 고객B님, ${shortDate(addDays(today, 1))} 11:00 예약 취소 안내 문자예요. (가짜 미리 보기)` },
   ];
 }
 
@@ -78,7 +83,7 @@ export function createMockCards(calendar: () => Pick<CalendarApi, 'createAppoint
     return card;
   };
   const smsPlan = (phone?: string | null): BookingPreview['confirmationSms'] => ({ willSend: !!phone, reason: phone ? null : 'missing_phone', scheduledAt: null });
-  return {
+  const mock: MockCards = {
     async preview(cardId, { cardVersion, changes }) {
       const card = booking(cardId, cardVersion);
       // 고치지 않은 시각은 카드에 적힌 경고 그대로, 고친 시각은 수락이 만드는 예약과 같은 값(담당자 미지정·정리 0분)으로 다시 본다.
@@ -89,7 +94,14 @@ export function createMockCards(calendar: () => Pick<CalendarApi, 'createAppoint
     },
     menus: async () => (await calendar()?.menus()) ?? [],
     complete: (cardId, cardVersion, key) => close(cardId, cardVersion, key, ['inquiry']),
-    dismiss: (cardId, cardVersion, key) => close(cardId, cardVersion, key, ['inquiry', 'booking_registration']),
+    dismiss: (cardId, cardVersion, key) => close(cardId, cardVersion, key, ['inquiry', 'booking_registration', 'booking_revert_sms']),
+    // ASSUMPTION(D-143): 서버가 수락 때 원래 문자 상태를 다시 보고 쌓거나(밤이면 다음 08:00) 보내지 않는다. 가짜는 시계로 밤만 가린다.
+    async resolveCancelSms(cardId, cardVersion, key) {
+      await close(cardId, cardVersion, key, ['booking_revert_sms']);
+      const morning = smsQuietHoursMorning(Date.now());
+      const today = shopDate(Date.now());
+      return mock.cancelSmsResult ?? { outcome: 'queued', scheduledFor: morning ? shopIso(morning === '내일' ? addDays(today, 1) : today, '08:00') : null };
+    },
     pending: () => [...cards.values()],
     upsert(card) {
       if (card.kind === 'booking_registration') {
@@ -111,6 +123,7 @@ export function createMockCards(calendar: () => Pick<CalendarApi, 'createAppoint
       return run;
     },
   };
+  return mock;
 
   async function acceptOnce(cardId: string, { cardVersion, changes, clearedBlanks = [] }: Parameters<MockCards['accept']>[1]): Promise<BookingAcceptResult> {
     const card = booking(cardId, cardVersion);

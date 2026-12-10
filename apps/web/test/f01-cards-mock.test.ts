@@ -1,6 +1,6 @@
 // F01 가짜 카드 저장소(설계 20 §4): 서버가 할 검사 순서 — 키 재생, 버전, 필수 칸, 시간 확인 — 와 대체·완료·치우기.
 import { describe, expect, it } from 'vitest';
-import type { BookingCard } from '@/features/cards/api';
+import type { BookingCard, InquiryCard } from '@/features/cards/api';
 import { createMockCards, seedHomeCards } from '@/features/cards/mockApi';
 import { createMemoryCalendarApi } from '@/features/calendar/api';
 import { createMockActions } from '@/features/actions/mockApi';
@@ -107,7 +107,7 @@ describe('대체·완료·치우기', () => {
   it('같은 손님은 고객 id가 같거나 번호가 둘 다 있고 같을 때뿐이다 — 빈 칸끼리는 다른 손님', () => {
     const { cards } = setup();
     const booking = cards.pending()[0] as BookingCard;
-    const inquiry = cards.pending()[4];
+    const inquiry = cards.pending()[4] as InquiryCard;
     cards.upsert({ ...inquiry, id: 'q-none', customer: { id: null, name: '고객P', phone: null, hidden: false } });
     cards.upsert({ ...booking, id: 'b-none', customer: { id: null, name: '고객Q', phone: null, hidden: false } });
     expect(cards.pending().some(({ id }) => id === 'q-none')).toBe(true);
@@ -125,13 +125,13 @@ describe('대체·완료·치우기', () => {
     expect(await code(cards.complete(cardId(205), 1, 'c3'))).toBe('ok');
     expect(await code(cards.dismiss(cardId(201), 1, 'd1'))).toBe('ok');
     expect(await code(cards.dismiss(cardId(206), 1, 'd2'))).toBe('ok');
-    expect(cards.pending().map(({ id }) => id)).toEqual([cardId(202), cardId(203), cardId(204), cardId(207), cardId(208)]);
+    expect(cards.pending().map(({ id }) => id)).toEqual([cardId(202), cardId(203), cardId(204), cardId(207), cardId(208), cardId(961)]);
   });
 
   it('가짜 홈 목록은 대기 카드를 완료 카드 앞에 붙인다', async () => {
     const { cards } = setup();
     const { items } = await createMockActions(() => cards.pending()).list();
-    expect(items.slice(0, 8).map(({ id }) => id)).toEqual(cards.pending().map(({ id }) => id));
-    expect(items.length).toBeGreaterThan(8);
+    expect(items.slice(0, 9).map(({ id }) => id)).toEqual(cards.pending().map(({ id }) => id));
+    expect(items.length).toBeGreaterThan(9);
   });
 });
