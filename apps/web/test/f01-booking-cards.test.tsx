@@ -304,3 +304,101 @@ it('결과를 모르는 수락이 남아 있으면 [치우기]를 숨긴다', as
   expect(await within(panel).findByRole('button', { name: '다시 확인' })).toBeInTheDocument();
   expect(within(panel).queryByRole('button', { name: '치우기' })).not.toBeInTheDocument();
 });
+
+describe('메뉴 확인(D-155)', () => {
+  // 씨앗: 고객U = 추천으로 넣은 메뉴(m2 리프팅 관리, 적힌 이름 "리프팅"), 고객V = 못 맞춘 메뉴(적힌 이름 "두피 케어").
+  const menuGroup = (panel: HTMLElement) => blankOf(panel, '메뉴 메뉴 확인');
+
+  it('추천 카드는 목록과 상세에 "메뉴 확인"과 적힌 시술명을 보이고, 메뉴를 누르기 전에는 수락할 수 없다. 추천을 그대로 눌러도 같은 menuId를 보낸다', async () => {
+    const { accept, user } = setup();
+    expect(await screen.findByRole('button', { name: /고객U.*메뉴 확인/ })).toBeInTheDocument();
+    const panel = await openCard(/고객U/, user);
+    expect(menuGroup(panel).getByText('연락에 적힌 시술명: 리프팅')).toBeInTheDocument();
+    expect(acceptButton()).toBeDisabled();
+    await user.click(await menuGroup(panel).findByRole('radio', { name: '리프팅 관리 · 추천' }));
+    await user.click(acceptButton());
+    expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: { menuId: 'm2' } });
+    expect(await screen.findByText(/고객U님 예약을 넣었어요/)).toBeInTheDocument();
+  });
+
+  it('추천 카드에서 다른 메뉴를 누르면 그 menuId를 보낸다', async () => {
+    const { accept, user } = setup();
+    const panel = await openCard(/고객U/, user);
+    await user.click(await menuGroup(panel).findByRole('radio', { name: '수분 관리' }));
+    await user.click(acceptButton());
+    expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: { menuId: 'm1' } });
+  });
+
+  it('못 맞춘 카드는 "메뉴가 비어 있어요" 대신 "메뉴 확인"과 적힌 이름을 보이고, [메뉴 고르기]로 고른 menuId를 보낸다', async () => {
+    const { accept, user } = setup();
+    expect(await screen.findByRole('button', { name: /고객V.*메뉴 확인.*두피 케어/ })).toBeInTheDocument();
+    const panel = await openCard(/고객V/, user);
+    expect(within(panel).queryByText('메뉴가 비어 있어요')).not.toBeInTheDocument();
+    expect(menuGroup(panel).getByText('연락에 적힌 시술명: 두피 케어')).toBeInTheDocument();
+    expect(acceptButton()).toBeDisabled();
+    await user.click(menuGroup(panel).getByRole('radio', { name: '메뉴 고르기' }));
+    expect(acceptButton()).toBeDisabled();
+    await user.click(await menuGroup(panel).findByRole('radio', { name: '등 관리' }));
+    await user.click(acceptButton());
+    expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: { menuId: 'm3' } });
+  });
+
+  it('못 맞춘 카드는 표시가 빠졌거나 미리 보기 blanks에 menu가 없어도 확인을 받고, [비우기]면 clearedBlanks에 menu를 보낸다', async () => {
+    const seed = seedHomeCards(TODAY).map((card) => card.id.endsWith('208') ? { ...card, menuCheck: false } as BookingCard : card);
+    const { accept, cards, user } = setup(seed);
+    const real = cards.preview.bind(cards);
+    vi.spyOn(cards, 'preview').mockImplementation(async (id, request) => ({ ...(await real(id, request)), blanks: [] }));
+    const panel = await openCard(/고객V/, user);
+    expect(await within(panel).findByText('수락하면 확정 문자를 보내요.')).toBeInTheDocument(); // 미리 보기를 받은 뒤
+    expect(acceptButton()).toBeDisabled();
+    await user.click(menuGroup(panel).getByRole('radio', { name: '비우기' }));
+    await user.click(acceptButton());
+    expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: {}, clearedBlanks: ['menu'] });
+    expect(await screen.findByText(/고객V님 예약을 넣었어요/)).toBeInTheDocument();
+  });
+
+  it('표시 없는 카드도 [메뉴 고치기]로 바꿀 수 있고, 메뉴를 고르면 미리 보기를 다시 받아 경고를 다시 그린다', async () => {
+    const { accept, cards, user } = setup();
+    const real = cards.preview.bind(cards);
+    const preview = vi.spyOn(cards, 'preview').mockImplementation(async (id, request) => ({ ...(await real(id, request)),
+      warnings: request.changes.menuId === 'm2' ? [{ code: 'OVERLAP_APPOINTMENT', relatedIds: ['a1'] }] : [] }));
+    const panel = await openCard(/고객K/, user);
+    await user.click(within(panel).getByRole('button', { name: '메뉴 고치기' }));
+    expect(await within(panel).findByRole('radio', { name: '수분 관리' })).toBeChecked(); // 카드의 메뉴가 골라져 있고, 그대로면 보내지 않는다
+    await user.click(within(panel).getByRole('radio', { name: '리프팅 관리' }));
+    expect(await within(panel).findByText('다른 예약 1건과 겹쳐요.')).toBeInTheDocument();
+    expect(preview).toHaveBeenLastCalledWith(expect.any(String), { cardVersion: 1, changes: { menuId: 'm2' } });
+    await user.click(within(panel).getByRole('radio', { name: '수분 관리' }));
+    await waitFor(() => expect(within(panel).queryByText(/겹쳐요/)).not.toBeInTheDocument());
+    await user.click(within(panel).getByRole('radio', { name: '등 관리' }));
+    await user.click(acceptButton());
+    expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: { menuId: 'm3' } });
+  });
+
+  it('메뉴 확인과 시간 확인이 함께 붙은 카드는 둘 다 골라야 수락된다', async () => {
+    const seed = seedHomeCards(TODAY).map((card) => card.id.endsWith('202')
+      ? { ...card, customer: { ...card.customer, name: '고객W' }, menu: { id: 'm2', name: '리프팅 관리' }, menuCheck: true, menuText: '리프팅' } as BookingCard : card);
+    const { accept, user } = setup(seed);
+    expect(await screen.findByRole('button', { name: /고객W.*시간 확인.*메뉴 확인/ })).toBeInTheDocument();
+    const panel = await openCard(/고객W/, user);
+    await user.click(await menuGroup(panel).findByRole('radio', { name: '리프팅 관리 · 추천' }));
+    expect(acceptButton()).toBeDisabled();
+    await user.click(timeRadios(panel)[0]!);
+    await user.click(acceptButton());
+    expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: { startAt: '2026-12-09T02:00:00.000Z', menuId: 'm2' } });
+  });
+
+  it('메뉴 목록을 못 불러오면 [다시 시도]를 보이고 수락할 수 없다', async () => {
+    const { cards, user } = setup();
+    vi.spyOn(cards, 'menus').mockRejectedValue(new NetworkError());
+    const panel = await openCard(/고객U/, user);
+    expect(await within(panel).findByRole('button', { name: '다시 시도' })).toBeInTheDocument();
+    expect(acceptButton()).toBeDisabled();
+  });
+
+  it('가짜 서버도 추천 메뉴 카드를 메뉴 없이 받지 않는다', async () => {
+    const cards = createMockCards(() => null, seedHomeCards(TODAY));
+    const suggested = cards.pending().find(({ id }) => id.endsWith('207'))!;
+    await expect(cards.accept(suggested.id, { cardVersion: 1, changes: {} }, 'k1')).rejects.toEqual(new HttpError(422, 'VALIDATION_FAILED', { fields: [{ field: 'menu', code: 'REQUIRED' }] }));
+  });
+});

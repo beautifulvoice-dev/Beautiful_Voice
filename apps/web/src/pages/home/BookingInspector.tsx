@@ -1,4 +1,5 @@
 // 홈 예약 카드(F01) — 목록 행과 상세. 빈 칸(이름·번호·메뉴)은 칸마다 [비우기]나 [수정]을 골라야 수락된다(M5-R17, D-153).
+// "메뉴 확인"이 붙은 메뉴는 원장이 메뉴를 고르거나 비워야 수락된다(D-155).
 // 수락 요청·결과 처리는 홈(CompletionHomePreview)이 맡는다 — 결과를 모를 때 최초 요청을 그대로 다시 보내려고(D14).
 import { ActionButton, Badge, Chip, Field, RadioGroupItemHiddenInput, TextField } from '@seed-design/react';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
@@ -16,12 +17,16 @@ export const when = new Intl.DateTimeFormat('ko-KR', {
 });
 const whenText = (iso: string) => when.format(new Date(iso));
 
+/** "메뉴 확인"(D-155): 추천으로 넣은 메뉴이거나, 못 맞춰 연락에 적힌 이름만 있는 메뉴. 뒤쪽은 서버가 표시를 빠뜨려도 같게 그린다. */
+const needsMenuCheck = (card: BookingCard) => card.menuCheck || (!card.menu && !!card.menuText);
+const MENU_CHECK = <Badge.Root tone="warning" variant="weak" size="medium"><Badge.Label>메뉴 확인</Badge.Label></Badge.Root>;
+
 /** 홈 목록의 예약·문의 카드 한 줄. */
 export function HomeCardRow({ card }: { card: HomeCard }) {
   const status = card.kind === 'inquiry' ? '답장 템플릿 고르기'
     : card.timeCheck ? '날짜를 확인해 주세요'
     : card.warnings.length ? '겹치는 일정이 있어요'
-    : !card.menu ? '메뉴 비어 있음' : card.menu.name;
+    : card.menu?.name ?? card.menuText ?? '메뉴 비어 있음';
   return (
     <>
       <span className="flex flex-wrap items-center gap-x-2 text-sm">
@@ -35,6 +40,7 @@ export function HomeCardRow({ card }: { card: HomeCard }) {
         {card.kind === 'booking_registration' && card.timeCheck && (
           <Badge.Root tone="warning" variant="weak" size="medium"><Badge.Label>시간 확인</Badge.Label></Badge.Root>
         )}
+        {card.kind === 'booking_registration' && needsMenuCheck(card) && MENU_CHECK}
       </span>
       <span className="mt-1 block text-sm text-ink-soft">{channelText(card.channel)} · {card.kind === 'inquiry' ? card.summary : status}</span>
     </>
@@ -93,12 +99,16 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
   if (nameIn && nameIn !== card.customer.name) changes.customerName = nameIn;
   if (phoneIn && phoneIn !== card.customer.phone) changes.customerPhone = phoneIn;
   if (startAt && (card.timeCheck || startAt !== card.startAt)) changes.startAt = startAt;
-  if (menuId) changes.menuId = menuId;
+  const menuCheck = needsMenuCheck(card);
+  // ASSUMPTION(D-155, PM 확인 전): 메뉴 확인 카드는 추천을 그대로 골라도 그 메뉴를 보낸다(카드와 같은 id). 표시 없는 카드는 바꿨을 때만 보낸다.
+  if (menuId && (menuCheck || menuId !== card.menu?.id)) changes.menuId = menuId;
   // 카드 경고는 서버가 카드의 원래 시각(card.startAt)으로 낸 것이다. 시각을 고치면 그 시각으로 다시 받는다(ST-M5-22).
   const moved = changes.startAt && !Number.isNaN(Date.parse(changes.startAt)) ? changes.startAt : null;
   const fresh = useAcceptPreview(card, changes, api);
   // 확인받을 빈 칸은 서버가 본 것(미리 보기)을 따른다. 받는 중이거나 못 받으면 카드 값으로 센다 — 어긋나면 서버가 422로 막는다.
-  const need = fresh?.blanks ?? remainingBlanks(card, changes);
+  // ASSUMPTION(D-155, PM 확인 전): 못 맞춘 메뉴(메뉴 확인인데 메뉴가 없음)는 미리 보기 blanks에 menu가 없어도 확인 대상으로 센다 — 고르거나 [비우기].
+  const local = remainingBlanks(card, changes);
+  const need: BlankField[] = !fresh ? local : menuCheck && local.includes('menu') && !fresh.blanks.includes('menu') ? [...fresh.blanks, 'menu'] : fresh.blanks;
   const blank = (field: BlankField) => need.includes(field) || remainingBlanks(card, {}).includes(field);
   const choice = (field: BlankField, input: string | undefined) => cleared.includes(field) ? 'clear' : input !== undefined ? 'edit' : '';
   const choose = (field: BlankField, set: (value: string | undefined) => void) => (value: string) => {
@@ -116,7 +126,10 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
   const sms = phone !== undefined && !finalPhone ? null
     : fresh ? `${fresh.confirmationSms.willSend ? '수락하면 ' : ''}${confirmationSmsText(fresh.confirmationSms)}`
     : finalPhone ? null : '번호가 없어 문자를 못 보내요.';
-  const canAccept = !!startAt && !!(finalName || finalPhone) && need.every((field) => cleared.includes(field)) && !pending;
+  // ASSUMPTION(D-155, PM 확인 전): 추천으로 넣은 메뉴는 원장이 메뉴를 하나 눌러야 수락된다(시간 확인과 같은 방식).
+  const canAccept = !!startAt && !!(finalName || finalPhone) && need.every((field) => cleared.includes(field)) && (!(menuCheck && card.menu) || !!menuId) && !pending;
+  const menuTitle = <span className="flex items-center gap-2">메뉴 {MENU_CHECK}</span>;
+  const menuNote = card.menuText && <p className="text-sm">연락에 적힌 시술명: {card.menuText}</p>;
   const { all, inside } = appointmentStartTimes(date || shopDate(Date.now()), null);
 
   const timeFields = (
@@ -170,11 +183,28 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
               <>{timeFields}{!card.startAt && <p className="text-sm text-ink-soft">채워야 수락돼요.</p>}</>
             )}
           </section>
-          {blank('menu') ? (
-            <Blank title="메뉴가 비어 있어요" value={choice('menu', menuId)} onChange={choose('menu', setMenuId)}>
+          {menuCheck && card.menu ? (
+            <fieldset className="space-y-2">
+              <legend className="text-sm font-semibold">{menuTitle}</legend>
+              {menuNote}
+              <MenuPick api={api} value={menuId ?? ''} onChange={setMenuId} suggested={card.menu.id} />
+            </fieldset>
+          ) : blank('menu') ? (
+            <Blank title={menuCheck ? menuTitle : '메뉴가 비어 있어요'} note={menuNote} edit={menuCheck ? '메뉴 고르기' : undefined}
+              value={choice('menu', menuId)} onChange={choose('menu', setMenuId)}>
               {menuId !== undefined && <MenuPick api={api} value={menuId} onChange={setMenuId} />}
             </Blank>
-          ) : <p className="text-sm"><span className="font-semibold">메뉴</span> {card.menu?.name}</p>}
+          ) : menuId !== undefined ? (
+            <section className="space-y-2">
+              <h3 className="text-sm font-semibold">메뉴</h3>
+              <MenuPick api={api} value={menuId} onChange={setMenuId} />
+            </section>
+          ) : (
+            <p className="flex items-center justify-between gap-2 text-sm">
+              <span><span className="font-semibold">메뉴</span> {card.menu?.name}</span>
+              <ActionButton type="button" variant="ghost" size="small" onClick={() => setMenuId(card.menu?.id ?? '')}>메뉴 고치기</ActionButton>
+            </p>
+          )}
           {fresh === undefined && moved && <p role="status" className="text-sm text-ink-soft">고친 시각의 겹침을 확인하는 중이에요.</p>}
           {shown.warnings.map((warning) => (
             <p key={warning.code} className="break-keep text-sm text-critical-text">
@@ -220,20 +250,23 @@ function useAcceptPreview(card: BookingCard, changes: BookingAcceptRequest['chan
 }
 
 /** 빈 칸 하나의 확인: [비우기]나 [수정]을 골라야 수락할 수 있다(M5-R17, D-153). [수정]을 고르면 children(입력)을 보인다. */
-function Blank({ title, value, onChange, children }: { title: string; value: string; onChange: (value: string) => void; children?: ReactNode }) {
+function Blank({ title, note, edit = '수정', value, onChange, children }: {
+  title: ReactNode; note?: ReactNode; edit?: string; value: string; onChange: (value: string) => void; children?: ReactNode;
+}) {
   return (
     <fieldset className="space-y-2">
       <legend className="text-sm font-semibold">{title}</legend>
+      {note}
       <Chip.RadioRoot value={value} onValueChange={onChange} className="flex flex-wrap gap-2">
         <Chip.RadioItem value="clear" variant="solid" size="medium"><RadioGroupItemHiddenInput /><Chip.Label>비우기</Chip.Label></Chip.RadioItem>
-        <Chip.RadioItem value="edit" variant="solid" size="medium"><RadioGroupItemHiddenInput /><Chip.Label>수정</Chip.Label></Chip.RadioItem>
+        <Chip.RadioItem value="edit" variant="solid" size="medium"><RadioGroupItemHiddenInput /><Chip.Label>{edit}</Chip.Label></Chip.RadioItem>
       </Chip.RadioRoot>
       {children}
     </fieldset>
   );
 }
 
-function MenuPick({ api, value, onChange }: { api: InspectorApi; value: string; onChange: (id: string) => void }) {
+function MenuPick({ api, value, onChange, suggested }: { api: InspectorApi; value: string; onChange: (id: string) => void; suggested?: string }) {
   const { state, reload } = useLoad(useCallback(() => api.menus(), [api]));
   if (state.status === 'loading') return <p role="status" className="text-sm text-ink-soft">메뉴를 불러오는 중이에요.</p>;
   if (state.status === 'error') return <p className="text-sm">메뉴를 불러오지 못했어요. <ActionButton type="button" variant="ghost" size="small" onClick={reload}>다시 시도</ActionButton></p>;
@@ -241,7 +274,7 @@ function MenuPick({ api, value, onChange }: { api: InspectorApi; value: string; 
   return (
     <Chip.RadioRoot aria-label="메뉴 고르기" value={value} onValueChange={onChange} className="flex flex-wrap gap-2">
       {state.data.map((menu) => (
-        <Chip.RadioItem key={menu.id} value={menu.id} variant="solid" size="medium"><RadioGroupItemHiddenInput /><Chip.Label>{menu.name}</Chip.Label></Chip.RadioItem>
+        <Chip.RadioItem key={menu.id} value={menu.id} variant="solid" size="medium"><RadioGroupItemHiddenInput /><Chip.Label>{menu.name}{menu.id === suggested && ' · 추천'}</Chip.Label></Chip.RadioItem>
       ))}
     </Chip.RadioRoot>
   );
