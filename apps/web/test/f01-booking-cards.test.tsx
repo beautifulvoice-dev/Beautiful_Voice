@@ -307,7 +307,7 @@ it('결과를 모르는 수락이 남아 있으면 [치우기]를 숨긴다', as
 
 describe('메뉴 확인(D-155)', () => {
   // 씨앗: 고객U = 추천으로 넣은 메뉴(m2 리프팅 관리, 적힌 이름 "리프팅"), 고객V = 못 맞춘 메뉴(적힌 이름 "두피 케어").
-  const menuGroup = (panel: HTMLElement) => blankOf(panel, '메뉴 메뉴 확인');
+  const menuGroup = (panel: HTMLElement) => blankOf(panel, '메뉴 확인');
 
   it('추천 카드는 목록과 상세에 "메뉴 확인"과 적힌 시술명을 보이고, 메뉴를 누르기 전에는 수락할 수 없다. 추천을 그대로 눌러도 같은 menuId를 보낸다', async () => {
     const { accept, user } = setup();
@@ -315,7 +315,9 @@ describe('메뉴 확인(D-155)', () => {
     const panel = await openCard(/고객U/, user);
     expect(menuGroup(panel).getByText('연락에 적힌 시술명: 리프팅')).toBeInTheDocument();
     expect(acceptButton()).toBeDisabled();
+    expect(menuGroup(panel).getByText('메뉴를 골라야 수락돼요.')).toBeInTheDocument();
     await user.click(await menuGroup(panel).findByRole('radio', { name: '리프팅 관리 · 추천' }));
+    expect(menuGroup(panel).queryByText('메뉴를 골라야 수락돼요.')).not.toBeInTheDocument();
     await user.click(acceptButton());
     expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: { menuId: 'm2' } });
     expect(await screen.findByText(/고객U님 예약을 넣었어요/)).toBeInTheDocument();
@@ -373,6 +375,19 @@ describe('메뉴 확인(D-155)', () => {
     await user.click(within(panel).getByRole('radio', { name: '등 관리' }));
     await user.click(acceptButton());
     expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: { menuId: 'm3' } });
+  });
+
+  it('[메뉴 고치기]를 열어 다른 메뉴를 골랐다가 [닫기]하면 고른 것을 버리고 카드의 메뉴 그대로 수락한다', async () => {
+    const { accept, user } = setup();
+    const panel = await openCard(/고객K/, user);
+    await user.click(within(panel).getByRole('button', { name: '메뉴 고치기' }));
+    await user.click(await within(panel).findByRole('radio', { name: '리프팅 관리' }));
+    await user.click(within(panel).getByRole('button', { name: '닫기' }));
+    expect(within(panel).queryByRole('radio', { name: '리프팅 관리' })).not.toBeInTheDocument();
+    expect(within(panel).getByText('수분 관리')).toBeInTheDocument();
+    expect(within(panel).getByRole('button', { name: '메뉴 고치기' })).toBeInTheDocument();
+    await user.click(acceptButton());
+    expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: {} });
   });
 
   it('메뉴 확인과 시간 확인이 함께 붙은 카드는 둘 다 골라야 수락된다', async () => {

@@ -128,7 +128,8 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
     : finalPhone ? null : '번호가 없어 문자를 못 보내요.';
   // ASSUMPTION(D-155, PM 확인 전): 추천으로 넣은 메뉴는 원장이 메뉴를 하나 눌러야 수락된다(시간 확인과 같은 방식).
   const canAccept = !!startAt && !!(finalName || finalPhone) && need.every((field) => cleared.includes(field)) && (!(menuCheck && card.menu) || !!menuId) && !pending;
-  const menuTitle = <span className="flex items-center gap-2">메뉴 {MENU_CHECK}</span>;
+  // 묶음 이름은 낭독기가 "메뉴 확인" 한 번만 읽게 한다(보이는 제목 "메뉴"는 그대로).
+  const menuTitle = <span className="flex items-center gap-2"><span aria-hidden>메뉴</span> {MENU_CHECK}</span>;
   const menuNote = card.menuText && <p className="text-sm">연락에 적힌 시술명: {card.menuText}</p>;
   const { all, inside } = appointmentStartTimes(date || shopDate(Date.now()), null);
 
@@ -188,6 +189,7 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
               <legend className="text-sm font-semibold">{menuTitle}</legend>
               {menuNote}
               <MenuPick api={api} value={menuId ?? ''} onChange={setMenuId} suggested={card.menu.id} />
+              {!menuId && <p className="text-sm text-ink-soft">메뉴를 골라야 수락돼요.</p>}
             </fieldset>
           ) : blank('menu') ? (
             <Blank title={menuCheck ? menuTitle : '메뉴가 비어 있어요'} note={menuNote} edit={menuCheck ? '메뉴 고르기' : undefined}
@@ -196,7 +198,11 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
             </Blank>
           ) : menuId !== undefined ? (
             <section className="space-y-2">
-              <h3 className="text-sm font-semibold">메뉴</h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold">메뉴</h3>
+                {/* 닫으면 그사이 고른 메뉴는 버린다 — 카드의 메뉴 그대로 수락된다. */}
+                <ActionButton type="button" variant="ghost" size="small" onClick={() => setMenuId(undefined)}>닫기</ActionButton>
+              </div>
               <MenuPick api={api} value={menuId} onChange={setMenuId} />
             </section>
           ) : (
