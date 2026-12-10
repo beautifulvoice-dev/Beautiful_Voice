@@ -12,7 +12,7 @@ import { customerText, isHomeCard, type BookingAcceptRequest, type CardsApi, typ
 import { useCardPreview, useCardsApi } from '@/features/cards/useCardsApi';
 import type { ContactsApi } from '@/features/contacts/api';
 import type { RevertApi } from '@/features/calendar/revert';
-import { shopDate } from '@/features/calendar/model';
+import { isSmsQuietHours, shopDate } from '@/features/calendar/model';
 import { randomKey } from '@/features/settings/useSaveAction';
 import { HttpError } from '@/lib/http';
 import { useRetryKey } from '@/lib/retryKey';
@@ -41,6 +41,7 @@ const cardChangedMessage = '새 연락으로 카드가 바뀌었어요. 바뀐 �
 const warningText: Record<string, string> = {
   MENU_MISMATCH: '메뉴 불일치', INSUFFICIENT_BALANCE: '잔액 부족', INVALID_OVERRIDE: '차감 방법을 다시 골라 주세요',
   missing_phone: '전화번호를 채워 주세요', missing_template: '사후 문자 문구가 없어요',
+  missing_owner_phone: '원장 연락 번호가 없어 문자가 나가지 않아요',
   // 완료를 되돌린 뒤 다시 연 회차: 앞 회차 차감이 남아 있다(rev.3.1 §5.3-4).
   DUPLICATE_DEDUCTION: '중복 차감 주의 · 앞 회차 차감이 남아 있어요',
 };
@@ -473,7 +474,11 @@ function Inspector({ api, card: latestCard, report, onDismiss }: {
       else if (result.outcome === 'failed') report({ alert: true, text: '예약이 바뀌어 처리하지 못했어요.' }, true);
       else report({ text: result.message.status === 'needs_input'
         ? '예약을 완료했어요. 문자를 보내려면 빠진 정보를 채워 주세요.'
-        : result.message.status === 'skipped' ? '예약을 완료했어요. 문자는 보내지 않았어요.' : '예약을 완료하고 문자를 보낼 준비를 했어요.' }, true);
+        : result.message.status === 'skipped' ? '예약을 완료했어요. 문자는 보내지 않았어요.'
+        // M8-R9·D-139: 밤에 수락해 새로 대기 등록된 사후 문자는 다음 08:00에 나간다 — 수락 직후 안내만 바꾼다.
+        // shortcut: 응답에 발송 예정 시각이 없어 기기 시계로 판정한다(21:00·08:00 앞뒤로 시계 오차만큼 어긋날 수 있다). 정확해야 하면 수락 응답에 예정 시각을 싣는다.
+        : result.message.status === 'queued' && isSmsQuietHours(Date.now()) ? '예약을 완료했어요. 내일 오전 8:00에 사후 문자를 보내요.'
+        : '예약을 완료하고 문자를 보낼 준비를 했어요.' }, true);
     } catch (error) {
       if (error instanceof HttpError && error.status < 500) retryKey.settle();
       if (error instanceof HttpError && error.code === 'VERSION_CONFLICT') report({ alert: true, text: versionMessage }, true);

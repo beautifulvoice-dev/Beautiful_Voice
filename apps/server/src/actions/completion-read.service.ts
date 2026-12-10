@@ -109,7 +109,7 @@ interface PreviewRow {
   cardVersion: number; customerVersion: number; status: string; matches: boolean; appointmentId: string;
   customerId: string; customerName: string; phone: string | null; active: boolean; optedOut: boolean;
   startAt: Date; menuId: string | null; menuName: string | null; defaultPrice: number | null;
-  shopName: string; shopLocation: string; timezone: string;
+  shopName: string; shopLocation: string; timezone: string; ownerPhone: string | null;
 }
 
 export async function previewCompletionAction(
@@ -122,6 +122,7 @@ export async function previewCompletionAction(
       c.appointment_id AS "appointmentId",
       u.phone, u.active, u.sms_opt_out AS "optedOut", a.start_at AS "startAt", a.menu_id AS "menuId",
       a.menu_name_snapshot AS "menuName", m.default_price AS "defaultPrice", s.name AS "shopName", s.timezone,
+      ss.owner_contact_phone AS "ownerPhone",
       concat_ws(' ', nullif(btrim(ss.location_text),''), nullif(btrim(ss.naver_place_url),'')) AS "shopLocation",
       (a.status = 'scheduled' AND a.customer_id = c.customer_id AND a.cycle_seq = c.cycle_seq
         AND a.start_at = c.appointment_start_at AND a.duration_min = c.appointment_duration_min
@@ -161,6 +162,11 @@ export async function previewCompletionAction(
     cardVersion: card.cardVersion, customerVersion: card.customerVersion,
     warnings, renderedPreview: '', byteLength: 0, messageType: null, valid: false, missingVariables: [] as string[],
   };
+  // M7-R14·D-73: 원장 연락 번호가 없으면 문자는 만들지 않고 완료·차감만 진행한다. 이유를 미리 보기에 남긴다.
+  if (!card.ownerPhone) {
+    warnings.push({ code: 'missing_owner_phone' });
+    return baseline;
+  }
   if (!template) {
     warnings.push({ code: 'missing_template' });
     return baseline;
@@ -168,6 +174,7 @@ export async function previewCompletionAction(
   const rendered = renderSmsTemplate(templateSlot, template.body, {
     customerName: patch.value.name ?? card.customerName, shopName: card.shopName, shopLocation: card.shopLocation,
     appointmentStart: card.startAt, timezone: card.timezone, menuName: card.menuName, ...deductionVariables(deduction, passes, prepaidBalance),
+    ownerContactPhone: card.ownerPhone,
   });
   if (!rendered.ok) {
     warnings.push({ code: rendered.error.code });

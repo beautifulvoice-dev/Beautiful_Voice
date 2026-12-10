@@ -19,7 +19,7 @@ const LEASE = "interval '60 seconds'";
 type ItemResult = 'queued' | 'completed_without_sms' | BatchSkipReason;
 // 문자를 생략해도 승인할 수 있는 연락처 상태(S6 단건과 같음). 나머지 미리 보기 경고 중 발송 정보 누락은 일괄에서 뺀다.
 // 번호 없음은 단건처럼 완료·차감하고 사후 문자 대신 연락처 채우기 카드를 남긴다(D-121). 틀린 번호·양식 오류는 그대로 뺀다.
-const SMS_OPTIONAL = new Set(['opted_out', 'landline', 'inactive_customer', 'missing_phone']);
+const SMS_OPTIONAL = new Set(['opted_out', 'landline', 'inactive_customer', 'missing_phone', 'missing_owner_phone']);
 const SMS_MISSING = new Set(['invalid_phone', 'missing_template', 'MISSING_VARIABLE', 'INVALID_TEMPLATE']);
 
 interface Item {

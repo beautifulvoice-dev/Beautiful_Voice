@@ -33,29 +33,27 @@ paths:
   /api/auth/session:
     get:
       summary: Read the signed-in owner's current shop (web cookie or app Bearer, D-131)
+      description: 'Accept가 application/vnd.beautifulvoice.envelope+json이면 {success:true, data:{session}, error:null}, 실패는 {success:false, data:null, error}. 아니면 OwnerSession 그대로다. HTTP 상태는 같다.'
       security: [{ownerSession: []}, {appBearer: []}]
       responses:
         '200':
           description: Current session
           content:
-            application/json:
+            application/json: {schema: {$ref: '#/components/schemas/OwnerSession'}}
+            application/vnd.beautifulvoice.envelope+json:
               schema:
                 type: object
-                required: [shopId]
+                required: [success, data, error]
                 properties:
-                  shopId: {type: string, format: uuid}
-                  consent:
-                    type: object
-                    required: [version, text]
-                    properties:
-                      version: {type: string}
-                      text: {type: string}
-        '401': {$ref: '#/components/responses/Error'}
-        '503': {$ref: '#/components/responses/Error'}
+                  success: {const: true}
+                  data: {type: object, required: [session], properties: {session: {$ref: '#/components/schemas/OwnerSession'}}}
+                  error: {type: 'null'}
+        '401': {$ref: '#/components/responses/NegotiatedError'}
+        '503': {$ref: '#/components/responses/NegotiatedError'}
   /api/auth/consent:
     post:
       summary: Record the signed-in owner's agreement to the displayed consent text
-      description: Web cookie requests must come from the web origin (403 INVALID_ORIGIN). App Bearer requests are accepted without Origin (D-131).
+      description: 'Web cookie requests must come from the web origin (403 INVALID_ORIGIN). App Bearer requests are accepted without Origin (D-131). 성공은 본문 없는 204 그대로다. Accept가 application/vnd.beautifulvoice.envelope+json이면 실패만 {success:false, data:null, error}로 감싼다(HTTP 상태는 같다).'
       security: [{ownerSession: []}, {appBearer: []}]
       requestBody:
         required: true
@@ -68,10 +66,10 @@ paths:
                 version: {type: string}
       responses:
         '204': {description: Consent recorded or previously accepted}
-        '401': {$ref: '#/components/responses/Error'}
-        '403': {$ref: '#/components/responses/Error'}
-        '409': {$ref: '#/components/responses/Error'}
-        '503': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/NegotiatedError'}
+        '403': {$ref: '#/components/responses/NegotiatedError'}
+        '409': {$ref: '#/components/responses/NegotiatedError'}
+        '503': {$ref: '#/components/responses/NegotiatedError'}
   /api/auth/logout:
     post:
       summary: Log out this device, or every web and app session of the shop
@@ -153,6 +151,18 @@ components:
               data: {type: 'null'}
               error: {$ref: '#/components/schemas/Error'}
   schemas:
+    OwnerSession:
+      type: object
+      required: [shopId]
+      properties:
+        shopId: {type: string, format: uuid}
+        consent:
+          description: 아직 동의하지 않은 원장에게만 온다. 동의 화면에 보여 줄 판과 문구다(D-131).
+          type: object
+          required: [version, text]
+          properties:
+            version: {type: string}
+            text: {type: string}
     Error:
       type: object
       required: [code, message, details]

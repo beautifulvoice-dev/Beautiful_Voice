@@ -82,8 +82,10 @@ export class OwnerAuthController {
     response.setHeader('Set-Cookie', [clearState, makeCookie(SESSION_COOKIE, token, SESSION_SECONDS, '/api', config.secure)]);
   }
 
+  // 공통 응답을 고르면 data.session으로 감싼다. 실패(401·503)도 같은 상태로 감싼다. 고르지 않으면 지금 모양 그대로다.
   @Get('auth/session')
   @Header('Cache-Control', 'no-store')
+  @JsonRepresentation((session: OwnerSessionResponse) => ({ session }))
   async session(@Req() request: IncomingMessage): Promise<OwnerSessionResponse> {
     // 앱 Bearer로도 동의 문구를 읽는다(D-131).
     const { userId, shopId } = await requireOwnerRequest(this.database, request);
@@ -92,9 +94,11 @@ export class OwnerAuthController {
     return { shopId };
   }
 
+  // 성공은 본문 없는 204 그대로다. 공통 응답을 고르면 실패(401·403·409·503)만 감싼다.
   @Post('auth/consent')
   @HttpCode(204)
   @Header('Cache-Control', 'no-store')
+  @JsonRepresentation()
   async acceptConsent(@Req() request: IncomingMessage, @Body('version') version: unknown): Promise<void> {
     // 앱 Bearer로도 동의를 남긴다(D-131). 쿠키는 브라우저가 저절로 싣기 때문에 웹만 Origin을 본다.
     const { userId, surface } = await requireOwnerRequest(this.database, request);

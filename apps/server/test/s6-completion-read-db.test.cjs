@@ -21,6 +21,7 @@ before(async () => {
   await admin.connect();
   await db.onModuleInit();
   await admin.query("INSERT INTO crm.shop (id,name) VALUES ($1,'Read S6'),($2,'Read other shop')", shops);
+  await admin.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = ANY($1::uuid[])", [shops]);
   await admin.query("INSERT INTO crm.menu (id,shop_id,name,default_price) VALUES ($1,$2,'Synthetic menu',30000)", [menu, shop]);
   await admin.query(`INSERT INTO crm.sms_templates (id,shop_id,template_key,body) VALUES
     ($1,$2,'post_amount','{고객 이름} / {오늘 차감 금액} / {지갑 잔액}'),
@@ -87,14 +88,24 @@ test('미리 보기는 최신 차감·문자와 인라인 이름을 반환하고
   const result = await preview(id, { customerName: 'Preview name' });
   assert.deepEqual(result.deduction, { instrument: 'prepaid', quantity: 30000, rank: 2 });
   assert.deepEqual([result.valid, result.templateId, result.templateSlot, result.messageType], [true, template, 'post_amount', 'SMS']);
-  assert.equal(result.renderedPreview, 'Preview name / 30,000원 / 20,000원');
-  assert.equal(result.byteLength, 34);
+  assert.equal(result.renderedPreview, 'Preview name / 30,000원 / 20,000원\n문의 010-0000-0000');
+  assert.equal(result.byteLength, 34 + 19);
   const { rows: [stored] } = await admin.query(`SELECT c.initial_deduction, c.version, c.status,
     (SELECT name FROM crm.customer WHERE id = $3) AS name, (SELECT status FROM crm.appointment_m1 WHERE id = $2) AS appointment,
     (SELECT count(*)::int FROM crm.wallet_entry WHERE customer_id = $3) AS entries,
     (SELECT count(*)::int FROM crm.sms_messages WHERE action_card_id = $1) AS messages
     FROM crm.action_cards c WHERE c.id = $1`, [id, appointment, customer]);
   assert.deepEqual(stored, { initial_deduction: deduction, version: 1, status: 'pending', name: 'Synthetic', appointment: 'scheduled', entries: 1, messages: 0 });
+});
+
+test('M7-R14: 원장 연락 번호가 없으면 미리 보기에 이유를 남기고 문자를 만들지 않는다', async (t) => {
+  await admin.query('UPDATE crm.shop_settings SET owner_contact_phone = NULL WHERE shop_id = $1', [shop]);
+  t.after(() => admin.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = $1", [shop]));
+  const { id } = await fixture();
+  const result = await preview(id);
+  assert.ok(result.warnings.some(({ code }) => code === 'missing_owner_phone'));
+  assert.deepEqual([result.valid, result.renderedPreview, result.messageType], [false, '', null]);
+  assert.deepEqual(result.deduction, { instrument: 'prepaid', quantity: 30000, rank: 2 });
 });
 
 test('차감을 생략하면 일반 방문 슬롯과 누락 변수를 반환하며 타 매장·버전·대상 변경을 거절한다', async () => {
@@ -118,10 +129,10 @@ test('횟수권을 지정하면 공유 렌더러가 차감 뒤 잔여 횟수로 
   await admin.query("INSERT INTO crm.sms_templates (shop_id,template_key,body) VALUES ($1,'post_session','{횟수권 이름} / {남은 횟수}')", [shop]);
   const result = await preview(id, { walletOverride: { instrument: 'pass', passId, sessions: 2 } });
   assert.deepEqual(result.deduction, { instrument: 'pass', passId, quantity: 2, rank: 1 });
-  assert.deepEqual([result.valid, result.templateSlot, result.renderedPreview], [true, 'post_session', 'Synthetic pass / 3회']);
+  assert.deepEqual([result.valid, result.templateSlot, result.renderedPreview], [true, 'post_session', 'Synthetic pass / 3회\n문의 010-0000-0000']);
   // 잔여보다 많이 지정해도 422 없이 음수 잔여 경고와 함께 미리 본다.
   const over = await preview(id, { walletOverride: { instrument: 'pass', passId, sessions: 7 } });
-  assert.deepEqual([over.valid, over.renderedPreview], [true, 'Synthetic pass / -2회']);
+  assert.deepEqual([over.valid, over.renderedPreview], [true, 'Synthetic pass / -2회\n문의 010-0000-0000']);
   assert.deepEqual(over.warnings.find(({ code }) => code === 'INSUFFICIENT_BALANCE'), { code: 'INSUFFICIENT_BALANCE', projectedBalance: -2 });
 });
 
@@ -137,7 +148,7 @@ test('선불금 차감 미리 보기도 발송 때처럼 활성 대표 횟수권
     const result = await preview(id, { walletOverride: { instrument: 'prepaid', amount: 10000 } });
     assert.deepEqual([result.deduction.instrument, result.templateSlot, result.valid, result.missingVariables],
       ['prepaid', 'post_amount', true, []]);
-    assert.equal(result.renderedPreview, '10,000원 / Synthetic primary / 4회');
+    assert.equal(result.renderedPreview, '10,000원 / Synthetic primary / 4회\n문의 010-0000-0000');
   } finally {
     await admin.query("UPDATE crm.sms_templates SET body = '{고객 이름} / {오늘 차감 금액} / {지갑 잔액}' WHERE id = $1", [template]);
   }

@@ -210,7 +210,6 @@ function errorText(error: unknown): string {
   if (error instanceof HttpError) {
     if (error.code === 'CSV_INVALID') return csvInvalidText(error.details);
     if (error.status === 413) return '파일이 너무 커요. 1MB까지 올릴 수 있어요.';
-    if (error.status === 401) return '로그인이 끝났어요. 다시 로그인해 주세요.';
     if (error.status < 500) return '파일을 확인하지 못했어요. 양식을 내려받아 머리글을 맞춰 주세요.';
   }
   return '연결이 불안정해요. 잠시 뒤 다시 시도해 주세요.';

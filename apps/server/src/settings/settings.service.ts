@@ -6,6 +6,7 @@ import type { PoolClient } from 'pg';
 import { ApiError } from '../common/api-error';
 import { shopNotFound } from '../common/owner-shop.guard';
 import { lockShopWrites } from '../common/shop-lock';
+import { recoverPreVisitReminders } from '../sms/pre-visit-sync';
 
 // 매장 설정 쓰기·읽기(BEA-166). 모든 함수는 DatabaseService.withShop 트랜잭션의 client를 받는다 →
 // RLS가 그 매장 행만 보여 주지만, 쿼리에도 shop_id 조건을 같이 쓴다(절대 규칙 5, 2중 안전장치).
@@ -48,6 +49,9 @@ export class SettingsService {
     const phone = ownerContactPhoneOf(input, fields);
     if (!checked.ok || fields.length > 0) throw new ApiError(422, 'VALIDATION_FAILED', '입력값을 확인해 주세요.', { fields });
     const v = checked.value;
+    const filled = typeof phone === 'string';
+    // 번호를 채우면 그 번호가 없어 보류됐던 사전 안내를 되살린다(D6). 예약 쓰기와 같은 매장 잠금 안에서.
+    if (filled) await lockShopWrites(client, shopId);
     const { rows: [row] } = await client.query<ShopInfo>(
       `UPDATE crm.shop_settings
           SET refund_policy = $2, naver_place_url = $3, instagram_url = $4, landing_url = $5, location_text = $6,
@@ -56,6 +60,7 @@ export class SettingsService {
         RETURNING ${SHOP_INFO_COLUMNS}`,
       [shopId, v.refundPolicy, v.naverPlaceUrl, v.instagramUrl, v.landingUrl, v.locationText, phone === KEEP, phone === KEEP ? null : phone]);
     if (!row) throw shopNotFound();
+    if (filled) await recoverPreVisitReminders(client, shopId);
     return row;
   }
 

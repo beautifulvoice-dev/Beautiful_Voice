@@ -3,13 +3,16 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMockActions } from '@/features/actions/mockApi';
+import { SessionProvider } from '@/features/auth/session';
 import { createMemoryCalendarApi } from '@/features/calendar/api';
 import { seedDesignScene } from '@/features/calendar/mockData';
-import type { RevertApi } from '@/features/calendar/revert';
+import { REVERT_REJECT_TEXT, type RevertApi } from '@/features/calendar/revert';
+import { createHttpRevert } from '@/features/calendar/revertHttp';
 import { createMockRevert, seedRevertible, type RevertSeed } from '@/features/calendar/revertMock';
 import { createMockCards, seedHomeCards } from '@/features/cards/mockApi';
+import { createHttp, type Fetcher } from '@/lib/http';
 import { CompletionHomePreview } from '@/pages/home/CompletionHomePreview';
 import { RecentBookingsBanner, RecentBookingsPage } from '@/pages/home/RecentBookings';
 
@@ -167,5 +170,106 @@ describe('가짜 저장소 규칙', () => {
     expect(await api.revert(b!.id, 1, 'k1')).toEqual(first);
     expect(await api.revert(b!.id, 1, 'k2')).toEqual({ ok: false, reason: 'VERSION_CONFLICT' });
     expect(await api.revert(b!.id, 2, 'k3')).toEqual({ ok: false, reason: 'NO_CHANGE' });
+  });
+});
+
+describe('실제 API(fetch 흉내)', () => {
+  const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
+  const reply = (status: number, body: unknown, type = ENVELOPE) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': type } });
+  const ok = (data: unknown, type?: string) => reply(200, { success: true, data, error: null }, type);
+  const fail = (status: number, code: string, details: unknown = {}) => reply(status, { success: false, data: null, error: { code, message: '서버 문구', details } });
+  const [B] = seedRevertible();
+  const rows = (...items: unknown[]) => ok({ appointments: items, nextCursor: null }, 'application/json');
+
+  /** GET은 lists를 차례로(마지막은 되풀이), PATCH는 patch를 차례로 답한다. Error는 연결 끊김. */
+  function server(lists: (Response | Error)[], patch: (Response | Error)[] = []) {
+    const sent: { url: string; method: string; headers: Record<string, string>; body?: unknown }[] = [];
+    const fetcher: Fetcher = async (url, init) => {
+      sent.push({ url, method: init.method!, headers: init.headers as Record<string, string>, body: init.body ? JSON.parse(init.body as string) : undefined });
+      const queue = init.method === 'PATCH' ? patch : lists;
+      const next = queue.length > 1 ? queue.shift()! : queue[0]!;
+      if (next instanceof Error) throw next;
+      return next.clone();
+    };
+    return { api: createHttpRevert(createHttp(fetcher)), sent, patches: () => sent.filter(({ method }) => method === 'PATCH') };
+  }
+
+  it('목록: 되돌리기 조회 주소로 읽고, 다음 쪽은 서버 커서로 읽는다', async () => {
+    const { api, sent } = server([ok({ appointments: [B], nextCursor: 'c2' }, 'application/json'), rows()]);
+    expect(await api.listRevertible()).toEqual({ items: [B], nextCursor: 'c2' });
+    expect(await api.listRevertible('c2')).toEqual({ items: [], nextCursor: null });
+    expect(sent.map(({ url }) => url)).toEqual(['/api/appointments?revertible=true&limit=100', '/api/appointments?revertible=true&cursor=c2&limit=100']);
+  });
+
+  it('되돌리기: PATCH { version, status: voided }와 Idempotency-Key를 보내고, 경고 안내를 보인 뒤 목록을 다시 읽는다', async () => {
+    const warnings = [{ code: 'BOOKING_SMS_CANCELLED', relatedIds: ['sms-1'] }, { code: 'CANCEL_SMS_CARD_CREATED', relatedIds: ['card-1'] }];
+    const { api, sent, patches } = server([rows(B), rows()], [ok({ appointment: { ...B, status: 'voided', version: 2 }, warnings })]);
+    renderPage(api);
+    await confirmRevert(/고객B 님 예약 되돌리기/);
+    const status = await screen.findByRole('status');
+    expect(status).toHaveTextContent('보내기 전이던 안내 문자도 취소했어요.');
+    expect(status).toHaveTextContent('취소 문자를 보낼지 홈 카드에서 골라 주세요.');
+    const [patch] = patches();
+    expect(patch).toMatchObject({ url: `/api/appointments/${B!.id}`, body: { version: 1, status: 'voided' } });
+    expect(patch!.headers['Idempotency-Key']).toMatch(/^[0-9a-f-]{36}$/);
+    expect(patch!.headers.Accept).toContain(ENVELOPE);
+    expect(await screen.findByText('되돌릴 수 있는 예약이 없어요')).toBeInTheDocument();
+    expect(sent.at(-1)!.method).toBe('GET');
+  });
+
+  it.each([
+    ['UNDO_BLOCKED', { reason: 'EXPIRED', revertibleUntil: B!.revertibleUntil }, REVERT_REJECT_TEXT.EXPIRED],
+    ['UNDO_BLOCKED', { reason: 'TARGET_CHANGED' }, REVERT_REJECT_TEXT.TARGET_CHANGED],
+    ['UNDO_BLOCKED', { reason: 'NOT_REVERTIBLE' }, REVERT_REJECT_TEXT.NOT_REVERTIBLE],
+    ['VERSION_CONFLICT', { currentVersion: 2 }, REVERT_REJECT_TEXT.VERSION_CONFLICT],
+    ['NO_CHANGE', {}, REVERT_REJECT_TEXT.NO_CHANGE],
+  ])('409 %s %j → 사유 문구를 보이고 목록을 다시 읽는다', async (code, details, text) => {
+    const { api, sent } = server([rows(B)], [fail(409, code, details)]);
+    renderPage(api);
+    await confirmRevert(/고객B 님 예약 되돌리기/);
+    expect(await screen.findByRole('alert')).toHaveTextContent(text);
+    await waitFor(() => expect(sent.at(-1)!.method).toBe('GET'));
+  });
+
+  it('서버가 되돌리기를 아직 닫아 둔 동안(422 status INVALID_STATUS)에도 화면이 멈추지 않고 실패를 알린다', async () => {
+    const { api } = server([rows(B)], [fail(422, 'VALIDATION_FAILED', { fields: [{ field: 'status', code: 'INVALID_STATUS' }] })]);
+    renderPage(api);
+    await confirmRevert(/고객B 님 예약 되돌리기/);
+    expect(await screen.findByRole('alert')).toHaveTextContent(REVERT_REJECT_TEXT.FAILED);
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: /고객B 님 예약 되돌리기/ })).toBeInTheDocument();
+  });
+
+  it('응답을 못 받았거나 5xx면 결과 모름 — 다시 누르면 같은 키로 보낸다. 404·401도 사유로 바꾼다', async () => {
+    const { api, patches } = server([rows(B)], [new TypeError('offline'), fail(503, 'UNAVAILABLE'), fail(404, 'NOT_FOUND'), fail(401, 'UNAUTHENTICATED')]);
+    for (const reason of ['UNKNOWN', 'UNKNOWN', 'NOT_FOUND', 'UNAUTHENTICATED']) {
+      expect(await api.revert(B!.id, 1, 'key-1')).toEqual({ ok: false, reason });
+    }
+    expect(patches().map(({ headers }) => headers['Idempotency-Key'])).toEqual(Array(4).fill('key-1'));
+  });
+
+  it('목록을 못 읽으면 오류와 [다시 시도]를 보이고, 다시 시도하면 목록이 나온다', async () => {
+    const { api } = server([fail(503, 'UNAVAILABLE'), rows(B)]);
+    renderPage(api);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('불러오지 못했어요');
+    await userEvent.setup().click(within(alert).getByRole('button', { name: '다시 시도' }));
+    expect(await within(await list()).findByText(/고객B/)).toBeInTheDocument();
+  });
+
+  describe('창구 고르기', () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('로그인한 매장이면 띠가 서버 목록을 읽고, 세션이 없으면 요청하지 않는다', async () => {
+      const fetch = vi.fn<(url: string) => Promise<Response>>(async () => rows(B));
+      vi.stubGlobal('fetch', fetch);
+      const { unmount } = render(<MemoryRouter><RecentBookingsBanner /></MemoryRouter>);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(fetch).not.toHaveBeenCalled();
+      unmount();
+      render(<MemoryRouter><SessionProvider value={{ shopId: 'shop-1' }}><RecentBookingsBanner /></SessionProvider></MemoryRouter>);
+      expect(await screen.findByRole('link', { name: '최근 등록한 예약 1건 · 보기' })).toBeInTheDocument();
+      expect(fetch.mock.calls[0]![0]).toBe('/api/appointments?revertible=true&limit=100');
+    });
   });
 });

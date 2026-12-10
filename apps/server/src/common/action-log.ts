@@ -2,7 +2,7 @@ import type { PoolClient } from 'pg';
 import type { SourceChannel } from './source-channel';
 
 type ActionEvent =
-  | { eventType: 'pre_visit_dispatch' | 'post_visit_dispatch'; resultCode: 'provider_halt' | 'quiet_hours' | 'rate_limited' | 'template_invalid' | 'accepted' | 'failed' | 'unknown' | 'retry_scheduled' }
+  | { eventType: 'pre_visit_dispatch' | 'post_visit_dispatch'; resultCode: 'provider_halt' | 'quiet_hours' | 'rate_limited' | 'template_invalid' | 'owner_phone_missing' | 'accepted' | 'failed' | 'unknown' | 'retry_scheduled' }
   | { eventType: 'completion_promotion'; resultCode: 'skipped' | 'overdue' | 'created' | 'reopened' | 'rescheduled' | 'status_changed' }
   | { eventType: 'post_visit_queue'; resultCode: 'queued' | 'already_queued' | 'needs_input' | 'skipped' }
   | { eventType: 'completion_approval'; resultCode: 'approved' | 'target_changed' }
@@ -18,11 +18,13 @@ export async function recordActionLog(
   traceId: string,
   { eventType, resultCode }: ActionEvent,
   causationId: string | null = null,
+  /** 짧은 영문 코드만(예: missing_owner_phone). 자유 문장은 DB가 거절한다. */
+  reasonCode: string | null = null,
 ): Promise<string> {
   const { rows: [inserted] } = await client.query<{ id: string }>(`
-    INSERT INTO crm.action_logs (shop_id, trace_id, causation_id, event_type, result_code)
-    VALUES ($1, $2, $3, $4, $5)
-    RETURNING id`, [shopId, traceId, causationId, eventType, resultCode]);
+    INSERT INTO crm.action_logs (shop_id, trace_id, causation_id, event_type, result_code, reason_code)
+    VALUES ($1, $2, $3, $4, $5, $6)
+    RETURNING id`, [shopId, traceId, causationId, eventType, resultCode, reasonCode]);
   return inserted!.id;
 }
 
