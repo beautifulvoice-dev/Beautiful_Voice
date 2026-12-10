@@ -1,12 +1,16 @@
 import {
-  deductCancelDeadline, normalizePassName, signedDeltaFor, validateDeductCancel, validateManualEntry, validatePassIssue,
-  type EntryLabel, type UnitType,
+  applyEntryEdit, deductCancelDeadline, normalizePassName, signedDeltaFor, validateDeductCancel, validateEntryPatch, validateManualEntry,
+  validatePassIssue, type EntryLabel, type UnitType,
 } from '@bv/wallet';
+import type { DeductCancelWarning } from '@bv/contracts';
 import { Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { invalid, notFound, UUID, versionConflict } from '../appointments-m1/appointment-m1.service';
+import { recordFlowEvent } from '../common/action-log';
 import { ApiError } from '../common/api-error';
 import { lockShopWrites } from '../common/shop-lock';
+import type { SourceChannel } from '../common/source-channel';
+import { cancelPostVisitForCycle, entryRevised } from './deduct-cancel-sms';
 
 // 공통 지갑 함수(설계 13 §2·§6, D3·D4·D6). 웹 수동 기록·CSV 이관·S6 완료 차감이 모두 여기로 들어온다.
 // 모든 함수는 호출자의 매장 트랜잭션(withShop의 client)을 받는다. 쓰기는 먼저 lockShopWrites를 잡고(같은 트랜잭션에서
@@ -92,6 +96,10 @@ interface EntryWrite {
 }
 
 const ENTRY_COLUMNS = `id, customer_id, unit_type, pass_id, label, signed_delta, appointment_id, cycle_seq, reverses_entry_id, memo, version, created_at, updated_at`;
+/** 거래(e)와 함께 읽는 상태: 이 차감을 되돌린 차감취소 거래, 금액·횟수·종류를 고친 적이 있는지(D-138. 메모만 고친 것은 아니다, D-156). */
+const ENTRY_STATE = `${ENTRY_COLUMNS},
+  (SELECT c.id FROM crm.wallet_entry c WHERE c.shop_id = e.shop_id AND c.reverses_entry_id = e.id) AS cancel_id,
+  ${entryRevised('e')} AS edited`;
 
 @Injectable()
 export class WalletService {
@@ -207,17 +215,17 @@ export class WalletService {
   /**
    * F02-a 완료 카드 차감취소(설계 18, D-71·D-79). 원래 차감은 그대로 두고 같은 크기의 deduct_cancel 하나를 건다.
    * 고객·단위·횟수권·금액·예약·회차는 원래 행에서 복사한다(완료 되돌리기·미리보기의 순차감 계산이 appointment_id로 묶는다).
-   * 판정 순서: 404 → 422(완료 차감 아님) → 409 버전 → 409 이미 취소 → 409 24시간 지남. 사후 문자 처리는 호출자가 같은 트랜잭션에서 한다.
+   * 판정 순서: 404 → 422(완료 차감 아님) → 409 버전 → 409 이미 취소 → 409 고친 차감(D-138) → 409 24시간 지남.
+   * 사후 문자 처리는 호출자가 같은 트랜잭션에서 한다.
    */
   async cancelDeduction(client: PoolClient, shopId: string, entryId: string, input: unknown): Promise<WalletEntryRecord> {
     if (!UUID.test(entryId)) throw notFound('거래를 찾을 수 없습니다.');
     const parsed = validateDeductCancel(input);
     if (!parsed.ok) throw invalid(parsed.errors);
-    // 앱 역할은 거래를 고칠 권한이 없어 FOR UPDATE를 못 쓴다. 매장 쓰기 잠금이 순서를 정하고, 두 번째 취소는 부분 유일 인덱스가 막는다.
+    // 매장 쓰기 잠금이 순서를 정하고(고치기·지움도 같은 잠금), 두 번째 취소는 부분 유일 인덱스가 막는다.
     await lockShopWrites(client, shopId);
-    const { rows: [original] } = await client.query<EntryRow & { within_window: boolean; cancel_id: string | null }>(
-      `SELECT ${ENTRY_COLUMNS}, clock_timestamp() < e.created_at + interval '24 hours' AS within_window,
-              (SELECT c.id FROM crm.wallet_entry c WHERE c.shop_id = e.shop_id AND c.reverses_entry_id = e.id) AS cancel_id
+    const { rows: [original] } = await client.query<EntryStateRow & { within_window: boolean }>(
+      `SELECT ${ENTRY_STATE}, clock_timestamp() < e.created_at + interval '24 hours' AS within_window
          FROM crm.wallet_entry e WHERE e.shop_id = $1 AND e.id = $2 AND e.deleted_at IS NULL`, [shopId, entryId]);
     if (!original) throw notFound('거래를 찾을 수 없습니다.');
     if (original.label !== 'deduct' || original.appointment_id === null || original.cycle_seq === null) {
@@ -227,15 +235,84 @@ export class WalletService {
     if (original.cancel_id) {
       throw new ApiError(409, 'DEDUCT_ALREADY_CANCELLED', '이미 취소된 차감입니다.', { cancelEntryId: original.cancel_id });
     }
+    if (original.edited) throw new ApiError(409, 'DEDUCT_EDITED', '고친 차감은 취소할 수 없습니다.');
     if (!original.within_window) {
       throw new ApiError(409, 'DEDUCT_CANCEL_EXPIRED', '차감 후 24시간이 지나 취소할 수 없습니다.',
         { cancellableUntil: deductCancelDeadline(original.created_at).toISOString() });
     }
-    const item: WalletItem = original.unit_type === 'sessions' ? { unitType: 'sessions', passId: original.pass_id! } : { unitType: 'amount' };
     return this.write(client, shopId, {
-      customerId: original.customer_id, item, label: 'deduct_cancel', signedDelta: -original.signed_delta,
+      customerId: original.customer_id, item: itemOf(original), label: 'deduct_cancel', signedDelta: -original.signed_delta,
       appointmentId: original.appointment_id, cycleSeq: original.cycle_seq, reversesEntryId: original.id,
     });
+  }
+
+  /**
+   * 잘못 넣은 거래 고치기·지움 표시(D-138, M6-R16). 원장 세션 컨트롤러만 부른다 — 에이전트 도구·AI 경로에는 열지 않는다
+   * (절대 규칙 3: AI는 기존 지갑 거래를 고치거나 지우지 못한다. conventions 테스트가 호출자를 고정한다).
+   * 판정 순서: 404(경로의 고객에게 없는 거래·지운 거래) → 422 본문 → 409 버전 → 422 고칠 수 없는 거래·못 바꾸는 종류.
+   * 바뀐 값이 없으면 저장하지 않는다(version 그대로, 경고 없음). 변경 전후는 wallet_entry_revision에, 행동 기록에는 참조만 남긴다.
+   * 완료 카드 차감이면 같은 트랜잭션에서 그 회차의 안 나간 사후 문자를 취소하고 결과를 warnings로 돌려준다(D-151).
+   * 메모만 고친 수정은 이력만 남긴다 — 차감취소를 막지 않고 사후 문자도 건드리지 않는다(D-156).
+   */
+  async patchEntry(
+    client: PoolClient, shopId: string, actor: { userId: string; channel: SourceChannel }, customerId: string, entryId: string, input: unknown,
+  ): Promise<WalletEntryRecord & { warnings: DeductCancelWarning[] }> {
+    if (!UUID.test(customerId) || !UUID.test(entryId)) throw notFound('거래를 찾을 수 없습니다.');
+    const parsed = validateEntryPatch(input);
+    if (!parsed.ok) throw invalid(parsed.errors);
+    await lockShopWrites(client, shopId);
+    const { rows: [current] } = await client.query<EntryStateRow>(
+      `SELECT ${ENTRY_STATE} FROM crm.wallet_entry e
+        WHERE e.shop_id = $1 AND e.customer_id = $2 AND e.id = $3 AND e.deleted_at IS NULL`, [shopId, customerId, entryId]);
+    if (!current) throw notFound('거래를 찾을 수 없습니다.');
+    if (current.version !== parsed.value.version) throw versionConflict(current.version);
+    // D-149: 차감취소 거래와 이미 취소된 차감은 고치기·지움을 막는다 — 한쪽만 바뀌면 잔액과 사후 문자 판정이 어긋난다.
+    if (current.label === 'deduct_cancel' || current.cancel_id) throw invalid([{ field: 'entryId', code: 'NOT_ALLOWED' }]);
+
+    const voided = parsed.value.voided;
+    let change: { set: string; values: unknown[] };
+    if (voided) {
+      // to_jsonb(e)는 고치기 전 행이다 — 지우기 직전 모습을 행에도 남긴다(017의 삭제 칸).
+      change = { set: 'deleted_at = clock_timestamp(), deleted_by = $3, before_delete_snapshot_json = to_jsonb(e)', values: [actor.userId] };
+    } else {
+      const next = applyEntryEdit(
+        { label: current.label, signedDelta: current.signed_delta, memo: current.memo, appointmentId: current.appointment_id }, parsed.value);
+      if (!next.ok) throw invalid(next.errors);
+      if (!next.value.changed) {
+        return { ...this.patched(current, await this.balance(client, shopId, customerId, itemOf(current)), current.edited), warnings: [] };
+      }
+      change = { set: 'label = $3, signed_delta = $4, memo = $5', values: [next.value.label, next.value.signedDelta, next.value.memo] };
+    }
+    const { rows } = await client.query<EntryRow>(
+      `UPDATE crm.wallet_entry e SET ${change.set} WHERE e.shop_id = $1 AND e.id = $2 RETURNING ${ENTRY_COLUMNS}`,
+      [shopId, entryId, ...change.values]);
+    const saved = rows[0]!;
+    const { rows: [revision] } = await client.query<{ value_changed: boolean }>(
+      `INSERT INTO crm.wallet_entry_revision (shop_id, entry_id, seq, kind, before_json, after_json, actor_id)
+       SELECT $1::uuid, $2::uuid, coalesce(max(seq), 0) + 1, $3::text, $4::jsonb, $5::jsonb, $6::uuid
+         FROM crm.wallet_entry_revision WHERE shop_id = $1::uuid AND entry_id = $2::uuid
+       RETURNING value_changed`,
+      [shopId, entryId, voided ? 'void' : 'edit', revisionValues(current), { ...revisionValues(saved), ...(voided ? { voided: true } : {}) }, actor.userId]);
+    // 완료 카드 차감이면 그 카드의 trace에 잇는다(카드가 예약·회차를 가리킨다). 손으로 넣은 거래는 거래 id가 trace다.
+    const { rows: [card] } = await client.query<{ id: string }>(
+      `SELECT id FROM crm.action_cards WHERE shop_id = $1 AND appointment_id = $2 AND cycle_seq = $3 AND kind = 'completion_cycle'`,
+      [shopId, saved.appointment_id, saved.cycle_seq]);
+    // 참조의 id는 DB가 돌려준 소문자 값을 쓴다(행동 기록 CHECK는 소문자 UUID만 받는다).
+    const ref = (version: number) => ({ kind: 'wallet_entry' as const, id: saved.id, version });
+    const event = voided ? { eventType: 'wallet.entry_voided', resultCode: 'voided' } as const : { eventType: 'wallet.entry_edited', resultCode: 'edited' } as const;
+    await recordFlowEvent(client, shopId, card?.id ?? saved.id, event,
+      { actor: 'owner', channel: actor.channel, target: ref(saved.version), before: ref(current.version), after: ref(saved.version) });
+    // D-151: 저장된 차감 값으로 만든 사후 문자는 이제 틀린 안내다 — 차감취소(D-119)와 같게 안 나간 문자를 취소하고 원장에게 알린다.
+    const valueChanged = revision!.value_changed;
+    const warnings = valueChanged && saved.label === 'deduct' && saved.appointment_id !== null
+      ? await cancelPostVisitForCycle(client, shopId, saved.appointment_id, saved.cycle_seq!, event.eventType) : [];
+    return { ...this.patched(saved, await this.balance(client, shopId, customerId, itemOf(saved)), current.edited || valueChanged), warnings };
+  }
+
+  /** 값을 고친 적이 있는 차감은 차감취소가 막힌다(cancellableUntil = null). */
+  private patched(row: EntryRow, balanceAfter: number, edited: boolean): WalletEntryRecord {
+    const entry = toEntry(row, balanceAfter);
+    return edited ? { ...entry, cancellableUntil: null } : entry;
   }
 
   /**
@@ -305,6 +382,16 @@ interface EntryRow {
   id: string; customer_id: string; unit_type: UnitType; pass_id: string | null; label: EntryLabel; signed_delta: number;
   appointment_id: string | null; cycle_seq: number | null; reverses_entry_id: string | null; memo: string | null; version: number;
   created_at: Date; updated_at: Date;
+}
+type EntryStateRow = EntryRow & { cancel_id: string | null; edited: boolean };
+
+function itemOf(row: EntryRow): WalletItem {
+  return row.unit_type === 'sessions' ? { unitType: 'sessions', passId: row.pass_id! } : { unitType: 'amount' };
+}
+
+/** 변경 전후로 남기는 값(039 wallet_entry_revision). */
+function revisionValues(row: EntryRow) {
+  return { label: row.label, signedDelta: row.signed_delta, memo: row.memo, version: row.version };
 }
 
 /** 방금 기록한 행이라 아직 취소되지 않았다 — 완료 차감이면 마감 시각, 아니면 null. */

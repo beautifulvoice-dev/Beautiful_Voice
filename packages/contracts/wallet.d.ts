@@ -61,7 +61,7 @@ export interface WalletEntry {
   cycleSeq: number | null;
   /** 차감취소(deduct_cancel)면 되돌린 원래 차감 거래 */
   reversesEntryId: string | null;
-  /** 아직 취소하지도 고치지도 않은 완료 카드 차감이면 createdAt + 24시간(이 시각 전까지 취소 가능), 아니면 null */
+  /** 아직 취소하지도 값(금액·횟수·종류)을 고치지도 않은 완료 카드 차감이면 createdAt + 24시간(이 시각 전까지 취소 가능), 아니면 null */
   cancellableUntil: string | null;
   memo: string | null;
   version: number;
