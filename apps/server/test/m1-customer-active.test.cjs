@@ -44,7 +44,7 @@ before(async () => {
 after(async () => {
   await app?.close();
   try {
-    for (const table of ['idempotency_key', 'appointment_m1', 'staff', 'customer', 'shop_settings', 'user_membership']) {
+    for (const table of ['idempotency_key', 'appointment', 'staff', 'customer', 'shop_settings', 'user_membership']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
@@ -76,7 +76,7 @@ test('비활성화해도 예약은 예정 그대로, 고객 조회·예약 기�
   const staffId = randomUUID();
   await admin.query("INSERT INTO crm.staff (id, shop_id, name) VALUES ($1, $2, '원장')", [staffId, shopA]);
   const { rows: [appointment] } = await admin.query(
-    `INSERT INTO crm.appointment_m1 (shop_id, customer_id, staff_id, start_at, duration_min, created_source)
+    `INSERT INTO crm.appointment (shop_id, customer_id, staff_id, start_at, duration_min, created_source)
      VALUES ($1, $2, $3, '2026-12-10T14:00:00+09:00', 60, 'web_manual') RETURNING id`, [shopA, customer.id, staffId]);
 
   const off = await call('PUT', `${C}/${customer.id}/active`, { body: { version: 1, active: false } });
@@ -85,7 +85,7 @@ test('비활성화해도 예약은 예정 그대로, 고객 조회·예약 기�
   assert.match(off.body.deactivatedAt, /^\d{4}-\d{2}-\d{2}T/);
   assert.equal(off.body.version, 2);
 
-  const { rows: [kept] } = await admin.query('SELECT status, customer_id FROM crm.appointment_m1 WHERE id = $1', [appointment.id]);
+  const { rows: [kept] } = await admin.query('SELECT status, customer_id FROM crm.appointment WHERE id = $1', [appointment.id]);
   assert.deepEqual(kept, { status: 'scheduled', customer_id: customer.id }, '예약은 자동 취소되지 않는다(AC-CRM-4)');
   assert.equal((await call('GET', `${C}/${customer.id}`)).body.active, false, '비활성 고객도 읽힌다(R30)');
   assert.ok(!(await call('GET', `${C}?limit=100`)).body.items.some((c) => c.id === customer.id), '기본 목록에서는 빠진다');

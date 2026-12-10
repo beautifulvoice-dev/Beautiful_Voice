@@ -65,7 +65,7 @@ export async function resolveFollowUp(
         AND NOT ${cycleDeductionChanged('c.shop_id', 'c.appointment_id', 'c.cycle_seq')}, false) AS source_ok
     FROM crm.action_cards c
     LEFT JOIN crm.action_cards src ON src.shop_id = c.shop_id AND src.id = c.source_action_card_id
-    JOIN crm.appointment_m1 a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
+    JOIN crm.appointment a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
     WHERE c.shop_id = $1 AND c.id = $2 FOR UPDATE OF c`, [shopId, cardId]);
   if (!card) throw notFound();
   if (card.kind !== 'sms_follow_up') throw new ApiError(409, 'INVALID_TRANSITION', '이 카드는 지금 처리할 수 없습니다.');

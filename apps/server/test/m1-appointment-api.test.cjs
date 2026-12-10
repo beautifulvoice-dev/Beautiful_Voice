@@ -59,7 +59,7 @@ before(async () => {
 after(async () => {
   await app?.close();
   try {
-    for (const table of ['idempotency_key', 'appointment_m1_event', 'appointment_m1', 'staff', 'menu', 'customer', 'shop_closure', 'shop_settings', 'user_membership']) {
+    for (const table of ['idempotency_key', 'appointment_m1_event', 'appointment', 'staff', 'menu', 'customer', 'shop_closure', 'shop_settings', 'user_membership']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
@@ -277,7 +277,7 @@ test('다른 매장·비활성 참조와 형식 오류는 422 VALIDATION_FAILED(
     { field: 'startAt', code: 'INVALID_DATETIME' }, { field: 'durationMin', code: 'INVALID_MINUTES' }, { field: 'cleanupMin', code: 'INVALID_MINUTES' }]);
   assert.equal((await book({ startAt: at('05', '10:00'), durationMin: 601 })).body.details.fields[0].code, 'INVALID_MINUTES');
   assert.equal((await book({ startAt: '2026-02-30T10:00:00+09:00' })).body.details.fields[0].code, 'INVALID_DATETIME');
-  const { rows: [{ count }] } = await admin.query("SELECT count(*)::int FROM crm.appointment_m1 WHERE shop_id = $1 AND start_at::date = '2026-12-05'", [shopA]);
+  const { rows: [{ count }] } = await admin.query("SELECT count(*)::int FROM crm.appointment WHERE shop_id = $1 AND start_at::date = '2026-12-05'", [shopA]);
   assert.equal(count, 0);
 });
 
@@ -292,7 +292,7 @@ test('같은 키·같은 요청은 같은 응답 재생, 같은 키·다른 요�
   const reused = await call('POST', A, { body: { ...body, durationMin: 45 }, key });
   assert.equal(reused.status, 422);
   assert.equal(reused.body.code, 'IDEMPOTENCY_KEY_REUSED');
-  const { rows } = await admin.query("SELECT id FROM crm.appointment_m1 WHERE shop_id = $1 AND start_at = '2026-12-07T01:00:00Z'", [shopA]);
+  const { rows } = await admin.query("SELECT id FROM crm.appointment WHERE shop_id = $1 AND start_at = '2026-12-07T01:00:00Z'", [shopA]);
   assert.equal(rows.length, 1);
   assert.equal((await call('POST', A, { body, key: null })).body.code, 'INVALID_IDEMPOTENCY_KEY');
 });
@@ -310,7 +310,7 @@ test('미리 보기: 저장과 같은 경고, 아무것도 쓰지 않는다, 수
   const preview = (body, opts = {}) => call('POST', `${A}/preview-warnings`, { body, key: null, ...opts });
   const base = await book({ startAt: at('16', '10:00') });
   const draft = { customerId: customerA, staffId: staff1, startAt: at('16', '10:30'), durationMin: 60 };
-  const before = (await admin.query('SELECT (SELECT count(*) FROM crm.appointment_m1 WHERE shop_id = $1)::int AS a, (SELECT count(*) FROM crm.idempotency_key WHERE shop_id = $1)::int AS k', [shopA])).rows[0];
+  const before = (await admin.query('SELECT (SELECT count(*) FROM crm.appointment WHERE shop_id = $1)::int AS a, (SELECT count(*) FROM crm.idempotency_key WHERE shop_id = $1)::int AS k', [shopA])).rows[0];
   const shown = await preview(draft);
   assert.deepEqual([shown.status, shown.body], [200, { warnings: [{ code: 'OVERLAP_APPOINTMENT', relatedIds: [base.body.id] }] }]);
   const noCustomer = { ...draft };
@@ -318,7 +318,7 @@ test('미리 보기: 저장과 같은 경고, 아무것도 쓰지 않는다, 수
   const withoutCustomer = await preview(noCustomer);
   assert.deepEqual([withoutCustomer.status, withoutCustomer.body], [200, shown.body], '고객을 고르기 전에도 같은 경고(저장은 customerId 필수)');
   assert.deepEqual((await call('POST', A, { body: noCustomer })).body.details.fields, [{ field: 'customerId', code: 'REQUIRED' }]);
-  const after = (await admin.query('SELECT (SELECT count(*) FROM crm.appointment_m1 WHERE shop_id = $1)::int AS a, (SELECT count(*) FROM crm.idempotency_key WHERE shop_id = $1)::int AS k', [shopA])).rows[0];
+  const after = (await admin.query('SELECT (SELECT count(*) FROM crm.appointment WHERE shop_id = $1)::int AS a, (SELECT count(*) FROM crm.idempotency_key WHERE shop_id = $1)::int AS k', [shopA])).rows[0];
   assert.deepEqual(after, before, '예약·멱등 데이터를 쓰지 않는다');
   const savedNow = await call('POST', A, { body: draft });
   assert.deepEqual(savedNow.body.warnings, shown.body.warnings, '상태가 같으면 저장 결과도 같다');
@@ -361,7 +361,7 @@ test('변경: 자기 자신과는 겹치지 않고 조금 옮길 수 있다, 오
 
 test('변경 재판정 범위(D2): 메모만은 판정 없음, 정리만은 겹침만, 길이가 마감을 넘으면 영업시간 경고', async () => {
   // 영업시간을 줄이기 전에 만들어진 예약 — 일요일 행을 직접 넣는다(파생 S2: 기존 예약은 그대로 남는다).
-  const { rows: [{ id: sunday }] } = await admin.query(`INSERT INTO crm.appointment_m1 (shop_id, customer_id, staff_id, start_at, duration_min, created_source)
+  const { rows: [{ id: sunday }] } = await admin.query(`INSERT INTO crm.appointment (shop_id, customer_id, staff_id, start_at, duration_min, created_source)
     VALUES ($1, $2, $3, '2026-12-13T01:00:00Z', 60, 'web_manual') RETURNING id`, [shopA, customerOff, staffOff]);
   assert.deepEqual(warn(await patch(sunday, { version: 1, memo: '메모만' })), [], '비활성 고객·담당자의 기존 예약도 메모는 고친다');
   assert.deepEqual(warn(await patch(sunday, { version: 2, cleanupMin: 15 })), [], '정리만 바꾸면 영업시간을 보지 않는다');
@@ -385,7 +385,7 @@ test('변경 재판정 범위(D2): 메모만은 판정 없음, 정리만은 겹�
 const S = '/api/appointments';
 const ENVELOPE = 'application/vnd.beautifulvoice.envelope+json';
 const appToken = (user, shop) => signCookie(Buffer.from(SECRET, 'hex'), APP_SESSION_PURPOSE, `${user}:${shop}`, 600);
-const countA = async () => (await admin.query('SELECT count(*)::int AS n FROM crm.appointment_m1 WHERE shop_id = $1', [shopA])).rows[0].n;
+const countA = async () => (await admin.query('SELECT count(*)::int AS n FROM crm.appointment WHERE shop_id = $1', [shopA])).rows[0].n;
 
 test('세션 주소: 쿠키·앱 Bearer 200, Accept: application/json은 지금 모양, 공통 Accept는 success·data·error', async () => {
   const body = { customerId: customerA, staffId: staff1, startAt: at('22', '10:00'), durationMin: 60 };
@@ -478,7 +478,7 @@ test('세션 주소의 깨진 JSON은 공통 Accept면 공통 오류 표현, 아
 
 // M12-F3 출처(설계 22 D8): 손 입력 출처는 서버가 인증 종류로 정한다. 본문의 출처 칸은 받지 않는다.
 const appointmentSource = async (id) =>
-  (await admin.query('SELECT created_source FROM crm.appointment_m1 WHERE shop_id = $1 AND id = $2', [shopA, id])).rows[0]?.created_source;
+  (await admin.query('SELECT created_source FROM crm.appointment WHERE shop_id = $1 AND id = $2', [shopA, id])).rows[0]?.created_source;
 
 test('출처: 세션 주소 쿠키 = web_manual, 앱 Bearer = app_manual, 옛 주소 = web_manual', async () => {
   const body = { customerId: customerA, staffId: staff1, startAt: at('28', '10:00'), durationMin: 30 };

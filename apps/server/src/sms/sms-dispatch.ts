@@ -121,7 +121,7 @@ async function claimDueSms(client: PoolClient, shopId: string, now: Date, testRe
       END) AS "validAppointment",
       (c.active AND NOT c.sms_opt_out) AS "eligibleCustomer"
       FROM crm.sms_messages m
-      JOIN crm.appointment_m1 a ON a.shop_id = m.shop_id AND a.id = m.appointment_id
+      JOIN crm.appointment a ON a.shop_id = m.shop_id AND a.id = m.appointment_id
       JOIN crm.customer c ON c.shop_id = m.shop_id AND c.id = m.customer_id
       LEFT JOIN crm.action_cards card ON card.shop_id = m.shop_id AND card.id = m.action_card_id
       JOIN crm.shop s ON s.id = m.shop_id

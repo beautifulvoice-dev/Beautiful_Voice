@@ -98,13 +98,14 @@ test('the app role can read and change only its current shop', async () => {
   }
 });
 
-test('legacy 006 appointment tables are gone (DB cleanup step 1, 040)', async () => {
+test('legacy 006 appointment tables are gone (040) and crm.appointment is the M1 table renamed (044)', async () => {
   const db = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
   await db.connect();
   try {
-    const { rows } = await db.query(`SELECT to_regclass('crm.appointment') AS appointment, to_regclass('crm.appointment_event') AS event,
-      to_regprocedure('crm.record_appointment_event()') AS fn, to_regclass('crm.appointment_m1') AS current`);
-    assert.deepEqual(rows[0], { appointment: null, event: null, fn: null, current: 'crm.appointment_m1' });
+    const { rows } = await db.query(`SELECT to_regclass('crm.appointment_m1') AS old_name, to_regclass('crm.appointment_event') AS event,
+      to_regprocedure('crm.record_appointment_event()') AS fn,
+      EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'crm' AND table_name = 'appointment' AND column_name = 'cycle_seq') AS m1`);
+    assert.deepEqual(rows[0], { old_name: null, event: null, fn: null, m1: true });
   } finally {
     await db.end();
   }
@@ -117,6 +118,8 @@ test('040 stops instead of dropping legacy appointment tables that still hold ro
   try {
     await db.query('BEGIN');
     // 이미 지운 DB에서 옛 표 모양만 잠깐 되살려 합성 행 하나를 넣고 040을 다시 돌린다. 끝에서 모두 되돌린다.
+    // 044 뒤에는 crm.appointment가 지금 예약 표라, 040이 보던 이름 자리를 비우려고 잠깐 옮긴다.
+    await db.query('ALTER TABLE crm.appointment RENAME TO appointment_040_test');
     await db.query('CREATE TABLE crm.appointment (id uuid); CREATE TABLE crm.appointment_event (id uuid)');
     await db.query('INSERT INTO crm.appointment VALUES (gen_random_uuid())');
     await assert.rejects(db.query(sql), { code: '23514', message: /legacy crm\.appointment still has data: 1 appointment rows, 0 event rows/ });
@@ -174,7 +177,7 @@ test('018: the worker can only resume a rescheduled completion card with a new s
     await client.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic S6'), ($2, 'Synthetic other')", [shopId, otherShopId]);
     await client.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1,$2,'Synthetic','web_manual')", [customerId, shopId]);
     const { rows: appointments } = await client.query(`
-      INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, start_at, duration_min, created_source)
+      INSERT INTO crm.appointment (id, shop_id, customer_id, start_at, duration_min, created_source)
       VALUES ($1,$3,$4,now(),30,'web_manual'), ($2,$3,$4,now(),30,'web_manual') RETURNING cycle_seq`, [appointmentId, secondId, shopId, customerId]);
     assert.deepEqual(appointments, [{ cycle_seq: 1 }, { cycle_seq: 1 }]);
     await client.query(`
@@ -196,7 +199,7 @@ test('018: the worker can only resume a rescheduled completion card with a new s
 
     await client.query('RESET ROLE');
     const { rows: [changed] } = await client.query(
-      "UPDATE crm.appointment_m1 SET start_at = start_at + interval '1 hour' WHERE id = $1 RETURNING version", [appointmentId]);
+      "UPDATE crm.appointment SET start_at = start_at + interval '1 hour' WHERE id = $1 RETURNING version", [appointmentId]);
     await client.query('SET LOCAL ROLE bv_system');
     await client.query("SELECT set_config('app.shop_id', $1, true)", [otherShopId]);
     assert.equal((await resume(cardId, changed.version)).rowCount, 0);
@@ -208,7 +211,7 @@ test('018: the worker can only resume a rescheduled completion card with a new s
 
     assert.deepEqual((await client.query(`SELECT c.appointment_start_at = a.start_at AND
       c.appointment_duration_min = a.duration_min AND c.appointment_menu_id IS NOT DISTINCT FROM a.menu_id AS current,
-      c.initial_deduction FROM crm.action_cards c JOIN crm.appointment_m1 a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
+      c.initial_deduction FROM crm.action_cards c JOIN crm.appointment a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
       WHERE c.id = $1`, [cardId])).rows, [{ current: true, initial_deduction: { instrument: 'skipped', quantity: 0 } }]);
     const rejects = async (query, code) => {
       await client.query('SAVEPOINT denied');

@@ -134,7 +134,7 @@ async function readReminderInputs(client: PoolClient, shopId: string, appointmen
       CASE WHEN pass.id IS NOT NULL THEN (SELECT coalesce(sum(e.signed_delta), 0)::text FROM crm.wallet_entry e
         WHERE e.shop_id = a.shop_id AND e.customer_id = a.customer_id AND e.pass_id = pass.id
           AND e.unit_type = 'sessions' AND e.deleted_at IS NULL) END AS remaining_sessions
-    FROM crm.appointment_m1 a
+    FROM crm.appointment a
     JOIN crm.customer c ON c.shop_id = a.shop_id AND c.id = a.customer_id
     JOIN crm.shop s ON s.id = a.shop_id
     JOIN crm.shop_settings settings ON settings.shop_id = a.shop_id
