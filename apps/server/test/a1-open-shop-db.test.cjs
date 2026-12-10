@@ -16,7 +16,7 @@ after(async () => {
   try {
     await admin.query(`DELETE FROM crm.owner_consent WHERE user_id IN
       (SELECT user_id FROM crm.user_membership WHERE shop_id = ANY($1))`, [created]);
-    for (const table of ['owner_invite', 'sms_templates', 'shop_settings', 'user_membership']) {
+    for (const table of ['owner_invite', 'sms_templates', 'user_membership']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [created]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [created]);
@@ -49,7 +49,7 @@ test('명령 한 번으로 매장·설정 행·기본 문자 양식·원장 자�
   const { shopId, invite } = await open();
   const { rows: [shop] } = await admin.query('SELECT name, timezone FROM crm.shop WHERE id = $1', [shopId]);
   assert.deepEqual(shop, { name: 'A1 합성 매장', timezone: 'Asia/Seoul' });
-  const settings = await admin.query('SELECT 1 FROM crm.shop_settings WHERE shop_id = $1', [shopId]);
+  const settings = await admin.query('SELECT 1 FROM crm.shop WHERE id = $1', [shopId]);
   assert.equal(settings.rowCount, 1);
   // 기본 문구(정본 부록 91.1, D-96·D-116)는 빈 메뉴 대체 문구(D-123, @bv/sms)와 같다.
   const templates = await admin.query('SELECT template_key, body FROM crm.sms_templates WHERE shop_id = $1', [shopId]);
@@ -95,7 +95,7 @@ test('원장 연락 번호를 함께 넣으면 숫자만 저장하고, 빼면 �
   created.push(withPhone.shopId);
   const { shopId: without } = await open();
   const { rows } = await admin.query(
-    'SELECT shop_id, owner_contact_phone FROM crm.shop_settings WHERE shop_id = ANY($1)', [[withPhone.shopId, without]]);
+    'SELECT id AS shop_id, owner_contact_phone FROM crm.shop WHERE id = ANY($1)', [[withPhone.shopId, without]]);
   const phoneOf = (id) => rows.find((row) => row.shop_id === id).owner_contact_phone;
   assert.deepEqual([phoneOf(withPhone.shopId), phoneOf(without)], ['01000000002', null]);
 

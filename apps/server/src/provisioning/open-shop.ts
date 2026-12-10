@@ -49,7 +49,7 @@ export async function openShop(client: ClientBase, input: { name: string; ownerC
     INSERT INTO crm.sms_templates (shop_id, template_key, body)
     SELECT $1, template_key, body FROM crm.default_sms_templates()`, [shopId]);
   if (phone?.ok) {
-    await client.query('UPDATE crm.shop_settings SET owner_contact_phone = $2 WHERE shop_id = $1', [shopId, phone.phone]);
+    await client.query('UPDATE crm.shop SET owner_contact_phone = $2 WHERE id = $1', [shopId, phone.phone]);
   }
   return { shopId, invite: await issueInvite(client, shopId) };
 }

@@ -131,7 +131,7 @@ export async function previewCompletionAction(
     JOIN crm.customer u ON u.shop_id = c.shop_id AND u.id = c.customer_id
     JOIN crm.appointment a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
     JOIN crm.shop s ON s.id = c.shop_id
-    LEFT JOIN crm.shop_settings ss ON ss.shop_id = c.shop_id
+    LEFT JOIN crm.shop ss ON ss.id = c.shop_id
     LEFT JOIN crm.menu m ON m.shop_id = c.shop_id AND m.id = a.menu_id
     WHERE c.shop_id = $1 AND c.id = $2 AND c.kind = 'completion_cycle'`, [shopId, id]);
   if (!card) throw cardNotFound();

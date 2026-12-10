@@ -90,7 +90,7 @@ export async function dispatchSmsForShop(
       [shopId, id, version, outcome, result.status === 'sent' ? result.providerId : null, retryDelay ?? null, clock()]);
       if (result.status === 'halt') {
         const { rows } = await client.query(
-          'UPDATE crm.shop_settings SET sms_paused_at = $2 WHERE shop_id = $1 AND sms_paused_at IS NULL RETURNING shop_id',
+          'UPDATE crm.shop SET sms_paused_at = $2 WHERE id = $1 AND sms_paused_at IS NULL RETURNING id',
           [shopId, clock()],
         );
         if (rows.length) {
@@ -125,7 +125,7 @@ async function claimDueSms(client: PoolClient, shopId: string, now: Date, testRe
       JOIN crm.customer c ON c.shop_id = m.shop_id AND c.id = m.customer_id
       LEFT JOIN crm.action_cards card ON card.shop_id = m.shop_id AND card.id = m.action_card_id
       JOIN crm.shop s ON s.id = m.shop_id
-      JOIN crm.shop_settings settings ON settings.shop_id = m.shop_id AND settings.sms_paused_at IS NULL
+      JOIN crm.shop settings ON settings.id = m.shop_id AND settings.sms_paused_at IS NULL
      WHERE m.shop_id = $1 AND m.scheduled_at <= $2
        AND ($3::text IS NULL OR m.recipient_phone = $3)
        AND ((m.kind = 'pre_visit_auto' AND m.status = 'scheduled')

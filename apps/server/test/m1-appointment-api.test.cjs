@@ -45,7 +45,7 @@ before(async () => {
   // 토요일만 휴게 없이 맞닿은 구간 + 실제 휴게(15:00~16:00) — 설정 API가 이렇게 저장한다(#55 리뷰).
   const week = Object.fromEntries([1, 2, 3, 4, 5].map((d) => [d, [{ open: '10:00', close: '20:00' }]]));
   week[6] = [{ open: '10:00', close: '13:00' }, { open: '13:00', close: '15:00' }, { open: '16:00', close: '20:00' }];
-  await admin.query('UPDATE crm.shop_settings SET business_hours = $2 WHERE shop_id = $1', [shopA, JSON.stringify(week)]);
+  await admin.query('UPDATE crm.shop SET business_hours = $2 WHERE id = $1', [shopA, JSON.stringify(week)]);
   await admin.query("INSERT INTO crm.shop_closure (shop_id, kind, start_date, end_date) VALUES ($1, 'holiday', '2026-12-25', '2026-12-25')", [shopA]);
 
   class TestModule {}
@@ -59,7 +59,7 @@ before(async () => {
 after(async () => {
   await app?.close();
   try {
-    for (const table of ['idempotency_key', 'appointment_m1_event', 'appointment', 'staff', 'menu', 'customer', 'shop_closure', 'shop_settings', 'user_membership']) {
+    for (const table of ['idempotency_key', 'appointment_m1_event', 'appointment', 'staff', 'menu', 'customer', 'shop_closure', 'user_membership']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
@@ -189,7 +189,7 @@ test('담당자 미지정(생략·null)은 누구와도 겹친다, 옛 이름 pr
 
 test('담당자 필수 설정: 새 예약·시간·담당자 변경에서 미지정이면 422 staffId REQUIRED, 기존 미지정 예약의 메모 수정은 허용', async () => {
   const old = await call('POST', A, { body: { customerId: customerA, startAt: at('15', '10:00'), durationMin: 60 } });
-  await admin.query('UPDATE crm.shop_settings SET require_staff_selection = true WHERE shop_id = $1', [shopA]);
+  await admin.query('UPDATE crm.shop SET require_staff_selection = true WHERE id = $1', [shopA]);
   try {
     const required = await call('POST', A, { body: { customerId: customerA, startAt: at('15', '12:00'), durationMin: 60 } });
     assert.equal(required.status, 422);
@@ -200,7 +200,7 @@ test('담당자 필수 설정: 새 예약·시간·담당자 변경에서 미지
     assert.deepEqual((await patch(assigned.body.id, { version: 1, staffId: null })).body.details.fields, [{ field: 'staffId', code: 'REQUIRED' }]);
     assert.equal((await patch(old.body.id, { version: 2, staffId: staff1, startAt: at('15', '11:00') })).status, 200, '담당자를 고르면 된다');
   } finally {
-    await admin.query('UPDATE crm.shop_settings SET require_staff_selection = false WHERE shop_id = $1', [shopA]);
+    await admin.query('UPDATE crm.shop SET require_staff_selection = false WHERE id = $1', [shopA]);
   }
 });
 
@@ -239,7 +239,7 @@ test('담당자 필수 설정이 예약보다 먼저 잠금을 기다리면 뒤�
     await blocker.query('ROLLBACK').catch(() => {});
     await Promise.allSettled(requests);
     await blocker.end();
-    await admin.query('UPDATE crm.shop_settings SET require_staff_selection = false WHERE shop_id = $1', [shopA]);
+    await admin.query('UPDATE crm.shop SET require_staff_selection = false WHERE id = $1', [shopA]);
   }
 });
 

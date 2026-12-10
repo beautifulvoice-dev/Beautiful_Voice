@@ -45,7 +45,7 @@ before(async () => {
   await admin.query("INSERT INTO crm.menu (id, shop_id, name) VALUES ($1, $2, '합성 관리')", [menuA, shopA]);
   // 월~토 10:00~20:00(서울), 일요일은 키 없음 = 휴무.
   const week = Object.fromEntries([1, 2, 3, 4, 5, 6].map((d) => [d, [{ open: '10:00', close: '20:00' }]]));
-  await admin.query('UPDATE crm.shop_settings SET business_hours = $2 WHERE shop_id = $1', [shopA, JSON.stringify(week)]);
+  await admin.query('UPDATE crm.shop SET business_hours = $2 WHERE id = $1', [shopA, JSON.stringify(week)]);
 
   class TestModule {}
   Module({ controllers: [AppointmentM1Controller], providers: [DatabaseService, AppointmentM1Service] })(TestModule);
@@ -58,7 +58,7 @@ before(async () => {
 after(async () => {
   await app?.close();
   try {
-    for (const table of ['idempotency_key', 'action_logs', 'action_cards', 'appointment', 'staff', 'menu', 'customer', 'shop_closure', 'shop_settings', 'user_membership']) {
+    for (const table of ['idempotency_key', 'action_logs', 'action_cards', 'appointment', 'staff', 'menu', 'customer', 'shop_closure', 'user_membership']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);

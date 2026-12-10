@@ -29,7 +29,7 @@ before(async () => {
 after(async () => {
   await db.onModuleDestroy();
   try {
-    for (const table of ['wallet_entry', 'customer_pass', 'appointment', 'staff', 'menu', 'customer', 'shop_settings']) {
+    for (const table of ['wallet_entry', 'customer_pass', 'appointment', 'staff', 'menu', 'customer']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);

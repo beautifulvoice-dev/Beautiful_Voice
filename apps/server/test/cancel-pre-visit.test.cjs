@@ -15,7 +15,7 @@ async function seedShop(client, { ownerPhone = '01000000000' } = {}) {
   const shopId = randomUUID();
   const customerId = randomUUID();
   await client.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic SMS shop')", [shopId]);
-  await client.query('UPDATE crm.shop_settings SET owner_contact_phone = $2 WHERE shop_id = $1', [shopId, ownerPhone]);
+  await client.query('UPDATE crm.shop SET owner_contact_phone = $2 WHERE id = $1', [shopId, ownerPhone]);
   await client.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, 'Synthetic customer', 'web_manual')", [customerId, shopId]);
   return { shopId, customerId };
 }

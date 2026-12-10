@@ -27,7 +27,7 @@ after(async () => {
   await db.onModuleDestroy();
   try {
     if (!process.env.DATABASE_MIGRATION_URL) return;
-    for (const table of ['appointment', 'staff', 'menu', 'customer', 'shop_settings']) {
+    for (const table of ['appointment', 'staff', 'menu', 'customer']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
@@ -104,7 +104,7 @@ test('the app role can write the new columns: menu price, menu name snapshot, st
        VALUES ($1, $2, $3, $4, '2026-12-05T01:00:00Z', 60, 'A', 'web_manual') RETURNING id`, [shopA, customerA, menuA, staffA]);
     await client.query('UPDATE crm.appointment SET menu_name_snapshot = NULL WHERE shop_id = $1 AND id = $2', [shopA, appointment.id]);
     const { rows: [settings] } = await client.query(
-      'UPDATE crm.shop_settings SET require_staff_selection = true WHERE shop_id = $1 RETURNING require_staff_selection', [shopA]);
+      'UPDATE crm.shop SET require_staff_selection = true WHERE id = $1 RETURNING require_staff_selection', [shopA]);
     assert.equal(settings.require_staff_selection, true);
   });
   await assert.rejects(db.withShop(shopA, (client) =>
