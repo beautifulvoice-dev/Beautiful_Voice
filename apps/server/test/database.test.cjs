@@ -110,6 +110,22 @@ test('legacy 006 appointment tables are gone (DB cleanup step 1, 040)', async ()
   }
 });
 
+test('040 stops instead of dropping legacy appointment tables that still hold rows (#250 review)', async () => {
+  const sql = require('node:fs').readFileSync(require('node:path').join(__dirname, '../db/migrations/040-drop-legacy-appointment.sql'), 'utf8');
+  const db = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
+  await db.connect();
+  try {
+    await db.query('BEGIN');
+    // 이미 지운 DB에서 옛 표 모양만 잠깐 되살려 합성 행 하나를 넣고 040을 다시 돌린다. 끝에서 모두 되돌린다.
+    await db.query('CREATE TABLE crm.appointment (id uuid); CREATE TABLE crm.appointment_event (id uuid)');
+    await db.query('INSERT INTO crm.appointment VALUES (gen_random_uuid())');
+    await assert.rejects(db.query(sql), { code: '23514', message: /legacy crm\.appointment still has data: 1 appointment rows, 0 event rows/ });
+  } finally {
+    await db.query('ROLLBACK');
+    await db.end();
+  }
+});
+
 test('AI cannot write settings, supervisors cannot write CRM, and owners cannot append history directly', async () => {
   assert.ok(process.env.DATABASE_MIGRATION_URL);
   const db = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
