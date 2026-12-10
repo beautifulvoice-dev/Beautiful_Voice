@@ -31,13 +31,13 @@ function serve(handler: (request: Sent) => Response | Error) {
   return { sent, cards: createHttpCardsApi(http), actions: createHttpActionsApi(http), writes: () => sent.filter(({ method }) => method === 'POST') };
 }
 
-const base = { status: 'pending', channel: 'sms', receivedAt: '2026-12-09T00:00:00Z', expiresAt: '2026-12-10T06:00:00Z', quickAcceptable: false } as const;
+const base = { status: 'pending', channel: 'sms', receivedAt: '2026-12-09T00:00:00Z', expiresAt: '2026-12-10T06:00:00Z' } as const;
 const booking: BookingCard = { ...base, id: 'b1', kind: 'booking_registration', cardVersion: 2, summary: '내일 오후 3시에 예약하고 싶어요',
   customer: { id: null, name: '고객K', phone: '01000000201', hidden: false }, startAt: '2026-12-10T06:00:00Z', durationMin: null,
-  menu: { id: 'm1', name: '수분 관리' }, timeCheck: null, warnings: [] };
+  menu: { id: 'm1', name: '수분 관리' }, timeCheck: null, warnings: [], quickAcceptable: false, menuCheck: false, menuText: null };
 const inquiry: InquiryCard = { ...base, id: 'q1', kind: 'inquiry', cardVersion: 1, summary: '토요일 오후 되나요',
-  customer: { id: null, name: '고객N', phone: '01000000205', hidden: false }, askedStartAt: null, suggestedReply: 'other_time', replyDraft: '' };
-const accepted: BookingAccepted = { outcome: 'accepted', result: 'as_is', editedFields: [], appointmentId: 'a1', appointmentVersion: 1, customerId: 'c1',
+  customer: { id: null, name: '고객N', phone: '01000000205', hidden: false }, askedStartAt: null, suggestedReply: 'other_time' };
+const accepted: BookingAccepted = { kind: 'booking_registration', outcome: 'accepted', result: 'as_is', editedFields: [], appointmentId: 'a1', appointmentVersion: 1, customerId: 'c1',
   startAt: booking.startAt!, warnings: [], confirmationSms: { willSend: true, reason: null, scheduledAt: null } };
 const request = { cardVersion: 2, changes: { customerPhone: '01000000299' } };
 
@@ -91,7 +91,9 @@ describe('홈 — 실제 API로 읽은 예약·문의 카드', () => {
   const row = (name: RegExp) => screen.findByRole('button', { name });
 
   it('대기 목록의 예약·문의 카드를 보이고, 수락하면 서버에 보낸 뒤 안내하고 목록을 다시 읽는다', async () => {
-    let pending: unknown[] = [booking, inquiry];
+    // 예약 변경·취소 카드(A6)는 아직 그리지 않는다 — 목록에 섞여 와도 건너뛴다.
+    const change = { ...base, id: 'x1', kind: 'booking_change', cardVersion: 1, summary: '시간을 바꾸고 싶어요', customer: { id: 'c9', name: '고객X', phone: null, hidden: false } };
+    let pending: unknown[] = [booking, change, inquiry];
     const server = serve(({ method }) => {
       if (method === 'GET') return ok({ actions: pending, nextCursor: null });
       pending = [inquiry];
@@ -99,6 +101,7 @@ describe('홈 — 실제 API로 읽은 예약·문의 카드', () => {
     });
     const user = home(server);
     expect(await row(/문의.*고객N/)).toBeInTheDocument();
+    expect(screen.queryByText(/고객X/)).not.toBeInTheDocument();
     await user.click(await row(/예약.*고객K/));
     expect(server.writes()).toEqual([]); // 열어 보기만으로는 쓰지 않는다(ST-M5-4)
     await user.click(screen.getByRole('button', { name: '수락' }));

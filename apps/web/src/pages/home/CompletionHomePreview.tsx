@@ -1,4 +1,4 @@
-import type { CompletionAction, CompletionPreviewRequest, CompletionResolveRequest, CompletionWalletOverride } from '@bv/contracts';
+import type { ActionCard, CompletionAction, CompletionPreviewRequest, CompletionResolveRequest, CompletionWalletOverride } from '@bv/contracts';
 import type { CompletionPlan } from '@bv/contracts';
 import { ActionButton, AlertDialog, Badge, Field, Select, TextField } from '@seed-design/react';
 import { Check, ChevronDown, ChevronLeft } from 'lucide-react';
@@ -122,7 +122,7 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
   };
   // 완료 카드 + S6-12 보완 카드([빈칸 채우기]·[다시 보내기]·병합 선택) + 예약·문의 카드(F01). 모르는 종류는 건너뛴다.
   const cards = state.status === 'ok'
-    ? state.data.items.filter((item) => !hidden.includes(item.id) && (isHomeCard(item) ? !!cardsApi
+    ? state.data.items.filter((item): item is ActionCard | HomeCard => !hidden.includes(item.id) && (isHomeCard(item) ? !!cardsApi
       : item.kind === 'completion_cycle' || item.kind === 'sms_follow_up' || item.kind === 'choice')) : [];
   const card = cards.find(({ id }) => id === selected);
   // 열어 둔 카드가 다른 기기에서 처리돼 새 목록에서 빠졌다 — 상세가 말없이 사라지지 않게 안내한다(입력값은 버린다).
