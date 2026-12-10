@@ -67,7 +67,10 @@ it('번호가 없는 카드는 안내를 보이고, [수정]으로 번호를 채
   expect(within(panel).getByText('번호가 없어 문자를 못 보내요.')).toBeInTheDocument();
   expect(within(panel).queryByRole('textbox', { name: '이름' })).not.toBeInTheDocument();
   await user.click(blankOf(panel, '전화번호가 비어 있어요').getByRole('radio', { name: '수정' }));
+  // 번호 입력 칸이 비어 있는 동안은 문자 줄을 감추고, 번호를 치면 미리 보기 판정을 따른다.
+  expect(within(panel).queryByText('번호가 없어 문자를 못 보내요.')).not.toBeInTheDocument();
   await user.type(within(panel).getByRole('textbox', { name: '전화번호' }), '010-0000-0203');
+  expect(await within(panel).findByText('수락하면 확정 문자를 보내요.')).toBeInTheDocument();
   await user.click(within(panel).getByRole('button', { name: '이름 고치기' }));
   const name = within(panel).getByRole('textbox', { name: '이름' });
   await user.clear(name);

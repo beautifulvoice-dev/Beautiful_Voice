@@ -112,7 +112,9 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
     : fresh === undefined || !at || !card.startAt ? { warnings: [], at: '', original: false }
     : { warnings: card.warnings, at: card.startAt, original: !!moved };
   // ASSUMPTION: 수락 전 확정 문자 한 줄은 미리 보기의 판정을 따른다. 못 받았으면 번호가 없을 때만 알린다(보낸다고 넘겨짚지 않는다).
-  const sms = fresh ? `${fresh.confirmationSms.willSend ? '수락하면 ' : ''}${confirmationSmsText(fresh.confirmationSms)}`
+  // 번호 [수정]으로 연 입력 칸이 아직 비어 있는 동안은 감춘다 — 번호를 치면 미리 보기 판정을 따른다.
+  const sms = phone !== undefined && !finalPhone ? null
+    : fresh ? `${fresh.confirmationSms.willSend ? '수락하면 ' : ''}${confirmationSmsText(fresh.confirmationSms)}`
     : finalPhone ? null : '번호가 없어 문자를 못 보내요.';
   const canAccept = !!startAt && !!(finalName || finalPhone) && need.every((field) => cleared.includes(field)) && !pending;
   const { all, inside } = appointmentStartTimes(date || shopDate(Date.now()), null);
@@ -175,7 +177,7 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
           ) : <p className="text-sm"><span className="font-semibold">메뉴</span> {card.menu?.name}</p>}
           {fresh === undefined && moved && <p role="status" className="text-sm text-ink-soft">고친 시각의 겹침을 확인하는 중이에요.</p>}
           {shown.warnings.map((warning) => (
-            <p key={warning.code} className="text-sm text-critical-text">
+            <p key={warning.code} className="break-keep text-sm text-critical-text">
               {warningText(warning, { ...NO_CALENDAR, startAt: shown.at })}
               {shown.original && ` (카드에 처음 적힌 ${whenText(shown.at)} 기준이에요. 고친 시각은 수락할 때 다시 확인해요.)`}
             </p>
@@ -259,7 +261,8 @@ function Slot({ label, value, input, onInput, locked, type }: {
   }
   return (
     <Field.Root>
-      <Field.Header><Field.Label>{label}</Field.Label></Field.Header>
+      {/* 빈 칸은 위에 "…가 비어 있어요" 제목이 있어 보이는 제목을 또 두지 않는다(낭독기 이름은 남긴다). */}
+      <Field.Header className={value ? undefined : 'sr-only'}><Field.Label>{label}</Field.Label></Field.Header>
       <TextField.Root size="large"><TextField.Input type={type} value={input ?? ''} onChange={(event) => onInput(event.target.value)} /></TextField.Root>
     </Field.Root>
   );
