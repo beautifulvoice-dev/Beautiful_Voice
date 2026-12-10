@@ -39,13 +39,21 @@ END
 $$;
 ALTER TABLE crm.shop FORCE ROW LEVEL SECURITY;
 
--- 역할별 칸 권한은 012·018·031·034의 shop_settings 권한과 같다.
+-- 역할별 칸 권한은 007·015·018·034의 shop_settings 권한과 같다.
 GRANT UPDATE (business_hours, refund_policy, naver_place_url, instagram_url, landing_url, location_text,
   require_staff_selection, pre_visit_hours, owner_contact_phone, updated_at) ON crm.shop TO bv_app;
 GRANT SELECT (id, name, timezone, business_hours, refund_policy, naver_place_url, instagram_url, landing_url, location_text,
   require_staff_selection, pre_visit_hours, sms_paused_at, owner_contact_phone, created_at, updated_at) ON crm.shop TO bv_ai_executor;
 GRANT SELECT (sms_paused_at, owner_contact_phone), UPDATE (sms_paused_at) ON crm.shop TO bv_system;
 GRANT UPDATE (owner_contact_phone) ON crm.shop TO bv_provision;
+-- 행 범위: shop_settings는 shop_scope(지금 매장) 하나였지만 crm.shop에는 bv_provision 전 행 정책(012 provision_shop)과
+-- bv_system 전 행 읽기 정책(018 system_shop_index)이 있다. 허용 정책은 OR이라 개설 계정이 다른 매장의 원장 번호까지 고칠 수 있게 되므로,
+-- 개설 계정의 UPDATE는 지금 매장(open-shop이 app.shop_id를 새 매장으로 둔다)만 되게 제한 정책으로 막는다.
+CREATE POLICY provision_update_current_shop ON crm.shop AS RESTRICTIVE FOR UPDATE TO bv_provision
+  USING (id = nullif(current_setting('app.shop_id', true), '')::uuid)
+  WITH CHECK (id = nullif(current_setting('app.shop_id', true), '')::uuid);
+-- ASSUMPTION: 발송 워커(bv_system)는 매장 목록을 돌려고 전 매장 행을 읽으므로 원장 번호·발송 멈춤도 전 매장 것이 읽힌다.
+-- RLS는 칸마다 행 범위를 다르게 두지 못한다. 워커 코드는 늘 shop_id 조건으로 읽고, 고칠 수 있는 칸은 발송 멈춤 하나라 받아들인다(PR #256).
 
 -- 사전 안내 렌더 입력 함수(044의 마지막 정의)는 설정 표를 글자로 붙이고 있어 매장 칸을 읽게 다시 만든다.
 CREATE OR REPLACE FUNCTION crm.pre_visit_sms_render_inputs(message_id uuid)

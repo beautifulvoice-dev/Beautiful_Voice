@@ -45,8 +45,8 @@ export async function queueApprovedPostVisit(
   }>(`
     SELECT a.customer_id, a.cycle_seq, a.start_at, a.menu_name_snapshot, s.timezone,
       c.name AS customer_name, c.phone, c.sms_opt_out, c.active,
-      s.name AS shop_name, settings.owner_contact_phone, template.body AS template_body,
-      concat_ws(' ', nullif(btrim(settings.location_text), ''), nullif(btrim(settings.naver_place_url), '')) AS shop_location,
+      s.name AS shop_name, s.owner_contact_phone, template.body AS template_body,
+      concat_ws(' ', nullif(btrim(s.location_text), ''), nullif(btrim(s.naver_place_url), '')) AS shop_location,
       pass.name AS primary_pass_name,
       (SELECT coalesce(sum(e.signed_delta), 0) FROM crm.wallet_entry e
         WHERE e.shop_id = a.shop_id AND e.customer_id = a.customer_id
@@ -60,7 +60,6 @@ export async function queueApprovedPostVisit(
       AND card.customer_id = a.customer_id AND card.cycle_seq = a.cycle_seq
     JOIN crm.customer c ON c.shop_id = a.shop_id AND c.id = a.customer_id
     JOIN crm.shop s ON s.id = a.shop_id
-    LEFT JOIN crm.shop settings ON settings.id = a.shop_id
     LEFT JOIN crm.sms_templates template ON template.shop_id = a.shop_id AND template.template_key = $4
     LEFT JOIN crm.customer_pass pass ON pass.shop_id = a.shop_id AND pass.customer_id = a.customer_id
       AND pass.is_primary AND pass.is_active

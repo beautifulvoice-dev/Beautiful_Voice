@@ -104,6 +104,20 @@ test('원장 연락 번호를 함께 넣으면 숫자만 저장하고, 빼면 �
   assert.equal((await admin.query('SELECT 1 FROM crm.shop WHERE name = $1', [name])).rowCount, 0);
 });
 
+test('개설 계정은 지금 매장(app.shop_id)의 원장 번호만 고친다 — 다른 매장 번호는 0행 (045)', async () => {
+  const { shopId: a } = await open('A1 범위 합성 A');
+  const { shopId: b } = await open('A1 범위 합성 B');
+  const changed = await asProvisioner(async (client) => {
+    await client.query("SELECT set_config('app.shop_id', $1, true)", [a]);
+    const other = await client.query("UPDATE crm.shop SET owner_contact_phone = '01000000003' WHERE id = $1", [b]);
+    const own = await client.query("UPDATE crm.shop SET owner_contact_phone = '01000000004' WHERE id = $1", [a]);
+    return [other.rowCount, own.rowCount];
+  });
+  assert.deepEqual(changed, [0, 1]);
+  const { rows } = await admin.query('SELECT id, owner_contact_phone FROM crm.shop WHERE id = ANY($1)', [[a, b]]);
+  assert.deepEqual(Object.fromEntries(rows.map((row) => [row.id, row.owner_contact_phone])), { [a]: '01000000004', [b]: null });
+});
+
 test('이름이 비었거나 너무 길면 아무것도 만들지 않는다', async () => {
   const before = await admin.query('SELECT count(*)::int AS n FROM crm.shop');
   for (const name of ['', '   ', 'x'.repeat(61)]) {

@@ -112,7 +112,7 @@ async function claimDueSms(client: PoolClient, shopId: string, now: Date, testRe
     SELECT m.id, m.recipient_phone AS recipient, m.rendered_body AS body, m.message_type AS type, m.lms_title AS title,
       m.kind, m.action_card_id AS "actionCardId", m.status AS "pendingStatus", m.version, m.retry_count AS "retryCount",
       m.claimed_at AS "claimedAt", m.quota_reserved_at AS "quotaReservedAt",
-      a.start_at AS "startAt", s.timezone, c.phone AS "currentPhone", settings.owner_contact_phone AS "ownerPhone",
+      a.start_at AS "startAt", s.timezone, c.phone AS "currentPhone", s.owner_contact_phone AS "ownerPhone",
       (a.customer_id = m.customer_id AND CASE m.kind
         WHEN 'pre_visit_auto' THEN a.status = 'scheduled' AND a.start_at = m.appointment_start_at
         -- F02-a·D-151: 그 회차 차감을 취소했거나 고쳤거나 지웠으면 보내지 않는다. 발송 중 정리 뒤 통신사 거절로 대기에 돌아온 문자도 다음 선점에서 여기 걸린다.
@@ -124,8 +124,7 @@ async function claimDueSms(client: PoolClient, shopId: string, now: Date, testRe
       JOIN crm.appointment a ON a.shop_id = m.shop_id AND a.id = m.appointment_id
       JOIN crm.customer c ON c.shop_id = m.shop_id AND c.id = m.customer_id
       LEFT JOIN crm.action_cards card ON card.shop_id = m.shop_id AND card.id = m.action_card_id
-      JOIN crm.shop s ON s.id = m.shop_id
-      JOIN crm.shop settings ON settings.id = m.shop_id AND settings.sms_paused_at IS NULL
+      JOIN crm.shop s ON s.id = m.shop_id AND s.sms_paused_at IS NULL
      WHERE m.shop_id = $1 AND m.scheduled_at <= $2
        AND ($3::text IS NULL OR m.recipient_phone = $3)
        AND ((m.kind = 'pre_visit_auto' AND m.status = 'scheduled')
