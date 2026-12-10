@@ -1070,8 +1070,12 @@ components:
       required: [willSend, reason, scheduledAt]
       properties:
         willSend: { type: boolean }
-        reason: { type: string, nullable: true, enum: [missing_phone, invalid_phone, landline, opted_out, missing_owner_phone, turned_off, null] }
-        scheduledAt: { type: string, format: date-time, nullable: true, description: '밤이라 미뤘을 때만 그 시각. willSend=true인데 null이면 수락 직후 보냅니다' }
+        reason:
+          type: string
+          nullable: true
+          enum: [missing_phone, invalid_phone, landline, opted_out, missing_owner_phone, turned_off, pre_visit_soon, starts_before_send, null]
+          description: 'pre_visit_soon = 같은 예약의 사전 안내가 30분 안에 나가 확정 문자를 건너뜀, starts_before_send = 보낼 때(밤이면 08:00)에 예약이 이미 시작(M7-R4, D-115). 모르는 값은 "안 보냄"으로 보여 주세요'
+        scheduledAt: { type: string, format: date-time, nullable: true, description: '바로 보내지 않을 때(밤 08:00, 원장 음성 반영 10분 뒤)만 그 시각. willSend=true인데 null이면 수락 직후 보냅니다' }
     AcceptResult:
       type: object
       required: [result, editedFields]
