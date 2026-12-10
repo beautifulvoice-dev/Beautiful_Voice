@@ -10,7 +10,7 @@ import { previewCompletionAction } from './completion-read.service';
 import type { CompletionResolveService } from './completion-resolve.service';
 
 /*
- * S10 일괄 승인(all_ready). 요청 시각에 후보·순서를 고정하고(024 completion_batches), 카드마다 따로 커밋한다.
+ * S10 일괄 승인(all_ready). 요청 시각에 후보·순서를 고정하고(048 batch_job kind=completion), 카드마다 따로 커밋한다.
  * 항목 결과는 승인 쓰기와 같은 트랜잭션에 남기므로 응답이 끊겨도 같은 키로 이어서 처리하고, 한 카드를 두 번 승인하지 않는다.
  * 단건 승인 서비스(approve)를 같은 트랜잭션에서 재사용하며, 그 전에 일괄 제외 사유를 판정한다.
  */
@@ -58,12 +58,12 @@ export class CompletionBatchService {
     response.status(200);
     return database.withShop(shopId, async (client) => {
       await lockShopWrites(client, shopId);
-      const { rows: [batch] } = await client.query<{ response_body: ResolveBatchResult | null }>(
-        'SELECT response_body FROM crm.completion_batches WHERE shop_id = $1 AND id = $2', [shopId, claim.batchId]);
-      if (batch?.response_body) return batch.response_body;
+      const { rows: [batch] } = await client.query<{ result: ResolveBatchResult | null }>(
+        "SELECT result FROM crm.batch_job WHERE shop_id = $1 AND id = $2 AND kind = 'completion'", [shopId, claim.batchId]);
+      if (batch?.result) return batch.result;
       const summary = await summarize(client, shopId, claim.batchId);
-      await client.query(`UPDATE crm.completion_batches SET status = 'done', lease_until = NULL, response_body = $3::jsonb
-        WHERE shop_id = $1 AND id = $2`, [shopId, claim.batchId, JSON.stringify(summary)]);
+      await client.query(`UPDATE crm.batch_job SET status = 'done', lease_until = NULL, result = $3::jsonb
+        WHERE shop_id = $1 AND id = $2 AND kind = 'completion'`, [shopId, claim.batchId, JSON.stringify(summary)]);
       return summary;
     });
   }
@@ -74,26 +74,26 @@ export class CompletionBatchService {
     const { rows: [existing] } = await client.query<{
       id: string; fingerprint: string; response_body: ResolveBatchResult | null; leased: boolean;
     }>(`
-      SELECT id, request_fingerprint AS fingerprint, response_body, lease_until > clock_timestamp() AS leased
-        FROM crm.completion_batches WHERE shop_id = $1 AND idempotency_key = $2 FOR UPDATE`, [shopId, key]);
+      SELECT id, request_fingerprint AS fingerprint, result AS response_body, lease_until > clock_timestamp() AS leased
+        FROM crm.batch_job WHERE shop_id = $1 AND kind = 'completion' AND dedupe_key = $2 FOR UPDATE`, [shopId, key]);
     if (existing) {
       if (existing.fingerprint !== fingerprint) {
         throw new ApiError(422, 'IDEMPOTENCY_KEY_REUSED', 'Idempotency-Key was used for a different request');
       }
       if (existing.response_body) return { batchId: existing.id, responseBody: existing.response_body };
       if (existing.leased) throw new ApiError(409, 'BATCH_IN_PROGRESS', '일괄 승인을 처리하고 있어요. 잠시 뒤 다시 시도해 주세요.');
-      await client.query(`UPDATE crm.completion_batches SET lease_until = clock_timestamp() + ${LEASE} WHERE shop_id = $1 AND id = $2`,
+      await client.query(`UPDATE crm.batch_job SET lease_until = clock_timestamp() + ${LEASE} WHERE shop_id = $1 AND id = $2`,
         [shopId, existing.id]);
       return { batchId: existing.id };
     }
     const { rows: [batch] } = await client.query<{ id: string }>(`
-      INSERT INTO crm.completion_batches (shop_id, idempotency_key, request_fingerprint, date_scope, snapshot_at, lease_until)
-      VALUES ($1, $2, $3, $4, clock_timestamp(), clock_timestamp() + ${LEASE}) RETURNING id`, [shopId, key, fingerprint, request.dateScope]);
+      INSERT INTO crm.batch_job (shop_id, kind, dedupe_key, request_fingerprint, date_scope, snapshot_at, lease_until)
+      VALUES ($1, 'completion', $2, $3, $4, clock_timestamp(), clock_timestamp() + ${LEASE}) RETURNING id`, [shopId, key, fingerprint, request.dateScope]);
     // 후보: 요청 시각에 보이던 대기 완료 카드(치우는 중 제외). 예약 시작 오름차순, 동률은 카드 ID. 날짜는 매장 현지 기준.
     await client.query(`
       INSERT INTO crm.completion_batch_items (shop_id, batch_id, card_id, seq, card_version)
       SELECT c.shop_id, b.id, c.id, row_number() OVER (ORDER BY c.appointment_start_at, c.id), c.version
-        FROM crm.completion_batches b
+        FROM crm.batch_job b
         JOIN crm.shop s ON s.id = b.shop_id
         JOIN crm.action_cards c ON c.shop_id = b.shop_id
        WHERE b.shop_id = $1 AND b.id = $2 AND c.kind = 'completion_cycle' AND c.status = 'pending'

@@ -51,7 +51,7 @@ before(async () => {
 after(async () => {
   await app?.close();
   try {
-    const tables = ['completion_batch_items', 'completion_batches', 'sms_messages', 'action_logs', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment_m1',
+    const tables = ['completion_batch_items', 'batch_job', 'sms_messages', 'action_logs', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment_m1',
       'customer', 'menu', 'sms_templates', 'shop_settings', 'idempotency_key', 'user_membership'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);

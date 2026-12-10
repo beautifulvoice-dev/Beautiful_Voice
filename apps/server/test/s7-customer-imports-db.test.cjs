@@ -1,4 +1,4 @@
-// 020 customer_imports(S7 CSV 가져오기 기록) — 매장 격리, 같은 파일 한 번만, 고치기·지우기 없음. 합성 데이터만.
+// 048 batch_job kind=customer_import(옛 020 customer_imports, S7 CSV 가져오기 기록) — 매장 격리, 같은 파일 한 번만, 고치기·지우기 없음. 합성 데이터만.
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { test, before, after } = require('node:test');
@@ -15,7 +15,7 @@ before(async () => {
 
 after(async () => {
   try {
-    await admin.query('DELETE FROM crm.customer_imports WHERE shop_id IN ($1, $2)', [shopA, shopB]);
+    await admin.query('DELETE FROM crm.batch_job WHERE shop_id IN ($1, $2)', [shopA, shopB]);
     await admin.query('DELETE FROM crm.shop_settings WHERE shop_id IN ($1, $2)', [shopA, shopB]);
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
   } finally {
@@ -39,8 +39,8 @@ async function asApp(shopId, fn, { commit = true } = {}) {
 }
 
 const insert = (client, shopId, fileSha, fileName = '합성 장부.csv') => client.query(
-  `INSERT INTO crm.customer_imports (shop_id, file_sha256, file_name, totals, report)
-   VALUES ($1, $2, $3, '{"rows": 1}', '{"rows": []}') RETURNING id`, [shopId, fileSha, fileName]);
+  `INSERT INTO crm.batch_job (shop_id, kind, dedupe_key, file_name, totals, result, status)
+   VALUES ($1, 'customer_import', $2, $3, '{"rows": 1}', '{"rows": []}', 'done') RETURNING id`, [shopId, fileSha, fileName]);
 
 test('앱은 자기 매장에 가져오기 기록을 남기고, 같은 매장 같은 파일은 두 번 못 남긴다', async () => {
   await asApp(shopA, (c) => insert(c, shopA, sha('a')));
@@ -50,14 +50,17 @@ test('앱은 자기 매장에 가져오기 기록을 남기고, 같은 매장 �
 });
 
 test('다른 매장 기록은 보이지 않고 대신 남길 수도 없다', async () => {
-  const seen = await asApp(shopB, (c) => c.query('SELECT shop_id FROM crm.customer_imports'));
+  const seen = await asApp(shopB, (c) => c.query('SELECT shop_id FROM crm.batch_job'));
   assert.ok(seen.rows.every((r) => r.shop_id === shopB));
   await assert.rejects(asApp(shopB, (c) => insert(c, shopA, sha('b'))), (e) => e.code === '42501');
 });
 
 test('기록은 고치거나 지울 수 없다(INSERT·SELECT만)', async () => {
-  await assert.rejects(asApp(shopA, (c) => c.query("UPDATE crm.customer_imports SET file_name = '바꿈.csv'")), (e) => e.code === '42501');
-  await assert.rejects(asApp(shopA, (c) => c.query('DELETE FROM crm.customer_imports')), (e) => e.code === '42501');
+  // 048: 일괄 승인 진행 기록 때문에 앱에 result 고치기 칸 권한이 있지만, 제한 정책이 가져오기 기록은 고치지 못하게 막는다(0줄).
+  const { rowCount } = await asApp(shopA, (c) => c.query("UPDATE crm.batch_job SET result = '{}' WHERE kind = 'customer_import'"));
+  assert.equal(rowCount, 0);
+  await assert.rejects(asApp(shopA, (c) => c.query("UPDATE crm.batch_job SET file_name = '바꿈.csv'")), (e) => e.code === '42501');
+  await assert.rejects(asApp(shopA, (c) => c.query('DELETE FROM crm.batch_job')), (e) => e.code === '42501');
 });
 
 test('지문은 소문자 16진수 64자, 파일 이름은 비거나 200자를 넘을 수 없다', async () => {
