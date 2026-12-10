@@ -33,7 +33,7 @@ before(async () => {
   await admin.connect();
   // 매장을 만들면 트리거가 shop_settings 행을 만든다(#43 010).
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic A'), ($2, 'Synthetic B')", [shopA, shopB]);
-  await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
+  await admin.query('INSERT INTO crm.shop_member (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
   class TestModule {}
   Module({ controllers: [CustomerController], providers: [DatabaseService, CustomerService, CustomerNoteService, CustomerSmsSync] })(TestModule);
   app = await NestFactory.create(TestModule, { logger: false });
@@ -45,7 +45,7 @@ before(async () => {
 after(async () => {
   await app?.close();
   try {
-    for (const table of ['idempotency_key', 'customer_notes', 'customer', 'shop_settings', 'user_membership']) {
+    for (const table of ['idempotency_key', 'customer_notes', 'customer', 'shop_settings', 'shop_member']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);

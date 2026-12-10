@@ -42,7 +42,7 @@ export async function openShop(client: ClientBase, input: { name: string; ownerC
     'INSERT INTO crm.shop (name) VALUES ($1) RETURNING id', [name]);
   const shopId = shop!.id;
   // 원장 자리. 카카오 ID는 초대를 쓸 때(A1-2) 묶는다.
-  await client.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2)', [shopId, randomUUID()]);
+  await client.query('INSERT INTO crm.shop_member (shop_id, user_id) VALUES ($1, $2)', [shopId, randomUUID()]);
   // 문자 양식 표는 매장 범위(app.shop_id) 정책만 있다. 이 트랜잭션 안에서만 새 매장으로 둔다.
   await client.query("SELECT set_config('app.shop_id', $1, true)", [shopId]);
   await client.query(`
@@ -58,7 +58,7 @@ export async function openShop(client: ClientBase, input: { name: string; ownerC
 export async function reissueOwnerInvite(client: ClientBase, shopId: string): Promise<OwnerInvite> {
   const { rows: [owner] } = await client.query<{ kakao_user_id: string | null }>(`
     SELECT membership.kakao_user_id
-      FROM crm.shop JOIN crm.user_membership membership ON membership.shop_id = shop.id
+      FROM crm.shop JOIN crm.shop_member membership ON membership.shop_id = shop.id
      WHERE shop.id = $1`, [shopId]);
   if (!owner) throw new ProvisionError('SHOP_NOT_FOUND');
   if (owner.kakao_user_id !== null) throw new ProvisionError('OWNER_ALREADY_LINKED');
@@ -106,7 +106,7 @@ export async function recordOperatorConsent(
 ): Promise<RecordedConsent> {
   const { rows: [owner] } = await client.query<{ user_id: string }>(`
     SELECT membership.user_id
-      FROM crm.shop JOIN crm.user_membership membership ON membership.shop_id = shop.id
+      FROM crm.shop JOIN crm.shop_member membership ON membership.shop_id = shop.id
      WHERE shop.id = $1`, [shopId]);
   if (!owner) throw new ProvisionError('SHOP_NOT_FOUND');
   const { rowCount } = await client.query(`

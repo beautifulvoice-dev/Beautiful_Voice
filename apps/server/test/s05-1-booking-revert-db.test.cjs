@@ -42,7 +42,7 @@ before(async () => {
   await admin.connect();
   await database.onModuleInit();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic RA'), ($2, 'Synthetic RB')", [shopA, shopB]);
-  await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
+  await admin.query('INSERT INTO crm.shop_member (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
   await admin.query(`INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES
     ($1, $4, '합성 고객1', 'web_manual'), ($2, $4, '합성 고객2', 'web_manual'), ($3, $5, '합성 고객B', 'web_manual')`,
   [customer1, customer2, customerB, shopA, shopB]);
@@ -62,7 +62,7 @@ after(async () => {
   await app?.close();
   await database.onModuleDestroy();
   try {
-    for (const table of ['idempotency_key', 'action_logs', 'action_cards', 'sms_messages', 'appointment_m1', 'staff', 'menu', 'customer', 'shop_settings', 'user_membership']) {
+    for (const table of ['idempotency_key', 'action_logs', 'action_cards', 'sms_messages', 'appointment_m1', 'staff', 'menu', 'customer', 'shop_settings', 'shop_member']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);

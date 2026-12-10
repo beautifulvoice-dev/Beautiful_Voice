@@ -35,7 +35,7 @@ before(async () => {
   await admin.connect();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic Actions A'), ($2, 'Synthetic Actions B')", [shopA, shopB]);
   await admin.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = ANY($1::uuid[])", [[shopA, shopB]]);
-  await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
+  await admin.query('INSERT INTO crm.shop_member (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
   await admin.query("INSERT INTO crm.menu (id, shop_id, name, default_price) VALUES ($1, $2, 'Synthetic menu', 30000)", [menu, shopA]);
   class TestModule {}
   Module({
@@ -52,7 +52,7 @@ after(async () => {
   await app?.close();
   try {
     const tables = ['completion_batch_items', 'completion_batches', 'sms_messages', 'action_logs', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment_m1',
-      'customer', 'menu', 'sms_templates', 'shop_settings', 'idempotency_key', 'user_membership'];
+      'customer', 'menu', 'sms_templates', 'shop_settings', 'idempotency_key', 'shop_member'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
   } finally {
