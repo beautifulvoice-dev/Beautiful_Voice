@@ -27,7 +27,7 @@
 | 고객 | `customer`, `customer_note` | 그대로(이름만 단수형) |
 | 예약 | `appointment` | `appointment_m1` 이름 정리. 006 옛 표 2개는 삭제(#250) |
 | 예약 | `calendar_block` | + `calendar_block_staff` + `shop_closure`(`staff_id` 행, `group_id`로 묶음) |
-| 지갑 | `customer_pass`, `wallet_entry` | 그대로. 고친 내역은 `event_log` |
+| 지갑 | `customer_pass`, `wallet_entry` | 그대로. 고친 내역은 `event_log`(#243의 `value_changed` 판정 — 메모만 고친 수정은 세지 않음, D-156 — 은 옮긴 뒤에도 칸으로 유지) |
 | 카드·문자 | `action_card` | + `card_outcomes`(결과 칸). 종류별 칸은 `payload` JSONB |
 | 카드·문자 | `sms_message` | 그대로 |
 | 받은 연락 | `inbound_contact` | 새로(#251). 원본 불변, 지금 전사·정리 칸만 고침 |
