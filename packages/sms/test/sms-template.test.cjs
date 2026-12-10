@@ -110,3 +110,43 @@ test('checks template length with the longest footer when saving (D4)', () => {
   assert.deepEqual(validateSmsTemplate('post_general', '가'.repeat(991)).error,
     { code: 'BODY_TOO_LONG', field: 'body', index: 991, byteLength: 2001, maxBytes: 2000 });
 });
+
+// D-123: 빈 메뉴 예약에 원장 양식의 {메뉴}가 걸리면 그 문자만 정본 91.1 기본 문구로 보낸다.
+const visit = { customerName: '합성 손님', shopName: '합성 매장', appointmentStart: new Date('2026-11-26T05:00:00Z') };
+
+test('replaces only a template that uses {메뉴} with the default when the menu is empty (D-123)', () => {
+  for (const menuName of [null, undefined, '  ']) {
+    assert.equal(renderSmsTemplate('pre_visit', '{고객 이름}님 {메뉴} 안내', { ...visit, menuName }).value.body,
+      '[합성 매장] 합성 손님님, 11월 26일(목) 오후 2시 약속이세요. 감사합니다.' + FOOTER);
+  }
+  for (const slot of ['post_session', 'post_amount', 'post_general']) {
+    assert.equal(renderSmsTemplate(slot, '{메뉴} 고생하셨어요', visit).value.body,
+      '[합성 매장] 합성 손님님, 방문 감사합니다.' + FOOTER);
+  }
+  // {메뉴}가 없는 원장 문구는 그대로 나간다.
+  assert.equal(renderSmsTemplate('pre_visit', '{고객 이름}님 내일 봬요', visit).value.body, '합성 손님님 내일 봬요' + FOOTER);
+  // 메뉴가 있으면 원장 양식 그대로다.
+  assert.equal(renderSmsTemplate('pre_visit', '{메뉴} 안내', { ...visit, menuName: '합성 관리' }).value.body, '합성 관리 안내' + FOOTER);
+});
+
+test('keeps template errors and other missing values when the menu is empty (D-123)', () => {
+  // 1a. {{메뉴}}는 변수가 아니라 글자다.
+  assert.equal(renderSmsTemplate('pre_visit', '{{메뉴}} 안내', visit).value.body, '{메뉴} 안내' + FOOTER);
+  // 1b·1c. 양식 오류는 기본 문구로 가리지 않는다.
+  assert.deepEqual(renderSmsTemplate('pre_visit', '{메뉴} 안내 {', visit).error, { code: 'INVALID_BRACES', index: 8, field: 'body' });
+  assert.deepEqual(renderSmsTemplate('pre_visit', '{메뉴} {모르는 값}', visit).error,
+    { code: 'UNKNOWN_VARIABLE', variable: '모르는 값', index: 5 });
+  // 바꾼 기본 문구에도 이름·원장 번호 검사는 그대로다.
+  assert.deepEqual(renderSmsTemplate('pre_visit', '{메뉴}', { ...visit, customerName: ' ' }).error,
+    { code: 'MISSING_VARIABLE', variable: '고객 이름', index: 10 });
+  assert.equal(renderSmsTemplate('post_general', '{메뉴}', { ...visit, ownerContactPhone: ' ' }).error.variable, '원장 연락 번호');
+});
+
+test('default templates are valid, use only the four 91.1 variables, and fit in one SMS (D-116)', () => {
+  const four = /^\{(매장 이름|고객 이름|예약 날짜·시간)\}$/u;
+  for (const [slot, body] of Object.entries(sms.DEFAULT_SMS_TEMPLATES)) {
+    assert.equal(validateSmsTemplate(slot, body).ok, true, slot);
+    for (const [token] of body.matchAll(/\{[^{}]*\}/gu)) assert.match(token, four, slot);
+    assert.equal(renderSmsTemplate(slot, body, visit).value.messageType, 'SMS', slot);
+  }
+});
