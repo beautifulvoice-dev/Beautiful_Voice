@@ -33,6 +33,9 @@ describe("대상 고르기 (A6 J1, D-146)", () => {
   it("후보 카드는 고른 후보", () => {
     assert.deepEqual(resolveTargetChoice(pick(cancel()), { targetAppointmentId: fri18.appointmentId }), { ok: true, target: fri18 });
   });
+  it("대상과 후보가 둘 다 찬 카드는 잘못 저장된 카드라 오류", () => {
+    assert.throws(() => resolveTargetChoice({ ...change(), candidates: [fri18] }, {}), RangeError);
+  });
   it("후보 카드에서 안 고르면 REQUIRED, 후보 밖이면 INVALID", () => {
     assert.deepEqual(resolveTargetChoice(pick(cancel()), {}),
       { ok: false, fields: [{ field: "targetAppointmentId", code: "REQUIRED" }] });
@@ -64,9 +67,13 @@ describe("수락 본문 검사 (A6 J2)", () => {
   });
   it("취소 카드: sendConfirmation만 받고 나머지는 NOT_ALLOWED", () => {
     assert.equal(checkChangeCancelBody(cancel(), { changes: { sendConfirmation: false } }).ok, true);
-    const r = checkChangeCancelBody(cancel(), { changes: { startAt: "2026-12-12T06:00:00Z", memo: "x" }, clearedBlanks: [] });
+    const r = checkChangeCancelBody(cancel(), { changes: { startAt: "2026-12-12T06:00:00Z", memo: "x" }, clearedBlanks: ["menu"] });
     assert.deepEqual(!r.ok && r.fields.map((f) => `${f.field}:${f.code}`),
       ["startAt:NOT_ALLOWED", "memo:NOT_ALLOWED", "clearedBlanks:NOT_ALLOWED"]);
+  });
+  it("빈 clearedBlanks([])는 받는다 — 항목이 있을 때만 NOT_ALLOWED", () => {
+    assert.equal(checkChangeCancelBody(change(), { changes: {}, clearedBlanks: [] }).ok, true);
+    assert.equal(checkChangeCancelBody(cancel(), { changes: {}, clearedBlanks: [] }).ok, true);
   });
   it("대상 고르기 오류도 같은 목록에 담는다", () => {
     const r = checkChangeCancelBody(pick(change()), { changes: { memo: "x" } });

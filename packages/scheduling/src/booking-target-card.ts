@@ -53,6 +53,8 @@ export type BodyCheck = { ok: true; target: TargetSnapshot } | { ok: false; fiel
 export function resolveTargetChoice(card: ChangeCancelCard, body: Pick<ChangeCancelBody, "targetAppointmentId">): BodyCheck {
   const chosen = body.targetAppointmentId;
   const fail = (code: FieldError["code"]): BodyCheck => ({ ok: false, fields: [{ field: "targetAppointmentId", code }] });
+  // 서버가 만든 카드는 대상 하나 또는 후보 목록 중 하나만 갖는다. 둘 다면 잘못 저장된 카드다.
+  if (card.target && card.candidates.length > 0) throw new RangeError("a card has either a target or candidates, not both");
   if (card.target) return chosen === undefined ? { ok: true, target: card.target } : fail("NOT_ALLOWED");
   if (chosen === undefined) return fail("REQUIRED");
   const found = card.candidates.find((c) => c.appointmentId === chosen);
@@ -64,7 +66,7 @@ const CANCEL_ALLOWED = new Set(["sendConfirmation"]);
 
 /**
  * J2: 변경·취소 카드 수락 본문의 카드 값에 달린 422(VALIDATION_FAILED fields)를 한꺼번에 낸다.
- * 변경: 손님 칸·메모·clearedBlanks는 NOT_ALLOWED(메모는 원래 예약 메모를 덮지 않게 캘린더에서), timeCheck면 startAt REQUIRED.
+ * 변경: 손님 칸·메모·clearedBlanks(빈 배열 말고)는 NOT_ALLOWED(메모는 원래 예약 메모를 덮지 않게 캘린더에서), timeCheck면 startAt REQUIRED.
  * 취소: changes에 sendConfirmation 말고는 NOT_ALLOWED, clearedBlanks도 NOT_ALLOWED.
  */
 export function checkChangeCancelBody(card: ChangeCancelCard, body: ChangeCancelBody): BodyCheck {
@@ -79,7 +81,8 @@ export function checkChangeCancelBody(card: ChangeCancelCard, body: ChangeCancel
       if (!CANCEL_ALLOWED.has(f) && changes[f as keyof typeof changes] !== undefined) fields.push({ field: f, code: "NOT_ALLOWED" });
     }
   }
-  if (body.clearedBlanks !== undefined) fields.push({ field: "clearedBlanks", code: "NOT_ALLOWED" });
+  // 빈 배열은 아무것도 확인하지 않으니 받는다(등록 카드와 같은 수락 폼이 늘 []를 붙여 보내도 되게).
+  if (body.clearedBlanks !== undefined && body.clearedBlanks.length > 0) fields.push({ field: "clearedBlanks", code: "NOT_ALLOWED" });
   return fields.length === 0 && choice.ok ? choice : { ok: false, fields };
 }
 
