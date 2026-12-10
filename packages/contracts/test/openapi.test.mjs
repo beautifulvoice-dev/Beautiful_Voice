@@ -381,7 +381,7 @@ test('S10 카드 동작: 보류 목록·치우기·실행 취소·다시 열기�
   assert.deepEqual(schemas.CardVersionRequest.required, ['cardVersion']);
   assert.equal(actions.paths['/api/actions/{id}/reopen'].post.responses['200'].content['application/json'].schema.$ref,
     '#/components/schemas/CompletionAction');
-  assert.deepEqual(schemas.CardActionConflict.allOf[1].properties.code.enum, ['VERSION_CONFLICT', 'INVALID_TRANSITION', 'UNDO_EXPIRED', 'CARD_EXPIRED', 'CARD_NOT_CLEAN']);
+  assert.deepEqual(schemas.CardActionConflict.allOf[1].properties.code.enum, ['VERSION_CONFLICT', 'INVALID_TRANSITION', 'UNDO_EXPIRED', 'CARD_EXPIRED', 'CARD_NOT_CLEAN', 'PHONE_IN_USE']);
   assert.deepEqual(schemas.DismissedCompletion.properties.dismissReason.enum, ['user']);
   for (const s of ['CardVersionRequest', 'DismissRequest', 'ResolveBatchRequest']) assert.equal(schemas[s].additionalProperties, false, s);
   assert.deepEqual(schemas.ResolveBatchRequest.required, ['mode', 'dateScope']);
@@ -678,9 +678,13 @@ test('S05 예약·문의 카드: 같은 대기 목록에 섞이고, 수락·문�
 
   // 웹 가정(apps/web features/cards/api.ts)의 칸이 모두 있다. 서버가 더한 칸(expiresAt, hidden)은 추가뿐이다.
   const base = s.CardBase.required;
-  for (const field of ['id', 'status', 'cardVersion', 'channel', 'receivedAt', 'summary', 'customer', 'expiresAt', 'quickAcceptable']) assert.ok(base.includes(field), field);
-  assert.deepEqual(s.BookingCard.allOf[1].required, ['kind', 'startAt', 'durationMin', 'menu', 'timeCheck', 'warnings']);
-  assert.deepEqual(s.InquiryCard.allOf[1].required, ['kind', 'askedStartAt', 'suggestedReply', 'replyDraft']);
+  for (const field of ['id', 'status', 'cardVersion', 'channel', 'receivedAt', 'summary', 'customer', 'expiresAt']) assert.ok(base.includes(field), field);
+  // 알림 바로 수락은 예약 카드에만 뜻이 있다(#229 리뷰).
+  assert.ok(s.BookingCard.allOf[1].required.includes('quickAcceptable'));
+  assert.ok(!base.includes('quickAcceptable'));
+  assert.deepEqual(s.BookingCard.allOf[1].required, ['kind', 'startAt', 'durationMin', 'menu', 'timeCheck', 'warnings', 'quickAcceptable']);
+  // 답장 문구 모양은 서버 구현 때 정한다 — 읽는 곳 없는 replyDraft는 뺐다(#229 리뷰).
+  assert.deepEqual(s.InquiryCard.allOf[1].required, ['kind', 'askedStartAt', 'suggestedReply']);
   // 카드 경고는 CRM BookingWarning과 같은 모양(#229 리뷰)
   const crm = load('crm.openapi.yaml').components.schemas.BookingWarning;
   assert.deepEqual(s.BookingWarningItem.required, crm.required);
@@ -702,7 +706,7 @@ test('S05 예약·문의 카드: 같은 대기 목록에 섞이고, 수락·문�
   assert.equal(preview.responses['409'].$ref, '#/components/responses/CardConflict');
 });
 
-test('S05 수락 본문은 하나의 object라 빈 칸 확인(clearedBlanks)과 출처(via)를 실제 검증기로도 보낼 수 있다 (#229 리뷰)', () => {
+test('S05 수락 본문은 하나의 object라 빈 칸 확인(clearedBlanks)과 누른 곳(acceptSurface)을 실제 검증기로도 보낼 수 있다 (#229 리뷰)', () => {
   const actions = load('actions.openapi.yaml');
   const s = actions.components.schemas;
   // 3.0 $ref를 풀어 draft-07 스키마로 만든다(이 본문에는 nullable이 없다).
@@ -734,7 +738,9 @@ test('S05 수락 본문은 하나의 object라 빈 칸 확인(clearedBlanks)과 
   for (const code of ['REQUIRED', 'NOT_BLANK', 'BOTH_FILLED_AND_CLEARED', 'CUSTOMER_LOCKED']) assert.ok(fieldItem.properties.code.enum.includes(code), code);
   // 알림 수락: 메뉴가 빈 카드는 menuId 하나 허용, 오류 판정 순서
   assert.match(accept.description, /menuId 하나만 허용/);
-  assert.match(accept.description, /VERSION_CONFLICT → CARD_EXPIRED → CARD_NOT_CLEAN → 422/);
+  // 판정 순서는 모든 수락·미리 보기 공통: 카드 값에 달린 422보다 버전·만료 409가 먼저(#229 리뷰).
+  assert.match(accept.description, /수락과 \/preview 모두 같음\): 본문 형식 422\(INVALID\) → 409 VERSION_CONFLICT → 409 CARD_EXPIRED → \(알림만\) 409 CARD_NOT_CLEAN\n\s*→ 카드 값에 달린 422/);
+  assert.ok(s.CardActionConflict.allOf[1].properties.code.enum.includes('PHONE_IN_USE'));
   // 이름은 #217 action_logs.accept_surface와 같다
   assert.deepEqual(s.AcceptSurface.enum, ['web', 'app', 'notification']);
 });
@@ -762,15 +768,15 @@ test('S05 처음 보는 손님(customer.id null) 카드·미리 보기 응답이
   const newCustomer = { id: null, name: null, phone: '01000000000', hidden: false };
   const card = {
     id, status: 'pending', cardVersion: 1, channel: 'sms', receivedAt: at, expiresAt: at, summary: '예약 요청',
-    customer: newCustomer, quickAcceptable: false,
-    kind: 'booking_registration', startAt: at, durationMin: null, menu: null, timeCheck: null, warnings: [],
+    customer: newCustomer,
+    kind: 'booking_registration', quickAcceptable: false, startAt: at, durationMin: null, menu: null, timeCheck: null, warnings: [],
   };
   const bookingCard = ajv.compile(inline(s.BookingCard));
   assert.ok(bookingCard(card), JSON.stringify(bookingCard.errors));
   // 원장 명령으로 생긴 문의 카드는 channel도 null이다(ST-M5-2).
   const inquiryCard = ajv.compile(inline(s.InquiryCard));
-  const inquiry = { ...card, channel: null, kind: 'inquiry', askedStartAt: null, suggestedReply: 'other_time', replyDraft: '안내' };
-  for (const k of ['startAt', 'durationMin', 'menu', 'timeCheck', 'warnings']) delete inquiry[k];
+  const inquiry = { ...card, channel: null, kind: 'inquiry', askedStartAt: null, suggestedReply: 'other_time' };
+  for (const k of ['startAt', 'durationMin', 'menu', 'timeCheck', 'warnings', 'quickAcceptable']) delete inquiry[k];
   assert.ok(inquiryCard(inquiry), JSON.stringify(inquiryCard.errors));
   const preview = ajv.compile(inline(s.BookingAcceptPreview));
   const created = {

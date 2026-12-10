@@ -185,8 +185,10 @@ export type CardActionConflict =
   | ErrorResponse<'UNDO_EXPIRED'>
   /** S05 예약·문의 카드가 만료됐다(M5-R5). */
   | ErrorResponse<'CARD_EXPIRED'>
-  /** S05 알림 수락(via notification)인데 깨끗한 카드가 아니다(ST-M5-12·13). */
+  /** S05 알림 수락(acceptSurface notification)인데 깨끗한 카드가 아니다(ST-M5-12·13). */
   | (ErrorResponse<'CARD_NOT_CLEAN'> & { details: { reasons: ('WARNINGS' | 'BLANKS' | 'TIME_CHECK' | 'CHANGES')[] } })
+  /** S05 수락에서 채운 번호를 같은 매장의 다른 고객이 쓴다. 카드는 그대로. */
+  | ErrorResponse<'PHONE_IN_USE'>
   | (ErrorResponse<'INVALID_TRANSITION'> & {
       details: { reason?: 'NOT_DISMISSED' | 'APPOINTMENT_NOT_SCHEDULED' | 'ACTIVE_CARD_EXISTS' | 'WRONG_KIND' };
     });
@@ -264,8 +266,6 @@ interface CardBase {
   expiresAt: string;
   summary: string;
   customer: CardCustomer;
-  /** 폰 알림에서 바로 [수락]을 보여 줘도 되는지(목록 시점 서버 판정). */
-  quickAcceptable: boolean;
 }
 
 export interface BookingCard extends CardBase {
@@ -276,14 +276,14 @@ export interface BookingCard extends CardBase {
   /** 규칙·모델 날짜가 다르다 — changes.startAt 없이는 수락할 수 없다. */
   timeCheck: { ruleStartAt: string | null; modelStartAt: string | null } | null;
   warnings: BookingWarningItem[];
+  /** 폰 알림에서 바로 [수락]을 보여 줘도 되는지(목록 시점 서버 판정). */
+  quickAcceptable: boolean;
 }
 
 export interface InquiryCard extends CardBase {
   kind: 'inquiry';
   askedStartAt: string | null;
   suggestedReply: 'available' | 'other_time';
-  /** 서버가 템플릿으로 만든 답장 초안(ST-M5-38). */
-  replyDraft: string;
 }
 
 export type HomeCard = BookingCard | InquiryCard;
@@ -328,7 +328,7 @@ export interface BookingAcceptRequest extends BookingAcceptPreviewRequest {
 export interface ConfirmationSmsPlan {
   willSend: boolean;
   reason: 'missing_phone' | 'invalid_phone' | 'landline' | 'opted_out' | 'missing_owner_phone' | 'turned_off' | null;
-  /** 밤에 수락하면 08:00(ST-M5-23). */
+  /** 밤이라 미뤘을 때만 그 시각(ST-M5-23). willSend=true인데 null이면 수락 직후 보낸다. */
   scheduledAt: string | null;
 }
 
