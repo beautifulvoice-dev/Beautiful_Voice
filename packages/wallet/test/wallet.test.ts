@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  deductCancelDeadline, MAX_VALUE, signedDeltaFor, validateDeductCancel, validateManualEntry, validatePassIssue,
+  applyEntryEdit, deductCancelDeadline, MAX_VALUE, signedDeltaFor, validateDeductCancel, validateEntryPatch, validateManualEntry,
+  validatePassIssue, type EditableEntry,
 } from "../src/wallet.ts";
 
 // 합성 ID만 쓴다.
@@ -110,5 +111,81 @@ describe("validateDeductCancel — 본문은 원래 거래의 version만", () =>
     }
     assert.deepEqual(validateDeductCancel({ version: 1, value: 3 }), { ok: false, errors: [{ field: "value", code: "UNKNOWN_FIELD" }] });
     assert.deepEqual(validateDeductCancel([]), { ok: false, errors: [{ field: "", code: "INVALID_SHAPE" }] });
+  });
+});
+
+describe("validateEntryPatch — 거래 고치기·지움 본문(D-138)", () => {
+  it("고치기는 보낸 칸만 담는다 — memo null·빈 글은 메모 지우기, 안 보내면 그대로", () => {
+    assert.deepEqual(validateEntryPatch({ version: 2, value: 30000, label: "refund", memo: " 정정 " }),
+      { ok: true, value: { version: 2, voided: false, value: 30000, label: "refund", memo: "정정" } });
+    assert.deepEqual(validateEntryPatch({ version: 1, memo: " " }), { ok: true, value: { version: 1, voided: false, memo: null } });
+    assert.deepEqual(validateEntryPatch({ version: 1 }), { ok: true, value: { version: 1, voided: false } });
+  });
+
+  it("지움은 version과 voided: true만 — 다른 칸과 함께 못 보낸다", () => {
+    assert.deepEqual(validateEntryPatch({ version: 3, voided: true }), { ok: true, value: { version: 3, voided: true } });
+    assert.deepEqual(validateEntryPatch({ version: 3, voided: true, value: 1, memo: null }),
+      { ok: false, errors: [{ field: "value", code: "MUST_BE_EMPTY" }, { field: "memo", code: "MUST_BE_EMPTY" }] });
+    assert.deepEqual(validateEntryPatch({ version: 3, voided: false }), { ok: false, errors: [{ field: "voided", code: "INVALID_VALUE" }] });
+  });
+
+  it("version 없음·0·음수 크기·장부 이관/차감취소 종류·부호·모르는 칸은 거부", () => {
+    assert.deepEqual(validateEntryPatch({ value: 1 }), { ok: false, errors: [{ field: "version", code: "REQUIRED" }] });
+    for (const value of [0, -5, 1.5, "1"]) {
+      assert.deepEqual(validateEntryPatch({ version: 1, value }), { ok: false, errors: [{ field: "value", code: "INVALID_VALUE" }] });
+    }
+    for (const label of ["opening_balance", "deduct_cancel", "x"]) {
+      assert.deepEqual(validateEntryPatch({ version: 1, label }), { ok: false, errors: [{ field: "label", code: "INVALID_VALUE" }] });
+    }
+    assert.deepEqual(validateEntryPatch({ version: 1, signedDelta: -1, unitType: "amount" }),
+      { ok: false, errors: [{ field: "signedDelta", code: "UNKNOWN_FIELD" }, { field: "unitType", code: "UNKNOWN_FIELD" }] });
+    assert.deepEqual(validateEntryPatch(null), { ok: false, errors: [{ field: "", code: "INVALID_SHAPE" }] });
+  });
+});
+
+describe("applyEntryEdit — 종류는 같은 부호끼리만, 크기는 양수(M6-R16)", () => {
+  const entry = (label: EditableEntry["label"], signedDelta: number, appointmentId: string | null = null): EditableEntry =>
+    ({ label, signedDelta, memo: "처음", appointmentId });
+  const notAllowed = { ok: false, errors: [{ field: "label", code: "NOT_ALLOWED" }] };
+
+  it("금액·메모를 고치면 부호는 종류가 정한다", () => {
+    assert.deepEqual(applyEntryEdit(entry("deduct", -1), { value: 2, memo: null }),
+      { ok: true, value: { label: "deduct", signedDelta: -2, memo: null, changed: true } });
+    assert.deepEqual(applyEntryEdit(entry("payment", 50000), { value: 30000 }),
+      { ok: true, value: { label: "payment", signedDelta: 30000, memo: "처음", changed: true } });
+  });
+
+  it("같은 부호 종류로는 바꾼다 — payment↔refund, deduct↔payment_cancel", () => {
+    for (const [from, to, delta] of [["payment", "refund", 7], ["refund", "payment", 7], ["deduct", "payment_cancel", -7], ["payment_cancel", "deduct", -7]] as const) {
+      assert.deepEqual(applyEntryEdit(entry(from, delta), { label: to }),
+        { ok: true, value: { label: to, signedDelta: delta, memo: "처음", changed: true } }, `${from}→${to}`);
+    }
+  });
+
+  it("부호가 바뀌는 종류는 막는다", () => {
+    for (const [from, to, delta] of [["payment", "deduct", 7], ["refund", "payment_cancel", 7], ["deduct", "payment", -7], ["payment_cancel", "refund", -7]] as const) {
+      assert.deepEqual(applyEntryEdit(entry(from, delta), { label: to }), notAllowed, `${from}→${to}`);
+    }
+  });
+
+  it("예약에 딸린 거래·장부에서 옮김·차감취소는 종류를 못 바꾸고 금액·메모만 고친다", () => {
+    assert.deepEqual(applyEntryEdit(entry("deduct", -1, "33333333-3333-4333-8333-333333333333"), { label: "payment_cancel" }), notAllowed);
+    assert.deepEqual(applyEntryEdit(entry("opening_balance", 5), { label: "payment" }), notAllowed);
+    assert.deepEqual(applyEntryEdit(entry("deduct_cancel", 1), { label: "refund" }), notAllowed);
+    assert.deepEqual(applyEntryEdit(entry("deduct", -1, "33333333-3333-4333-8333-333333333333"), { label: "deduct", value: 3 }),
+      { ok: true, value: { label: "deduct", signedDelta: -3, memo: "처음", changed: true } });
+  });
+
+  it("장부에서 옮김은 지금 부호를 유지한다(외상은 음수 그대로)", () => {
+    assert.deepEqual(applyEntryEdit(entry("opening_balance", -5000), { value: 8000 }),
+      { ok: true, value: { label: "opening_balance", signedDelta: -8000, memo: "처음", changed: true } });
+    assert.deepEqual(applyEntryEdit(entry("opening_balance", 3), { value: 4 }),
+      { ok: true, value: { label: "opening_balance", signedDelta: 4, memo: "처음", changed: true } });
+  });
+
+  it("바뀐 값이 없으면 changed = false", () => {
+    assert.deepEqual(applyEntryEdit(entry("payment", 10), {}), { ok: true, value: { label: "payment", signedDelta: 10, memo: "처음", changed: false } });
+    const same = applyEntryEdit(entry("deduct", -10), { value: 10, label: "deduct", memo: "처음" });
+    assert.ok(same.ok && !same.value.changed);
   });
 });

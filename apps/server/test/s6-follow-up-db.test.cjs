@@ -26,6 +26,7 @@ before(async () => {
   await admin.connect();
   await database.onModuleInit();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'S6-12 shop'), ($2, 'S6-12 other shop')", shops);
+  await admin.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = ANY($1::uuid[])", [shops]);
   await admin.query("INSERT INTO crm.menu (id, shop_id, name, default_price) VALUES ($1, $2, 'Synthetic menu', 30000)", [menu, shop]);
   await admin.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'post_amount', '{오늘 차감 금액} / {지갑 잔액}')", [shop]);
   await admin.query("INSERT INTO crm.shop_settings (shop_id) VALUES ($1) ON CONFLICT DO NOTHING", [shop]);
@@ -114,7 +115,7 @@ test('번호를 채우면 고객 번호를 저장하고 확정 차감 기준 사
   assert.equal(again.response.headers['Idempotent-Replayed'], 'true');
   assert.deepEqual([first.result.outcome, first.result.cardStatus, first.result.message.status], ['follow_up', 'resolved', 'queued']);
   const { rows } = await admin.query(`SELECT recipient_phone, rendered_body, operation_key FROM crm.sms_messages WHERE action_card_id = $1`, [card.cardId]);
-  assert.deepEqual(rows, [{ recipient_phone: '01000000201', rendered_body: '30,000원 / 20,000원',
+  assert.deepEqual(rows, [{ recipient_phone: '01000000201', rendered_body: '30,000원 / 20,000원\n문의 010-0000-0000',
     operation_key: `post_visit_${card.appointmentId}_1` }]);
   const { rows: [owner] } = await admin.query('SELECT phone, version FROM crm.customer WHERE id = $1', [card.customerId]);
   assert.deepEqual(owner, { phone: '01000000201', version: 2 });

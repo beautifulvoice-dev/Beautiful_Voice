@@ -127,9 +127,10 @@ export class CompletionResolveService {
     });
     if (result.outcome === 'resolved') {
       const cause = await recordApproval(client, shopId, card.id, 'approved');
+      // M7-R4·R14: 문자를 건너뛰거나 보완이 필요하면 그 이유도 기록에 남긴다.
       await recordActionLog(client, shopId, card.id, {
         eventType: 'post_visit_queue', resultCode: result.message.status,
-      }, cause);
+      }, cause, result.message.reason);
     }
     return result;
   }

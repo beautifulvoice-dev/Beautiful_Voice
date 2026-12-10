@@ -132,7 +132,7 @@ describe('/home/contacts', () => {
     expect(screen.queryByRole('complementary', { name: '연락 상세' })).not.toBeInTheDocument();
   });
 
-  it('로그인이 끝났으면(401) 다시 로그인하게, 그 밖의 거절(403)은 공통 오류 문구 — 둘 다 상세를 열어 두고 다음엔 새 키로 보낸다', async () => {
+  it('거절(4xx)은 공통 오류 문구 — 상세를 열어 두고 다음엔 새 키로 보낸다(401의 로그인 화면 이동은 lib/http, auth.test)', async () => {
     const api = contactsApi();
     const acknowledge = vi.spyOn(api, 'acknowledge')
       .mockRejectedValueOnce(new HttpError(401, 'UNAUTHENTICATED'))
@@ -140,8 +140,8 @@ describe('/home/contacts', () => {
     renderPage(api);
     const detail = await openRow(/010-0000-0735/);
     await userEvent.click(within(detail).getByRole('button', { name: '확인 완료' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('로그인이 끝났어요. 다시 로그인해 주세요.');
-    expect(screen.getByRole('link', { name: '다시 로그인' })).toHaveAttribute('href', '/login');
+    expect(await screen.findByRole('alert')).toHaveTextContent('저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.');
+    expect(screen.queryByRole('link', { name: '다시 로그인' })).not.toBeInTheDocument();
     await userEvent.click(within(detail).getByRole('button', { name: '확인 완료' }));
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.'));
     expect(screen.getByRole('complementary', { name: '연락 상세' })).toBeInTheDocument();

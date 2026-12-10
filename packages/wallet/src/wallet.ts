@@ -16,7 +16,9 @@ const POSITIVE: ReadonlySet<EntryLabel> = new Set(["payment", "refund", "deduct_
 const NEGATIVE: ReadonlySet<EntryLabel> = new Set(["deduct", "payment_cancel"]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export type WalletErrorCode = "INVALID_SHAPE" | "UNKNOWN_FIELD" | "REQUIRED" | "INVALID_TYPE" | "INVALID_ID" | "INVALID_VALUE" | "MUST_BE_EMPTY" | "NOT_FOUND";
+export type WalletErrorCode =
+  | "INVALID_SHAPE" | "UNKNOWN_FIELD" | "REQUIRED" | "INVALID_TYPE" | "INVALID_ID" | "INVALID_VALUE" | "MUST_BE_EMPTY" | "NOT_FOUND"
+  | "NOT_ALLOWED";
 
 export interface FieldError {
   field: string;
@@ -125,6 +127,68 @@ export function validateDeductCancel(input: unknown): ValidationResult<{ version
   else if (!isValue(input.version)) errors.push({ field: "version", code: "INVALID_VALUE" });
   if (errors.length > 0) return { ok: false, errors };
   return { ok: true, value: { version: input.version as number } };
+}
+
+/** 고치기에서 고를 수 있는 종류(D-138). 장부에서 옮김·차감취소로는 바꿀 수 없다. */
+export type EditLabel = "payment" | "refund" | "deduct" | "payment_cancel";
+const EDIT_LABELS: ReadonlySet<unknown> = new Set(["payment", "refund", "deduct", "payment_cancel"]);
+
+/** 거래 고치기·지움 요청(PATCH …/wallet/entries/{entryId} 본문). 고치기는 보낸 칸만 담는다(memo null = 메모 지우기). */
+export type EntryPatch =
+  | { version: number; voided: true }
+  | { version: number; voided: false; value?: number; label?: EditLabel; memo?: string | null };
+
+export function validateEntryPatch(input: unknown): ValidationResult<EntryPatch> {
+  if (!isObject(input)) return { ok: false, errors: [{ field: "", code: "INVALID_SHAPE" }] };
+  const errors = unknownFields(input, new Set(["version", "voided", "value", "label", "memo"]));
+  if (input.version === undefined) errors.push({ field: "version", code: "REQUIRED" });
+  else if (!isValue(input.version)) errors.push({ field: "version", code: "INVALID_VALUE" });
+  const version = input.version as number;
+  if (input.voided !== undefined) {
+    if (input.voided !== true) errors.push({ field: "voided", code: "INVALID_VALUE" });
+    // 지움은 고치기와 함께 못 보낸다 — 무엇을 남길지 모호해진다.
+    for (const field of ["value", "label", "memo"]) if (field in input) errors.push({ field, code: "MUST_BE_EMPTY" });
+    return errors.length > 0 ? { ok: false, errors } : { ok: true, value: { version, voided: true } };
+  }
+  const edit: EntryPatch = { version, voided: false };
+  if (input.value !== undefined) {
+    if (isValue(input.value)) edit.value = input.value;
+    else errors.push({ field: "value", code: "INVALID_VALUE" });
+  }
+  if (input.label !== undefined) {
+    if (EDIT_LABELS.has(input.label)) edit.label = input.label as EditLabel;
+    else errors.push({ field: "label", code: "INVALID_VALUE" });
+  }
+  if ("memo" in input) edit.memo = readMemo(input, errors);
+  return errors.length > 0 ? { ok: false, errors } : { ok: true, value: edit };
+}
+
+/** 고치기 전 거래에서 규칙이 보는 칸. */
+export interface EditableEntry {
+  label: EntryLabel;
+  signedDelta: number;
+  memo: string | null;
+  appointmentId: string | null;
+}
+
+/**
+ * 지금 거래에 고치기를 적용한 값(M6-R16). 종류는 같은 부호끼리만 바꾼다(payment↔refund, deduct↔payment_cancel) —
+ * 예약에 딸린 거래·장부에서 옮김·차감취소는 종류를 못 바꾼다. 크기는 양수로 받고 부호는 종류가 정한다(장부에서 옮김은 지금 부호 유지).
+ * changed가 false면 바뀐 값이 없다(저장하지 않는다).
+ */
+export function applyEntryEdit(
+  entry: EditableEntry, edit: { value?: number; label?: EditLabel; memo?: string | null },
+): ValidationResult<{ label: EntryLabel; signedDelta: number; memo: string | null; changed: boolean }> {
+  const label = edit.label ?? entry.label;
+  if (label !== entry.label && (entry.appointmentId !== null || entry.label === "opening_balance" || entry.label === "deduct_cancel"
+    || POSITIVE.has(label) !== POSITIVE.has(entry.label))) {
+    return { ok: false, errors: [{ field: "label", code: "NOT_ALLOWED" }] };
+  }
+  const size = edit.value ?? Math.abs(entry.signedDelta);
+  const signedDelta = signedDeltaFor(label, label === "opening_balance" ? Math.sign(entry.signedDelta) * size : size);
+  if (signedDelta === null) return { ok: false, errors: [{ field: "value", code: "INVALID_VALUE" }] };
+  const memo = edit.memo === undefined ? entry.memo : edit.memo;
+  return { ok: true, value: { label, signedDelta, memo, changed: label !== entry.label || signedDelta !== entry.signedDelta || memo !== entry.memo } };
 }
 
 /** 앞뒤 공백 제거·NFC. 빈 값이면 null. */

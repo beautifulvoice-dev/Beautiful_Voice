@@ -67,7 +67,8 @@ const warningsData = (data: unknown) => {
 
 /**
  * 서버 거절 → 저장 결과. 던지지 않는다 — 화면(W2·W3)이 저장 중 상태에서 멈추지 않게(#73 리뷰).
- * 응답을 못 받으면 NETWORK, 로그인 만료는 UNAUTHENTICATED, 그 밖(500 등)은 FAILED(다시 시도할 수 있음).
+ * 응답을 못 받으면 NETWORK, 그 밖(500 등)은 FAILED(다시 시도할 수 있음).
+ * 로그인 만료(401)는 lib/http가 로그인 화면으로 보낸다(RequireSession) — 여기서는 FAILED와 같다.
  */
 function toReject(err: unknown): SaveResult<never> {
   const fail = (reason: SaveReject): SaveResult<never> => ({ ok: false, reason });
@@ -77,7 +78,6 @@ function toReject(err: unknown): SaveResult<never> {
     const fields = Array.isArray(err.details.fields) ? (err.details.fields as { field?: string; code?: string }[]) : [];
     return fail(fields.some((f) => f.field === 'staffId' && f.code === 'REQUIRED') ? 'STAFF_REQUIRED' : 'INVALID_INPUT');
   }
-  if (err instanceof HttpError && err.status === 401) return fail('UNAUTHENTICATED');
   return fail('FAILED');
 }
 

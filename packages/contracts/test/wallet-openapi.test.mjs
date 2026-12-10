@@ -19,7 +19,7 @@ test('쓰기는 Idempotency-Key를 받고, 모든 동작에 공통 오류 응답
   for (const { method, path, op } of ops) {
     const error = path.startsWith('/api/customers/') ? 'WalletReadError' : 'NegotiatedError';
     assert.equal(op.responses.default?.$ref, `#/components/responses/${error}`, `${method} ${path}`);
-    if (method === 'post') assert.ok(op.parameters.some((p) => p.$ref === '#/components/parameters/IdempotencyKey'), path);
+    if (method !== 'get') assert.ok(op.parameters.some((p) => p.$ref === '#/components/parameters/IdempotencyKey'), path);
   }
 });
 
@@ -104,4 +104,18 @@ test('차감취소는 거래 하위 자원 — 본문은 version만, 두 표현,
   for (const name of ['WalletEntry', 'CustomerWalletEntry']) {
     for (const field of ['reversesEntryId', 'cancellableUntil']) assert.ok(doc.components.schemas[name].required.includes(field), `${name}.${field}`);
   }
+});
+
+test('거래 고치기·지움은 고객 아래 PATCH 하나 — 본문 두 모양, 늘 공통 응답', () => {
+  const op = doc.paths['/api/customers/{customerId}/wallet/entries/{entryId}'].patch;
+  const [edit, voided] = doc.components.schemas.WalletEntryPatch.oneOf;
+  assert.deepEqual([edit.additionalProperties, voided.additionalProperties], [false, false]);
+  assert.deepEqual([edit.required, Object.keys(edit.properties)], [['version'], ['version', 'value', 'label', 'memo']]);
+  // 종류는 같은 부호끼리만 바꾼다 — 장부에서 옮김·차감취소로는 못 바꾼다.
+  assert.deepEqual(edit.properties.label.enum, ['payment', 'refund', 'deduct', 'payment_cancel']);
+  assert.deepEqual([voided.required, voided.properties.voided.const], [['version', 'voided'], true]);
+  const reply = op.responses['200'].content['application/json'].schema;
+  assert.deepEqual([reply.required, reply.properties.success.const], [['success', 'data', 'error'], true]);
+  assert.deepEqual(doc.components.schemas.WalletEntryPatched.required, ['walletEntry', 'balanceAfter', 'warnings']);
+  for (const status of ['400', '404', '409', '422']) assert.equal(op.responses[status].$ref, '#/components/responses/WalletReadError', status);
 });

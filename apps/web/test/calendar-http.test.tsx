@@ -206,20 +206,18 @@ describe('처리하지 않은 서버 오류(#73 리뷰)', () => {
     ]);
   });
 
-  it('500은 FAILED, 401은 UNAUTHENTICATED로 돌려준다 — 던지지 않는다', async () => {
+  it('500과 401은 FAILED로 돌려준다 — 던지지 않는다(401의 로그인 화면 이동은 lib/http, auth.test)', async () => {
     const { api } = fake({
       'GET /appointments/a1': [one('a1')],
       'PATCH /appointments/a1': [fail(500, 'INTERNAL'), fail(401, 'UNAUTHENTICATED')],
     });
     expect(await api.setStatus('a1', 'completed')).toEqual({ ok: false, reason: 'FAILED' });
-    expect(await api.setStatus('a1', 'completed')).toEqual({ ok: false, reason: 'UNAUTHENTICATED' });
+    expect(await api.setStatus('a1', 'completed')).toEqual({ ok: false, reason: 'FAILED' });
   });
 
-  it('W2: 서버 오류면 저장 중에서 풀리고 다시 시도할 수 있다는 안내, 401이면 다시 로그인 안내', async () => {
+  it('W2: 서버 오류면 저장 중에서 풀리고 다시 시도할 수 있다는 안내', async () => {
     const base = createMemoryCalendarApi(seedCalendar('2026-11-18'));
-    const replies = ['FAILED', 'UNAUTHENTICATED'] as const;
-    let i = 0;
-    const api: CalendarApi = { ...base, setStatus: async () => ({ ok: false, reason: replies[i++]! }) };
+    const api: CalendarApi = { ...base, setStatus: async () => ({ ok: false, reason: 'FAILED' }) };
     const router = createMemoryRouter(routes, { initialEntries: ['/calendar?view=week&date=2026-11-18'] });
     render(
       <SessionLoaderProvider value={async () => ({ shopId: 'shop-1' })}>
@@ -235,9 +233,6 @@ describe('처리하지 않은 서버 오류(#73 리뷰)', () => {
     await userEvent.click(await screen.findByRole('button', { name: '완료만 하기' }));
     expect(await within(panel).findByText('저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.')).toBeInTheDocument();
     expect(within(panel).getByRole('button', { name: '시술 완료' })).toBeEnabled();
-    await userEvent.click(within(panel).getByRole('button', { name: '시술 완료' }));
-    await userEvent.click(await screen.findByRole('button', { name: '완료만 하기' }));
-    expect(await within(panel).findByText('로그인이 끝났어요. 다시 로그인한 뒤 시도해 주세요.')).toBeInTheDocument();
   });
 });
 
