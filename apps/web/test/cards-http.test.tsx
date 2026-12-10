@@ -17,7 +17,7 @@ const ok = (data: unknown) => new Response(JSON.stringify({ success: true, data,
 const fail = (status: number, code: string, details: unknown = {}) => new Response(
   JSON.stringify({ success: false, data: null, error: { code, message: '서버 문구', details } }), { status, headers: { 'Content-Type': ENVELOPE } });
 
-const clean = { blanks: [] as string[], warnings: [], confirmationSms: { willSend: true, reason: null as string | null, scheduledAt: null } };
+const clean = { kind: 'booking_registration', blanks: [] as string[], warnings: [], confirmationSms: { willSend: true, reason: null as string | null, scheduledAt: null } };
 /** 요청마다 handler가 답을 새로 만든다(Response 본문은 한 번만 읽힌다). Error를 돌려주면 연결 끊김. 수락 미리 보기(/preview)는 preview가 답한다. */
 function serve(handler: (request: Sent) => Response | Error, preview: () => Response | Error = () => ok(clean)) {
   const sent: Sent[] = [];
@@ -186,7 +186,7 @@ describe('홈 — 실제 API로 읽은 예약·문의 카드', () => {
     const noMenu = { ...booking, menu: null };
     let reply = () => fail(422, 'BLANKS_UNCONFIRMED', { fields: ['menu'] });
     const server = serve(({ method }) => (method === 'GET' ? ok({ actions: [noMenu], nextCursor: null }) : reply()),
-      () => ok({ blanks: ['menu'], warnings: [], confirmationSms: { willSend: false, reason: 'opted_out', scheduledAt: null } }));
+      () => ok({ ...clean, blanks: ['menu'], confirmationSms: { willSend: false, reason: 'opted_out', scheduledAt: null } }));
     const user = home(server);
     await user.click(await row(/예약.*고객K/));
     expect(await screen.findByText('문자 수신을 거부한 손님이라 확정 문자를 보내지 않아요.')).toBeInTheDocument();

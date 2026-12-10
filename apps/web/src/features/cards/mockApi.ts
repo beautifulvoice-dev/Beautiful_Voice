@@ -79,7 +79,7 @@ export function createMockCards(calendar: () => Pick<CalendarApi, 'createAppoint
       // 고치지 않은 시각은 카드에 적힌 경고 그대로, 고친 시각은 수락이 만드는 예약과 같은 값(담당자 미지정·정리 0분)으로 다시 본다.
       const moved = changes.startAt && await calendar()?.previewWarnings({
         customerId: card.customer.id ?? undefined, staffId: null, startAt: changes.startAt, durationMin: card.durationMin ?? 60, cleanupMin: 0 });
-      return { blanks: remainingBlanks(card, changes), warnings: (moved || card.warnings) as BookingPreview['warnings'],
+      return { kind: 'booking_registration', blanks: remainingBlanks(card, changes), warnings: (moved || card.warnings) as BookingPreview['warnings'],
         confirmationSms: smsPlan(changes.customerPhone ?? card.customer.phone) };
     },
     menus: async () => (await calendar()?.menus()) ?? [],

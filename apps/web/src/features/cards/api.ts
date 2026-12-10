@@ -17,7 +17,7 @@ export type BookingAcceptRequest = Omit<AcceptBody, 'acceptSurface'>;
 export type BookingAcceptResult = Pick<BookingAccepted, 'kind' | 'outcome' | 'appointmentId' | 'customerId' | 'startAt' | 'warnings' | 'confirmationSms'>;
 
 /** 수락 전 미리 보기에서 화면이 쓰는 칸: 남은 빈 칸, 고친 값 기준 경고, 확정 문자를 보낼지. */
-export type BookingPreview = Pick<BookingAcceptPreview, 'blanks' | 'warnings' | 'confirmationSms'>;
+export type BookingPreview = Pick<BookingAcceptPreview, 'kind' | 'blanks' | 'warnings' | 'confirmationSms'>;
 
 export interface CardsApi {
   /** 지금 고친 값으로 수락하면 어떻게 되는지 묻는다(S05 preview). 아무것도 저장하지 않는다. */
