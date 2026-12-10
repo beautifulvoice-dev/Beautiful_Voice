@@ -2,9 +2,10 @@ import { normalizePhone } from '@bv/customers';
 import { renderSmsTemplate, type RenderedSms } from '@bv/sms';
 import type { PoolClient } from 'pg';
 import { latestTraceEvent, recordActionLog } from '../common/action-log';
+import { cycleDeductionChanged } from '../wallet/deduct-cancel-sms';
 import { lockShopWrites } from '../common/shop-lock';
 import type { DatabaseService } from '../database.service';
-import { preVisitDispatchTiming } from './pre-visit-schedule';
+import { preVisitDispatchTiming, quietHoursNextMorning } from './pre-visit-schedule';
 
 interface SmsDelivery {
   id: string;
@@ -32,6 +33,7 @@ interface DueMessage extends SmsDelivery {
   validAppointment: boolean;
   eligibleCustomer: boolean;
   currentPhone: string | null;
+  ownerPhone: string | null;
 }
 
 const retriesInMinutes = [1, 5, 15];
@@ -110,13 +112,12 @@ async function claimDueSms(client: PoolClient, shopId: string, now: Date, testRe
     SELECT m.id, m.recipient_phone AS recipient, m.rendered_body AS body, m.message_type AS type, m.lms_title AS title,
       m.kind, m.action_card_id AS "actionCardId", m.status AS "pendingStatus", m.version, m.retry_count AS "retryCount",
       m.claimed_at AS "claimedAt", m.quota_reserved_at AS "quotaReservedAt",
-      a.start_at AS "startAt", s.timezone, c.phone AS "currentPhone",
+      a.start_at AS "startAt", s.timezone, c.phone AS "currentPhone", settings.owner_contact_phone AS "ownerPhone",
       (a.customer_id = m.customer_id AND CASE m.kind
         WHEN 'pre_visit_auto' THEN a.status = 'scheduled' AND a.start_at = m.appointment_start_at
-        -- F02-a: 그 회차 차감을 취소했으면 보내지 않는다. 발송 중 취소 뒤 통신사 거절로 대기에 돌아온 문자도 다음 선점에서 여기 걸린다.
+        -- F02-a·D-151: 그 회차 차감을 취소했거나 고쳤거나 지웠으면 보내지 않는다. 발송 중 정리 뒤 통신사 거절로 대기에 돌아온 문자도 다음 선점에서 여기 걸린다.
         WHEN 'post_visit_approved' THEN a.status = 'completed' AND card.status = 'resolved' AND card.cycle_seq = a.cycle_seq
-          AND NOT EXISTS (SELECT 1 FROM crm.wallet_entry w WHERE w.shop_id = m.shop_id AND w.appointment_id = m.appointment_id
-            AND w.cycle_seq = card.cycle_seq AND w.label = 'deduct_cancel')
+          AND NOT ${cycleDeductionChanged('m.shop_id', 'm.appointment_id', 'card.cycle_seq')}
       END) AS "validAppointment",
       (c.active AND NOT c.sms_opt_out) AS "eligibleCustomer"
       FROM crm.sms_messages m
@@ -135,10 +136,14 @@ async function claimDueSms(client: PoolClient, shopId: string, now: Date, testRe
   const phone = due.currentPhone && normalizePhone(due.currentPhone);
   let status: string = 'sending';
   let scheduledAt: Date | null = null;
-  let event: 'quiet_hours' | 'rate_limited' | 'template_invalid' | null = null;
+  let event: 'quiet_hours' | 'rate_limited' | 'template_invalid' | 'owner_phone_missing' | null = null;
   if (!due.validAppointment || !due.eligibleCustomer || !phone || !phone.ok ||
       phone.kind !== 'mobile' || phone.phone !== due.recipient) {
     status = 'cancelled';
+  } else if (!due.ownerPhone) {
+    // S5-R9·M7-R14: 원장 연락 번호를 지웠으면 보내지 않는다. 선점 전 사전 안내는 보류로 두어 번호를 채우면 되살린다.
+    status = due.kind === 'pre_visit_auto' && !due.claimedAt && !due.quotaReservedAt ? 'blocked_missing_vars' : 'cancelled';
+    event = 'owner_phone_missing';
   } else if (due.kind === 'pre_visit_auto') {
     const timing = await preVisitDispatchTiming(client, { startAt: due.startAt, now, timezone: due.timezone });
     if (timing.status === 'deferred') {
@@ -147,6 +152,14 @@ async function claimDueSms(client: PoolClient, shopId: string, now: Date, testRe
       event = 'quiet_hours';
     } else if (timing.status === 'skipped_last_minute') {
       status = timing.status;
+    }
+  } else if (due.kind === 'post_visit_approved') {
+    // M8-R9: 21:00~08:00에 차례가 온 사후 문자는 대기 그대로 다음 08:00으로 미룬다(차감취소는 이 대기 문자도 취소한다).
+    const nextMorning = await quietHoursNextMorning(client, now, due.timezone);
+    if (nextMorning) {
+      status = 'queued';
+      scheduledAt = nextMorning;
+      event = 'quiet_hours';
     }
   }
   if (status === 'sending' && !due.quotaReservedAt) {
@@ -200,7 +213,7 @@ async function claimDueSms(client: PoolClient, shopId: string, now: Date, testRe
 
 async function recordDispatch(
   client: PoolClient, shopId: string, message: DueMessage,
-  resultCode: 'provider_halt' | 'quiet_hours' | 'rate_limited' | 'template_invalid' | 'retry_scheduled' | 'accepted' | 'unknown' | 'failed',
+  resultCode: 'provider_halt' | 'quiet_hours' | 'rate_limited' | 'template_invalid' | 'owner_phone_missing' | 'retry_scheduled' | 'accepted' | 'unknown' | 'failed',
 ): Promise<void> {
   const traceId = message.actionCardId ?? message.id;
   const eventType = message.kind === 'pre_visit_auto' ? 'pre_visit_dispatch' : 'post_visit_dispatch';
@@ -230,6 +243,7 @@ async function refreshReminder(client: PoolClient, due: DueMessage): Promise<Ren
     passName: inputs.pass_name,
     walletBalance: Number(inputs.wallet_balance),
     remainingSessions: inputs.remaining_sessions === null ? null : Number(inputs.remaining_sessions),
+    ownerContactPhone: due.ownerPhone,
   });
   return rendered.ok ? rendered.value : null;
 }

@@ -16,9 +16,8 @@ export interface PassSummary {
   version: number;
 }
 
-/** GET /api/wallets/{customerId} */
-export interface WalletSummary {
-  customerId: string;
+/** GET /api/customers/{customerId}/wallet 의 data.wallet */
+export interface CustomerWalletSummary {
   prepaidBalance: number;
   /** 보이는 횟수권만. 대표 먼저, 그다음 발급순 */
   passes: PassSummary[];
@@ -49,7 +48,7 @@ export interface WalletEntryInput {
   memo?: string | null;
 }
 
-/** GET /api/wallet-entries 항목 */
+/** 지갑 거래 한 줄. 고객 아래 조회는 customerId를 뺀 CustomerWalletEntry로 준다 */
 export interface WalletEntry {
   id: string;
   customerId: string;
@@ -62,7 +61,7 @@ export interface WalletEntry {
   cycleSeq: number | null;
   /** 차감취소(deduct_cancel)면 되돌린 원래 차감 거래 */
   reversesEntryId: string | null;
-  /** 아직 취소하지 않은 완료 카드 차감이면 createdAt + 24시간(이 시각 전까지 취소 가능), 아니면 null */
+  /** 아직 취소하지도 값(금액·횟수·종류)을 고치지도 않은 완료 카드 차감이면 createdAt + 24시간(이 시각 전까지 취소 가능), 아니면 null */
   cancellableUntil: string | null;
   memo: string | null;
   version: number;
@@ -93,9 +92,10 @@ export interface DeductCancelled extends WalletEntryRecorded {
   warnings: DeductCancelWarning[];
 }
 
-export type DeductCancelErrorCode = 'DEDUCT_NOT_CANCELLABLE' | 'DEDUCT_ALREADY_CANCELLED' | 'DEDUCT_CANCEL_EXPIRED' | 'VERSION_CONFLICT';
+/** DEDUCT_EDITED(409) = 고친 차감은 취소할 수 없다(D-138). 지운 차감은 404 */
+export type DeductCancelErrorCode =
+  | 'DEDUCT_NOT_CANCELLABLE' | 'DEDUCT_ALREADY_CANCELLED' | 'DEDUCT_CANCEL_EXPIRED' | 'DEDUCT_EDITED' | 'VERSION_CONFLICT';
 
-export type CustomerWalletSummary = Omit<WalletSummary, 'customerId'>;
 /**
  * GET /api/customers/{customerId}/wallet 의 data — 하나라서 wallet으로 감싼다(api-rules R4).
  * 1단계 호환으로 옛 모양(data에 바로 prepaidBalance·passes)도 함께 준다. 2단계에서 wallet만 남긴다.
@@ -112,4 +112,19 @@ export interface WalletReadResponse<T> {
 export interface CustomerWalletEntries {
   walletEntries: CustomerWalletEntry[];
   nextCursor: string | null;
+}
+
+/**
+ * PATCH /api/customers/{customerId}/wallet/entries/{entryId} 본문(D-138). 고치기는 보낸 칸만 바꾸고, 지움은 다른 칸과 함께 못 보낸다.
+ * value는 양수 크기(부호는 거래 종류가 정한다), label은 같은 부호끼리만(payment↔refund, deduct↔payment_cancel).
+ */
+export type WalletEntryPatch =
+  | { version: number; value?: number; label?: 'payment' | 'refund' | 'deduct' | 'payment_cancel'; memo?: string | null }
+  | { version: number; voided: true };
+
+/** 위 PATCH 응답의 data. balanceAfter = 적용 직후 그 항목의 선불 잔액 또는 잔여 횟수 */
+export interface WalletEntryPatched {
+  walletEntry: CustomerWalletEntry;
+  balanceAfter: number;
+  warnings: DeductCancelWarning[];
 }

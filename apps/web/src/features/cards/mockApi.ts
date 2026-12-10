@@ -19,15 +19,15 @@ export function seedHomeCards(today = shopDate(Date.now())): HomeCard[] {
   const received = at(0, '09:00');
   const booking = (n: number, fields: Partial<BookingCard>): BookingCard => ({
     id: id(n), kind: 'booking_registration', status: 'pending', cardVersion: 1, channel: 'sms', receivedAt: received,
-    expiresAt: at(2, '09:00'), quickAcceptable: false,
+    expiresAt: at(2, '09:00'), quickAcceptable: false, menuCheck: false, menuText: null,
     summary: '예약하고 싶어요', customer: { id: null, name: null, phone: null, hidden: false }, startAt: null, durationMin: null,
     menu: null, timeCheck: null, warnings: [], ...fields,
   });
   const inquiry = (n: number, fields: Partial<InquiryCard>): InquiryCard => ({
     id: id(n), kind: 'inquiry', status: 'pending', cardVersion: 1, channel: 'sms', receivedAt: received,
-    expiresAt: at(2, '09:00'), quickAcceptable: false,
+    expiresAt: at(2, '09:00'),
     summary: '시간 되는지 물어봤어요', customer: { id: null, name: null, phone: null, hidden: false }, askedStartAt: null,
-    suggestedReply: 'available', replyDraft: '', ...fields,
+    suggestedReply: 'available', ...fields,
   });
   return [
     booking(201, { summary: '내일 오후 3시에 예약하고 싶어요', customer: { id: id(301), name: '고객K', phone: '01000000201', hidden: false }, startAt: at(1, '15:00') }),
@@ -106,7 +106,7 @@ export function createMockCards(calendar: () => Pick<CalendarApi, 'createAppoint
       staffId: null, startAt, durationMin: card.durationMin ?? 60, cleanupMin: 0, memo: null,
     });
     if (saved && !saved.ok) throw new HttpError(422, 'VALIDATION_FAILED', { reason: saved.reason });
-    const result: BookingAcceptResult = { outcome: 'accepted', appointmentId: saved?.value.id ?? id(600), customerId, startAt,
+    const result: BookingAcceptResult = { kind: 'booking_registration', outcome: 'accepted', appointmentId: saved?.value.id ?? id(600), customerId, startAt,
       warnings: (saved?.value.warnings ?? card.warnings) as BookingAcceptResult['warnings'],
       confirmationSms: { willSend: !!phone, reason: phone ? null : 'missing_phone', scheduledAt: null } };
     cards.delete(cardId);

@@ -250,12 +250,12 @@ test('보낼 수 없는 본문은 422 TEMPLATE_INVALID + 이유·위치(@bv/sms 
   assert.deepEqual(await template('post_general'), general, '거부된 요청은 아무것도 바꾸지 않는다');
 });
 
-test('90바이트까지 SMS, 91바이트부터 LMS, 횟수권 칸은 차감 횟수를 쓸 수 있다', async () => {
+test('꼬리말 포함 90바이트까지 SMS, 91바이트부터 LMS, 횟수권 칸은 차감 횟수를 쓸 수 있다', async () => {
   const t = await template('post_session');
-  // '{오늘 차감 횟수} ' = 중괄호·공백 4B + 한글 6자 12B = 17B
-  const at90 = await patch(t.id, { body: '{오늘 차감 횟수} ' + 'A'.repeat(73), version: t.version });
+  // '{오늘 차감 횟수} ' = 중괄호·공백 4B + 한글 6자 12B = 17B. 저장 때 가장 긴 꼬리말("\n문의 000-0000-0000", 19B)을 더해 잰다(D4).
+  const at90 = await patch(t.id, { body: '{오늘 차감 횟수} ' + 'A'.repeat(54), version: t.version });
   assert.deepEqual([at90.status, at90.body.byteLength, at90.body.messageType], [200, 90, 'SMS']);
-  const res = await patch(t.id, { body: '{오늘 차감 횟수} ' + 'A'.repeat(74), version: at90.body.version });
+  const res = await patch(t.id, { body: '{오늘 차감 횟수} ' + 'A'.repeat(55), version: at90.body.version });
   assert.deepEqual([res.status, res.body.byteLength, res.body.messageType], [200, 91, 'LMS']);
 });
 

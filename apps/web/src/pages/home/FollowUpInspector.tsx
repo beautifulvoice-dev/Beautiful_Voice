@@ -21,6 +21,7 @@ const needsText: Record<string, string> = {
 const skippedText: Record<string, string> = {
   opted_out: '수신 거부 고객이라 문자는 보내지 않았어요.', landline: '유선번호라 문자는 보내지 않았어요.',
   inactive_customer: '숨긴 고객이라 문자는 보내지 않았어요.',
+  missing_owner_phone: '원장 연락 번호가 없어 문자는 보내지 않았어요. 설정 > 매장 정보에서 채워 주세요.',
 };
 type Notice = { text: string; alert?: boolean };
 

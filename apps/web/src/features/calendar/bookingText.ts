@@ -2,6 +2,7 @@
 import type { BookingWarning } from '@bv/contracts';
 import { occupancyOf } from '@bv/scheduling/warnings';
 import type { SaveReject } from './api';
+import { REVERT_WARNING_TEXT } from './revert';
 import { dayStart, shopDate, shopTime, type CalendarData } from './model';
 
 const MIN = 60_000;
@@ -56,9 +57,8 @@ export function warningText(w: BookingWarning, ctx: WarningContext): string {
       return '사후 문자는 이미 나갔어요.';
     // 아래 둘은 24시간 되돌리기(status voided)에서만 온다.
     case 'BOOKING_SMS_CANCELLED':
-      return '보내기 전이던 안내 문자도 취소했어요.';
     case 'CANCEL_SMS_CARD_CREATED':
-      return '손님은 안내 문자를 이미 받았어요. 취소 문자를 보낼지 홈 카드에서 골라 주세요.';
+      return REVERT_WARNING_TEXT[w.code]!;
   }
 }
 
@@ -101,8 +101,6 @@ export function rejectText(reason: SaveReject): string {
       return '예약을 찾을 수 없어요. 다시 불러와 주세요.';
     case 'NETWORK':
       return '저장 결과를 확인하지 못했어요. 같은 내용으로 다시 시도해 주세요.';
-    case 'UNAUTHENTICATED':
-      return '로그인이 끝났어요. 다시 로그인한 뒤 시도해 주세요.';
     case 'FAILED':
       return '저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.';
   }

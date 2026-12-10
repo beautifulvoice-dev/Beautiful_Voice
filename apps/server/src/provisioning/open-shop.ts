@@ -89,3 +89,28 @@ async function issueInvite(client: ClientBase, shopId: string): Promise<OwnerInv
     [shopId, hashInviteToken(token), expiresAt]);
   return { token, expiresAt };
 }
+
+export interface RecordedConsent {
+  userId: string;
+  /** false면 같은 판의 동의가 이미 있어 새로 남기지 않았다(다시 돌려도 안전). */
+  recorded: boolean;
+}
+
+/**
+ * D-131 전환기 동의 기록. 대면 서명을 받은 매장의 원장 동의를 운영자가 서버에 남긴다(source operator).
+ * 원장이 초대를 쓰기 전에도 원장 자리(user_id)가 있으므로 매장을 연 직후 바로 기록할 수 있다.
+ * ASSUMPTION: 서버가 지금 보여 주는 동의 판(BV_OWNER_CONSENT_*)으로 기록한다. 대면 서명 문서는 서버 밖에 보관한다(D-08).
+ */
+export async function recordOperatorConsent(
+  client: ClientBase, shopId: string, consent: { version: string; text: string },
+): Promise<RecordedConsent> {
+  const { rows: [owner] } = await client.query<{ user_id: string }>(`
+    SELECT membership.user_id
+      FROM crm.shop JOIN crm.user_membership membership ON membership.shop_id = shop.id
+     WHERE shop.id = $1`, [shopId]);
+  if (!owner) throw new ProvisionError('SHOP_NOT_FOUND');
+  const { rowCount } = await client.query(`
+    INSERT INTO crm.owner_consent (user_id, version, consent_text, source) VALUES ($1, $2, $3, 'operator')
+    ON CONFLICT (user_id, version) DO NOTHING`, [owner.user_id, consent.version, consent.text]);
+  return { userId: owner.user_id, recorded: rowCount === 1 };
+}

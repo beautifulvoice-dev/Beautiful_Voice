@@ -70,6 +70,7 @@ before(async () => {
   await admin.connect();
   await database.onModuleInit();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'F02a shop'), ($2, 'F02a other shop')", shops);
+  await admin.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = ANY($1::uuid[])", [shops]);
   await admin.query("INSERT INTO crm.menu (id, shop_id, name, default_price) VALUES ($1, $2, 'Synthetic menu', 30000)", [menu, shop]);
   await admin.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'post_amount', '{오늘 차감 금액} / {지갑 잔액}')", [shop]);
   await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shop, owner, otherShop, otherOwner]);
@@ -88,7 +89,7 @@ after(async () => {
     await systemPool.end();
     // [다시 보내기] 카드가 원래 문자를 가리킨다(source_sms_id) — 카드를 먼저 지운다. 이 파일은 그 카드로 문자를 쌓지 않는다.
     await admin.query('DELETE FROM crm.action_cards WHERE shop_id = ANY($1) AND source_sms_id IS NOT NULL', [shops]);
-    const tables = ['sms_messages', 'action_logs', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment_m1',
+    const tables = ['sms_messages', 'action_logs', 'action_cards', 'wallet_entry_revision', 'wallet_entry', 'customer_pass', 'appointment_m1',
       'customer', 'menu', 'sms_templates', 'shop_settings', 'idempotency_key', 'user_membership'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
@@ -110,6 +111,10 @@ async function call(method, path, { cookie = ownerCookie, body, key = randomUUID
 }
 const cancel = (entryId, opts = {}) => call('POST', `/api/wallet-entries/${entryId}/cancellations`, { body: { version: 1 }, ...opts });
 const errorCode = (res) => res.body.error?.code;
+const patch = (card, body) => call('PATCH', `/api/customers/${card.customerId}/wallet/entries/${card.debitId}`, { body: { version: 1, ...body } });
+// D-151: 완료 카드 차감의 금액을 고치거나 지워도 차감취소와 같게 사후 문자를 정리한다. 메모만 고친 수정은 아니다(D-156, 맨 아래 테스트).
+const EDITS = [['금액 고치기', (card) => patch(card, { value: 25000 })], ['지움', (card) => patch(card, { voided: true })]];
+const CHANGES = [['차감취소', (card) => cancel(card.debitId)], ...EDITS];
 
 /** 고객(선불 50,000원) + 끝나 가는 예약 + 완료 카드. pass를 주면 그 횟수권 1회 차감 카드. */
 async function fixture({ phone = null, pass = false } = {}) {
@@ -329,18 +334,18 @@ const changePhone = async (customerId, phone) => database.withShop(shop, async (
 const followUpsOf = async (customerId) => (await admin.query(`SELECT id, status, dismiss_reason FROM crm.action_cards
   WHERE customer_id = $1 AND kind = 'sms_follow_up' ORDER BY created_at, id`, [customerId])).rows;
 
-test('번호 변경 → 차감취소 → 번호 재변경: [다시 보내기] 카드가 다시 생기지 않고, 남은 카드를 처리해도 문자를 쌓지 않는다', async () => {
-  const card = await approved({ phone: '01000000850' });
-  await changePhone(card.customerId, '01000000851');
+for (const [index, [name, change]] of CHANGES.entries()) test(`번호 변경 → ${name} → 번호 재변경: [다시 보내기] 카드가 다시 생기지 않고, 남은 카드를 처리해도 문자를 쌓지 않는다`, async () => {
+  const card = await approved({ phone: `0100000${index}850` });
+  await changePhone(card.customerId, `0100000${index}851`);
   const [resend] = await followUpsOf(card.customerId);
   assert.equal(resend.status, 'pending', '번호 변경으로 [다시 보내기] 카드가 생긴다');
 
-  const res = await cancel(card.debitId);
-  assert.deepEqual(res.body.data.warnings, [{ code: 'POST_VISIT_FOLLOW_UP_DISMISSED', relatedIds: [resend.id] }]);
-  await changePhone(card.customerId, '01000000852');
+  const res = await change(card);
+  assert.deepEqual(res.body.data?.warnings, [{ code: 'POST_VISIT_FOLLOW_UP_DISMISSED', relatedIds: [resend.id] }], JSON.stringify(res.body));
+  await changePhone(card.customerId, `0100000${index}852`);
   assert.deepEqual(await followUpsOf(card.customerId), [{ id: resend.id, status: 'dismissed', dismiss_reason: 'deduction_cancelled' }]);
 
-  // 처리 쪽 방어: 취소된 회차의 보완 카드가 어떻게든 대기로 남아 있어도 대상 변경으로 닫고 문자를 쌓지 않는다.
+  // 처리 쪽 방어: 차감이 바뀐 회차의 보완 카드가 어떻게든 대기로 남아 있어도 대상 변경으로 닫고 문자를 쌓지 않는다.
   await admin.query("UPDATE crm.action_cards SET status = 'pending', dismiss_reason = NULL, resolved_at = NULL WHERE id = $1", [resend.id]);
   const { rows: [{ version: cardVersion }] } = await admin.query('SELECT version FROM crm.action_cards WHERE id = $1', [resend.id]);
   const response = { headers: {}, status(code) { this.statusCode = code; }, setHeader(name, value) { this.headers[name] = value; } };
@@ -352,13 +357,16 @@ test('번호 변경 → 차감취소 → 번호 재변경: [다시 보내기] �
   assert.deepEqual((await smsOf(card.appointmentId)).map(({ status, reason }) => `${status}:${reason}`), ['cancelled:phone_changed']);
 });
 
-test('취소가 먼저면 발송 워커는 그 회차 사후 문자를 보내지 않는다(취소하지 않은 다른 예약 문자는 보낸다)', async () => {
-  const [cancelled, control] = [await approved({ phone: '01000000860' }), await approved({ phone: '01000000861' })];
-  assert.equal((await cancel(cancelled.debitId)).status, 201);
+// 이틀쯤 뒤 서울 12:00(UTC 03:00): 사후 문자 밤 규칙(21:00~08:00)에 걸리지 않게 CI가 도는 시각과 상관없이 낮으로 고정한다.
+const daytimeLater = new Date((Math.floor(Date.now() / 86_400_000) + 2) * 86_400_000 + 3 * 3_600_000);
+
+for (const [index, [name, change]] of CHANGES.entries()) test(`${name} 뒤에는 발송 워커가 그 회차 사후 문자를 보내지 않는다(손대지 않은 다른 예약 문자는 보낸다)`, async () => {
+  const [cancelled, control] = [await approved({ phone: `0100000${index}860` }), await approved({ phone: `0100000${index}861` })];
+  assert.equal((await change(cancelled)).body.success, true);
   const sent = [];
   const deliver = async ({ id }) => { sent.push(id); return { status: 'sent', providerId: `synthetic-${id}` }; };
-  const later = () => new Date(Date.now() + 2 * 86_400_000);
-  for (const testRecipient of ['01000000860', '01000000861']) await dispatchSmsForShop(systemDb, shop, deliver, { clock: later, testRecipient });
+  const later = () => daytimeLater;
+  for (const testRecipient of [`0100000${index}860`, `0100000${index}861`]) await dispatchSmsForShop(systemDb, shop, deliver, { clock: later, testRecipient });
   assert.deepEqual(sent, (await smsOf(control.appointmentId)).map(({ id }) => id));
   assert.deepEqual((await smsOf(cancelled.appointmentId)).map(({ status, reason }) => `${status}:${reason}`), ['cancelled:deduction_cancelled']);
 });
@@ -381,23 +389,57 @@ test('반대 거래를 넣은 뒤 사후 문자 취소가 실패하면 전체가
   assert.equal((await cancel(card.debitId)).status, 201, '롤백됐으니 다시 취소할 수 있다');
 });
 
-test('워커 선점이 먼저이고 그사이 취소 → 통신사 거절(429)로 대기에 돌아온 문자는 다음 선점에서 보내지 않고 취소된다', async () => {
-  const card = await approved({ phone: '01000000880' });
+for (const [index, [name, change]] of CHANGES.entries()) test(`워커 선점이 먼저이고 그사이 ${name} → 통신사 거절(429)로 대기에 돌아온 문자는 다음 선점에서 보내지 않고 취소된다`, async () => {
+  const card = await approved({ phone: `0100000${index}880` });
   const [message] = await smsOf(card.appointmentId);
-  const later = new Date(Date.now() + 2 * 86_400_000);
+  const later = daytimeLater;
   let response;
   await dispatchSmsForShop(systemDb, shop, async ({ id }) => {
     assert.equal(id, message.id);
-    response = await cancel(card.debitId); // 발송 중(sending)에 차감취소가 커밋된다
+    response = await change(card); // 발송 중(sending)에 차감취소·고치기·지움이 커밋된다
     return { status: 'not_accepted' };
-  }, { clock: () => later, testRecipient: '01000000880' });
-  assert.equal(response.status, 201, JSON.stringify(response.body));
+  }, { clock: () => later, testRecipient: `0100000${index}880` });
+  assert.equal(response.body.success, true, JSON.stringify(response.body));
   assert.deepEqual(response.body.data.warnings, [{ code: 'POST_VISIT_SEND_UNCONFIRMED', relatedIds: [message.id] }]);
   assert.equal((await smsOf(card.appointmentId))[0].status, 'queued', '거절이라 재시도 대기로 돌아왔다');
 
   const sent = [];
   await dispatchSmsForShop(systemDb, shop, async ({ id }) => { sent.push(id); return { status: 'sent', providerId: 'synthetic' }; },
-    { clock: () => new Date(later.getTime() + 2 * 60_000), testRecipient: '01000000880' });
+    { clock: () => new Date(later.getTime() + 2 * 60_000), testRecipient: `0100000${index}880` });
   assert.deepEqual(sent, []);
   assert.equal((await smsOf(card.appointmentId))[0].status, 'cancelled');
+});
+
+for (const [index, [name, change]] of EDITS.entries()) test(`D-151 ${name}: 밤에 미뤄 둔 대기 사후 문자를 취소하고 원장에게 알린다. 행동 기록은 그 사건 뒤에 잇는다`, async () => {
+  const card = await approved({ phone: `0100000${index}840` });
+  const { rows: [queued] } = await admin.query(
+    "UPDATE crm.sms_messages SET scheduled_at = now() + interval '9 hours' WHERE appointment_id = $1 AND status = 'queued' RETURNING id", [card.appointmentId]);
+  const res = await change(card);
+  assert.deepEqual(res.body.data?.warnings, [{ code: 'POST_VISIT_CANCELLED', relatedIds: [queued.id] }], JSON.stringify(res.body));
+  assert.deepEqual(await smsOf(card.appointmentId), [{ id: queued.id, status: 'cancelled', reason: 'deduction_cancelled' }]);
+  const { rows } = await admin.query('SELECT id, causation_id, event_type FROM crm.action_logs WHERE trace_id = $1 ORDER BY recorded_at, id', [card.cardId]);
+  const cause = rows.find(({ id }) => id === rows.at(-1).causation_id)?.event_type;
+  assert.deepEqual([rows.at(-1).event_type, cause], ['post_visit_cancel', name === '지움' ? 'wallet.entry_voided' : 'wallet.entry_edited']);
+  assert.equal((await admin.query("SELECT 1 FROM crm.action_logs WHERE trace_id = $1 AND event_type = 'deduct_cancel'", [card.cardId])).rowCount, 0);
+});
+
+test('D-156 메모만 고치기: 이력만 남기고 사후 문자는 그대로 나간다. 경고가 없고 24시간 차감취소도 된다. 그 뒤 금액을 고치면 막힌다', async () => {
+  const [memoOnly, thenValue] = [await approved({ phone: '01000009840' }), await approved({ phone: '01000009841' })];
+  for (const card of [memoOnly, thenValue]) {
+    const res = await patch(card, { memo: '합성 메모' });
+    assert.deepEqual([res.body.data?.warnings, res.body.data?.walletEntry.cancellableUntil !== null], [[], true], JSON.stringify(res.body));
+    assert.deepEqual((await smsOf(card.appointmentId)).map(({ status }) => status), ['queued']);
+    assert.equal((await admin.query('SELECT value_changed FROM crm.wallet_entry_revision WHERE entry_id = $1', [card.debitId])).rows[0].value_changed, false);
+  }
+  // 발송기(bv_system)도 메모만 고친 이력은 세지 않는다 — 문자가 나간다.
+  await dispatchSmsForShop(systemDb, shop, async ({ id }) => ({ status: 'sent', providerId: `synthetic-${id}` }), { clock: () => daytimeLater, testRecipient: '01000009840' });
+  const [sent] = await smsOf(memoOnly.appointmentId);
+  assert.equal(sent.status, 'sent');
+  const cancelled = await cancel(memoOnly.debitId, { body: { version: 2 } });
+  assert.deepEqual([cancelled.status, cancelled.body.data?.warnings], [201, [{ code: 'POST_VISIT_ALREADY_SENT', relatedIds: [sent.id] }]], JSON.stringify(cancelled.body));
+
+  // 메모만 고친 이력이 있어도, 금액을 고치면 그때부터 사후 문자를 취소하고 차감취소를 막는다.
+  const valued = await call('PATCH', `/api/customers/${thenValue.customerId}/wallet/entries/${thenValue.debitId}`, { body: { version: 2, value: 25000 } });
+  assert.deepEqual([valued.body.data?.warnings.map(({ code }) => code), valued.body.data?.walletEntry.cancellableUntil], [['POST_VISIT_CANCELLED'], null], JSON.stringify(valued.body));
+  assert.equal(errorCode(await cancel(thenValue.debitId, { body: { version: 3 } })), 'DEDUCT_EDITED');
 });

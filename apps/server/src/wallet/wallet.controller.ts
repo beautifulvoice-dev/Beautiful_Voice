@@ -1,11 +1,12 @@
 import type {
-  CustomerPass, CustomerWalletEntries, CustomerWalletRead, DeductCancelled, Page, WalletEntry, WalletEntryRecorded, WalletReadResponse, WalletSummary,
+  CustomerPass, CustomerWalletEntries, CustomerWalletRead, DeductCancelled, WalletEntryPatched, WalletEntryRecorded, WalletReadResponse,
 } from '@bv/contracts';
-import { Body, Catch, Controller, Get, Header, Param, Post, Query, Req, Res, UseFilters, UseGuards } from '@nestjs/common';
+import { Body, Catch, Controller, Get, Header, Param, Patch, Post, Query, Req, Res, UseFilters, UseGuards } from '@nestjs/common';
 import { ApiExceptionFilter, type ErrorContext } from '../common/api-exception.filter';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
 import { JsonRepresentation } from '../common/json-representation';
-import { OwnerSessionGuard, type OwnerSessionRequest } from '../common/owner-shop.guard';
+import { ManualSource, OwnerSessionGuard, type OwnerSessionRequest } from '../common/owner-shop.guard';
+import type { SourceChannel } from '../common/source-channel';
 import { DatabaseService } from '../database.service';
 import { cancelPostVisitForCycle } from './deduct-cancel-sms';
 import { walletEntries, walletSummary } from './wallet-queries';
@@ -25,28 +26,15 @@ class WalletReadExceptionFilter extends ApiExceptionFilter {
 export class WalletController {
   constructor(private readonly database: DatabaseService, private readonly wallet: WalletService) {}
 
-  @Get('wallets/:customerId')
-  @Header('Cache-Control', 'no-store')
-  summary(@Req() session: OwnerSessionRequest, @Param('customerId') customerId: string): Promise<WalletSummary> {
-    const { shopId } = session.ownerSession;
-    // 고객 확인·선불 합계·횟수권 목록을 한 시점에서 읽는다(REPEATABLE READ READ ONLY).
-    return this.database.withShopSnapshot(shopId, (client) => walletSummary(client, shopId, customerId));
-  }
-
-  @Get('wallet-entries')
-  @Header('Cache-Control', 'no-store')
-  entries(@Req() session: OwnerSessionRequest, @Query() query: Record<string, string | string[] | undefined>): Promise<Page<WalletEntry>> {
-    const { shopId } = session.ownerSession;
-    return this.database.withShop(shopId, (client) => walletEntries(client, shopId, query));
-  }
-
   @Get('customers/:customerId/wallet')
   @Header('Cache-Control', 'no-store')
   @UseFilters(WalletReadExceptionFilter)
   async customerSummary(
     @Req() session: OwnerSessionRequest, @Param('customerId') id: string,
   ): Promise<WalletReadResponse<CustomerWalletRead>> {
-    const { prepaidBalance, passes } = await this.summary(session, id);
+    const { shopId } = session.ownerSession;
+    // 고객 확인·선불 합계·횟수권 목록을 한 시점에서 읽는다(REPEATABLE READ READ ONLY).
+    const { prepaidBalance, passes } = await this.database.withShopSnapshot(shopId, (client) => walletSummary(client, shopId, id));
     // 1단계 호환: 배포 전에 열어 둔 웹은 data.prepaidBalance·passes를 바로 읽는다. 2단계에서 wallet만 남긴다.
     return { success: true, data: { wallet: { prepaidBalance, passes }, prepaidBalance, passes }, error: null };
   }
@@ -65,6 +53,25 @@ export class WalletController {
       return entry;
     });
     return { success: true, data: { walletEntries: history, nextCursor }, error: null };
+  }
+
+  // 거래 고치기·지움 표시(D-138, M6-R16). 늘 공통 응답. 경로의 고객에게 없는 거래는 404.
+  @Patch('customers/:customerId/wallet/entries/:entryId')
+  @UseFilters(WalletReadExceptionFilter)
+  async patchEntry(
+    @Req() session: OwnerSessionRequest, @Param('customerId') customerId: string, @Param('entryId') entryId: string,
+    @Body() body: unknown, @ManualSource() channel: SourceChannel,
+    @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
+  ): Promise<WalletReadResponse<WalletEntryPatched>> {
+    const { shopId, userId } = session.ownerSession;
+    const data = await idempotentWrite(this.database, shopId, request, response, 200, async (client): Promise<WalletEntryPatched> => {
+      // 고객은 경로에 있어 응답에서 뺀다(목록과 같은 모양).
+      const { warnings, balanceAfter, customerId: _inPath, ...walletEntry } =
+        await this.wallet.patchEntry(client, shopId, { userId, channel }, customerId, entryId, body);
+      void _inPath;
+      return { walletEntry, balanceAfter, warnings };
+    });
+    return { success: true, data, error: null };
   }
 
   // 쓰기 주소는 그대로 둔다: 멱등 지문이 메서드·경로·쿼리·본문이라, 주소를 바꾸면 결과를 모르는 재시도가 거절되거나 중복 거래가 된다.
