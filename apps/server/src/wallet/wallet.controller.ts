@@ -1,11 +1,12 @@
 import type {
-  CustomerPass, CustomerWalletEntries, CustomerWalletRead, DeductCancelled, WalletEntryRecorded, WalletReadResponse,
+  CustomerPass, CustomerWalletEntries, CustomerWalletRead, DeductCancelled, WalletEntryPatched, WalletEntryRecorded, WalletReadResponse,
 } from '@bv/contracts';
-import { Body, Catch, Controller, Get, Header, Param, Post, Query, Req, Res, UseFilters, UseGuards } from '@nestjs/common';
+import { Body, Catch, Controller, Get, Header, Param, Patch, Post, Query, Req, Res, UseFilters, UseGuards } from '@nestjs/common';
 import { ApiExceptionFilter, type ErrorContext } from '../common/api-exception.filter';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
 import { JsonRepresentation } from '../common/json-representation';
-import { OwnerSessionGuard, type OwnerSessionRequest } from '../common/owner-shop.guard';
+import { ManualSource, OwnerSessionGuard, type OwnerSessionRequest } from '../common/owner-shop.guard';
+import type { SourceChannel } from '../common/source-channel';
 import { DatabaseService } from '../database.service';
 import { cancelPostVisitForCycle } from './deduct-cancel-sms';
 import { walletEntries, walletSummary } from './wallet-queries';
@@ -52,6 +53,25 @@ export class WalletController {
       return entry;
     });
     return { success: true, data: { walletEntries: history, nextCursor }, error: null };
+  }
+
+  // 거래 고치기·지움 표시(D-138, M6-R16). 늘 공통 응답. 경로의 고객에게 없는 거래는 404.
+  @Patch('customers/:customerId/wallet/entries/:entryId')
+  @UseFilters(WalletReadExceptionFilter)
+  async patchEntry(
+    @Req() session: OwnerSessionRequest, @Param('customerId') customerId: string, @Param('entryId') entryId: string,
+    @Body() body: unknown, @ManualSource() channel: SourceChannel,
+    @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
+  ): Promise<WalletReadResponse<WalletEntryPatched>> {
+    const { shopId, userId } = session.ownerSession;
+    const data = await idempotentWrite(this.database, shopId, request, response, 200, async (client): Promise<WalletEntryPatched> => {
+      // 고객은 경로에 있어 응답에서 뺀다(목록과 같은 모양).
+      const { warnings, balanceAfter, customerId: _inPath, ...walletEntry } =
+        await this.wallet.patchEntry(client, shopId, { userId, channel }, customerId, entryId, body);
+      void _inPath;
+      return { walletEntry, balanceAfter, warnings };
+    });
+    return { success: true, data, error: null };
   }
 
   // 쓰기 주소는 그대로 둔다: 멱등 지문이 메서드·경로·쿼리·본문이라, 주소를 바꾸면 결과를 모르는 재시도가 거절되거나 중복 거래가 된다.
