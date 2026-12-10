@@ -25,6 +25,7 @@ before(async () => {
   await admin.connect();
   await database.onModuleInit();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'S6 shop'), ($2, 'S6 other shop')", shops);
+  await admin.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = ANY($1::uuid[])", [shops]);
   await admin.query("INSERT INTO crm.menu (id, shop_id, name, default_price) VALUES ($1, $2, 'Synthetic menu', 30000)", [menu, shop]);
   await admin.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'post_amount', '{오늘 차감 금액} / {지갑 잔액}')", [shop]);
 });
@@ -88,6 +89,23 @@ test('승인·지갑·아웃박스가 한 번만 커밋되고 동시 요청은 �
   assert.equal(responses[0].result.message.status, 'queued');
   assert.equal(responses[0].result.deduction.prepaidBalance, 20000);
   assert.deepEqual(await state(card), { appointment: 'completed', card: 'resolved', debit: 1, sms: 1, logs: 1 });
+});
+
+test('M7-R14: 원장 연락 번호가 없으면 완료·차감은 진행하고 사후 문자는 만들지 않는다', async (t) => {
+  await admin.query('UPDATE crm.shop_settings SET owner_contact_phone = NULL WHERE shop_id = $1', [shop]);
+  t.after(() => admin.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = $1", [shop]));
+  const card = await fixture('01000000024');
+  const { result } = await approve(card);
+  assert.equal(result.outcome, 'resolved');
+  assert.deepEqual([result.message.status, result.message.reason], ['skipped', 'missing_owner_phone']);
+  assert.deepEqual(await state(card), { appointment: 'completed', card: 'resolved', debit: 1, sms: 0, logs: 1 });
+  const { rows: [log] } = await admin.query(
+    "SELECT result_code, reason_code FROM crm.action_logs WHERE trace_id = $1 AND event_type = 'post_visit_queue'", [card.cardId]);
+  assert.deepEqual(log, { result_code: 'skipped', reason_code: 'missing_owner_phone' }, '건너뛴 이유가 기록에 남는다');
+  // 손님 번호도 비면 연락처 채우기 카드(D-121)는 그대로 생긴다.
+  const both = await approve(await fixture());
+  assert.equal(both.result.message.reason, 'missing_phone');
+  assert.ok(both.result.message.followUpCardId);
 });
 
 test('전화번호가 없으면 차감 확정 수치와 원본 ID가 담긴 보완 카드가 커밋된다', async () => {
@@ -162,7 +180,7 @@ test('원장이 고른 횟수권은 잔여보다 많이 차감해 음수로 기�
     ['resolved', 'pass', -1, 'queued']);
   assert.deepEqual(await state(card), { appointment: 'completed', card: 'resolved', debit: 1, sms: 1, logs: 1 });
   const { rows: [sms] } = await admin.query('SELECT rendered_body FROM crm.sms_messages WHERE action_card_id = $1', [card.cardId]);
-  assert.equal(sms.rendered_body, 'Synthetic pass / -1회');
+  assert.equal(sms.rendered_body, 'Synthetic pass / -1회\n문의 010-0000-0000');
 });
 
 test('번호 없는 고객도 음수 잔여로 차감하고 음수 remainingSessions가 담긴 보완 카드를 저장한다', async () => {

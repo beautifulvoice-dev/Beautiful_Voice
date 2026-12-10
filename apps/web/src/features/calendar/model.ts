@@ -103,6 +103,12 @@ export function shopDate(ms: number): string {
   return new Date(ms + SHOP_OFFSET).toISOString().slice(0, 10);
 }
 
+/** 문자 밤 시간(매장 시각 21:00~08:00)인가. 기준은 서버 quietHoursNextMorning(sms/pre-visit-schedule.ts)과 같다. */
+export function isSmsQuietHours(ms: number): boolean {
+  const hour = new Date(ms + SHOP_OFFSET).getUTCHours();
+  return hour >= 21 || hour < 8;
+}
+
 export function addDays(date: string, n: number): string {
   return new Date(Date.parse(`${date}T00:00:00Z`) + n * DAY).toISOString().slice(0, 10);
 }
