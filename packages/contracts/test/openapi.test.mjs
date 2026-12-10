@@ -682,7 +682,7 @@ test('S05 예약·문의 카드: 같은 대기 목록에 섞이고, 수락·문�
   // 알림 바로 수락은 예약 카드에만 뜻이 있다(#229 리뷰).
   assert.ok(s.BookingCard.allOf[1].required.includes('quickAcceptable'));
   assert.ok(!base.includes('quickAcceptable'));
-  assert.deepEqual(s.BookingCard.allOf[1].required, ['kind', 'startAt', 'durationMin', 'menu', 'timeCheck', 'warnings', 'quickAcceptable']);
+  assert.deepEqual(s.BookingCard.allOf[1].required, ['kind', 'startAt', 'durationMin', 'menu', 'menuCheck', 'menuText', 'timeCheck', 'warnings', 'quickAcceptable']);
   // 답장 문구 모양은 서버 구현 때 정한다 — 읽는 곳 없는 replyDraft는 뺐다(#229 리뷰).
   assert.deepEqual(s.InquiryCard.allOf[1].required, ['kind', 'askedStartAt', 'suggestedReply']);
   // 카드 경고는 CRM BookingWarning과 같은 모양(#229 리뷰)
@@ -769,14 +769,14 @@ test('S05 처음 보는 손님(customer.id null) 카드·미리 보기 응답이
   const card = {
     id, status: 'pending', cardVersion: 1, channel: 'sms', receivedAt: at, expiresAt: at, summary: '예약 요청',
     customer: newCustomer,
-    kind: 'booking_registration', quickAcceptable: false, startAt: at, durationMin: null, menu: null, timeCheck: null, warnings: [],
+    kind: 'booking_registration', quickAcceptable: false, startAt: at, durationMin: null, menu: null, menuCheck: false, menuText: null, timeCheck: null, warnings: [],
   };
   const bookingCard = ajv.compile(inline(s.BookingCard));
   assert.ok(bookingCard(card), JSON.stringify(bookingCard.errors));
   // 원장 명령으로 생긴 문의 카드는 channel도 null이다(ST-M5-2).
   const inquiryCard = ajv.compile(inline(s.InquiryCard));
   const inquiry = { ...card, channel: null, kind: 'inquiry', askedStartAt: null, suggestedReply: 'other_time' };
-  for (const k of ['startAt', 'durationMin', 'menu', 'timeCheck', 'warnings', 'quickAcceptable']) delete inquiry[k];
+  for (const k of ['startAt', 'durationMin', 'menu', 'menuCheck', 'menuText', 'timeCheck', 'warnings', 'quickAcceptable']) delete inquiry[k];
   assert.ok(inquiryCard(inquiry), JSON.stringify(inquiryCard.errors));
   const preview = ajv.compile(inline(s.BookingAcceptPreview));
   const created = {
@@ -823,17 +823,23 @@ test('A6 변경·취소 카드: 같은 목록·같은 수락 주소, 대상은 �
     customer: { id: id(3), name: '손님A', phone: '01000000000', hidden: false },
   };
   const change = ajv.compile(inline(s.BookingChangeCard));
-  const one = { ...base, kind: 'booking_change', target, targetCandidates: [], candidateTotal: 1,
-    startAt: later, durationMin: null, menu: null, menuCheck: false, timeCheck: null, warnings: [] };
+  const one = { ...base, kind: 'booking_change', target, targetCandidates: [], candidateTotal: 1, targetChanged: false,
+    startAt: later, durationMin: null, menu: null, menuCheck: false, menuText: null, timeCheck: null, warnings: [] };
   assert.ok(change(one), JSON.stringify(change.errors));
   // 대상을 못 정하면 후보(최대 5)와 전체 수
   const many = { ...one, target: null, targetCandidates: [target, { ...target, appointmentId: id(4), startAt: later }], candidateTotal: 7 };
   assert.ok(change(many), JSON.stringify(change.errors));
   assert.equal(change({ ...many, targetCandidates: Array(6).fill(target) }), false, '후보는 최대 5개');
   assert.equal(change({ ...one, kind: 'booking_registration' }), false);
+  // 못 맞춘 시술명도 비우지 않고 적힌 이름 그대로 + 메뉴 확인(D-155, 옵마 리뷰)
+  assert.ok(change({ ...one, menu: null, menuCheck: true, menuText: '속눈썹 연장' }), JSON.stringify(change.errors));
+  assert.equal(change({ ...one, menuText: undefined }), false, 'menuText 칸은 늘 온다(없으면 null)');
+  // 원장이 캘린더에서 시각을 바꾼 카드: 목록이 targetChanged로 알린다(옵마 리뷰)
+  assert.ok(change({ ...one, targetChanged: true }));
+  assert.equal(change({ ...one, targetChanged: undefined }), false);
 
   const cancel = ajv.compile(inline(s.BookingCancelCard));
-  const cancelCard = { ...base, kind: 'booking_cancel', target, targetCandidates: [], candidateTotal: 1 };
+  const cancelCard = { ...base, kind: 'booking_cancel', target, targetCandidates: [], candidateTotal: 1, targetChanged: false };
   assert.ok(cancel(cancelCard), JSON.stringify(cancel.errors));
   assert.equal(cancel({ ...cancelCard, target: undefined }), false, 'target 칸은 늘 온다(없으면 null)');
 
@@ -867,7 +873,13 @@ test('A6 변경·취소 카드: 같은 목록·같은 수락 주소, 대상은 �
   // 오류: 대상 예약이 바뀜(409), 알림 바로 수락 안 함(KIND), 이 카드에서 못 고치는 칸(422 NOT_ALLOWED)
   const conflict = s.CardActionConflict;
   assert.ok(conflict.allOf[1].properties.code.enum.includes('TARGET_CHANGED'));
-  assert.ok(conflict.allOf[1].properties.details.properties.reasons.items.enum.includes('KIND'));
+  for (const reason of ['KIND', 'MENU_CHECK']) assert.ok(conflict.allOf[1].properties.details.properties.reasons.items.enum.includes(reason), reason);
+  // 수락 막힘은 version이 아니라 시각·상태로 — 메모만 고친 예약은 막지 않는다(옵마 리뷰)
+  const acceptDoc = actions.paths['/api/actions/{id}/accept'].post.description;
+  assert.match(acceptDoc, /시각\(startAt·durationMin\)이 바뀌었거나 예정 상태가 아니면\s+409 TARGET_CHANGED/);
+  assert.match(acceptDoc, /메모·담당자처럼 시각·상태 밖의 칸만 바뀐 것은 막지 않습니다/);
+  assert.match(actions.paths['/api/actions/{id}/preview'].post.description, /targetAppointmentId가 없으면 422 REQUIRED/);
+  assert.equal(s.BookingAcceptRequest.properties.targetAppointmentId.$ref, undefined, '$ref 옆 description은 3.0에서 무시돼 펼쳐 적는다');
   assert.match(conflict.description, /모르는 code·reason/);
   // 대상 고르기 422가 먼저, 잠금 안 대상 재확인 409가 마지막(리뷰 🟡2)
   assert.match(actions.paths['/api/actions/{id}/accept'].post.description, /409 PHONE_IN_USE\n\s*→ \(변경·취소 카드\) 잠금 안에서 대상 예약을 다시 읽어 409 TARGET_CHANGED/);

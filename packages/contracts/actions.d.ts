@@ -187,8 +187,8 @@ export type CardActionConflict =
   /** S05 예약·문의 카드가 만료됐다(M5-R5). */
   | ErrorResponse<'CARD_EXPIRED'>
   /** S05 알림 수락(acceptSurface notification)인데 깨끗한 카드가 아니다(ST-M5-12·13). */
-  | (ErrorResponse<'CARD_NOT_CLEAN'> & { details: { reasons: ('WARNINGS' | 'BLANKS' | 'TIME_CHECK' | 'CHANGES' | 'KIND')[] } })
-  /** A6 변경·취소 카드가 본 예약이 그사이 바뀌었거나 예정 상태가 아니다. 카드는 그대로. */
+  | (ErrorResponse<'CARD_NOT_CLEAN'> & { details: { reasons: ('WARNINGS' | 'BLANKS' | 'TIME_CHECK' | 'CHANGES' | 'MENU_CHECK' | 'KIND')[] } })
+  /** A6 대상 예약의 시각이 카드가 만들어질 때와 다르거나 예정 상태가 아니다. 카드는 그대로(목록의 targetChanged). */
   | ErrorResponse<'TARGET_CHANGED'>
   /** S05 수락에서 채운 번호를 같은 매장의 다른 고객이 쓴다. 카드는 그대로. */
   | ErrorResponse<'PHONE_IN_USE'>
@@ -284,6 +284,10 @@ export interface BookingCard extends CardBase {
   warnings: BookingWarningItem[];
   /** 폰 알림에서 바로 [수락]을 보여 줘도 되는지(목록 시점 서버 판정). */
   quickAcceptable: boolean;
+  /** "메뉴 확인"(D-155) — 포함·첫 낱말로 맞췄거나 못 맞춘 메뉴. 깨끗한 카드가 아니다. */
+  menuCheck: boolean;
+  /** 연락에 적힌 시술명 그대로(D-155). 시술명이 없으면 null. */
+  menuText: string | null;
 }
 
 export interface InquiryCard extends CardBase {
@@ -292,7 +296,7 @@ export interface InquiryCard extends CardBase {
   suggestedReply: 'available' | 'other_time';
 }
 
-/** A6 변경·취소할 예약. version은 카드가 본 예약 버전 — 수락 때 다르면 409 TARGET_CHANGED. */
+/** A6 변경·취소할 예약. 목록을 읽을 때의 지금 예약 값(version도 지금 버전, 표시용). */
 export interface CardTarget {
   appointmentId: string;
   version: number;
@@ -305,8 +309,10 @@ export interface CardTarget {
 interface CardTargetChoice {
   target: CardTarget | null;
   targetCandidates: CardTarget[];
-  /** 후보로 맞은 예약 수. 5보다 크면 "그 밖에 N건". */
+  /** 후보로 맞은 예약 수(target이면 1). 5보다 크면 "그 밖에 N건". */
   candidateTotal: number;
+  /** target의 시각·상태가 카드가 만들어질 때와 다르다 — 수락하면 409 TARGET_CHANGED, 웹은 안내와 [치우기]만. */
+  targetChanged: boolean;
 }
 
 /** A6 예약 변경 카드(ST-M5-6). 늘 원장 승인, 알림 바로 수락 없음. customer.id는 늘 기존 고객(D-147). */
@@ -316,8 +322,10 @@ export interface BookingChangeCard extends CardBase, CardTargetChoice {
   startAt: string | null;
   durationMin: number | null;
   menu: { id: string; name: string } | null;
-  /** 추천으로 맞춘 메뉴라 "메뉴 확인"(D-155). */
+  /** "메뉴 확인"(D-155) — 포함·첫 낱말로 맞췄거나 못 맞춘 메뉴. */
   menuCheck: boolean;
+  /** 연락에 적힌 시술명 그대로(D-155). 시술명이 없으면 null. */
+  menuText: string | null;
   timeCheck: { ruleStartAt: string | null; modelStartAt: string | null } | null;
   warnings: BookingWarningItem[];
 }
