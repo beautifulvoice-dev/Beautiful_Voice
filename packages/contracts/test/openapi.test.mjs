@@ -869,6 +869,8 @@ test('A6 변경·취소 카드: 같은 목록·같은 수락 주소, 대상은 �
   assert.ok(conflict.allOf[1].properties.code.enum.includes('TARGET_CHANGED'));
   assert.ok(conflict.allOf[1].properties.details.properties.reasons.items.enum.includes('KIND'));
   assert.match(conflict.description, /모르는 code·reason/);
+  // 대상 고르기 422가 먼저, 잠금 안 대상 재확인 409가 마지막(리뷰 🟡2)
+  assert.match(actions.paths['/api/actions/{id}/accept'].post.description, /409 PHONE_IN_USE\n\s*→ \(변경·취소 카드\) 잠금 안에서 대상 예약을 다시 읽어 409 TARGET_CHANGED/);
   assert.ok(s.AcceptValidationFailed.allOf[1].properties.details.properties.fields.items.properties.code.enum.includes('NOT_ALLOWED'));
   // 만료(D-144·D-157)
   assert.match(s.CardBase.properties.expiresAt.description, /취소 카드는 대상 예약 시각\(D-144\)/);

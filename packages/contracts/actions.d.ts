@@ -309,7 +309,7 @@ interface CardTargetChoice {
   candidateTotal: number;
 }
 
-/** A6 예약 변경 카드(ST-M5-6). 늘 원장 승인, 알림 바로 수락 없음. */
+/** A6 예약 변경 카드(ST-M5-6). 늘 원장 승인, 알림 바로 수락 없음. customer.id는 늘 기존 고객(D-147). */
 export interface BookingChangeCard extends CardBase, CardTargetChoice {
   kind: 'booking_change';
   /** 새 시각. null이면 시각은 그대로. */
@@ -322,7 +322,7 @@ export interface BookingChangeCard extends CardBase, CardTargetChoice {
   warnings: BookingWarningItem[];
 }
 
-/** A6 예약 취소 카드(ST-M5-6). 늘 카드(D-49·D-50). */
+/** A6 예약 취소 카드(ST-M5-6). 늘 카드(D-49·D-50). customer.id는 늘 기존 고객(D-147). */
 export interface BookingCancelCard extends CardBase, CardTargetChoice {
   kind: 'booking_cancel';
 }
