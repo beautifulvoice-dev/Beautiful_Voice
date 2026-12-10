@@ -46,7 +46,7 @@ after(async () => {
         AND m.action_card_id IN (SELECT id FROM crm.action_cards WHERE source_sms_id IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM crm.action_cards r WHERE r.source_sms_id = m.id)`, [shops]);
     }
-    const tables = ['sms_messages', 'action_logs', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment_m1',
+    const tables = ['sms_messages', 'event_log', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment_m1',
       'customer', 'menu', 'sms_templates', 'shop_settings', 'idempotency_key'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
@@ -235,7 +235,7 @@ test('발송 중(sending)인 사후 문자는 번호를 바꿔도 취소하지 �
 // BEA-218: 문자·카드 변경도 원래 완료 카드의 trace에 인과(causation)로 이어진다.
 async function traceAfterQueue(traceId) {
   const { rows } = await admin.query(`SELECT id, causation_id, event_type || ':' || result_code AS event
-    FROM crm.action_logs WHERE trace_id = $1 ORDER BY recorded_at, id`, [traceId]);
+    FROM crm.event_log WHERE trace_id = $1 ORDER BY recorded_at, id`, [traceId]);
   const label = new Map(rows.map(({ id, event }) => [id, event]));
   const start = rows.findIndex(({ event }) => event === 'post_visit_queue:queued');
   return rows.slice(start).map(({ event, causation_id }) => [event, label.get(causation_id) ?? null]);

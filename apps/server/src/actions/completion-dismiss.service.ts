@@ -198,7 +198,7 @@ function readVersion(value: unknown): number {
 }
 
 async function log(client: PoolClient, shopId: string, cardId: string, result: 'started' | 'undone' | 'finalized' | 'reopened') {
-  await client.query("INSERT INTO crm.action_logs (shop_id, trace_id, event_type, result_code) VALUES ($1, $2, 'completion_dismiss', $3)",
+  await client.query("INSERT INTO crm.event_log (shop_id, trace_id, event_type, result_code) VALUES ($1, $2, 'completion_dismiss', $3)",
     [shopId, cardId, result]);
 }
 

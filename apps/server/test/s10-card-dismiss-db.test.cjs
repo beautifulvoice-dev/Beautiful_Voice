@@ -31,7 +31,7 @@ before(async () => {
 after(async () => {
   try {
     await database.onModuleDestroy();
-    const tables = ['sms_messages', 'action_logs', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment_m1',
+    const tables = ['sms_messages', 'event_log', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment_m1',
       'customer', 'menu', 'sms_templates', 'shop_settings', 'idempotency_key'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
@@ -87,7 +87,7 @@ async function finalizeAsSystem(shopId = shop) {
 
 async function card(cardId) {
   const { rows: [row] } = await admin.query(`SELECT status, dismiss_reason, version, undo_until IS NOT NULL AS has_undo,
-    (SELECT array_agg(result_code ORDER BY recorded_at) FROM crm.action_logs l WHERE l.trace_id = c.id AND l.event_type = 'completion_dismiss') AS logs
+    (SELECT array_agg(result_code ORDER BY recorded_at) FROM crm.event_log l WHERE l.trace_id = c.id AND l.event_type = 'completion_dismiss') AS logs
     FROM crm.action_cards c WHERE id = $1`, [cardId]);
   return row;
 }

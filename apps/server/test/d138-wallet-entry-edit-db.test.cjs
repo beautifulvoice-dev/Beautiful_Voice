@@ -63,7 +63,7 @@ after(async () => {
   try {
     await app?.close();
     await database.onModuleDestroy();
-    const tables = ['sms_messages', 'action_logs', 'action_cards', 'wallet_entry_revision', 'wallet_entry', 'customer_pass', 'appointment_m1',
+    const tables = ['sms_messages', 'event_log', 'action_cards', 'wallet_entry_revision', 'wallet_entry', 'customer_pass', 'appointment_m1',
       'customer', 'menu', 'sms_templates', 'shop_settings', 'idempotency_key', 'user_membership'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
@@ -93,7 +93,7 @@ const manual = (customerId, label, value) => inShop((tx) => wallet.recordManual(
 const revisions = async (entryId) => (await admin.query(
   'SELECT seq, kind, before_json AS before, after_json AS after, actor_id FROM crm.wallet_entry_revision WHERE entry_id = $1 ORDER BY seq', [entryId])).rows;
 const logs = async (traceId) => (await admin.query(`SELECT event_type, result_code, actor, channel, target_kind, target_id, before_ref, after_ref
-  FROM crm.action_logs WHERE trace_id = $1 AND event_type LIKE 'wallet.%' ORDER BY recorded_at, id`, [traceId])).rows;
+  FROM crm.event_log WHERE trace_id = $1 AND event_type LIKE 'wallet.%' ORDER BY recorded_at, id`, [traceId])).rows;
 
 let customerCount = 0;
 async function customer() {

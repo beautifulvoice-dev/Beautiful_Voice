@@ -33,7 +33,7 @@ before(async () => {
 after(async () => {
   try {
     await database.onModuleDestroy();
-    const tables = ['sms_messages', 'action_logs', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment_m1',
+    const tables = ['sms_messages', 'event_log', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment_m1',
       'customer', 'menu', 'sms_templates', 'shop_settings', 'idempotency_key'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
@@ -74,7 +74,7 @@ async function state({ cardId, appointmentId }) {
   const { rows: [row] } = await admin.query(`SELECT a.status AS appointment, c.status AS card,
     (SELECT count(*)::integer FROM crm.wallet_entry w WHERE w.appointment_id = a.id AND w.label = 'deduct') AS debit,
     (SELECT count(*)::integer FROM crm.sms_messages s WHERE s.action_card_id = c.id) AS sms,
-    (SELECT count(*)::integer FROM crm.action_logs l WHERE l.trace_id = c.id AND l.event_type = 'completion_approval') AS logs
+    (SELECT count(*)::integer FROM crm.event_log l WHERE l.trace_id = c.id AND l.event_type = 'completion_approval') AS logs
     FROM crm.appointment_m1 a, crm.action_cards c WHERE a.id = $1 AND c.id = $2`, [appointmentId, cardId]);
   return row;
 }
@@ -100,7 +100,7 @@ test('M7-R14: 원장 연락 번호가 없으면 완료·차감은 진행하고 �
   assert.deepEqual([result.message.status, result.message.reason], ['skipped', 'missing_owner_phone']);
   assert.deepEqual(await state(card), { appointment: 'completed', card: 'resolved', debit: 1, sms: 0, logs: 1 });
   const { rows: [log] } = await admin.query(
-    "SELECT result_code, reason_code FROM crm.action_logs WHERE trace_id = $1 AND event_type = 'post_visit_queue'", [card.cardId]);
+    "SELECT result_code, reason_code FROM crm.event_log WHERE trace_id = $1 AND event_type = 'post_visit_queue'", [card.cardId]);
   assert.deepEqual(log, { result_code: 'skipped', reason_code: 'missing_owner_phone' }, '건너뛴 이유가 기록에 남는다');
   // 손님 번호도 비면 연락처 채우기 카드(D-121)는 그대로 생긴다.
   const both = await approve(await fixture());
@@ -288,7 +288,7 @@ test('운영 도구만 자기 조회 범위에서 승인과 사후 문자 큐의
   assert.deepEqual(events.map((event) => event.event_type), ['completion_approval', 'post_visit_queue']);
   assert.equal(events[1].causation_id, events[0].event_id);
   const { rows } = await admin.query(`
-    SELECT result_code FROM crm.action_logs WHERE shop_id = $1 AND trace_id = $2 AND event_type = 'ops.log_query'`,
+    SELECT result_code FROM crm.event_log WHERE shop_id = $1 AND trace_id = $2 AND event_type = 'ops.log_query'`,
   [shop, card.cardId]);
   assert.deepEqual(rows, [{ result_code: 'found' }]);
 });

@@ -137,7 +137,7 @@ async function settle(client: PoolClient, shopId: string, id: string, status: 'r
 }
 
 async function log(client: PoolClient, shopId: string, cardId: string, result: string) {
-  await client.query("INSERT INTO crm.action_logs (shop_id, trace_id, event_type, result_code) VALUES ($1, $2, 'follow_up_fill_in', $3)",
+  await client.query("INSERT INTO crm.event_log (shop_id, trace_id, event_type, result_code) VALUES ($1, $2, 'follow_up_fill_in', $3)",
     [shopId, cardId, result]);
 }
 
