@@ -98,6 +98,18 @@ test('the app role can read and change only its current shop', async () => {
   }
 });
 
+test('legacy 006 appointment tables are gone (DB cleanup step 1, 040)', async () => {
+  const db = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
+  await db.connect();
+  try {
+    const { rows } = await db.query(`SELECT to_regclass('crm.appointment') AS appointment, to_regclass('crm.appointment_event') AS event,
+      to_regprocedure('crm.record_appointment_event()') AS fn, to_regclass('crm.appointment_m1') AS current`);
+    assert.deepEqual(rows[0], { appointment: null, event: null, fn: null, current: 'crm.appointment_m1' });
+  } finally {
+    await db.end();
+  }
+});
+
 test('AI cannot write settings, supervisors cannot write CRM, and owners cannot append history directly', async () => {
   assert.ok(process.env.DATABASE_MIGRATION_URL);
   const db = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
@@ -107,7 +119,7 @@ test('AI cannot write settings, supervisors cannot write CRM, and owners cannot 
       ['bv_ai_executor', 'UPDATE crm.shop_settings SET business_hours = business_hours'],
       ['bv_ops', "UPDATE crm.customer SET name = 'Synthetic customer'"],
       ['bv_app', 'UPDATE crm.shop_settings SET sms_paused_at = now()'],
-      ['bv_app', 'INSERT INTO crm.appointment_event DEFAULT VALUES'],
+      ['bv_app', 'INSERT INTO crm.appointment_m1_event DEFAULT VALUES'],
     ]) {
       await db.query('BEGIN');
       try {
