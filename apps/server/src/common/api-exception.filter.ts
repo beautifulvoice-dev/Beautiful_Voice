@@ -50,8 +50,11 @@ const NEGOTIATED_JSON_INPUTS: readonly { method: string; path: RegExp }[] = [
   { method: 'PUT', path: routes(`customers/${ID}/(?:active|sms-opt-out)`, 'settings/(?:business-hours|shop-info|appointment-rules)') },
 ];
 
-function hasNegotiatedJsonInput({ method, path }: HttpRequest): boolean {
-  return NEGOTIATED_JSON_INPUTS.some((input) => input.method === method && input.path.test(path));
+// Accept와 상관없이 늘 공통 응답인 JSON 본문 쓰기 경로: 지갑 거래 고치기·지움(wallet.openapi.yaml).
+const ENVELOPE_JSON_INPUTS: typeof NEGOTIATED_JSON_INPUTS = [{ method: 'PATCH', path: routes(`customers/${ID}/wallet/entries/${ID}`) }];
+
+function matches(inputs: typeof NEGOTIATED_JSON_INPUTS, { method, path }: HttpRequest): boolean {
+  return inputs.some((input) => input.method === method && input.path.test(path));
 }
 
 export interface ErrorContext {
@@ -79,10 +82,12 @@ export class ApiExceptionFilter implements ExceptionFilter {
     const request = host.switchToHttp().getRequest<HttpRequest>();
     // 본문 파서가 라우팅 전에 거절한 요청(깨진 JSON·너무 큼)은 컨트롤러의 필터를 거치지 않는다.
     // 공통 응답으로 옮긴 쓰기 경로라면 여기서 같은 표현을 고른다.
-    if (PARSER_REJECTIONS.includes(status) && !request.route && hasNegotiatedJsonInput(request)) {
-      response.vary('Accept');
-      if (wantsEnvelope(request)) {
-        response.setHeader('Content-Type', ENVELOPE_MEDIA_TYPE);
+    if (PARSER_REJECTIONS.includes(status) && !request.route) {
+      const always = matches(ENVELOPE_JSON_INPUTS, request);
+      const negotiated = !always && matches(NEGOTIATED_JSON_INPUTS, request);
+      if (negotiated) response.vary('Accept');
+      if (always || (negotiated && wantsEnvelope(request))) {
+        if (negotiated) response.setHeader('Content-Type', ENVELOPE_MEDIA_TYPE);
         // 깨진 JSON 400은 파서 문구를 담은 HttpException으로 올 수 있어, 안내 문구로 바꾼다.
         const message = status === 413 ? '요청 내용이 너무 커요.' : '요청을 읽을 수 없어요. 입력값이나 형식을 확인해 주세요.';
         response.status(status).json(failure({ ...body, message, details: {} }, status));
