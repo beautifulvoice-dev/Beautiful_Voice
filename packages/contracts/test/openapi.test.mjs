@@ -661,6 +661,20 @@ test('매장은 세션 주소 GET /api/shop으로만 읽는다 — 웹과 앱 �
   for (const status of ['401', '403', '404', '503']) assert.deepEqual(op.responses[status], { $ref: '#/components/responses/NegotiatedError' });
 });
 
+test('세션 확인·원장 동의도 공통 응답을 고를 수 있다 — 세션은 data.session, 동의 성공은 204 그대로, 실패는 같은 상태로 감싼다', () => {
+  const auth = load('auth.openapi.yaml');
+  const session = auth.paths['/api/auth/session'].get;
+  const ok = session.responses['200'].content;
+  assert.deepEqual(ok['application/json'], { schema: { $ref: '#/components/schemas/OwnerSession' } }, '고르지 않으면 지금 모양 그대로');
+  assert.deepEqual(ok[ENVELOPE].schema.properties.data.required, ['session']);
+  assert.deepEqual(ok[ENVELOPE].schema.properties.data.properties.session, { $ref: '#/components/schemas/OwnerSession' });
+  assert.deepEqual(auth.components.schemas.OwnerSession.required, ['shopId']);
+  for (const status of ['401', '503']) assert.deepEqual(session.responses[status], { $ref: '#/components/responses/NegotiatedError' });
+  const consent = auth.paths['/api/auth/consent'].post;
+  assert.equal(consent.responses['204'].content, undefined, '본문 없는 성공은 감싸지 않는다');
+  for (const status of ['401', '403', '409', '503']) assert.deepEqual(consent.responses[status], { $ref: '#/components/responses/NegotiatedError' });
+});
+
 test('고객 메모는 주소에 있는 부모 고객 id를 응답에 다시 싣지 않는다', () => {
   const note = crm.components.schemas.CustomerNote;
   assert.deepEqual(note.required, ['id', 'content', 'createdAt']);

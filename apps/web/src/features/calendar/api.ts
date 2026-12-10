@@ -68,8 +68,6 @@ export type SaveReject =
   | 'VERSION_CONFLICT'
   | 'NOT_FOUND'
   | 'NETWORK'
-  /** 로그인 만료(401) — 다시 로그인해야 한다. */
-  | 'UNAUTHENTICATED'
   /** 그 밖의 서버 오류(500 등). 저장되지 않았다 — 다시 시도할 수 있다. */
   | 'FAILED';
 

@@ -47,6 +47,19 @@ export interface OwnerSessionResponse {
   shopId: string;
 }
 
+/** POST /api/auth/logout 본문. 파일럿 앱·웹의 all·revokeAll도 받는다(D-122). */
+export interface OwnerLogoutRequest {
+  scope?: 'current' | 'all';
+  all?: boolean;
+  revokeAll?: boolean;
+}
+
+export interface OwnerLogoutResponse {
+  ok: true;
+  revoked: 'current' | 'all' | 'cookie_only';
+  revokedAll: boolean;
+}
+
 export interface OwnerShopResponse {
   id: string;
   name: string;
