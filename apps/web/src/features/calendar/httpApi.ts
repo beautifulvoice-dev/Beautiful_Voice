@@ -23,6 +23,7 @@ import { randomKey } from '@/features/settings/useSaveAction';
 import { HttpError, isRecord, listOf, NetworkError, resourceOf, sessionPath, type Http } from '@/lib/http';
 import type { CalendarApi, CalendarReads, SavedAppointment, SaveReject, SaveResult } from './api';
 import { visibleStaff, type CalendarAppointment, type CalendarBlock, type Menu, type Staff } from './model';
+import { createHttpRevert } from './revertHttp';
 
 const REJECTS: readonly string[] = ['INVALID_TRANSITION', 'NO_CHANGE', 'VERSION_CONFLICT', 'NOT_FOUND'] satisfies SaveReject[];
 
@@ -190,6 +191,11 @@ export function createHttpCalendarApi(http: Http): CalendarApi {
         if (err instanceof HttpError && err.status === 404) return null;
         throw err;
       }
+    },
+    async revertibleUntil(id) {
+      // shortcut: 예약 상세 응답에는 revertibleUntil이 없어(계약) 되돌리기 목록에서 찾는다. 상세 응답에 생기면 그 값을 쓴다.
+      const items = await list((cursor) => createHttpRevert(http).listRevertible(cursor));
+      return items.find((a) => a.id === id)?.revertibleUntil ?? null;
     },
     async updateAppointment(id, change, options) {
       // 화면 표시용 이름 칸은 보내지 않는다 — 계약에 없는 칸은 서버가 거부한다(UNKNOWN_FIELD).

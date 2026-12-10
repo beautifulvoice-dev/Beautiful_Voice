@@ -103,6 +103,8 @@ export interface CalendarApi {
   createAppointment(input: NewAppointment, options?: CalendarWriteOptions): Promise<SaveResult<SavedAppointment>>;
   /** 예약 한 건의 최신 상세(바꾸기 전에 version을 받는다). 없으면 null. */
   appointment(id: string): Promise<CalendarAppointment | null>;
+  /** 이 예약의 24시간 되돌리기 기한(D-148 안내용). 되돌릴 수 없으면 null. 이 함수가 없는 창구면 화면은 안내를 보이지 않는다. */
+  revertibleUntil?(id: string): Promise<string | null>;
   /** 예약 바꾸기. 시간·담당자가 바뀌면 서버가 겹침·영업시간을 다시 본다(04 Q1·D2). */
   updateAppointment(id: string, change: AppointmentChange, options?: CalendarWriteOptions): Promise<SaveResult<SavedAppointment>>;
   /** 상태 바꾸기·고치기(W2, 결정 S5). 취소를 되살리면 겹침을 다시 판정해 경고로 돌려준다. */
