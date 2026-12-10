@@ -109,6 +109,15 @@ describe('지갑 — 거래 고치기·지움', () => {
     expect(await within(region).findByRole('button', { name: '선불금 잔액 19,000원' })).toBeInTheDocument();
   });
 
+  it('메모만 고친 완료 카드 차감은 차감취소가 그대로 된다(D-156)', async () => {
+    const api = createMemoryWalletApi(seed());
+    const { id, version } = await entryOf(api, -30_000);
+    const patched = await api.patchEntry('c1', id, { version, memo: '합성 메모' }, { idempotencyKey: 'k-memo' });
+    expect(patched.walletEntry).toMatchObject({ memo: '합성 메모', version: version + 1 });
+    expect(patched.walletEntry.cancellableUntil).not.toBeNull();
+    await expect(api.cancelDeduct({ id, version: version + 1 }, { idempotencyKey: 'k-cancel' })).resolves.toBeTruthy();
+  });
+
   it('지움은 한 번 확인받고, 지운 거래는 내역과 잔액에서 빠진다', async () => {
     const api = createMemoryWalletApi(seed());
     const patch = vi.spyOn(api, 'patchEntry');

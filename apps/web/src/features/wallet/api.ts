@@ -180,11 +180,12 @@ export function createMemoryWalletApi(seed: MemoryWalletSeed = seedWallet()): Wa
           if (!next.ok) throw new HttpError(422, 'VALIDATION_FAILED', { fields: next.errors });
           const { changed, ...values } = next.value;
           if (changed) {
+            // 메모만 고친 수정은 차감취소를 막지 않는다(D-156).
+            if (values.label !== row.label || values.signedDelta !== row.signedDelta) edited.add(row.id);
             Object.assign(row, values, { version: row.version + 1, updatedAt: new Date().toISOString() });
-            edited.add(row.id);
           }
         }
-        // 서버처럼: 고쳤거나 지운 거래만 마감이 사라진다(바뀐 게 없으면 그대로).
+        // 서버처럼: 금액·횟수·종류를 고쳤거나 지운 거래만 마감이 사라진다.
         return { walletEntry: view(row), balanceAfter: sum(customerId, row.passId), warnings: [] };
       });
     },
