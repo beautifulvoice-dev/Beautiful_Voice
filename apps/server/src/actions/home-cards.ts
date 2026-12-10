@@ -13,6 +13,8 @@ export type HomeCardPayload =
   | {
     kind: 'booking_registration'; summary: string; receivedAt: string; customerName: string | null; customerPhone: string | null;
     startAt: string | null; durationMin: number | null; menuId: string | null;
+    /** 연락에 적힌 시술명 그대로와 "메뉴 확인" 표시(D-155). 메뉴를 포함·첫 낱말로 맞췄거나 못 맞췄으면 menuCheck. */
+    menuText: string | null; menuCheck: boolean;
     timeCheck: { ruleStartAt: string | null; modelStartAt: string | null } | null;
   }
   | {
@@ -136,9 +138,9 @@ async function toHomeCard(client: PoolClient, shopId: string, row: HomeRow): Pro
   const card: BookingCard = {
     ...base, kind: 'booking_registration', startAt: payload.startAt, durationMin: payload.durationMin,
     menu: payload.menuId !== null && row.menuName !== null ? { id: payload.menuId, name: row.menuName } : null,
-    timeCheck: payload.timeCheck, warnings,
-    // ST-M5-12·13: 경고 없음, 메뉴 말고 빈 칸 없음, 날짜 후보 하나. 수락 때 잠금 안에서 다시 판정한다.
-    quickAcceptable: warnings.length === 0 && payload.timeCheck === null && payload.startAt !== null
+    menuCheck: payload.menuCheck, menuText: payload.menuText, timeCheck: payload.timeCheck, warnings,
+    // ST-M5-12·13: 경고 없음, 메뉴 말고 빈 칸 없음, 메뉴 확인 없음(D-155), 날짜 후보 하나. 수락 때 잠금 안에서 다시 판정한다.
+    quickAcceptable: warnings.length === 0 && payload.timeCheck === null && payload.startAt !== null && !payload.menuCheck
       && customer.name !== null && customer.phone !== null,
   };
   return card;
@@ -181,13 +183,15 @@ function readPayload(raw: HomeCardPayload): HomeCardPayload {
   if (!isInstantOrNull(raw.startAt)) throw badCard('startAt');
   if (raw.durationMin !== null && !(Number.isInteger(raw.durationMin) && raw.durationMin >= 5 && raw.durationMin <= 600)) throw badCard('durationMin');
   if (raw.menuId !== null && !(typeof raw.menuId === 'string' && UUID.test(raw.menuId))) throw badCard('menuId');
+  if (raw.menuText !== null && !isText(raw.menuText, 100)) throw badCard('menuText');
+  if (typeof raw.menuCheck !== 'boolean') throw badCard('menuCheck');
   const tc = raw.timeCheck;
   if (tc !== null && !(tc && isInstantOrNull(tc.ruleStartAt) && isInstantOrNull(tc.modelStartAt) && (tc.ruleStartAt ?? tc.modelStartAt) !== null)) {
     throw badCard('timeCheck');
   }
   return {
     kind: 'booking_registration', ...common, startAt: tc === null ? raw.startAt : null, durationMin: raw.durationMin,
-    menuId: raw.menuId, timeCheck: tc === null ? null : { ruleStartAt: tc.ruleStartAt, modelStartAt: tc.modelStartAt },
+    menuId: raw.menuId, menuText: raw.menuText === null ? null : raw.menuText.trim(), menuCheck: raw.menuCheck, timeCheck: tc === null ? null : { ruleStartAt: tc.ruleStartAt, modelStartAt: tc.modelStartAt },
   };
 }
 

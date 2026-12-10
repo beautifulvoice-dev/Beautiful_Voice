@@ -21,7 +21,7 @@ const list = (query = {}, shopId = shop) => db.withShopSnapshot(shopId, (tx) => 
 const create = (input, shopId = shop) => db.withShop(shopId, (tx) => createHomeCard(tx, shopId, input));
 const booking = (values = {}) => ({
   kind: 'booking_registration', summary: '합성 예약 요청', receivedAt: received(), customerName: '합성 손님', customerPhone: '01011112222',
-  startAt: future(30), durationMin: null, menuId: null, timeCheck: null, ...values,
+  startAt: future(30), durationMin: null, menuId: null, menuText: null, menuCheck: false, timeCheck: null, ...values,
 });
 const inquiry = (values = {}) => ({
   kind: 'inquiry', summary: '합성 문의', receivedAt: received(), customerName: null, customerPhone: '01033334444', askedStartAt: null, ...values,
@@ -66,7 +66,8 @@ test('처음 보는 손님 예약 카드: 고객 id는 비고 카드 값이 계�
   assert.deepEqual(card, {
     id, status: 'pending', cardVersion: 1, channel: 'sms', receivedAt: card.receivedAt, expiresAt: new Date(startAt).toISOString(),
     summary: '합성 예약 요청', customer: { id: null, name: '합성 손님', phone: '01011112222', hidden: false },
-    kind: 'booking_registration', startAt, durationMin: null, menu: null, timeCheck: null, warnings: [], quickAcceptable: true,
+    kind: 'booking_registration', startAt, durationMin: null, menu: null, menuCheck: false, menuText: null, timeCheck: null,
+    warnings: [], quickAcceptable: true,
   });
 });
 
@@ -78,6 +79,12 @@ test('같은 번호 고객에 붙는다(숨긴 고객이면 hidden) — 번호�
   assert.deepEqual(bookingCard.customer, { id: known, name: '기존 손님', phone: '01055556666', hidden: false });
   assert.deepEqual(bookingCard.menu, { id: menu, name: '합성 메뉴' });
   assert.deepEqual(cards.find((c) => c.id === b.id).customer, { id: hidden, name: '숨긴 손님', phone: '01077778888', hidden: true });
+});
+
+test('적힌 시술명을 못 맞추면 메뉴는 비우고 이름과 "메뉴 확인"을 남긴다 — 깨끗한 카드가 아니다(D-155)', async () => {
+  const { id } = await create({ contactId: null, payload: booking({ menuText: ' 속눈썹 연장 ', menuCheck: true }) });
+  const card = (await pendingHome()).find((c) => c.id === id);
+  assert.deepEqual([card.menu, card.menuText, card.menuCheck, card.quickAcceptable], [null, '속눈썹 연장', true, false]);
 });
 
 test('같은 받은 연락으로 두 번 만들면 카드는 하나다(앱 재전송·재시도)', async () => {
