@@ -1,5 +1,5 @@
 // C-03 수용 기준: 모바일 화면에서 등록 → 검색 → 수정. 데이터는 합성(절대 규칙 8).
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { CalendarApiProvider, createMemoryCalendarApi } from '@/features/calendar/api';
 import { seedCalendar } from '@/features/calendar/mockData';
 import userEvent from '@testing-library/user-event';
@@ -9,8 +9,9 @@ import { describe, expect, it } from 'vitest';
 import { SessionLoaderProvider } from '@/features/auth/session';
 import { createMemoryCustomerApi, CustomerApiProvider, CustomerConflictError, type CustomerApi } from '@/features/customers/api';
 import { HttpError, NetworkError } from '@/lib/http';
-import { formatBirthdate, shopToday, visitHistory, type Visit } from '@/features/customers/model';
+import { formatBirthdate, hangulInitials, shopToday, visitHistory, type Visit } from '@/features/customers/model';
 import { routes } from '@/routes';
+import { SEARCH_DELAY_MS } from '@/pages/customers/CustomersPage';
 import { setTestWidth } from './setup';
 
 function renderAt(path: string, api: CustomerApi = createMemoryCustomerApi()) {
@@ -33,6 +34,12 @@ const names = () => within(screen.getByRole('list', { name: '고객 목록' })).
 const search = async (text: string) => {
   await screen.findByRole('list', { name: '고객 목록' });
   await userEvent.type(screen.getByRole('searchbox', { name: '고객 검색' }), text);
+  await settle();
+};
+/** 검색창은 입력이 멈추고 SEARCH_DELAY_MS 뒤에 찾는다(QA-01) — 그만큼 기다리고 응답을 받는다. */
+const settle = async () => {
+  await act(() => new Promise((r) => setTimeout(r, SEARCH_DELAY_MS + 20)));
+  await waitFor(() => expect(screen.queryByText('찾는 중…')).not.toBeInTheDocument());
 };
 
 describe('고객 목록·검색', () => {
@@ -84,6 +91,77 @@ describe('고객 목록·검색', () => {
     fail = false;
     await userEvent.click(screen.getByRole('button', { name: '다시 시도' }));
     expect(await screen.findByRole('list', { name: '고객 목록' })).toBeInTheDocument();
+  });
+});
+
+describe('검색창 — 한글 조합·기다렸다 찾기·목록 유지 (QA-01, 정본 M6-R11)', () => {
+  const box = () => screen.getByRole('searchbox', { name: '고객 검색' });
+  const spied = () => {
+    const api = createMemoryCustomerApi();
+    const calls: string[] = [];
+    const real = api.listPage.bind(api);
+    api.listPage = (q, o) => { calls.push(q); return real(q, o); };
+    return { api, calls };
+  };
+
+  it('빠르게 치면 멈춘 뒤 마지막 검색어로 한 번만 찾는다', async () => {
+    const { api, calls } = spied();
+    renderAt('/customers', api);
+    await screen.findByRole('list', { name: '고객 목록' });
+    calls.length = 0;
+    await userEvent.type(box(), '이서윤');
+    expect(calls).toEqual([]);
+    await settle();
+    expect(calls).toEqual(['이서윤']);
+    expect(names()).toEqual(['이서윤010-0000-0003']);
+  });
+
+  it('한글을 조합하는 동안은 찾지 않고, 조합이 끝나면 찾는다', async () => {
+    const { api, calls } = spied();
+    renderAt('/customers', api);
+    await screen.findByRole('list', { name: '고객 목록' });
+    calls.length = 0;
+    fireEvent.compositionStart(box());
+    fireEvent.change(box(), { target: { value: '이ㅅ' } });
+    await act(() => new Promise((r) => setTimeout(r, SEARCH_DELAY_MS + 50)));
+    expect(calls).toEqual([]);
+    expect(box()).toHaveValue('이ㅅ');
+    fireEvent.change(box(), { target: { value: '이서' } });
+    fireEvent.compositionEnd(box());
+    await settle();
+    expect(calls).toEqual(['이서']);
+  });
+
+  it('다시 찾는 동안 앞 목록을 그대로 두고 "찾는 중…"만 보인다', async () => {
+    const api = createMemoryCustomerApi();
+    const real = api.listPage.bind(api);
+    let release: () => void = () => {};
+    api.listPage = (q, o) => (q === '' ? real(q, o) : new Promise((done) => { release = () => done(real(q, o)); }));
+    renderAt('/customers', api);
+    await screen.findByRole('list', { name: '고객 목록' });
+    const before = names();
+    await userEvent.type(box(), '이서');
+    await act(() => new Promise((r) => setTimeout(r, SEARCH_DELAY_MS + 20)));
+    expect(await screen.findByText('찾는 중…')).toBeInTheDocument();
+    expect(names()).toEqual(before);
+    expect(screen.queryByText('불러오는 중…')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '더 보기' })).not.toBeInTheDocument();
+    await act(async () => release());
+    await waitFor(() => expect(names()).toEqual(['이서윤010-0000-0003']));
+  });
+
+  it('동네로 찾은 고객은 줄에 동네를 덧붙이고, 초성으로도 찾는다', async () => {
+    renderAt('/customers');
+    await search('가상구');
+    expect(names()).toEqual(['이서윤010-0000-0003· 합성시 가상구']);
+    await userEvent.clear(box());
+    await search('ㅇㅅㅇ');
+    expect(names()).toEqual(['이서윤010-0000-0003']);
+  });
+
+  it('초성 줄: 완성형만 초성으로, 띄어쓰기는 지운다', () => {
+    expect(hangulInitials('감 경민')).toBe('ㄱㄱㅁ');
+    expect(hangulInitials('Lee 2')).toBe('lee2');
   });
 });
 
