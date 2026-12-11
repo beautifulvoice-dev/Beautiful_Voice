@@ -182,7 +182,7 @@ test('완료 카드 2장 뒤 예약 카드 3장 — limit 2로 넘겨도 완료 
     cursor = page.nextCursor;
   } while (cursor);
   assert.deepEqual(seen, [...completion, ...homes]);
-  for (const table of ['action_cards', 'appointment', 'customer']) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = $1`, [s]);
+  for (const table of ['event_log', 'action_cards', 'appointment', 'customer']) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = $1`, [s]);
   await admin.query('DELETE FROM crm.shop WHERE id = $1', [s]);
 });
 
