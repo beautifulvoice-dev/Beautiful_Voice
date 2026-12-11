@@ -161,3 +161,42 @@ test('건너뛴 예약을 다시 불러도 "보냄"이라 답하거나 queued를
   assert.deepEqual(await later.plan({ send: true, now: night }), morning, '밤에 다시 불러도 같은 08:00');
   assert.deepEqual(await later.reasons(), [{ result_code: 'queued', reason_code: null }]);
 });
+
+test('발송 워커: 밤(21:30)에 차례가 온 확정 문자는 다음 날 08:00으로 미루고, 그 사이 예약이 시작하면(02:00 → 07:30) 건너뛴다 (#254 리뷰)', async (t) => {
+  const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' });
+  const tomorrow = new Date(kst(`${today}T12:00:00`).getTime() + 24 * 3_600_000).toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' });
+  const noon = kst(`${today}T12:00:00`);
+  const dueAt = (f, clock) => pool.query(
+    "UPDATE crm.sms_messages SET scheduled_at = $2::timestamptz - interval '1 minute' WHERE shop_id = $1 AND kind = 'booking_confirmed'", [f.shopId, clock]);
+  const never = async () => assert.fail('밤에는 보내지 않는다');
+
+  const later = await fixture(t, { startAt: new Date(noon.getTime() + 3 * 24 * 3_600_000) });
+  await later.plan({ send: true, now: noon });
+  const evening = kst(`${today}T21:30:00`);
+  await dueAt(later, evening);
+  await dispatchSmsForShop(systemDb, later.shopId, never, { clock: () => evening, testRecipient: phone });
+  const [deferred] = await later.rows();
+  assert.equal(deferred.status, 'scheduled');
+  assert.equal(deferred.scheduled_at.toISOString(), kst(`${tomorrow}T08:00:00`).toISOString());
+
+  const early = await fixture(t, { startAt: kst(`${tomorrow}T07:30:00`) });
+  await early.plan({ send: true, now: noon });
+  const lateNight = kst(`${tomorrow}T02:00:00`);
+  await dueAt(early, lateNight);
+  await dispatchSmsForShop(systemDb, early.shopId, never, { clock: () => lateNight, testRecipient: phone });
+  assert.equal((await early.rows())[0].status, 'skipped_last_minute');
+});
+
+test('발송 워커: 매장이 오늘 100통을 채웠으면 확정 문자는 막고(blocked_rate_limited) 보내지 않는다 (#254 리뷰)', async (t) => {
+  const f = await fixture(t, { startAt: new Date(Date.now() + 3 * 24 * 3_600_000) });
+  const daytime = kst(new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' }) + 'T12:00:00');
+  // 오늘 이 매장에서 다른 번호들로 100통이 나갔다(합성).
+  await pool.query(`INSERT INTO crm.sms_messages (shop_id, appointment_id, customer_id, operation_key, kind, status, scheduled_at,
+      appointment_start_at, recipient_phone, rendered_body, byte_length, message_type, quota_reserved_at, claimed_at)
+    SELECT $1, $2, $3, 'quota-' || n, 'pre_visit_auto', 'sent', $4, $4, lpad((1000000000 + n)::text, 11, '0'), '합성', 6, 'SMS', $4, $4
+      FROM generate_series(1, 100) AS n`, [f.shopId, f.appointmentId, f.customerId, new Date(daytime.getTime() - 3_600_000)]);
+  await f.plan({ send: true, now: daytime });
+  await pool.query("UPDATE crm.sms_messages SET scheduled_at = $2::timestamptz - interval '1 minute' WHERE shop_id = $1 AND kind = 'booking_confirmed'", [f.shopId, daytime]);
+  await dispatchSmsForShop(systemDb, f.shopId, async () => assert.fail('한도를 넘으면 보내지 않는다'), { clock: () => daytime, testRecipient: phone });
+  assert.equal((await f.rows())[0].status, 'blocked_rate_limited');
+});
