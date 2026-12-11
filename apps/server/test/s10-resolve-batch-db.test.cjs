@@ -26,7 +26,7 @@ before(async () => {
 after(async () => {
   try {
     await database.onModuleDestroy();
-    const tables = ['completion_batch_items', 'completion_batches', 'sms_messages', 'action_logs', 'action_cards', 'wallet_entry',
+    const tables = ['completion_batch_items', 'completion_batches', 'sms_messages', 'event_log', 'action_cards', 'wallet_entry',
       'customer_pass', 'appointment', 'customer', 'menu', 'sms_templates', 'idempotency_key'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
@@ -114,7 +114,7 @@ test('처리 가능한 카드만 승인하고 제외 사유별로 세며, 같은
     assert.deepEqual(await cardState(skipped.cardId), { status: 'pending', debit: 0, sms: 0 });
   }
   const { rows: [{ count }] } = await admin.query(
-    "SELECT count(*)::integer FROM crm.action_logs WHERE shop_id = $1 AND event_type = 'completion_batch_skip'", [s.shop]);
+    "SELECT count(*)::integer FROM crm.event_log WHERE shop_id = $1 AND event_type = 'completion_batch_skip'", [s.shop]);
   assert.equal(count, 6);
 
   await admin.query('UPDATE crm.customer SET name = $2 WHERE id = $1', [ready.customerId, 'Synthetic renamed']);
@@ -155,7 +155,7 @@ test('번호 없는 손님은 완료·차감하고 사후 문자 대신 연락�
   [noPhone.cardId, noPhone.appointmentId]);
   assert.deepEqual(follows, [{ kind: 'sms_follow_up', appointment: 'completed' }]);
   const { rows: [{ count }] } = await admin.query(
-    "SELECT count(*)::integer FROM crm.action_logs WHERE shop_id = $1 AND event_type = 'completion_batch_skip'", [s.shop]);
+    "SELECT count(*)::integer FROM crm.event_log WHERE shop_id = $1 AND event_type = 'completion_batch_skip'", [s.shop]);
   assert.equal(count, 1, '틀린 번호만 제외 기록');
 });
 

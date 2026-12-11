@@ -52,7 +52,7 @@ async function asApp(shopId, run) {
 async function fixture(t, startAt = start) {
   const [shopId, customerId, appointmentId] = Array.from({ length: 3 }, () => randomUUID());
   t.after(async () => {
-    for (const table of ['action_logs', 'sms_messages', 'action_cards', 'sms_templates', 'appointment', 'customer']) {
+    for (const table of ['event_log', 'sms_messages', 'action_cards', 'sms_templates', 'appointment', 'customer']) {
       await pool.query('DELETE FROM crm.' + table + ' WHERE shop_id = $1', [shopId]);
     }
     await pool.query('DELETE FROM crm.shop WHERE id = $1', [shopId]);
@@ -309,7 +309,7 @@ test('M8-R9: an approved post-visit SMS due at night waits as queued until 08:00
   }
   assert.deepEqual(sent, []);
   const { rows: logs } = await pool.query(
-    "SELECT result_code FROM crm.action_logs WHERE shop_id = $1 AND event_type = 'post_visit_dispatch'", [shop.shopId]);
+    "SELECT result_code FROM crm.event_log WHERE shop_id = $1 AND event_type = 'post_visit_dispatch'", [shop.shopId]);
   assert.deepEqual(logs.map((row) => row.result_code), ['quiet_hours', 'quiet_hours']);
 
   await dispatchSmsForShop(db, shop.shopId, deliver, { clock: () => new Date('2026-11-30T23:00:00Z') });
@@ -377,7 +377,7 @@ test('S5-R9: a cleared owner contact phone holds the reminder and cancels claime
   assert.deepEqual([held.status, held.quota_reserved_at], ['blocked_missing_vars', null]);
   assert.equal((await state(retry)).status, 'cancelled');
   assert.equal((await state(post)).status, 'cancelled');
-  const { rows } = await pool.query(`SELECT shop_id, count(*)::int AS n FROM crm.action_logs
+  const { rows } = await pool.query(`SELECT shop_id, count(*)::int AS n FROM crm.event_log
     WHERE shop_id = ANY($1::uuid[]) AND result_code = 'owner_phone_missing' GROUP BY shop_id`, [[shop.shopId, approved.shopId]]);
   assert.deepEqual(Object.fromEntries(rows.map(({ shop_id, n }) => [shop_id, n])), { [shop.shopId]: 2, [approved.shopId]: 1 });
 });

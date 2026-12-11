@@ -89,7 +89,7 @@ after(async () => {
     await systemPool.end();
     // [다시 보내기] 카드가 원래 문자를 가리킨다(source_sms_id) — 카드를 먼저 지운다. 이 파일은 그 카드로 문자를 쌓지 않는다.
     await admin.query('DELETE FROM crm.action_cards WHERE shop_id = ANY($1) AND source_sms_id IS NOT NULL', [shops]);
-    const tables = ['sms_messages', 'action_logs', 'action_cards', 'wallet_entry_revision', 'wallet_entry', 'customer_pass', 'appointment',
+    const tables = ['sms_messages', 'event_log', 'action_cards', 'wallet_entry_revision', 'wallet_entry', 'customer_pass', 'appointment',
       'customer', 'menu', 'sms_templates', 'idempotency_key', 'user_membership'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
@@ -184,7 +184,7 @@ test('선불금 완료 차감 취소: 같은 크기의 반대 거래 하나, 잔
   assert.equal(byId.get(walletEntry.id).reversesEntryId, card.debitId);
 
   const { rows } = await admin.query(`SELECT id, causation_id, event_type || ':' || result_code AS event
-    FROM crm.action_logs WHERE trace_id = $1 ORDER BY recorded_at, id`, [card.cardId]);
+    FROM crm.event_log WHERE trace_id = $1 ORDER BY recorded_at, id`, [card.cardId]);
   const label = new Map(rows.map(({ id, event }) => [id, event]));
   assert.deepEqual(rows.slice(-2).map(({ event, causation_id }) => [event, label.get(causation_id) ?? null]), [
     ['deduct_cancel:cancelled', 'completion_approval:approved'],
@@ -384,7 +384,7 @@ test('반대 거래를 넣은 뒤 사후 문자 취소가 실패하면 전체가
   }
   assert.equal((await admin.query('SELECT 1 FROM crm.wallet_entry WHERE reverses_entry_id = $1', [card.debitId])).rowCount, 0);
   assert.deepEqual((await smsOf(card.appointmentId)).map(({ status }) => status), ['queued']);
-  const { rows } = await admin.query("SELECT 1 FROM crm.action_logs WHERE trace_id = $1 AND event_type = 'deduct_cancel'", [card.cardId]);
+  const { rows } = await admin.query("SELECT 1 FROM crm.event_log WHERE trace_id = $1 AND event_type = 'deduct_cancel'", [card.cardId]);
   assert.equal(rows.length, 0);
   assert.equal((await cancel(card.debitId)).status, 201, '롤백됐으니 다시 취소할 수 있다');
 });
@@ -417,10 +417,10 @@ for (const [index, [name, change]] of EDITS.entries()) test(`D-151 ${name}: 밤�
   const res = await change(card);
   assert.deepEqual(res.body.data?.warnings, [{ code: 'POST_VISIT_CANCELLED', relatedIds: [queued.id] }], JSON.stringify(res.body));
   assert.deepEqual(await smsOf(card.appointmentId), [{ id: queued.id, status: 'cancelled', reason: 'deduction_cancelled' }]);
-  const { rows } = await admin.query('SELECT id, causation_id, event_type FROM crm.action_logs WHERE trace_id = $1 ORDER BY recorded_at, id', [card.cardId]);
+  const { rows } = await admin.query('SELECT id, causation_id, event_type FROM crm.event_log WHERE trace_id = $1 ORDER BY recorded_at, id', [card.cardId]);
   const cause = rows.find(({ id }) => id === rows.at(-1).causation_id)?.event_type;
   assert.deepEqual([rows.at(-1).event_type, cause], ['post_visit_cancel', name === '지움' ? 'wallet.entry_voided' : 'wallet.entry_edited']);
-  assert.equal((await admin.query("SELECT 1 FROM crm.action_logs WHERE trace_id = $1 AND event_type = 'deduct_cancel'", [card.cardId])).rowCount, 0);
+  assert.equal((await admin.query("SELECT 1 FROM crm.event_log WHERE trace_id = $1 AND event_type = 'deduct_cancel'", [card.cardId])).rowCount, 0);
 });
 
 test('D-156 메모만 고치기: 이력만 남기고 사후 문자는 그대로 나간다. 경고가 없고 24시간 차감취소도 된다. 그 뒤 금액을 고치면 막힌다', async () => {
