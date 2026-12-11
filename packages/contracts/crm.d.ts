@@ -125,6 +125,13 @@ export interface Customer extends CustomerFields, RowMeta {
   /** 서버가 번호로 계산(저장 안 함). landline이면 화면이 "문자 수신 불가 번호" 표시. 번호 없거나 알 수 없으면 null. */
   phoneKind: 'mobile' | 'landline' | null;
 }
+/** 고객 목록 한 줄 = 고객 + 지갑 요약(디자인 목록 줄). 목록 쿼리가 함께 읽는다(줄마다 지갑 요청 없음). */
+export interface CustomerListItem extends Customer {
+  /** 선불 잔액(원). 지움 표시 거래를 뺀 합, 음수 그대로(M6-R14). */
+  prepaidBalance: number;
+  /** 보이는 대표 횟수권(is_primary)과 남은 횟수. 없으면 null. */
+  primaryPass: { name: string; remainingSessions: number } | null;
+}
 /** 고객 누적 기록(customer_notes). 쓰기만 — 고치기·지우기 없음. 출처는 응답에 없다(M12-R8). */
 export interface CustomerNote {
   id: string;

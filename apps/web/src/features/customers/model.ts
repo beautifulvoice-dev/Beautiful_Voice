@@ -61,6 +61,14 @@ export function formatNoteTime(iso: string): string {
   return `${parts.month} ${parts.day}일(${parts.weekday}) ${parts.dayPeriod} ${parts.hour}:${parts.minute}`;
 }
 
+/** 고객 목록 한 줄: 고객 + 지갑 요약(서버 목록 쿼리가 함께 싣는다, 줄마다 지갑 요청 없음). */
+export interface CustomerListItem extends Customer {
+  /** 선불 잔액(원). 음수면 빨간 경고(M6-R14). */
+  prepaidBalance: number;
+  /** 대표 횟수권과 남은 횟수. 없으면 null. */
+  primaryPass: { name: string; remainingSessions: number } | null;
+}
+
 export interface CustomerDetail extends Customer {
   /** null = 이력을 아직 받아 올 수 없음(실제 API에 고객별 이력 창구가 없다, #42). 빈 배열(이력 없음)과 구분한다. */
   visits: Visit[] | null;

@@ -1,4 +1,5 @@
 // 개발용 합성 데이터. 실제 고객이 아니다(절대 규칙 8) — 전화번호는 모두 010-0000-xxxx.
+// 목록 줄 지갑 요약(prepaidBalance·primaryPass)은 지갑 가짜 데이터(features/wallet/mockData)의 합과 맞춘다.
 // ASSUMPTION: PM 가짜 데이터([P2] 4. 데이터 §5, 11/19 전달 예정)가 오면 같은 형식으로 바꾼다.
 import { SCENE_CUSTOMERS } from '@/features/calendar/mockData';
 import type { MemorySeed } from './api';
@@ -13,9 +14,10 @@ const at = (days: number, hour: number) => {
 export function seedCustomers(): MemorySeed {
   return {
     customers: [
-      { id: 'c1', name: '김하늘', phone: '01000000001', memo: '민감성 피부' },
+      { id: 'c1', name: '김하늘', phone: '01000000001', memo: '민감성 피부', prepaidBalance: 320000, primaryPass: { name: '윤곽관리 10회권', remainingSessions: 6 } },
       { id: 'c2', name: '김하늘', phone: '01000000002', memo: null },
-      { id: 'c3', name: '이서윤', phone: '01000000003', memo: '임산부 — 복부 관리 제외', birthdate: '1992-07-15', neighborhood: '합성시 가상구' },
+      { id: 'c3', name: '이서윤', phone: '01000000003', memo: '임산부 — 복부 관리 제외', birthdate: '1992-07-15', neighborhood: '합성시 가상구',
+        prepaidBalance: -30000, primaryPass: { name: '등관리 3회권', remainingSessions: -1 } },
       { id: 'c4', name: '박지민', phone: null, memo: null },
     ],
     visits: {

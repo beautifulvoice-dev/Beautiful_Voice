@@ -26,9 +26,10 @@ function renderAt(path: string, api: CustomerApi = createMemoryCustomerApi()) {
   return router;
 }
 
-/** 목록 줄 글자 — 장식(이름 첫 글자 동그라미, aria-hidden)은 뺀다. */
+/** 목록 줄 글자(이름·번호) — 장식(aria-hidden)과 오른쪽 지갑 요약은 뺀다(지갑 요약은 따로 본다). */
 const visibleText = (el: Element) =>
-  [...el.childNodes].filter((n) => !(n instanceof Element && n.getAttribute('aria-hidden') === 'true')).map((n) => n.textContent).join('');
+  [...el.childNodes].filter((n) => !(n instanceof Element && (n.getAttribute('aria-hidden') === 'true' || n.getAttribute('aria-label') === '지갑 요약')))
+    .map((n) => n.textContent).join('');
 const names = () => within(screen.getByRole('list', { name: '고객 목록' })).getAllByRole('link').map(visibleText);
 
 const search = async (text: string) => {
@@ -43,6 +44,17 @@ const settle = async () => {
 };
 
 describe('고객 목록·검색', () => {
+
+  it('줄 오른쪽에 대표 횟수권 남은 횟수와 선불 잔액, 마이너스 잔액은 빨간 글자, 지갑이 비면 비운다(디자인 목록 줄)', async () => {
+    renderAt('/customers');
+    await screen.findByRole('list', { name: '고객 목록' });
+    const row = (text: string) => screen.getAllByRole('link').find((l) => l.textContent?.includes(text))!;
+    expect(within(row('010-0000-0001')).getByLabelText('지갑 요약')).toHaveTextContent('윤곽관리 10회권 6회320,000원');
+    expect(within(row('010-0000-0003')).getByText('-30,000원')).toHaveClass('text-critical-text');
+    expect(within(row('010-0000-0003')).getByText('등관리 3회권 -1회')).toBeInTheDocument();
+    expect(within(row('010-0000-0002')).queryByLabelText('지갑 요약')).toBeNull();
+    expect(within(row('박지민')).queryByLabelText('지갑 요약')).toBeNull();
+  });
   it('고객 수와, 같은 이름이면 "동명 n"을 보인다(W5 디자인)', async () => {
     renderAt('/customers');
     await screen.findByRole('list', { name: '고객 목록' });

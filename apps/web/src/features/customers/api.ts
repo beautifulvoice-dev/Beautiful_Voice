@@ -17,7 +17,7 @@ import { useOptionalSession } from '@/features/auth/session';
 import { FAKE_API } from '@/lib/apiMode';
 import { http } from '@/lib/http';
 import { createHttpCustomerApi } from './httpApi';
-import { hangulInitials, type Customer, type CustomerDetail, type CustomerNote, type Visit } from './model';
+import { hangulInitials, type Customer, type CustomerDetail, type CustomerListItem, type CustomerNote, type Visit } from './model';
 import { seedCustomers, seedCustomersWithScene } from './mockData';
 
 export class CustomerValidationError extends Error {
@@ -71,7 +71,7 @@ export interface CustomerPageOptions {
   limit?: number;
 }
 export interface CustomerPage {
-  items: Customer[];
+  items: CustomerListItem[];
   nextCursor: string | null;
 }
 
@@ -110,7 +110,8 @@ export interface CustomerApi {
 }
 
 export interface MemorySeed {
-  customers: Customer[];
+  /** 목록 줄 지갑 요약(prepaidBalance·primaryPass)은 넣지 않으면 0·없음. */
+  customers: (Customer & Partial<Pick<CustomerListItem, 'prepaidBalance' | 'primaryPass'>>)[];
   visits: Record<string, Visit[]>;
   /** 고객별 누적 기록(오래된 것부터 넣어도 된다 — 보여 줄 때 최신순). */
   notes?: Record<string, CustomerNote[]>;
@@ -174,7 +175,11 @@ export function createMemoryCustomerApi(seed: MemorySeed = seedCustomers()): Cus
       const all = search(query, (c) => options?.active === undefined || (c.active !== false) === options.active);
       const from = Number(options?.cursor ?? 0);
       const to = from + (options?.limit ?? 100);
-      return { items: all.slice(from, to).map(out), nextCursor: to < all.length ? String(to) : null };
+      const items = all.slice(from, to).map((c) => {
+        const seeded = find(c.id);
+        return { ...out(c), prepaidBalance: seeded?.prepaidBalance ?? 0, primaryPass: seeded?.primaryPass ?? null };
+      });
+      return { items, nextCursor: to < all.length ? String(to) : null };
     },
     async get(id) {
       const c = find(id);

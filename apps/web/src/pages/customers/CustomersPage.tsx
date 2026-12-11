@@ -1,6 +1,8 @@
 // 고객 목록·검색 (W5, BEA-172). 디자인(11/20 인계 w5.png): 제목 + 고객 수, "+ 고객"(등록 시트), SEED 검색 칸,
 // rev.3.1(설계 2026-11-29 L1~L4): 768px 이상은 왼쪽 목록 | 오른쪽 칸(고객 상세 또는 안내), 폰은 목록 → 상세로 넘어감.
-// 줄은 시안대로 이름 · 번호 한 줄(같은 이름이면 "동명 n", 번호 없으면 "연락처 미등록"), 고른 고객은 연보라 표면(D-2).
+// 줄은 시안대로 이름 · 번호(같은 이름이면 "동명 n", 번호 없으면 "연락처 미등록"), 고른 고객은 연보라 표면(D-2).
+// 줄 오른쪽에 대표 횟수권 남은 횟수 · 선불 잔액(디자인 목록 줄). 목록 응답에 함께 오므로 줄마다 요청하지 않는다.
+// 잔액이 0이면 비우고, 음수면 빨간 글자(M6-R14 마이너스 잔액 경고). 대표 횟수권이 없으면 비운다.
 // 검색(정본 M6-R11): 이름·초성·번호 뒷자리·동네를 서버가 순위대로 찾는다. 동네로만 맞은 줄은 "· 동네"를 덧붙인다(설계 D6).
 // 검색창(카본 QA-01): 입력값은 화면 상태로 두고, 한글을 조합하는 동안은 찾지 않으며, 입력이 SEARCH_DELAY_MS 멈추면 찾는다.
 // 다시 찾는 동안에는 앞 목록을 그대로 두고 "찾는 중…"만 보인다(목록이 접혔다 펴지며 흔들리지 않게).
@@ -8,9 +10,9 @@
 // 대신 라우터 기록 상태(location.state)에 둬서 고객 카드에서 뒤로 오면 검색이 유지된다.
 // 거르기 칩 `보이는 고객 · 숨긴 고객`(정본 M6-R9 "숨김", 기본 보이는 고객, BEA-173): 서버 active 거르기로 그 상태 고객만 받는다.
 // 쪽 나누기: 처음 50명, 다음 쪽이 있으면 목록 아래 [더 보기]. 검색어·거르기를 바꾸면 첫 쪽부터 다시 읽는다.
-// ASSUMPTION: 디자인의 "마지막 방문"·잔액·장부 옮기기 카드는 아직 데이터(계약 목록에 마지막 방문 없음, 지갑 M2, 장부 M4)가 없어 넣지 않는다.
+// ASSUMPTION: 디자인의 "마지막 방문"·장부 옮기기 카드는 아직 데이터(계약 목록에 마지막 방문 없음, 장부 M4)가 없어 넣지 않는다.
 import type { CustomerPage } from '@/features/customers/api';
-import type { Customer } from '@/features/customers/model';
+import type { CustomerListItem } from '@/features/customers/model';
 import { ActionButton, Chip, RadioGroupItemHiddenInput, ResponsiveDialog, SearchInput } from '@seed-design/react';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, Outlet, useLocation, useMatch, useNavigate, useParams } from 'react-router';
@@ -18,6 +20,7 @@ import { PhoneShopName } from '@/components/layout/PhoneShopName';
 import { EmptyState, ErrorState } from '@/components/states/DataState';
 import { useCustomerApi } from '@/features/customers/api';
 import { formatPhone, foundByNeighborhood } from '@/features/customers/model';
+import { formatValue } from '@/features/wallet/model';
 import { useLoad } from '@/lib/useLoad';
 import { CustomerForm } from './CustomerFormPage';
 import { DialogHeader } from '@/components/DialogHeader';
@@ -27,7 +30,7 @@ const PAGE_SIZE = 50;
 /** 입력이 이만큼 멈추면 찾는다(카본 QA-01 권고 250~300ms). */
 export const SEARCH_DELAY_MS = 250;
 /** 첫 쪽(base)에 이어 더 본 고객. base가 바뀌면(검색어·거르기·다시 불러오기) 버린다 — 늦게 온 응답이 새 목록에 섞이지 않게. */
-type More = { base: CustomerPage; items: Customer[]; nextCursor: string | null; loading: boolean; failed: boolean };
+type More = { base: CustomerPage; items: CustomerListItem[]; nextCursor: string | null; loading: boolean; failed: boolean };
 
 export function CustomersPage() {
   const api = useCustomerApi();
@@ -186,7 +189,7 @@ export function CustomersPage() {
   );
 }
 
-function CustomerRows({ customers, openId, query }: { customers: Customer[]; openId?: string; query: string }) {
+function CustomerRows({ customers, openId, query }: { customers: CustomerListItem[]; openId?: string; query: string }) {
   // 검색어·거르기(기록 상태)를 들고 가서, 다른 고객을 눌러도 목록이 그대로다.
   const location = useLocation();
   // 같은 이름 구별(결정 R22): 이름 옆 작은 글자 "동명 n" — 화면에 보이는 목록 안에서 센다.
@@ -201,15 +204,41 @@ function CustomerRows({ customers, openId, query }: { customers: Customer[]; ope
             to={`/customers/${c.id}`}
             state={location.state}
             aria-current={c.id === openId ? 'page' : undefined}
-            className={`flex items-baseline gap-2 px-2 py-3 hover:bg-neutral-weak ${c.id === openId ? 'bg-brand-weak' : ''}`}
+            className={`flex items-center justify-between gap-3 px-2 py-3 hover:bg-neutral-weak ${c.id === openId ? 'bg-brand-weak' : ''}`}
           >
-            <span className="shrink-0 text-base font-semibold text-ink">{c.name}</span>
-            {(sameName.get(c.name) ?? 0) > 1 && <span className="shrink-0 text-sm text-ink-soft">동명 {sameName.get(c.name)}</span>}
-            <span className="truncate text-sm text-ink-soft tabular-nums">{c.phone ? formatPhone(c.phone) : '연락처 미등록'}</span>
-            {foundByNeighborhood(c, query) && <span className="truncate text-sm text-ink-soft">· {c.neighborhood}</span>}
+            <span className="flex min-w-0 flex-col">
+              <span className="flex items-baseline gap-2">
+                <span className="truncate text-base font-semibold text-ink">{c.name}</span>
+                {(sameName.get(c.name) ?? 0) > 1 && <span className="shrink-0 text-sm text-ink-soft">동명 {sameName.get(c.name)}</span>}
+              </span>
+              <span className="flex min-w-0 gap-1 text-sm text-ink-soft">
+                <span className="truncate tabular-nums">{c.phone ? formatPhone(c.phone) : '연락처 미등록'}</span>
+                {foundByNeighborhood(c, query) && <span className="truncate">· {c.neighborhood}</span>}
+              </span>
+            </span>
+            <WalletSummary customer={c} />
           </Link>
         </li>
       ))}
     </ul>
+  );
+}
+
+/** 줄 오른쪽 지갑 요약: 대표 횟수권 "윤곽관리 10회권 6회" · 선불 "320,000원"(음수는 빨강). 둘 다 없으면 그리지 않는다. */
+function WalletSummary({ customer: c }: { customer: CustomerListItem }) {
+  if (!c.primaryPass && c.prepaidBalance === 0) return null;
+  return (
+    <span className="flex shrink-0 flex-col items-end text-sm tabular-nums" aria-label="지갑 요약">
+      {c.primaryPass && (
+        <span className="font-semibold whitespace-nowrap text-brand-text">
+          {c.primaryPass.name} {formatValue('sessions', c.primaryPass.remainingSessions)}
+        </span>
+      )}
+      {c.prepaidBalance !== 0 && (
+        <span className={`whitespace-nowrap ${c.prepaidBalance < 0 ? 'font-semibold text-critical-text' : 'text-ink-soft'}`}>
+          {formatValue('amount', c.prepaidBalance)}
+        </span>
+      )}
+    </span>
   );
 }
