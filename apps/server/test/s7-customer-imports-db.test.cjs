@@ -67,3 +67,18 @@ test('지문은 소문자 16진수 64자, 파일 이름은 비거나 200자를 �
     await assert.rejects(asApp(shopA, (c) => insert(c, shopA, fileSha, name), { commit: false }), (e) => e.code === '23514', `${fileSha.slice(0, 3)} ${name.slice(0, 5)}`);
   }
 });
+
+test('운영 역할은 매장 범위를 둬도 가져오기 기록만 읽고 일괄 승인 기록은 못 읽는다 (#261)', async () => {
+  await insert(admin, shopA, sha('c'));
+  await admin.query(`INSERT INTO crm.batch_job (shop_id, kind, dedupe_key, request_fingerprint, date_scope, snapshot_at, status, result)
+    VALUES ($1, 'completion', $2, $3, 'today', now(), 'done', '{"synthetic":true}')`, [shopA, randomUUID(), sha('d')]);
+  await admin.query('BEGIN');
+  try {
+    await admin.query('SET LOCAL ROLE bv_ops');
+    await admin.query("SELECT set_config('app.shop_id', $1, true)", [shopA]);
+    const { rows } = await admin.query('SELECT DISTINCT kind FROM crm.batch_job WHERE shop_id = $1', [shopA]);
+    assert.deepEqual(rows, [{ kind: 'customer_import' }]);
+  } finally {
+    await admin.query('ROLLBACK');
+  }
+});

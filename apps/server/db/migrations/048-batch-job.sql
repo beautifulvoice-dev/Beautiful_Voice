@@ -41,6 +41,9 @@ CREATE POLICY shop_scope ON crm.batch_job
   WITH CHECK (shop_id = nullif(current_setting('app.shop_id', true), '')::uuid);
 -- 운영 감독은 가져오기 기록만 읽는다(020과 같음). 일괄 승인 기록은 보지 않던 그대로다.
 CREATE POLICY supervisor_read ON crm.batch_job FOR SELECT TO bv_ops USING (kind = 'customer_import');
+-- shop_scope는 역할을 가리지 않아 운영 연결이 app.shop_id를 두면(action-trace) 일괄 승인 기록(result에 고객 이름)까지 읽힌다.
+-- 024에서 운영 역할은 일괄 승인 표 권한이 없었으므로 제한 정책으로 그대로 막는다(#261 리뷰).
+CREATE POLICY ops_imports_only ON crm.batch_job AS RESTRICTIVE FOR SELECT TO bv_ops USING (kind = 'customer_import');
 -- 가져오기 기록은 고치지 않는다(020: INSERT·SELECT만). 앱의 고치기는 일괄 승인 진행 기록에만.
 CREATE POLICY app_update_completion_only ON crm.batch_job AS RESTRICTIVE FOR UPDATE TO bv_app
   USING (kind = 'completion') WITH CHECK (kind = 'completion');
