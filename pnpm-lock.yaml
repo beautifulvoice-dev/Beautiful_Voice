@@ -84,6 +84,9 @@ importers:
       '@bv/sms':
         specifier: workspace:*
         version: link:../../packages/sms
+      '@bv/wallet':
+        specifier: workspace:*
+        version: link:../../packages/wallet
       '@seed-design/css':
         specifier: 3.4.0
         version: 3.4.0

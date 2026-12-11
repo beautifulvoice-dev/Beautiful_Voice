@@ -40,7 +40,7 @@ describe('수락', () => {
     const { cards } = setup();
     const first = await cards.accept(cardId(202), { cardVersion: 1, changes: { startAt: '2026-12-09T02:00:00.000Z' } }, 'k1');
     const booking = seedHomeCards(TODAY)[0] as BookingCard;
-    cards.upsert({ ...booking, id: 'x1', customer: { id: null, name: '고객S', phone: '01000000901' } });
+    cards.upsert({ ...booking, id: 'x1', customer: { id: null, name: '고객S', phone: '01000000901', hidden: false } });
     const second = await cards.accept('x1', { cardVersion: 1, changes: {} }, 'k2');
     expect(second.customerId).not.toBe(first.customerId);
   });
@@ -76,7 +76,7 @@ describe('수락', () => {
     expect(await code(cards.accept(cardId(201), { cardVersion: 2, changes: {} }, 'k1'))).toBe('409 VERSION_CONFLICT');
     expect(await code(cards.accept(cardId(202), { cardVersion: 1, changes: {} }, 'k2'))).toBe('422 TIME_CHECK_REQUIRED');
     expect(await code(cards.accept(cardId(202), { cardVersion: 1, changes: { startAt: '2026-12-09T02:00:00.000Z' } }, 'k3'))).toBe('ok');
-    const empty: BookingCard = { ...(seedHomeCards(TODAY)[0] as BookingCard), id: 'x1', customer: { id: null, name: null, phone: null } };
+    const empty: BookingCard = { ...(seedHomeCards(TODAY)[0] as BookingCard), id: 'x1', customer: { id: null, name: null, phone: null, hidden: false } };
     cards.upsert(empty);
     expect(await code(cards.accept('x1', { cardVersion: 1, changes: {} }, 'k4'))).toBe('422 VALIDATION_FAILED');
     expect(await code(cards.accept(cardId(205), { cardVersion: 1, changes: {} }, 'k5'))).toBe('409 INVALID_TRANSITION');
@@ -87,7 +87,7 @@ describe('대체·완료·치우기', () => {
   it('같은 손님의 예약 카드가 오면 그 손님의 문의는 대기에서 빠진다', () => {
     const { cards } = setup();
     const booking = cards.pending()[0] as BookingCard;
-    cards.upsert({ ...booking, id: 'new', customer: { id: null, name: null, phone: '01000000205' } });
+    cards.upsert({ ...booking, id: 'new', customer: { id: null, name: null, phone: '01000000205', hidden: false } });
     expect(cards.pending().some(({ id }) => id === cardId(205))).toBe(false);
   });
 
@@ -95,12 +95,12 @@ describe('대체·완료·치우기', () => {
     const { cards } = setup();
     const booking = cards.pending()[0] as BookingCard;
     const inquiry = cards.pending()[4];
-    cards.upsert({ ...inquiry, id: 'q-none', customer: { id: null, name: '고객P', phone: null } });
-    cards.upsert({ ...booking, id: 'b-none', customer: { id: null, name: '고객Q', phone: null } });
+    cards.upsert({ ...inquiry, id: 'q-none', customer: { id: null, name: '고객P', phone: null, hidden: false } });
+    cards.upsert({ ...booking, id: 'b-none', customer: { id: null, name: '고객Q', phone: null, hidden: false } });
     expect(cards.pending().some(({ id }) => id === 'q-none')).toBe(true);
     // 번호 없이 고객 id만 있는 손님(네이버)도 같은 id면 대체한다.
-    cards.upsert({ ...inquiry, id: 'q-id', customer: { id: cardId(701), name: '고객R', phone: null } });
-    cards.upsert({ ...booking, id: 'b-id', channel: 'naver', customer: { id: cardId(701), name: '고객R', phone: null } });
+    cards.upsert({ ...inquiry, id: 'q-id', customer: { id: cardId(701), name: '고객R', phone: null, hidden: false } });
+    cards.upsert({ ...booking, id: 'b-id', channel: 'naver', customer: { id: cardId(701), name: '고객R', phone: null, hidden: false } });
     expect(cards.pending().some(({ id }) => id === 'q-id')).toBe(false);
   });
 
