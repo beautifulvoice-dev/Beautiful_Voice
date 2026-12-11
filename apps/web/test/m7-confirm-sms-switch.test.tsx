@@ -128,6 +128,24 @@ describe('이름만 적은 새 손님의 번호 칸(AC-M6-15·D-114)', () => {
     expect(await screen.findByText('저장했어요 · 번호가 없어 확정 문자는 안 보내요')).toBeInTheDocument();
   });
 
+  it('새 손님 A에 번호를 적은 뒤 이름을 바꿔 새 손님 B를 고르면 번호 칸은 비고, B는 번호 없이 등록된다(#276 리뷰)', async () => {
+    const customers = createMemoryCustomerApi();
+    const create = vi.spyOn(customers, 'create');
+    renderAt(recording().api, customers);
+    const sheet = await openSheet();
+    await pickCustomer(sheet, '합성새손', true);
+    await userEvent.type(within(sheet).getByRole('textbox', { name: /전화번호/ }), '010-1234-5678');
+    const nameBox = within(sheet).getByPlaceholderText('이름 두 글자');
+    await userEvent.clear(nameBox);
+    await pickCustomer(sheet, '합성다른손', true);
+    expect(within(sheet).getByRole('textbox', { name: /전화번호/ })).toHaveValue('');
+    await pickTime(sheet, '15:00');
+    await save(sheet);
+    await gone('예약 넣기');
+    expect(create.mock.calls[0]![0]).toMatchObject({ name: '합성다른손', phone: null });
+    expect(await screen.findByText('저장했어요 · 번호가 없어 확정 문자는 안 보내요')).toBeInTheDocument();
+  });
+
   it('형식이 틀린 번호는 고객도 예약도 만들지 않고 알린다', async () => {
     const customers = createMemoryCustomerApi();
     const create = vi.spyOn(customers, 'create');
