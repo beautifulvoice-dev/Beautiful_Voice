@@ -372,15 +372,18 @@ describe('고객 상세: 정보·예약·방문 이력 (명세 3 2A-2.4)', () =>
     expect(screen.queryByRole('tablist')).toBeNull();
   });
 
-  it('폰에서는 정보·기록·예약·지갑·문자 탭으로 나뉘고 예약 탭부터 보인다(W6 디자인, rev.3.1 기록 사항)', async () => {
+  it('폰에서는 지갑·기록 탭이 먼저 보이고 기록 사항이 지갑 바로 아래다(정본 M6-R12·ST-M6-21)', async () => {
     setTestWidth(390);
     renderAt('/customers/c1');
     const tabs = await screen.findByRole('tablist');
-    expect(within(tabs).getAllByRole('tab').map((t) => t.textContent)).toEqual(['정보', '기록', '예약', '지갑', '문자']);
-    expect(within(tabs).getByRole('tab', { name: '예약' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByRole('list', { name: '다가오는 예약' })).toBeInTheDocument();
-    await userEvent.click(within(tabs).getByRole('tab', { name: '기록' }));
-    expect(await screen.findByRole('region', { name: '기록 사항' })).toHaveTextContent('민감성 피부');
+    expect(within(tabs).getAllByRole('tab').map((t) => t.textContent)).toEqual(['지갑·기록', '예약', '정보', '문자']);
+    expect(within(tabs).getByRole('tab', { name: '지갑·기록' })).toHaveAttribute('aria-selected', 'true');
+    const wallet = await screen.findByRole('region', { name: '지갑' });
+    const notes = await screen.findByRole('region', { name: '기록 사항' });
+    expect(notes).toHaveTextContent('민감성 피부');
+    expect(wallet.compareDocumentPosition(notes) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await userEvent.click(within(tabs).getByRole('tab', { name: '예약' }));
+    expect(await screen.findByRole('list', { name: '다가오는 예약' })).toBeInTheDocument();
   });
 
   it('이력을 아직 받아 올 수 없으면(실제 API) "없어요"가 아니라 준비 중으로 보인다(#72 리뷰)', async () => {
