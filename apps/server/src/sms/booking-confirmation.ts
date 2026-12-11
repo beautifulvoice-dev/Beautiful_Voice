@@ -116,7 +116,7 @@ async function readInputs(client: PoolClient, shopId: string, appointmentId: str
     FROM crm.appointment a
     JOIN crm.customer c ON c.shop_id = a.shop_id AND c.id = a.customer_id
     JOIN crm.shop s ON s.id = a.shop_id
-    LEFT JOIN crm.sms_templates template ON template.shop_id = a.shop_id AND template.template_key = 'confirm_booking'
+    LEFT JOIN LATERAL (SELECT s.sms_templates->'confirm_booking'->>'body' AS body) template ON true
     WHERE a.shop_id = $1 AND a.id = $2`, [shopId, appointmentId]);
   return input;
 }

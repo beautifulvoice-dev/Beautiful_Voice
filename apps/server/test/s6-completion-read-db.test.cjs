@@ -23,15 +23,16 @@ before(async () => {
   await admin.query("INSERT INTO crm.shop (id,name) VALUES ($1,'Read S6'),($2,'Read other shop')", shops);
   await admin.query("UPDATE crm.shop SET owner_contact_phone = '01000000000' WHERE id = ANY($1::uuid[])", [shops]);
   await admin.query("INSERT INTO crm.menu (id,shop_id,name,default_price) VALUES ($1,$2,'Synthetic menu',30000)", [menu, shop]);
-  await admin.query(`INSERT INTO crm.sms_templates (id,shop_id,template_key,body) VALUES
-    ($1,$2,'post_amount','{고객 이름} / {오늘 차감 금액} / {지갑 잔액}'),
-    ($3,$2,'post_general','{고객 이름} / {매장 위치·링크}')`, [template, shop, randomUUID()]);
+  await admin.query(`UPDATE crm.shop SET sms_templates = jsonb_set(jsonb_set(sms_templates,
+      '{post_amount}', (sms_templates->'post_amount') || jsonb_build_object('id', $1::text, 'body', '{고객 이름} / {오늘 차감 금액} / {지갑 잔액}')),
+      '{post_general,body}', to_jsonb('{고객 이름} / {매장 위치·링크}'::text))
+    WHERE id = $2`, [template, shop]);
 });
 
 after(async () => {
   await db.onModuleDestroy();
   try {
-    for (const table of ['action_cards','wallet_entry','customer_pass','appointment','customer','menu','sms_templates','shop_member']) {
+    for (const table of ['action_cards','wallet_entry','customer_pass','appointment','customer','menu','shop_member']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
@@ -109,8 +110,8 @@ test('M7-R14: 원장 연락 번호가 없으면 미리 보기에 이유를 남�
 });
 
 test('D-123: 메뉴가 빈 예약에 {메뉴} 양식이 걸리면 미리 보기도 기본 문구로 보여 준다', async (t) => {
-  await admin.query("UPDATE crm.sms_templates SET body = '{고객 이름} / {메뉴} / {지갑 잔액}' WHERE id = $1", [template]);
-  t.after(() => admin.query("UPDATE crm.sms_templates SET body = '{고객 이름} / {오늘 차감 금액} / {지갑 잔액}' WHERE id = $1", [template]));
+  await admin.query("UPDATE crm.shop SET sms_templates = jsonb_set(sms_templates, '{post_amount,body}', to_jsonb('{고객 이름} / {메뉴} / {지갑 잔액}'::text)) WHERE id = $1", [shop]);
+  t.after(() => admin.query("UPDATE crm.shop SET sms_templates = jsonb_set(sms_templates, '{post_amount,body}', to_jsonb('{고객 이름} / {오늘 차감 금액} / {지갑 잔액}'::text)) WHERE id = $1", [shop]));
   const { id } = await fixture({ menuName: null });
   const result = await preview(id);
   assert.deepEqual([result.valid, result.templateSlot, result.missingVariables], [true, 'post_amount', []]);
@@ -136,7 +137,7 @@ test('횟수권을 지정하면 공유 렌더러가 차감 뒤 잔여 횟수로 
   await admin.query(`INSERT INTO crm.customer_pass (id,shop_id,customer_id,name) VALUES ($1,$2,$3,'Synthetic pass')`, [passId, shop, customer]);
   await admin.query(`INSERT INTO crm.wallet_entry (shop_id,customer_id,pass_id,unit_type,label,signed_delta)
     VALUES ($1,$2,$3,'sessions','payment',5)`, [shop, customer, passId]);
-  await admin.query("INSERT INTO crm.sms_templates (shop_id,template_key,body) VALUES ($1,'post_session','{횟수권 이름} / {남은 횟수}')", [shop]);
+  await admin.query("UPDATE crm.shop SET sms_templates = jsonb_set(sms_templates, '{post_session,body}', to_jsonb('{횟수권 이름} / {남은 횟수}'::text)) WHERE id = $1", [shop]);
   const result = await preview(id, { walletOverride: { instrument: 'pass', passId, sessions: 2 } });
   assert.deepEqual(result.deduction, { instrument: 'pass', passId, quantity: 2, rank: 1 });
   assert.deepEqual([result.valid, result.templateSlot, result.renderedPreview], [true, 'post_session', 'Synthetic pass / 3회\n문의 010-0000-0000']);
@@ -153,14 +154,14 @@ test('선불금 차감 미리 보기도 발송 때처럼 활성 대표 횟수권
     ($1,$3,$4,'Synthetic primary',true),($2,$3,$4,'Synthetic other',false)`, [primary, other, shop, customer]);
   await admin.query(`INSERT INTO crm.wallet_entry (shop_id,customer_id,pass_id,unit_type,label,signed_delta)
     VALUES ($1,$2,$3,'sessions','payment',4),($1,$2,$4,'sessions','payment',9)`, [shop, customer, primary, other]);
-  await admin.query("UPDATE crm.sms_templates SET body = '{오늘 차감 금액} / {횟수권 이름} / {남은 횟수}' WHERE id = $1", [template]);
+  await admin.query("UPDATE crm.shop SET sms_templates = jsonb_set(sms_templates, '{post_amount,body}', to_jsonb('{오늘 차감 금액} / {횟수권 이름} / {남은 횟수}'::text)) WHERE id = $1", [shop]);
   try {
     const result = await preview(id, { walletOverride: { instrument: 'prepaid', amount: 10000 } });
     assert.deepEqual([result.deduction.instrument, result.templateSlot, result.valid, result.missingVariables],
       ['prepaid', 'post_amount', true, []]);
     assert.equal(result.renderedPreview, '10,000원 / Synthetic primary / 4회\n문의 010-0000-0000');
   } finally {
-    await admin.query("UPDATE crm.sms_templates SET body = '{고객 이름} / {오늘 차감 금액} / {지갑 잔액}' WHERE id = $1", [template]);
+    await admin.query("UPDATE crm.shop SET sms_templates = jsonb_set(sms_templates, '{post_amount,body}', to_jsonb('{고객 이름} / {오늘 차감 금액} / {지갑 잔액}'::text)) WHERE id = $1", [shop]);
   }
 });
 

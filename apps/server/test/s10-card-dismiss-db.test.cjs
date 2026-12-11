@@ -32,7 +32,7 @@ after(async () => {
   try {
     await database.onModuleDestroy();
     const tables = ['sms_messages', 'event_log', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment',
-      'customer', 'menu', 'sms_templates', 'idempotency_key'];
+      'customer', 'menu', 'idempotency_key'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
   } finally {

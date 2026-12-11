@@ -14,7 +14,9 @@ import { recoverPreVisitReminders } from '../sms/pre-visit-sync';
 export const TEMPLATE_KEYS: readonly SmsTemplateKey[] = ['pre_visit', 'post_session', 'post_amount', 'post_general'];
 const SMS_MAX_BYTES = 90;
 
-const COLUMNS = `id, template_key AS key, body, version, updated_at AS "updatedAt"`;
+// 양식은 매장 칸(crm.shop.sms_templates, 054)의 키별 값이다. 화면 API 모양(id·version)은 그대로 둔다.
+const ENTRIES = `SELECT (t.value->>'id')::uuid AS id, t.key, t.value->>'body' AS body, (t.value->>'version')::integer AS version,
+    (t.value->>'updated_at')::timestamptz AS "updatedAt"`;
 interface TemplateRow {
   id: string;
   key: SmsTemplateKey;
@@ -27,9 +29,9 @@ interface TemplateRow {
 export class SmsTemplateService {
   async list(client: PoolClient, shopId: string): Promise<SmsTemplate[]> {
     const { rows } = await client.query<TemplateRow>(
-      `SELECT ${COLUMNS} FROM crm.sms_templates
-        WHERE shop_id = $1 AND template_key = ANY($2::text[])
-        ORDER BY array_position($2::text[], template_key)`,
+      `${ENTRIES} FROM crm.shop s, jsonb_each(s.sms_templates) t
+        WHERE s.id = $1 AND t.key = ANY($2::text[])
+        ORDER BY array_position($2::text[], t.key)`,
       [shopId, TEMPLATE_KEYS],
     );
     return rows.map(toTemplate);
@@ -41,8 +43,8 @@ export class SmsTemplateService {
     if (!UUID.test(templateId)) throw templateNotFound();
     await lockShopWrites(client, shopId);
     const { rows: [row] } = await client.query<TemplateRow>(
-      `SELECT ${COLUMNS} FROM crm.sms_templates
-        WHERE shop_id = $1 AND id = $2 AND template_key = ANY($3::text[]) FOR UPDATE`,
+      `${ENTRIES} FROM (SELECT sms_templates FROM crm.shop WHERE id = $1 FOR UPDATE) s, jsonb_each(s.sms_templates) t
+        WHERE t.value->>'id' = $2 AND t.key = ANY($3::text[])`,
       [shopId, templateId, TEMPLATE_KEYS],
     );
     if (!row) throw templateNotFound();
@@ -60,11 +62,14 @@ export class SmsTemplateService {
       throw new ApiError(409, 'VERSION_CONFLICT', '다른 곳에서 먼저 고쳤어요. 새로 불러와 주세요.', { current: toTemplate(row) });
     }
 
+    // 본문만 바꾼다. 판 +1과 시각은 트리거(guard_shop_sms_templates)가 올린다.
     const { rows: [saved] } = await client.query<TemplateRow>(
-      `UPDATE crm.sms_templates SET body = $3
-        WHERE shop_id = $1 AND id = $2 AND version = $4
-        RETURNING ${COLUMNS}`,
-      [shopId, templateId, body, version],
+      `WITH updated AS (
+         UPDATE crm.shop SET sms_templates = jsonb_set(sms_templates, ARRAY[$2::text, 'body'], to_jsonb($3::text))
+          WHERE id = $1 AND (sms_templates->$2::text->>'version')::integer = $4
+          RETURNING sms_templates)
+       ${ENTRIES} FROM updated, jsonb_each(updated.sms_templates) t WHERE t.key = $2::text`,
+      [shopId, row.key, body, version],
     );
     if (saved!.key === 'pre_visit') await recoverPreVisitReminders(client, shopId);
     return toTemplate(saved!);

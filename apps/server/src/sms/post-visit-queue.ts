@@ -60,7 +60,7 @@ export async function queueApprovedPostVisit(
       AND card.customer_id = a.customer_id AND card.cycle_seq = a.cycle_seq
     JOIN crm.customer c ON c.shop_id = a.shop_id AND c.id = a.customer_id
     JOIN crm.shop s ON s.id = a.shop_id
-    LEFT JOIN crm.sms_templates template ON template.shop_id = a.shop_id AND template.template_key = $4
+    LEFT JOIN LATERAL (SELECT s.sms_templates->$4::text->>'body' AS body) template ON true
     LEFT JOIN crm.customer_pass pass ON pass.shop_id = a.shop_id AND pass.customer_id = a.customer_id
       AND pass.is_primary AND pass.is_active
     WHERE a.shop_id = $1 AND a.id = $2 AND card.id = $3 AND a.status = 'completed'

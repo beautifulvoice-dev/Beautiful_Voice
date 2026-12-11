@@ -47,7 +47,7 @@ before(async () => {
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'S6 revert shop'), ($2, 'S6 revert other shop')", shops);
   await admin.query("UPDATE crm.shop SET owner_contact_phone = '01000000000' WHERE id = ANY($1::uuid[])", [shops]);
   await admin.query("INSERT INTO crm.menu (id, shop_id, name, default_price) VALUES ($1, $2, 'Synthetic menu', 30000)", [menu, shop]);
-  await admin.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'post_amount', '{오늘 차감 금액} / {지갑 잔액}')", [shop]);
+  await admin.query("UPDATE crm.shop SET sms_templates = jsonb_set(sms_templates, '{post_amount,body}', to_jsonb('{오늘 차감 금액} / {지갑 잔액}'::text)) WHERE id = $1", [shop]);
   await admin.query('INSERT INTO crm.shop_member (shop_id, user_id) VALUES ($1, $2)', [shop, owner]);
   class TestModule {}
   Module({ controllers: [AppointmentM1Controller], providers: [DatabaseService, AppointmentM1Service] })(TestModule);
@@ -62,7 +62,7 @@ after(async () => {
     await app?.close();
     await database.onModuleDestroy();
     const tables = ['sms_messages', 'event_log', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment',
-      'customer', 'menu', 'sms_templates', 'idempotency_key', 'shop_member'];
+      'customer', 'menu', 'idempotency_key', 'shop_member'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
   } finally {
@@ -182,7 +182,7 @@ test('예정 → 완료(수동)는 되돌리기가 아니라 회차·경고가 �
 test('상태 PATCH는 수동 완료 때 사전 문자를 취소하고 예정으로 돌아올 때 다시 예약한다', async () => {
   const customerId = await customer('01000000422');
   const appointmentId = randomUUID();
-  await admin.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'pre_visit', 'Synthetic reminder')", [shop]);
+  await admin.query("UPDATE crm.shop SET sms_templates = jsonb_set(sms_templates, '{pre_visit,body}', to_jsonb('Synthetic reminder'::text)) WHERE id = $1", [shop]);
   await admin.query(`INSERT INTO crm.appointment (id, shop_id, customer_id, start_at, duration_min, status, created_source)
     VALUES ($1, $2, $3, now() + interval '7 days', 60, 'cancelled', 'web_manual')`, [appointmentId, shop, customerId]);
   const reminder = async () => (await admin.query(`SELECT id, status, cancel_reason FROM crm.sms_messages

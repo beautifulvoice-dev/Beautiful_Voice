@@ -43,11 +43,9 @@ export async function openShop(client: ClientBase, input: { name: string; ownerC
   const shopId = shop!.id;
   // 원장 자리. 카카오 ID는 초대를 쓸 때(A1-2) 묶는다.
   await client.query('INSERT INTO crm.shop_member (shop_id, user_id) VALUES ($1, $2)', [shopId, randomUUID()]);
-  // 문자 양식 표는 매장 범위(app.shop_id) 정책만 있다. 이 트랜잭션 안에서만 새 매장으로 둔다.
+  // 기본 문자 양식은 crm.shop.sms_templates 칸 기본값으로 함께 생긴다(054).
+  // 원장 번호 고치기(045 provision_update_current_shop)는 지금 매장만 되므로 이 트랜잭션 안에서 새 매장으로 둔다.
   await client.query("SELECT set_config('app.shop_id', $1, true)", [shopId]);
-  await client.query(`
-    INSERT INTO crm.sms_templates (shop_id, template_key, body)
-    SELECT $1, template_key, body FROM crm.default_sms_templates()`, [shopId]);
   if (phone?.ok) {
     await client.query('UPDATE crm.shop SET owner_contact_phone = $2 WHERE id = $1', [shopId, phone.phone]);
   }
