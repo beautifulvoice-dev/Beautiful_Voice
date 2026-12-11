@@ -75,7 +75,7 @@ export class AppointmentM1Service {
     const { items, nextCursor } = toPage(rows, limit, (row) => ({ v: row.start_cursor, id: row.id }));
     const appointments: CustomerAppointment[] = await withConflicts(client, shopId, items);
     if (past) {
-      const byAppointment = await visitDeductions(client, shopId, appointments.map((a) => a.id));
+      const byAppointment = await visitDeductions(client, shopId, customerId, appointments.map((a) => a.id));
       for (const a of appointments) a.deductions = byAppointment.get(a.id) ?? [];
     }
     return { success: true, data: { appointments, nextCursor }, error: null };
@@ -599,7 +599,7 @@ function appointmentNotFound(): ApiError<'NOT_FOUND'> {
  * 방문 기록의 차감(M8-R7): 이 예약들의 완료 카드 차감 거래. 지움 표시한 거래는 뺀다(D-150, 지갑 이력과 같다).
  * cancelled = 24시간 되돌리기로 이 차감을 되돌린 차감취소 거래가 있다(M8-R18 — 방문 기록은 그대로 둔다).
  */
-async function visitDeductions(client: PoolClient, shopId: string, appointmentIds: string[]): Promise<Map<string, VisitDeduction[]>> {
+async function visitDeductions(client: PoolClient, shopId: string, customerId: string, appointmentIds: string[]): Promise<Map<string, VisitDeduction[]>> {
   const out = new Map<string, VisitDeduction[]>();
   if (appointmentIds.length === 0) return out;
   const { rows } = await client.query<{
@@ -610,9 +610,10 @@ async function visitDeductions(client: PoolClient, shopId: string, appointmentId
                      WHERE c.shop_id = e.shop_id AND c.reverses_entry_id = e.id AND c.deleted_at IS NULL) AS cancelled
        FROM crm.wallet_entry e
        LEFT JOIN crm.customer_pass p ON p.shop_id = e.shop_id AND p.id = e.pass_id
-      WHERE e.shop_id = $1 AND e.appointment_id = ANY($2::uuid[]) AND e.label = 'deduct' AND e.deleted_at IS NULL
+      WHERE e.shop_id = $1 AND e.customer_id = $3 AND e.appointment_id = ANY($2::uuid[]) AND e.label = 'deduct' AND e.deleted_at IS NULL
       ORDER BY e.appointment_id, e.cycle_seq, e.id`,
-    [shopId, appointmentIds]);
+    // 이 고객 지갑에서 빠진 차감만 — 완료 뒤 예약의 고객을 바꿔도 이전 고객의 차감이 따라오지 않는다(#269 리뷰).
+    [shopId, appointmentIds, customerId]);
   for (const r of rows) {
     const list = out.get(r.appointment_id) ?? [];
     list.push({ entryId: r.entry_id, unitType: r.unit_type, passName: r.pass_name, amount: r.amount, cancelled: r.cancelled });

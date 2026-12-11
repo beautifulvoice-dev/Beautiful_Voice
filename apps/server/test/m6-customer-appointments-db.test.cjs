@@ -203,6 +203,15 @@ test('when=past: 완료 카드 차감이 붙는다 — 선불금·횟수권 이�
   assert.deepEqual(byId[third], [], '지움 표시한 차감은 보이지 않는다');
 });
 
+test('when=past: 예약 고객을 바꿨으면 다른 고객 지갑에서 빠진 차감은 붙지 않는다 (#269 리뷰)', async () => {
+  const before = await customer(shopA, '합성 이전 손님');
+  const after = await customer(shopA, '합성 바뀐 손님');
+  const visit = await book(shopA, after, -5, 'completed');
+  await deduct(shopA, before, visit, { amount: 50000 });
+  const res = await get(`/api/customers/${after}/appointments?when=past`);
+  assert.deepEqual(res.body.data.appointments.find((a) => a.id === visit).deductions, []);
+});
+
 test('when=past: 커서로 이어 읽고, 다른 매장 고객은 404', async () => {
   const c = await customer(shopA, '합성 지난 쪽');
   const ids = [];
