@@ -290,13 +290,15 @@ paths:
     parameters: [{$ref: '#/components/parameters/CustomerId'}]
     get:
       security: [{ownerSession: []}, {appBearer: []}]
-      summary: 이 고객의 예약 목록. when=upcoming = 상태 예정(scheduled)이고 시작이 지금 이후인 예약(고객을 숨길 때 "예정 예약 N건이 남아 있습니다", 정본 M6-R9)
+      summary: 이 고객의 예약 목록. when=upcoming = 예정이고 시작이 지금 이후(숨길 때 경고, M6-R9), when=past = 시작이 지난 예약과 그 차감(방문 기록, M6-R13)
       description: |
-        시작·ID 오름차순, 커서 페이지. 항목은 캘린더 예약 목록과 같은 Appointment다. 숨긴 고객도 읽힌다.
-        다른 매장 고객·없는 고객·uuid가 아닌 id는 404 NOT_FOUND. when은 지금 upcoming 하나만 받는다(지난 방문 이력은 다음 계약에서 값을 더한다).
+        upcoming: 상태 scheduled이고 시작이 지금 이후, 시작·ID 오름차순.
+        past: 시작이 지금 이전인 예약(완료·노쇼·취소·아직 표시 안 한 예정, 무효 제외), 시작·ID 내림차순(최근 먼저).
+        past 항목에는 deductions(완료 카드 차감 거래, 지움 표시한 거래 제외)가 붙는다 — 손으로 완료했거나 차감이 없으면 빈 배열. upcoming 항목에는 없다.
+        커서 페이지. 숨긴 고객도 읽힌다. 다른 매장 고객·없는 고객·uuid가 아닌 id는 404 NOT_FOUND.
         예약 목록(GET /api/appointments)처럼 늘 공통 응답 { success, data, error }다.
       parameters:
-        - {in: query, name: when, required: true, schema: {type: string, enum: [upcoming]}, description: '없으면 422 VALIDATION_FAILED(when REQUIRED), 다른 값·여러 번이면 when INVALID_VALUE'}
+        - {in: query, name: when, required: true, schema: {type: string, enum: [upcoming, past]}, description: '없으면 422 VALIDATION_FAILED(when REQUIRED), 다른 값·여러 번이면 when INVALID_VALUE'}
         - {in: query, name: cursor, schema: {type: string}, description: 이전 페이지가 돌려준 불투명 커서}
         - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
       responses:
@@ -313,7 +315,7 @@ paths:
                     type: object
                     required: [appointments, nextCursor]
                     properties:
-                      appointments: {type: array, items: {$ref: '#/components/schemas/Appointment'}}
+                      appointments: {type: array, items: {$ref: '#/components/schemas/CustomerAppointment'}}
                       nextCursor: {type: [string, 'null']}
                   error: {type: 'null'}
         '400': {$ref: '#/components/responses/AppointmentListError'} # INVALID_CURSOR / INVALID_LIMIT
@@ -706,6 +708,22 @@ components:
       properties:
         version: {type: integer, minimum: 1}
         status: {enum: [scheduled, completed, cancelled, no_show, voided], description: 'voided = 24시간 되돌리기(되돌리기 대상 예약만, PATCH에서만)'}
+    CustomerAppointment:
+      description: 고객의 예약 목록 항목. when=past면 deductions(방문 기록의 차감, 정본 M6-R13·M8-R7)가 붙는다.
+      allOf:
+        - {$ref: '#/components/schemas/Appointment'}
+        - type: object
+          properties:
+            deductions: {type: array, items: {$ref: '#/components/schemas/VisitDeduction'}}
+    VisitDeduction:
+      type: object
+      required: [entryId, unitType, passName, amount, cancelled]
+      properties:
+        entryId: {type: string, format: uuid, description: 지갑 차감 거래 id}
+        unitType: {type: string, enum: [amount, sessions], description: 'amount = 선불금(원), sessions = 횟수권(회)'}
+        passName: {type: [string, 'null'], description: 횟수권 이름. 선불금이면 null}
+        amount: {type: integer, minimum: 1, description: 차감한 원 또는 횟수(양수)}
+        cancelled: {type: boolean, description: '24시간 되돌리기로 차감취소 거래가 생겼으면 true(방문 기록은 그대로, M8-R18)'}
     Appointment:
       allOf:
         - {$ref: '#/components/schemas/AppointmentFields'}

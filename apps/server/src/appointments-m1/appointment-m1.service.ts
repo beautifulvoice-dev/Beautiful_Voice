@@ -1,6 +1,7 @@
 import type {
   Appointment, AppointmentListResponse, AppointmentSaved, AppointmentStatus, AppointmentStatusPatch, BookingWarning,
-  RevertibleAppointment, RevertibleAppointmentListResponse, UndoBlockedDetails,
+  CustomerAppointment, CustomerAppointmentListResponse, RevertibleAppointment, RevertibleAppointmentListResponse, UndoBlockedDetails,
+  VisitDeduction,
 } from '@bv/contracts';
 import { changeStatus, OCCUPYING } from '@bv/scheduling/appointment-status';
 import type { Closure, Interval, ShopHours } from '@bv/scheduling/booking';
@@ -45,28 +46,39 @@ export class AppointmentM1Service {
   }
 
   /**
-   * 한 고객의 예정 예약(GET /api/customers/{id}/appointments?when=upcoming, 정본 M6-R9·ST-M6-18).
-   * 상태 scheduled이고 시작이 지금 이후인 것만, 시작·id 오름차순. 고객을 숨길 때 "예정 예약 N건"을 보이려고 읽는다.
-   * 이 매장 고객이 아니면(없거나 다른 매장, uuid 아님) 404 — 매장 격리는 shop_id 조건과 RLS가 같이 막는다.
+   * 이 고객의 예약(GET /api/customers/{id}/appointments). 이 매장 고객이 아니면(없거나 다른 매장, uuid 아님) 404.
+   * upcoming: scheduled이고 시작이 지금 이후, 시작·id 오름차순 — 고객을 숨길 때 "예정 예약 N건"(정본 M6-R9·ST-M6-18).
+   * past: 시작이 지금 이전(무효 제외), 시작·id 내림차순 + 예약마다 완료 카드 차감 — 방문 기록(M6-R13·M8-R7, ST-M6-22).
    */
   async listForCustomer(client: PoolClient, shopId: string, customerId: string, query: {
     when: unknown; cursor?: string | string[]; limit?: string | string[];
-  }): Promise<AppointmentListResponse> {
+  }): Promise<CustomerAppointmentListResponse> {
     if (query.when === undefined) throw invalid([{ field: 'when', code: 'REQUIRED' }]);
-    if (query.when !== 'upcoming') throw invalid([{ field: 'when', code: 'INVALID_VALUE' }]);
+    if (query.when !== 'upcoming' && query.when !== 'past') throw invalid([{ field: 'when', code: 'INVALID_VALUE' }]);
+    const past = query.when === 'past';
     const limit = parseLimit(query.limit);
     const cursor = decodeTimestampCursor(query.cursor);
     if (!UUID.test(customerId)) throw customerNotFound();
     const { rowCount } = await client.query('SELECT 1 FROM crm.customer WHERE shop_id = $1 AND id = $2', [shopId, customerId]);
     if (rowCount === 0) throw customerNotFound();
     const { rows } = await client.query<ViewRow & { start_cursor: string }>(
-      `${VIEW_SELECT}
-        WHERE a.shop_id = $1 AND a.customer_id = $2 AND a.status = 'scheduled' AND a.start_at > clock_timestamp()
-          AND ($3::timestamptz IS NULL OR (a.start_at, a.id) > ($3::timestamptz, $4::uuid))
-        ORDER BY a.start_at, a.id LIMIT $5`,
+      past
+        ? `${VIEW_SELECT}
+            WHERE a.shop_id = $1 AND a.customer_id = $2 AND a.status <> 'voided' AND a.start_at <= clock_timestamp()
+              AND ($3::timestamptz IS NULL OR (a.start_at, a.id) < ($3::timestamptz, $4::uuid))
+            ORDER BY a.start_at DESC, a.id DESC LIMIT $5`
+        : `${VIEW_SELECT}
+            WHERE a.shop_id = $1 AND a.customer_id = $2 AND a.status = 'scheduled' AND a.start_at > clock_timestamp()
+              AND ($3::timestamptz IS NULL OR (a.start_at, a.id) > ($3::timestamptz, $4::uuid))
+            ORDER BY a.start_at, a.id LIMIT $5`,
       [shopId, customerId, cursor?.v ?? null, cursor?.id ?? null, limit + 1]);
     const { items, nextCursor } = toPage(rows, limit, (row) => ({ v: row.start_cursor, id: row.id }));
-    return { success: true, data: { appointments: await withConflicts(client, shopId, items), nextCursor }, error: null };
+    const appointments: CustomerAppointment[] = await withConflicts(client, shopId, items);
+    if (past) {
+      const byAppointment = await visitDeductions(client, shopId, customerId, appointments.map((a) => a.id));
+      for (const a of appointments) a.deductions = byAppointment.get(a.id) ?? [];
+    }
+    return { success: true, data: { appointments, nextCursor }, error: null };
   }
 
   /**
@@ -581,6 +593,33 @@ export function invalid(fields: FieldError[]): ApiError<'VALIDATION_FAILED'> {
 
 function appointmentNotFound(): ApiError<'NOT_FOUND'> {
   return notFound('예약을 찾을 수 없습니다.');
+}
+
+/**
+ * 방문 기록의 차감(M8-R7): 이 예약들의 완료 카드 차감 거래. 지움 표시한 거래는 뺀다(D-150, 지갑 이력과 같다).
+ * cancelled = 24시간 되돌리기로 이 차감을 되돌린 차감취소 거래가 있다(M8-R18 — 방문 기록은 그대로 둔다).
+ */
+async function visitDeductions(client: PoolClient, shopId: string, customerId: string, appointmentIds: string[]): Promise<Map<string, VisitDeduction[]>> {
+  const out = new Map<string, VisitDeduction[]>();
+  if (appointmentIds.length === 0) return out;
+  const { rows } = await client.query<{
+    appointment_id: string; entry_id: string; unit_type: 'amount' | 'sessions'; pass_name: string | null; amount: number; cancelled: boolean;
+  }>(
+    `SELECT e.appointment_id, e.id AS entry_id, e.unit_type, p.name AS pass_name, -e.signed_delta AS amount,
+            EXISTS (SELECT 1 FROM crm.wallet_entry c
+                     WHERE c.shop_id = e.shop_id AND c.reverses_entry_id = e.id AND c.deleted_at IS NULL) AS cancelled
+       FROM crm.wallet_entry e
+       LEFT JOIN crm.customer_pass p ON p.shop_id = e.shop_id AND p.id = e.pass_id
+      WHERE e.shop_id = $1 AND e.customer_id = $3 AND e.appointment_id = ANY($2::uuid[]) AND e.label = 'deduct' AND e.deleted_at IS NULL
+      ORDER BY e.appointment_id, e.cycle_seq, e.id`,
+    // 이 고객 지갑에서 빠진 차감만 — 완료 뒤 예약의 고객을 바꿔도 이전 고객의 차감이 따라오지 않는다(#269 리뷰).
+    [shopId, appointmentIds, customerId]);
+  for (const r of rows) {
+    const list = out.get(r.appointment_id) ?? [];
+    list.push({ entryId: r.entry_id, unitType: r.unit_type, passName: r.pass_name, amount: r.amount, cancelled: r.cancelled });
+    out.set(r.appointment_id, list);
+  }
+  return out;
 }
 
 function customerNotFound(): ApiError<'NOT_FOUND'> {
