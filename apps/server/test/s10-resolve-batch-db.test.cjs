@@ -27,7 +27,7 @@ after(async () => {
   try {
     await database.onModuleDestroy();
     const tables = ['completion_batch_items', 'batch_job', 'sms_messages', 'event_log', 'action_cards', 'wallet_entry',
-      'customer_pass', 'appointment', 'customer', 'menu', 'sms_templates', 'idempotency_key'];
+      'customer_pass', 'appointment', 'customer', 'menu', 'idempotency_key'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
   } finally {
@@ -42,7 +42,7 @@ async function newShop() {
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'S10 batch shop')", [shop]);
   await admin.query("UPDATE crm.shop SET owner_contact_phone = '01000000000' WHERE id = ANY($1::uuid[])", [[shop]]);
   await admin.query("INSERT INTO crm.menu (id, shop_id, name, default_price) VALUES ($1, $2, 'Synthetic menu', 30000)", [menu, shop]);
-  await admin.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'post_amount', '{오늘 차감 금액} / {지갑 잔액}')", [shop]);
+  await admin.query("UPDATE crm.shop SET sms_templates = jsonb_set(sms_templates, '{post_amount,body}', to_jsonb('{오늘 차감 금액} / {지갑 잔액}'::text)) WHERE id = $1", [shop]);
   return { shop, menu };
 }
 
@@ -130,7 +130,7 @@ test('문자를 받지 않거나 번호가 없는 고객은 양식이 없어도 
   const optedOut = await card(s, 'Synthetic optional', { phone: null, optOut: true });
   const noPhone = await card(s, 'Synthetic no phone', { phone: null, startedAgo: '80 min' });
   await card(s, 'Synthetic required');
-  await admin.query('DELETE FROM crm.sms_templates WHERE shop_id = $1', [s.shop]);
+  await admin.query("UPDATE crm.shop SET sms_templates = '{}'::jsonb WHERE id = $1", [s.shop]);
   const { result } = await batch(s.shop);
   assert.deepEqual(result.completedWithoutSms, [
     { cardId: noPhone.cardId, customerName: noPhone.name }, { cardId: optedOut.cardId, customerName: optedOut.name }]);

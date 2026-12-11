@@ -27,14 +27,14 @@ before(async () => {
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'S6 shop'), ($2, 'S6 other shop')", shops);
   await admin.query("UPDATE crm.shop SET owner_contact_phone = '01000000000' WHERE id = ANY($1::uuid[])", [shops]);
   await admin.query("INSERT INTO crm.menu (id, shop_id, name, default_price) VALUES ($1, $2, 'Synthetic menu', 30000)", [menu, shop]);
-  await admin.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'post_amount', '{오늘 차감 금액} / {지갑 잔액}')", [shop]);
+  await admin.query("UPDATE crm.shop SET sms_templates = jsonb_set(sms_templates, '{post_amount,body}', to_jsonb('{오늘 차감 금액} / {지갑 잔액}'::text)) WHERE id = $1", [shop]);
 });
 
 after(async () => {
   try {
     await database.onModuleDestroy();
     const tables = ['sms_messages', 'event_log', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment',
-      'customer', 'menu', 'sms_templates', 'idempotency_key'];
+      'customer', 'menu', 'idempotency_key'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
   } finally {
@@ -173,7 +173,7 @@ test('원장이 고른 횟수권은 잔여보다 많이 차감해 음수로 기�
     VALUES ($1, $2, $3, 'Synthetic pass', $4, 'Synthetic menu')`, [passId, shop, card.customerId, menu]);
   await admin.query(`INSERT INTO crm.wallet_entry (shop_id, customer_id, pass_id, unit_type, label, signed_delta)
     VALUES ($1, $2, $3, 'sessions', 'payment', 3)`, [shop, card.customerId, passId]);
-  await admin.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'post_session', '{횟수권 이름} / {남은 횟수}')", [shop]);
+  await admin.query("UPDATE crm.shop SET sms_templates = jsonb_set(sms_templates, '{post_session,body}', to_jsonb('{횟수권 이름} / {남은 횟수}'::text)) WHERE id = $1", [shop]);
 
   const { result } = await approve(card, { walletOverride: { instrument: 'pass', passId, sessions: 4 } });
   assert.deepEqual([result.outcome, result.deduction.instrument, result.deduction.remainingSessions, result.message.status],

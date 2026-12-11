@@ -161,7 +161,8 @@ export async function previewCompletionAction(
      WHERE shop_id = $1 AND appointment_id = $2 AND label IN ('deduct', 'deduct_cancel') AND deleted_at IS NULL`, [shopId, card.appointmentId]);
   if (linked?.net !== null && linked?.net !== undefined && Number(linked.net) < 0) warnings.push({ code: 'DUPLICATE_DEDUCTION' });
   const { rows: [template] } = await client.query<{ id: string; body: string }>(
-    'SELECT id, body FROM crm.sms_templates WHERE shop_id = $1 AND template_key = $2', [shopId, templateSlot]);
+    `SELECT sms_templates->$2::text->>'id' AS id, sms_templates->$2::text->>'body' AS body
+       FROM crm.shop WHERE id = $1 AND sms_templates ? $2::text`, [shopId, templateSlot]);
   const baseline = {
     templateId: template?.id ?? null, templateSlot, deduction,
     cardVersion: card.cardVersion, customerVersion: card.customerVersion,

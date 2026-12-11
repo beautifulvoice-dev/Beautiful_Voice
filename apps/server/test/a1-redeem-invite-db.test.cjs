@@ -21,7 +21,7 @@ before(async () => {
 after(async () => {
   try {
     await database.onModuleDestroy();
-    for (const table of ['event_log', 'sms_templates', 'shop_member']) {
+    for (const table of ['event_log', 'shop_member']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [created]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [created]);

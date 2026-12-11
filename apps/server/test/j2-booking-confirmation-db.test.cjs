@@ -32,15 +32,15 @@ const systemDb = { withSystem: (run) => as('bv_system', null, run) };
 async function fixture(t, { startAt, customerPhone = phone, optOut = false } = {}) {
   const [shopId, customerId, appointmentId] = Array.from({ length: 3 }, () => randomUUID());
   t.after(async () => {
-    for (const table of ['event_log', 'sms_messages', 'sms_templates', 'appointment', 'customer']) {
+    for (const table of ['event_log', 'sms_messages', 'appointment', 'customer']) {
       await pool.query(`DELETE FROM crm.${table} WHERE shop_id = $1`, [shopId]);
     }
     await pool.query('DELETE FROM crm.shop WHERE id = $1', [shopId]);
   });
   await pool.query("INSERT INTO crm.shop (id, name) VALUES ($1, '합성 매장')", [shopId]);
   await pool.query("UPDATE crm.shop SET owner_contact_phone = '01000000000' WHERE id = $1", [shopId]);
-  await pool.query(`INSERT INTO crm.sms_templates (shop_id, template_key, body)
-    VALUES ($1, 'confirm_booking', '[{매장 이름}] {고객 이름}님, {예약 날짜·시간} 예약되었습니다. 감사합니다.')`, [shopId]);
+  await pool.query(`UPDATE crm.shop SET sms_templates = jsonb_set(sms_templates, '{confirm_booking,body}',
+    to_jsonb('[{매장 이름}] {고객 이름}님, {예약 날짜·시간} 예약되었습니다. 감사합니다.'::text)) WHERE id = $1`, [shopId]);
   await pool.query(`INSERT INTO crm.customer (id, shop_id, name, phone, sms_opt_out, created_source)
     VALUES ($1, $2, '합성 손님', $3, $4, 'web_manual')`, [customerId, shopId, customerPhone, optOut]);
   await pool.query(`INSERT INTO crm.appointment (id, shop_id, customer_id, start_at, duration_min, created_source)

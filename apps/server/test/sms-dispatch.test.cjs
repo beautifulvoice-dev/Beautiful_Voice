@@ -52,14 +52,14 @@ async function asApp(shopId, run) {
 async function fixture(t, startAt = start) {
   const [shopId, customerId, appointmentId] = Array.from({ length: 3 }, () => randomUUID());
   t.after(async () => {
-    for (const table of ['event_log', 'sms_messages', 'action_cards', 'sms_templates', 'appointment', 'customer']) {
+    for (const table of ['event_log', 'sms_messages', 'action_cards', 'appointment', 'customer']) {
       await pool.query('DELETE FROM crm.' + table + ' WHERE shop_id = $1', [shopId]);
     }
     await pool.query('DELETE FROM crm.shop WHERE id = $1', [shopId]);
   });
   await pool.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic dispatch')", [shopId]);
   await pool.query("UPDATE crm.shop SET owner_contact_phone = '01000000000' WHERE id = $1", [shopId]);
-  await pool.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'pre_visit', 'Reminder')", [shopId]);
+  await pool.query("UPDATE crm.shop SET sms_templates = jsonb_set(sms_templates, '{pre_visit,body}', to_jsonb('Reminder'::text)) WHERE id = $1", [shopId]);
   await pool.query("INSERT INTO crm.customer (id, shop_id, name, phone, created_source) VALUES ($1,$2,'Fixture',$3,'web_manual')",
     [customerId, shopId, phone]);
   await pool.query("INSERT INTO crm.appointment (id, shop_id, customer_id, start_at, duration_min, created_source) VALUES ($1,$2,$3,$4,60,'web_manual')",
@@ -71,7 +71,7 @@ async function fixture(t, startAt = start) {
     fillOwnerPhone: () => asApp(shopId, (client) => new SettingsService().saveShopInfo(client, shopId, {
       refundPolicy: null, naverPlaceUrl: null, instagramUrl: null, landingUrl: null, locationText: null, ownerContactPhone: '010-0000-0000',
     })),
-    editTemplate: (body) => pool.query("UPDATE crm.sms_templates SET body = $2 WHERE shop_id = $1 AND template_key = 'pre_visit'", [shopId, body]),
+    editTemplate: (body) => pool.query("UPDATE crm.shop SET sms_templates = jsonb_set(sms_templates, '{pre_visit,body}', to_jsonb($2::text)) WHERE id = $1", [shopId, body]),
     async seedApproved() {
       await pool.query("UPDATE crm.appointment SET status = 'completed' WHERE shop_id = $1 AND id = $2", [shopId, appointmentId]);
       const { rows: [card] } = await pool.query(`INSERT INTO crm.action_cards
@@ -177,7 +177,7 @@ test('an AI-applied booking delays the same-day 08:00 pre-visit by 10 minutes an
 test('a Naver booking with a mobile number gets the same pre-visit schedule (S6-R4)', async (t) => {
   const [shopId, customerId, appointmentId] = Array.from({ length: 3 }, () => randomUUID());
   t.after(async () => {
-    for (const table of ['event_log', 'sms_messages', 'sms_templates', 'appointment', 'customer']) {
+    for (const table of ['event_log', 'sms_messages', 'appointment', 'customer']) {
       await pool.query('DELETE FROM crm.' + table + ' WHERE shop_id = $1', [shopId]);
     }
     await pool.query('DELETE FROM crm.shop WHERE id = $1', [shopId]);
@@ -188,7 +188,7 @@ test('a Naver booking with a mobile number gets the same pre-visit schedule (S6-
   await pool.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic naver')", [shopId]);
   // 원장 연락 번호가 비면 문자를 만들지 않는다(M7-R14).
   await pool.query("UPDATE crm.shop SET owner_contact_phone = '01000000000' WHERE id = $1", [shopId]);
-  await pool.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'pre_visit', 'Reminder')", [shopId]);
+  await pool.query("UPDATE crm.shop SET sms_templates = jsonb_set(sms_templates, '{pre_visit,body}', to_jsonb('Reminder'::text)) WHERE id = $1", [shopId]);
   await pool.query("INSERT INTO crm.customer (id, shop_id, name, phone, created_source) VALUES ($1,$2,'Fixture',$3,'naver')",
     [customerId, shopId, phone]);
   await pool.query(`INSERT INTO crm.appointment (id, shop_id, customer_id, start_at, duration_min, created_source)
