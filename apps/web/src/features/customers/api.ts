@@ -17,7 +17,7 @@ import { useOptionalSession } from '@/features/auth/session';
 import { FAKE_API } from '@/lib/apiMode';
 import { http } from '@/lib/http';
 import { createHttpCustomerApi } from './httpApi';
-import type { Customer, CustomerDetail, CustomerNote, Visit } from './model';
+import { hangulInitials, type Customer, type CustomerDetail, type CustomerNote, type Visit } from './model';
 import { seedCustomers, seedCustomersWithScene } from './mockData';
 
 export class CustomerValidationError extends Error {
@@ -89,10 +89,15 @@ export interface CustomerApi {
   create(input: NewCustomerInput, options?: CustomerWriteOptions): Promise<Customer>;
   update(id: string, patch: CustomerPatch, options?: CustomerWriteOptions): Promise<Customer>;
   /**
-   * 비활성화(삭제 대신)·재활성화(BEA-173, 고객 PATCH { active }). 예약·지갑 기록은 그대로, 예약은 취소되지 않는다(결정 R30·S4).
+   * 숨기기(삭제 대신)·되살리기(BEA-173, 고객 PATCH { active }). 예약·지갑 기록은 그대로, 예약은 취소되지 않는다(정본 M6-R9).
    * 이미 그 상태면 최신 행을 돌려준다.
    */
   setActive(id: string, active: boolean, options?: CustomerWriteOptions): Promise<Customer>;
+  /**
+   * 이 고객의 예정 예약 수 — 상태 예정이고 시작이 지금 이후(GET …/appointments?when=upcoming, 정본 M6-R9).
+   * 숨기기 확인 창의 "예정 예약 N건이 남아 있습니다"에 쓴다. 한 쪽(100건)만 세고, 더 있으면 more.
+   */
+  countUpcoming(customerId: string): Promise<{ count: number; more: boolean }>;
   /** 누적 기록, 최신순(서버 #105). nextCursor가 있으면 더 보기. */
   listNotes(customerId: string, cursor?: string | null): Promise<{ items: CustomerNote[]; nextCursor: string | null }>;
   /** 기록 한 줄 추가. 비었으면 NoteContentError. */
@@ -132,14 +137,27 @@ export function createMemoryCustomerApi(seed: MemorySeed = seedCustomers()): Cus
     if (c.memo && !notes[c.id]) notes[c.id] = [{ id: `n-mig-${c.id}`, content: c.memo, createdAt: '2026-11-01T00:00:00Z' }];
   }
   let nextNote = 1;
+  // 서버 검색(M6-R11)과 같은 규칙: 이름 1 → 초성 2(자음만 친 검색어) → 번호 뒷자리 4자리 이상·전체 번호 3 → 동네 4, 같은 순위는 이름순.
   const search = (query: string, keep: (c: Customer) => boolean) => {
     const q = query.trim();
     const key = nameKey(q);
+    const jamo = q.replace(/\s/gu, '');
+    const initials = /^[ㄱ-ㅎ]+$/u.test(jamo) ? jamo : null;
     const digits = q.replace(/\D/g, '');
+    const rank = (c: Customer) => {
+      if (!q) return 0;
+      if (nameKey(c.name).includes(key)) return 1;
+      if (initials && hangulInitials(c.name).includes(initials)) return 2;
+      if (digits.length >= 4 && (c.phone ?? '').endsWith(digits)) return 3;
+      if (c.neighborhood && nameKey(c.neighborhood).includes(key)) return 4;
+      return null;
+    };
     return customers
       .filter(keep)
-      .filter((c) => !q || nameKey(c.name).includes(key) || (digits.length >= 3 && (c.phone ?? '').includes(digits)))
-      .sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+      .map((c) => ({ c, r: rank(c) }))
+      .filter((x): x is { c: Customer; r: number } => x.r !== null)
+      .sort((a, b) => a.r - b.r || a.c.name.localeCompare(b.c.name, 'ko'))
+      .map((x) => x.c);
   };
   const pushNote = (customerId: string, content: string) => {
     const note: CustomerNote = { id: `n-mem-${nextNote++}`, content, createdAt: new Date().toISOString() };
@@ -190,6 +208,12 @@ export function createMemoryCustomerApi(seed: MemorySeed = seedCustomers()): Cus
       if (!c) throw new Error('CUSTOMER_NOT_FOUND');
       c.active = active;
       return out(c);
+    },
+    async countUpcoming(customerId) {
+      if (!find(customerId)) throw new Error('CUSTOMER_NOT_FOUND');
+      const now = Date.now();
+      const count = (seed.visits[customerId] ?? []).filter((v) => v.status === 'scheduled' && Date.parse(v.startsAt) > now).length;
+      return { count, more: false };
     },
     async listNotes(customerId) {
       if (!find(customerId)) throw new Error('CUSTOMER_NOT_FOUND');
