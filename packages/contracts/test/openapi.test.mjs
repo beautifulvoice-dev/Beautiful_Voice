@@ -139,16 +139,19 @@ test('쓰기(POST·PUT·PATCH·DELETE)는 Idempotency-Key를 받는다 — 저�
   assert.deepEqual(missing, []);
 });
 
-test('고객의 예정 예약 목록은 when=upcoming 하나만 받고, 예약 목록처럼 늘 공통 응답이다(M6-R9)', () => {
+test('고객의 예약 목록은 when=upcoming·past를 받고, 예약 목록처럼 늘 공통 응답이다(M6-R9·R13)', () => {
   const list = crm.paths['/api/customers/{customerId}/appointments'].get;
   assert.deepEqual(list.parameters.map(({ name, required }) => [name, required === true]),
     [['when', true], ['cursor', false], ['limit', false]]);
-  assert.deepEqual(list.parameters[0].schema.enum, ['upcoming']);
+  assert.deepEqual(list.parameters[0].schema.enum, ['upcoming', 'past']);
   const schema = list.responses['200'].content['application/json'].schema;
   assert.deepEqual(schema.required, ['success', 'data', 'error']);
   assert.deepEqual(schema.properties.data.required, ['appointments', 'nextCursor']);
-  assert.equal(schema.properties.data.properties.appointments.items.$ref, '#/components/schemas/Appointment');
+  assert.equal(schema.properties.data.properties.appointments.items.$ref, '#/components/schemas/CustomerAppointment');
   assert.deepEqual(Object.keys(list.responses).sort(), ['200', '400', '401', '404', '422', 'default']);
+  const item = crm.components.schemas.CustomerAppointment;
+  assert.equal(item.allOf[0].$ref, '#/components/schemas/Appointment');
+  assert.deepEqual(crm.components.schemas.VisitDeduction.required, ['entryId', 'unitType', 'passName', 'amount', 'cancelled']);
 });
 
 const LIST_ENVELOPE_ONLY = new Set(['/api/appointments', '/api/customers/{customerId}/appointments']);

@@ -43,7 +43,7 @@ before(async () => {
 after(async () => {
   await app?.close();
   try {
-    for (const table of ['appointment', 'customer', 'shop_member']) {
+    for (const table of ['wallet_entry', 'customer_pass', 'appointment', 'customer', 'shop_member']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
     await admin.query('DELETE FROM crm.event_log WHERE shop_id IN ($1, $2)', [shopA, shopB]);
@@ -137,9 +137,9 @@ test('다른 매장 고객·없는 id·uuid 아닌 id는 404 NOT_FOUND (매장 �
   assert.equal((await get(path(theirs), ownerB)).body.data.appointments.length, 1, '자기 매장에서는 읽힌다');
 });
 
-test('when이 없거나 upcoming이 아니면 422 VALIDATION_FAILED', async () => {
+test('when이 없거나 upcoming·past가 아니면 422 VALIDATION_FAILED', async () => {
   const me = await customer(shopA, '검사 합성');
-  for (const [query, code] of [['', 'REQUIRED'], ['when=past', 'INVALID_VALUE'], ['when=upcoming&when=upcoming', 'INVALID_VALUE']]) {
+  for (const [query, code] of [['', 'REQUIRED'], ['when=later', 'INVALID_VALUE'], ['when=upcoming&when=upcoming', 'INVALID_VALUE']]) {
     const res = await get(path(me, query));
     assert.equal(res.status, 422, query);
     assert.equal(res.body.error.code, 'VALIDATION_FAILED');
@@ -151,4 +151,65 @@ test('로그인 없으면 401', async () => {
   const me = await customer(shopA, '인증 합성');
   const res = await fetch(base + path(me));
   assert.equal(res.status, 401);
+});
+
+// ── 방문 기록(정본 M6-R13·M8-R7, ST-M6-22): when=past = 시작이 지난 예약(무효 제외), 최근순, 예약마다 차감 거래 ──
+async function deduct(shopId, customerId, appointmentId, { unitType = 'amount', passId = null, amount, cycle = 1, deleted = false }) {
+  const { rows: [row] } = await admin.query(
+    `INSERT INTO crm.wallet_entry (shop_id, customer_id, unit_type, pass_id, label, signed_delta, appointment_id, cycle_seq, deleted_at)
+     VALUES ($1, $2, $3, $4, 'deduct', $5, $6, $8, CASE WHEN $7 THEN now() END) RETURNING id`,
+    [shopId, customerId, unitType, passId, -amount, appointmentId, deleted, cycle]);
+  return row.id;
+}
+
+test('when=past: 시작이 지난 예약을 최근순으로(완료·노쇼·취소·표시 안 한 예정), 무효와 앞으로의 예약은 빠진다', async () => {
+  const c = await customer(shopA, '합성 방문');
+  const done = await book(shopA, c, -1, 'completed');
+  const noShow = await book(shopA, c, -25, 'no_show');
+  const cancelled = await book(shopA, c, -49, 'cancelled');
+  const unmarked = await book(shopA, c, -73);
+  await book(shopA, c, -97, 'voided');
+  await book(shopA, c, 5);
+  const res = await get(`/api/customers/${c}/appointments?when=past`);
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.data.appointments.map((a) => [a.id, a.status]),
+    [[done, 'completed'], [noShow, 'no_show'], [cancelled, 'cancelled'], [unmarked, 'scheduled']]);
+  assert.ok(res.body.data.appointments.every((a) => Array.isArray(a.deductions) && a.deductions.length === 0), '차감 없으면 빈 배열(손으로 완료 포함)');
+});
+
+test('when=past: 완료 카드 차감이 붙는다 — 선불금·횟수권 이름, 되돌린 차감은 cancelled, 지운 거래는 빠진다', async () => {
+  const c = await customer(shopA, '합성 차감');
+  const { rows: [pass] } = await admin.query(
+    "INSERT INTO crm.customer_pass (shop_id, customer_id, name) VALUES ($1, $2, '합성 10회권') RETURNING id", [shopA, c]);
+  const first = await book(shopA, c, -3, 'completed');
+  const second = await book(shopA, c, -30, 'completed');
+  const prepaid = await deduct(shopA, c, first, { amount: 50000 });
+  // 같은 예약을 다시 완료하면(회차 2) 차감이 하나 더 붙는다.
+  const session = await deduct(shopA, c, first, { unitType: 'sessions', passId: pass.id, amount: 1, cycle: 2 });
+  const reverted = await deduct(shopA, c, second, { amount: 30000 });
+  await admin.query(
+    `INSERT INTO crm.wallet_entry (shop_id, customer_id, unit_type, label, signed_delta, reverses_entry_id)
+     VALUES ($1, $2, 'amount', 'deduct_cancel', 30000, $3)`, [shopA, c, reverted]);
+  const third = await book(shopA, c, -60, 'completed');
+  await deduct(shopA, c, third, { amount: 10000, deleted: true });
+
+  const res = await get(`/api/customers/${c}/appointments?when=past`);
+  const byId = Object.fromEntries(res.body.data.appointments.map((a) => [a.id, a.deductions]));
+  assert.deepEqual(byId[first].sort((a, b) => a.unitType.localeCompare(b.unitType)), [
+    { entryId: prepaid, unitType: 'amount', passName: null, amount: 50000, cancelled: false },
+    { entryId: session, unitType: 'sessions', passName: '합성 10회권', amount: 1, cancelled: false },
+  ]);
+  assert.deepEqual(byId[second], [{ entryId: reverted, unitType: 'amount', passName: null, amount: 30000, cancelled: true }]);
+  assert.deepEqual(byId[third], [], '지움 표시한 차감은 보이지 않는다');
+});
+
+test('when=past: 커서로 이어 읽고, 다른 매장 고객은 404', async () => {
+  const c = await customer(shopA, '합성 지난 쪽');
+  const ids = [];
+  for (let i = 1; i <= 3; i += 1) ids.push(await book(shopA, c, -i * 24 - 0.5, 'completed'));
+  const first = await get(`/api/customers/${c}/appointments?when=past&limit=2`);
+  assert.deepEqual(first.body.data.appointments.map((a) => a.id), ids.slice(0, 2));
+  const next = await get(`/api/customers/${c}/appointments?when=past&limit=2&cursor=${first.body.data.nextCursor}`);
+  assert.deepEqual([next.body.data.appointments.map((a) => a.id), next.body.data.nextCursor], [ids.slice(2), null]);
+  assert.equal((await get(`/api/customers/${c}/appointments?when=past`, ownerB)).status, 404);
 });
