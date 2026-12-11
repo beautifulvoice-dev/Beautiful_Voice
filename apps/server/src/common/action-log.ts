@@ -22,17 +22,17 @@ export async function recordActionLog(
   reasonCode: string | null = null,
 ): Promise<string> {
   const { rows: [inserted] } = await client.query<{ id: string }>(`
-    INSERT INTO crm.action_logs (shop_id, trace_id, causation_id, event_type, result_code, reason_code)
+    INSERT INTO crm.event_log (shop_id, trace_id, causation_id, event_type, result_code, reason_code)
     VALUES ($1, $2, $3, $4, $5, $6)
     RETURNING id`, [shopId, traceId, causationId, eventType, resultCode, reasonCode]);
   return inserted!.id;
 }
 
 export async function latestTraceEvent(
-  client: PoolClient, shopId: string, traceId: string, eventTypes: ActionEvent['eventType'][],
+  client: PoolClient, shopId: string, traceId: string, eventTypes: (ActionEvent | FlowEvent)['eventType'][],
 ): Promise<string | null> {
   const { rows: [row] } = await client.query<{ id: string }>(`
-    SELECT id FROM crm.action_logs WHERE shop_id = $1 AND trace_id = $2 AND event_type = ANY($3::text[])
+    SELECT id FROM crm.event_log WHERE shop_id = $1 AND trace_id = $2 AND event_type = ANY($3::text[])
     ORDER BY recorded_at DESC, id DESC LIMIT 1`, [shopId, traceId, eventTypes]);
   return row?.id ?? null;
 }
@@ -55,7 +55,10 @@ export type FlowEvent =
   | { eventType: 'sms.queued'; resultCode: 'queued' | 'skipped' }
   | { eventType: 'sms.result'; resultCode: 'sent' | 'failed' | 'skipped' }
   | { eventType: 'undo.applied'; resultCode: 'reverted' }
-  | { eventType: 'naver.job_result'; resultCode: 'done' | 'failed' | 'stopped' };
+  | { eventType: 'naver.job_result'; resultCode: 'done' | 'failed' | 'stopped' }
+  // D-138 지갑 거래 고치기·지움. 대상·전후 참조는 wallet_entry(값은 지갑 쪽 wallet_entry_revision에 있다).
+  | { eventType: 'wallet.entry_edited'; resultCode: 'edited' }
+  | { eventType: 'wallet.entry_voided'; resultCode: 'voided' };
 
 export type Actor = 'owner' | 'system' | 'agent' | 'operator';
 export type TargetKind = 'contact' | 'action_card' | 'appointment' | 'customer' | 'customer_note'
@@ -86,9 +89,9 @@ export async function recordFlowEvent(
   client: PoolClient, shopId: string, traceId: string, { eventType, resultCode }: FlowEvent, context: FlowContext,
 ): Promise<string> {
   const { rows: [inserted] } = await client.query<{ id: string }>(`
-    INSERT INTO crm.action_logs (shop_id, trace_id, causation_id, event_type, result_code, actor, channel,
+    INSERT INTO crm.event_log (shop_id, trace_id, causation_id, event_type, result_code, actor, channel,
       target_kind, target_id, contact_id, before_ref, after_ref, reason_code, rule_version, elapsed_ms, accept_surface)
-    VALUES ($1, $2, (SELECT id FROM crm.action_logs WHERE shop_id = $1 AND trace_id = $2 AND event_type <> 'ops.log_query'
+    VALUES ($1, $2, (SELECT id FROM crm.event_log WHERE shop_id = $1 AND trace_id = $2 AND event_type <> 'ops.log_query'
                      ORDER BY recorded_at DESC, id DESC LIMIT 1),
       $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
     RETURNING id`, [shopId, traceId, eventType, resultCode, context.actor, context.channel ?? null,
@@ -100,7 +103,7 @@ export async function recordFlowEvent(
 
 /** 같은 trace의 바로 앞 사건(causation)을 찾아 이어서 남긴다. */
 export async function recordAfter(
-  client: PoolClient, shopId: string, traceId: string, event: ActionEvent, after: ActionEvent['eventType'][],
+  client: PoolClient, shopId: string, traceId: string, event: ActionEvent, after: (ActionEvent | FlowEvent)['eventType'][],
 ): Promise<string> {
   return recordActionLog(client, shopId, traceId, event, await latestTraceEvent(client, shopId, traceId, after));
 }

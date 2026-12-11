@@ -29,7 +29,7 @@ before(async () => {
 after(async () => {
   await db.onModuleDestroy();
   try {
-    for (const table of ['wallet_entry', 'customer_pass', 'appointment_m1', 'staff', 'menu', 'customer', 'shop_settings']) {
+    for (const table of ['wallet_entry', 'customer_pass', 'appointment', 'staff', 'menu', 'customer']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
@@ -50,7 +50,7 @@ let appointmentDay = 0;
 async function appointmentFor(customerId) {
   const id = randomUUID();
   appointmentDay += 1;
-  await admin.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, staff_id, start_at, duration_min, created_source)
+  await admin.query(`INSERT INTO crm.appointment (id, shop_id, customer_id, staff_id, start_at, duration_min, created_source)
     VALUES ($1, $2, $3, $4, now() + make_interval(days => $5), 60, 'web_manual')`, [id, shopA, customerId, staffA, appointmentDay]);
   return id;
 }
@@ -176,14 +176,15 @@ test('DB CHECK: 단위·횟수권 짝, 종류별 부호, 예약·회차 짝이 �
   await insert('amount', null, 'payment_cancel', -1);
 });
 
-test('version 트리거와 역할: UPDATE마다 version·수정 시각이 오르고, 앱은 원장을 고치거나 지울 수 없고, AI 실행기는 읽기만', async () => {
+test('version 트리거와 역할: UPDATE마다 version·수정 시각이 오르고, 앱은 고객·단위를 바꾸거나 행을 지울 수 없고, AI 실행기는 읽기만', async () => {
   const entry = await manual({ customerId: customerA, unitType: 'amount', label: 'payment', value: 100 });
   const { rows: [bumped] } = await admin.query(
     "UPDATE crm.wallet_entry SET memo = '합성 수정' WHERE id = $1 RETURNING version, updated_at > created_at AS touched", [entry.id]);
   assert.deepEqual([bumped.version, bumped.touched], [2, true]);
 
   for (const [role, sql, visible] of [
-    ['bv_app', "UPDATE crm.wallet_entry SET signed_delta = 1 WHERE id = $1", 1],
+    // 039(D-138)부터 앱은 금액·종류·메모·지움 칸만 고친다. 고객·단위·횟수권·예약 연결은 여전히 못 바꾼다.
+    ['bv_app', "UPDATE crm.wallet_entry SET unit_type = 'sessions' WHERE id = $1", 1],
     ['bv_app', 'DELETE FROM crm.wallet_entry WHERE id = $1', 1],
     ['bv_app', 'UPDATE crm.customer_pass SET version = 9 WHERE id = $1', 1],
     ['bv_ai_executor', "UPDATE crm.wallet_entry SET memo = 'x' WHERE id = $1", 1],

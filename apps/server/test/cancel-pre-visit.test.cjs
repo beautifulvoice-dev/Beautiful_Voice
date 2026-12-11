@@ -15,14 +15,14 @@ async function seedShop(client, { ownerPhone = '01000000000' } = {}) {
   const shopId = randomUUID();
   const customerId = randomUUID();
   await client.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic SMS shop')", [shopId]);
-  await client.query('UPDATE crm.shop_settings SET owner_contact_phone = $2 WHERE shop_id = $1', [shopId, ownerPhone]);
+  await client.query('UPDATE crm.shop SET owner_contact_phone = $2 WHERE id = $1', [shopId, ownerPhone]);
   await client.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, 'Synthetic customer', 'web_manual')", [customerId, shopId]);
   return { shopId, customerId };
 }
 
 async function seedAppointment(client, { shopId, customerId }, start = startsAt) {
   const appointmentId = randomUUID();
-  await client.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, start_at, duration_min, created_source)
+  await client.query(`INSERT INTO crm.appointment (id, shop_id, customer_id, start_at, duration_min, created_source)
     VALUES ($1, $2, $3, $4, 60, 'web_manual')`, [appointmentId, shopId, customerId, start]);
   return { shopId, customerId, appointmentId };
 }
@@ -95,7 +95,7 @@ test('pre-visit sync moves an unclaimed reminder and restores it after opt-out e
     assert.equal(first.quiet_hour_adjusted, true);
     assert.equal(first.scheduled_at.getTime(), upcoming.getTime() - 26 * 3600_000);
     const moved = new Date(upcoming.getTime() + 86400_000);
-    await client.query('UPDATE crm.appointment_m1 SET start_at = $3 WHERE shop_id = $1 AND id = $2', [shopId, appointmentId, moved]);
+    await client.query('UPDATE crm.appointment SET start_at = $3 WHERE shop_id = $1 AND id = $2', [shopId, appointmentId, moved]);
     await syncPreVisit(client, shopId, appointmentId);
     const rescheduled = (await queue()).rows;
     assert.equal(rescheduled.length, 1);
@@ -120,7 +120,7 @@ test('pre-visit sync moves an unclaimed reminder and restores it after opt-out e
     assert.equal((await queue()).rows[0].retry_count, 1);
 
     const movedAgain = new Date(moved.getTime() + 86400_000);
-    await client.query('UPDATE crm.appointment_m1 SET start_at = $3 WHERE shop_id = $1 AND id = $2', [shopId, appointmentId, movedAgain]);
+    await client.query('UPDATE crm.appointment SET start_at = $3 WHERE shop_id = $1 AND id = $2', [shopId, appointmentId, movedAgain]);
     await syncPreVisit(client, shopId, appointmentId);
     await syncPreVisit(client, shopId, appointmentId);
     const [previous, replacement, ...duplicates] = (await queue()).rows;

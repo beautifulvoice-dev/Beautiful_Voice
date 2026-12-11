@@ -16,7 +16,7 @@ before(async () => {
 after(async () => {
   try {
     await admin.query('DELETE FROM crm.customer_imports WHERE shop_id IN ($1, $2)', [shopA, shopB]);
-    await admin.query('DELETE FROM crm.shop_settings WHERE shop_id IN ($1, $2)', [shopA, shopB]);
+    await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
   } finally {
     await admin.end();

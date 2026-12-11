@@ -84,6 +84,9 @@ importers:
       '@bv/sms':
         specifier: workspace:*
         version: link:../../packages/sms
+      '@bv/wallet':
+        specifier: workspace:*
+        version: link:../../packages/wallet
       '@seed-design/css':
         specifier: 3.4.0
         version: 3.4.0
@@ -160,6 +163,9 @@ importers:
 
   packages/contracts:
     devDependencies:
+      ajv:
+        specifier: ^8.20.0
+        version: 8.20.0
       js-yaml:
         specifier: ^4.3.2
         version: 4.3.2

@@ -1,6 +1,6 @@
 // 완료 카드(S6)의 실제 API 구현(서버 #121, actions.openapi.yaml). 카드 경로는 세션으로 매장이 정해진다(ADR-0009).
 // 화면은 HttpError의 VERSION_CONFLICT·COMPLETION_PREVIEW_REQUIRED만 구분하므로 서버 코드를 그 둘에 맞춘다.
-import type { ActionCard, ActionListData, CompletionActionPage, CompletionPreview, CompletionResolveResult, DismissingResult, DismissRequest } from '@bv/contracts';
+import type { ActionCard, ActionListData, CompletionPreview, CompletionResolveResult, DismissingResult, DismissRequest, HomeCard, PendingActionPage } from '@bv/contracts';
 import { createHttpCustomerApi } from '@/features/customers/httpApi';
 import { createHttpWalletApi } from '@/features/wallet/httpApi';
 import { HttpError, sessionPath, type Http } from '@/lib/http';
@@ -23,8 +23,8 @@ function toScreenError(err: unknown): unknown {
  * 공통 응답 목록 data({ actions, nextCursor })를 화면이 아는 페이지로 푼다. 모양이 다르면 던진다 —
  * lib/http가 연결 실패(NetworkError)로 바꿔 화면은 기존 카드를 두고 같은 커서로 "다시 시도"한다(#165).
  */
-function actionPage(data: unknown): CompletionActionPage {
-  const { actions, nextCursor } = (data ?? {}) as Partial<ActionListData<ActionCard>>;
+function actionPage(data: unknown): PendingActionPage {
+  const { actions, nextCursor } = (data ?? {}) as Partial<ActionListData<ActionCard | HomeCard>>;
   if (!Array.isArray(actions) || (nextCursor !== null && typeof nextCursor !== 'string')) throw new Error('공통 응답 data에 actions 목록이 없다');
   return { items: actions, nextCursor };
 }
@@ -35,7 +35,7 @@ export function createHttpActionsApi(http: Http): ActionsApi {
   const mapped = <T,>(p: Promise<T>) => p.catch((e: unknown) => Promise.reject(toScreenError(e)));
   return {
     list(cursor) {
-      return http.get<CompletionActionPage>(sessionPath('actions'), { query: { status: 'pending', cursor, limit: PAGE }, envelope: actionPage });
+      return http.get<PendingActionPage>(sessionPath('actions'), { query: { status: 'pending', cursor, limit: PAGE }, envelope: actionPage });
     },
     preview(id, request) {
       return mapped(http.send<CompletionPreview>('POST', sessionPath('actions', id, 'preview'), { body: request, envelope: true }));

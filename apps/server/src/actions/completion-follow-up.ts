@@ -5,6 +5,7 @@ import { versionConflict } from '../appointments-m1/appointment-m1.service';
 import { ApiError } from '../common/api-error';
 import { lockShopWrites } from '../common/shop-lock';
 import { invalid, UUID, type CustomerService } from '../customers/customer.service';
+import { cycleDeductionChanged } from '../wallet/deduct-cancel-sms';
 import type { PostVisitResult } from './completion-approval';
 
 const FIELDS = ['cardVersion', 'customerVersion', 'customerPhone', 'action'];
@@ -60,12 +61,11 @@ export async function resolveFollowUp(
       c.follow_up_reason, c.source_sms_id,
       coalesce(src.kind = 'completion_cycle' AND src.status = 'resolved' AND a.status = 'completed'
         AND a.cycle_seq = c.cycle_seq AND a.customer_id = c.customer_id
-        -- 그 회차 차감을 취소했으면(F02-a) 저장된 차감 값으로 문자를 보내지 않는다.
-        AND NOT EXISTS (SELECT 1 FROM crm.wallet_entry w WHERE w.shop_id = c.shop_id AND w.appointment_id = c.appointment_id
-          AND w.cycle_seq = c.cycle_seq AND w.label = 'deduct_cancel'), false) AS source_ok
+        -- 그 회차 차감을 취소했거나(F02-a) 고쳤거나 지웠으면(D-151) 저장된 차감 값으로 문자를 보내지 않는다.
+        AND NOT ${cycleDeductionChanged('c.shop_id', 'c.appointment_id', 'c.cycle_seq')}, false) AS source_ok
     FROM crm.action_cards c
     LEFT JOIN crm.action_cards src ON src.shop_id = c.shop_id AND src.id = c.source_action_card_id
-    JOIN crm.appointment_m1 a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
+    JOIN crm.appointment a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
     WHERE c.shop_id = $1 AND c.id = $2 FOR UPDATE OF c`, [shopId, cardId]);
   if (!card) throw notFound();
   if (card.kind !== 'sms_follow_up') throw new ApiError(409, 'INVALID_TRANSITION', '이 카드는 지금 처리할 수 없습니다.');
@@ -137,7 +137,7 @@ async function settle(client: PoolClient, shopId: string, id: string, status: 'r
 }
 
 async function log(client: PoolClient, shopId: string, cardId: string, result: string) {
-  await client.query("INSERT INTO crm.action_logs (shop_id, trace_id, event_type, result_code) VALUES ($1, $2, 'follow_up_fill_in', $3)",
+  await client.query("INSERT INTO crm.event_log (shop_id, trace_id, event_type, result_code) VALUES ($1, $2, 'follow_up_fill_in', $3)",
     [shopId, cardId, result]);
 }
 

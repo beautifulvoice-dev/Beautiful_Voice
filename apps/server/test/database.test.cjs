@@ -19,15 +19,14 @@ test('the app role can read and change only its current shop', async () => {
     await admin.query('INSERT INTO crm.shop (id, name) VALUES ($1, $3), ($2, $4)', [
       shopA, shopB, 'Synthetic A', 'Synthetic B',
     ]);
-    await admin.query('INSERT INTO crm.shop_settings (shop_id) VALUES ($1), ($2) ON CONFLICT DO NOTHING', [shopA, shopB]);
     await admin.query(
-      "INSERT INTO crm.user_membership (shop_id, user_id, kakao_user_id) VALUES ($1, $3, '123'), ($2, $4, '456')",
+      "INSERT INTO crm.shop_member (shop_id, user_id, kakao_user_id) VALUES ($1, $3, '123'), ($2, $4, '456')",
       [shopA, shopB, memberA, memberB],
     );
 
     await unscoped.connect();
     assert.equal((await unscoped.query('SELECT id FROM crm.shop')).rowCount, 0);
-    assert.equal((await unscoped.query('SELECT id FROM crm.user_membership')).rowCount, 0);
+    assert.equal((await unscoped.query('SELECT id FROM crm.shop_member')).rowCount, 0);
 
     await db.onModuleInit();
     assert.deepEqual(await db.findKakaoOwner('123'), { userId: memberA, shopId: shopA });
@@ -39,24 +38,24 @@ test('the app role can read and change only its current shop', async () => {
 
     await unscoped.query('BEGIN');
     await unscoped.query("SELECT set_config('app.authenticated_user_id', $1, true)", [memberA]);
-    assert.deepEqual((await unscoped.query('SELECT shop_id FROM crm.user_membership')).rows, [
+    assert.deepEqual((await unscoped.query('SELECT shop_id FROM crm.shop_member')).rows, [
       { shop_id: shopA },
     ]);
     assert.equal((await unscoped.query('SELECT id FROM crm.shop')).rowCount, 0);
     await unscoped.query("SELECT set_config('app.shop_id', $1, true)", [shopB]);
-    assert.deepEqual((await unscoped.query('SELECT shop_id FROM crm.user_membership')).rows, [
+    assert.deepEqual((await unscoped.query('SELECT shop_id FROM crm.shop_member')).rows, [
       { shop_id: shopB },
     ]);
     await unscoped.query('COMMIT');
-    assert.equal((await unscoped.query('SELECT id FROM crm.user_membership')).rowCount, 0);
+    assert.equal((await unscoped.query('SELECT id FROM crm.shop_member')).rowCount, 0);
 
     await db.withShop(shopA, async (client) => {
       const setHours = (shop) => client.query(
-        'UPDATE crm.shop_settings SET pre_visit_hours = 12 WHERE shop_id = $1 RETURNING pre_visit_hours', [shop]);
+        'UPDATE crm.shop SET pre_visit_hours = 12 WHERE id = $1 RETURNING pre_visit_hours', [shop]);
       assert.deepEqual((await setHours(shopA)).rows, [{ pre_visit_hours: 12 }]);
       assert.equal((await setHours(shopB)).rowCount, 0);
       assert.deepEqual((await client.query('SELECT id FROM crm.shop')).rows, [{ id: shopA }]);
-      assert.deepEqual((await client.query('SELECT user_id FROM crm.user_membership')).rows, [
+      assert.deepEqual((await client.query('SELECT user_id FROM crm.shop_member')).rows, [
         { user_id: memberA },
       ]);
       assert.equal((await client.query('UPDATE crm.shop SET name = $1', ['Updated A'])).rowCount, 1);
@@ -75,7 +74,7 @@ test('the app role can read and change only its current shop', async () => {
     assert.equal(receipt.consent_text, consent.text);
     assert.ok(receipt.accepted_at instanceof Date);
     await assert.rejects(
-      db.withShop(shopA, (client) => client.query('DELETE FROM crm.user_membership')),
+      db.withShop(shopA, (client) => client.query('DELETE FROM crm.shop_member')),
       { code: '42501' },
     );
 
@@ -85,16 +84,46 @@ test('the app role can read and change only its current shop', async () => {
       ]);
     });
 
-    await admin.query('UPDATE crm.user_membership SET user_id = $1 WHERE shop_id = $2', [memberA, shopB]);
+    await admin.query('UPDATE crm.shop_member SET user_id = $1 WHERE shop_id = $2', [memberA, shopB]);
     assert.equal(await db.findOwnerShop(memberA), null);
   } finally {
     await db.onModuleDestroy();
     await unscoped.end();
     await admin.query('DELETE FROM crm.owner_consent WHERE user_id IN ($1, $2)', [memberA, memberB]);
-    await admin.query('DELETE FROM crm.user_membership WHERE shop_id IN ($1, $2)', [shopA, shopB]);
-    await admin.query('DELETE FROM crm.shop_settings WHERE shop_id IN ($1, $2)', [shopA, shopB]);
+    await admin.query('DELETE FROM crm.shop_member WHERE shop_id IN ($1, $2)', [shopA, shopB]);
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
     await admin.end();
+  }
+});
+
+test('legacy 006 appointment tables are gone (040) and crm.appointment is the M1 table renamed (044)', async () => {
+  const db = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
+  await db.connect();
+  try {
+    const { rows } = await db.query(`SELECT to_regclass('crm.appointment_m1') AS old_name, to_regclass('crm.appointment_event') AS event,
+      to_regprocedure('crm.record_appointment_event()') AS fn,
+      EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'crm' AND table_name = 'appointment' AND column_name = 'cycle_seq') AS m1`);
+    assert.deepEqual(rows[0], { old_name: null, event: null, fn: null, m1: true });
+  } finally {
+    await db.end();
+  }
+});
+
+test('040 stops instead of dropping legacy appointment tables that still hold rows (#250 review)', async () => {
+  const sql = require('node:fs').readFileSync(require('node:path').join(__dirname, '../db/migrations/040-drop-legacy-appointment.sql'), 'utf8');
+  const db = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
+  await db.connect();
+  try {
+    await db.query('BEGIN');
+    // 이미 지운 DB에서 옛 표 모양만 잠깐 되살려 합성 행 하나를 넣고 040을 다시 돌린다. 끝에서 모두 되돌린다.
+    // 044 뒤에는 crm.appointment가 지금 예약 표라, 040이 보던 이름 자리를 비우려고 잠깐 옮긴다.
+    await db.query('ALTER TABLE crm.appointment RENAME TO appointment_040_test');
+    await db.query('CREATE TABLE crm.appointment (id uuid); CREATE TABLE crm.appointment_event (id uuid)');
+    await db.query('INSERT INTO crm.appointment VALUES (gen_random_uuid())');
+    await assert.rejects(db.query(sql), { code: '23514', message: /legacy crm\.appointment still has data: 1 appointment rows, 0 event rows/ });
+  } finally {
+    await db.query('ROLLBACK');
+    await db.end();
   }
 });
 
@@ -104,10 +133,10 @@ test('AI cannot write settings, supervisors cannot write CRM, and owners cannot 
   await db.connect();
   try {
     for (const [role, sql] of [
-      ['bv_ai_executor', 'UPDATE crm.shop_settings SET business_hours = business_hours'],
+      ['bv_ai_executor', 'UPDATE crm.shop SET business_hours = business_hours'],
       ['bv_ops', "UPDATE crm.customer SET name = 'Synthetic customer'"],
-      ['bv_app', 'UPDATE crm.shop_settings SET sms_paused_at = now()'],
-      ['bv_app', 'INSERT INTO crm.appointment_event DEFAULT VALUES'],
+      ['bv_app', 'UPDATE crm.shop SET sms_paused_at = now()'],
+      ['bv_app', 'INSERT INTO crm.appointment_m1_event DEFAULT VALUES'],
     ]) {
       await db.query('BEGIN');
       try {
@@ -146,7 +175,7 @@ test('018: the worker can only resume a rescheduled completion card with a new s
     await client.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic S6'), ($2, 'Synthetic other')", [shopId, otherShopId]);
     await client.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1,$2,'Synthetic','web_manual')", [customerId, shopId]);
     const { rows: appointments } = await client.query(`
-      INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, start_at, duration_min, created_source)
+      INSERT INTO crm.appointment (id, shop_id, customer_id, start_at, duration_min, created_source)
       VALUES ($1,$3,$4,now(),30,'web_manual'), ($2,$3,$4,now(),30,'web_manual') RETURNING cycle_seq`, [appointmentId, secondId, shopId, customerId]);
     assert.deepEqual(appointments, [{ cycle_seq: 1 }, { cycle_seq: 1 }]);
     await client.query(`
@@ -168,7 +197,7 @@ test('018: the worker can only resume a rescheduled completion card with a new s
 
     await client.query('RESET ROLE');
     const { rows: [changed] } = await client.query(
-      "UPDATE crm.appointment_m1 SET start_at = start_at + interval '1 hour' WHERE id = $1 RETURNING version", [appointmentId]);
+      "UPDATE crm.appointment SET start_at = start_at + interval '1 hour' WHERE id = $1 RETURNING version", [appointmentId]);
     await client.query('SET LOCAL ROLE bv_system');
     await client.query("SELECT set_config('app.shop_id', $1, true)", [otherShopId]);
     assert.equal((await resume(cardId, changed.version)).rowCount, 0);
@@ -180,7 +209,7 @@ test('018: the worker can only resume a rescheduled completion card with a new s
 
     assert.deepEqual((await client.query(`SELECT c.appointment_start_at = a.start_at AND
       c.appointment_duration_min = a.duration_min AND c.appointment_menu_id IS NOT DISTINCT FROM a.menu_id AS current,
-      c.initial_deduction FROM crm.action_cards c JOIN crm.appointment_m1 a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
+      c.initial_deduction FROM crm.action_cards c JOIN crm.appointment a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
       WHERE c.id = $1`, [cardId])).rows, [{ current: true, initial_deduction: { instrument: 'skipped', quantity: 0 } }]);
     const rejects = async (query, code) => {
       await client.query('SAVEPOINT denied');

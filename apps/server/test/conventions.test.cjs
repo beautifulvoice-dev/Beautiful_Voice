@@ -53,6 +53,17 @@ test('AppModule: 깨진 JSON 본문은 400 BAD_REQUEST 형식으로 답한다', 
   });
 });
 
+test('AppModule: 지갑 거래 고치기(PATCH)는 늘 공통 응답이라 Accept가 없어도 깨진 JSON에 {success, data, error} 400으로 답한다', async () => {
+  await withApp(AppModule, async (url) => {
+    const response = await fetch(url + '/api/customers/c1/wallet/entries/e1', {
+      method: 'PATCH', headers: { 'content-type': 'application/json' }, body: '{"version":',
+    });
+    const body = await response.json();
+    assert.deepEqual([response.status, response.headers.get('content-type').split(';')[0], response.headers.get('vary') ?? '', body.success, body.data, body.error.code],
+      [400, 'application/json', '', false, null, 'BAD_REQUEST']);
+  });
+});
+
 // .cjs에서는 데코레이터 문법을 쓸 수 없어 함수로 직접 적용한다.
 class ThrowingController {
   domain() {
@@ -178,4 +189,15 @@ test('toPage: limit+1개를 받아 다음 페이지 여부를 정한다', () => 
   const last = toPage(rows.slice(2), 2, positionOf);
   assert.deepEqual(last, { items: [rows[2]], nextCursor: null });
   assert.deepEqual(toPage([], 2, positionOf), { items: [], nextCursor: null });
+});
+
+// ── AI 경계(절대 규칙 3) ─────────────────────────────────────────────
+
+test('지갑 거래 고치기·지움(patchEntry)은 원장 세션 컨트롤러만 부른다 — 에이전트 도구·AI 경로에 열지 않는다', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const src = path.join(__dirname, '../src');
+  const callers = fs.readdirSync(src, { recursive: true })
+    .filter((file) => file.endsWith('.ts') && fs.readFileSync(path.join(src, file), 'utf8').includes('.patchEntry('));
+  assert.deepEqual(callers, [path.join('wallet', 'wallet.controller.ts')]);
 });

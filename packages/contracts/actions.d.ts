@@ -175,16 +175,25 @@ export interface DismissedCompletion
 export type DismissedCompletionPage = Page<DismissedCompletion>;
 
 // 공통 표현(Accept: application/vnd.beautifulvoice.envelope+json)의 목록 data. 미리 보기·쓰기는 일반 JSON 본문 그대로가 data다.
-export interface ActionListData<T = ActionCard | DismissedCompletion> {
+export interface ActionListData<T = ActionCard | HomeCard | DismissedCompletion> {
   actions: T[];
   nextCursor: string | null;
 }
 
+/** 모르는 code·reason이 와도 409 공통 처리(목록 다시 읽기). 카드 종류가 늘면 값이 늘어난다. */
 export type CardActionConflict =
   | (ErrorResponse<'VERSION_CONFLICT'> & { details: { currentVersion?: number } })
   | ErrorResponse<'UNDO_EXPIRED'>
+  /** S05 예약·문의 카드가 만료됐다(M5-R5). */
+  | ErrorResponse<'CARD_EXPIRED'>
+  /** S05 알림 수락(acceptSurface notification)인데 깨끗한 카드가 아니다(ST-M5-12·13). */
+  | (ErrorResponse<'CARD_NOT_CLEAN'> & { details: { reasons: ('WARNINGS' | 'BLANKS' | 'TIME_CHECK' | 'CHANGES' | 'MENU_CHECK' | 'KIND')[] } })
+  /** A6 대상 예약의 시각이 카드가 만들어질 때와 다르거나 예정 상태가 아니다. 카드는 그대로(목록의 targetChanged). */
+  | ErrorResponse<'TARGET_CHANGED'>
+  /** S05 수락에서 채운 번호를 같은 매장의 다른 고객이 쓴다. 카드는 그대로. */
+  | ErrorResponse<'PHONE_IN_USE'>
   | (ErrorResponse<'INVALID_TRANSITION'> & {
-      details: { reason?: 'NOT_DISMISSED' | 'APPOINTMENT_NOT_SCHEDULED' | 'ACTIVE_CARD_EXISTS' };
+      details: { reason?: 'NOT_DISMISSED' | 'APPOINTMENT_NOT_SCHEDULED' | 'ACTIVE_CARD_EXISTS' | 'WRONG_KIND' };
     });
 
 export interface ResolveBatchRequest {
@@ -227,3 +236,232 @@ export interface UndoResult {
 export type UndoBlocked = ErrorResponse<'UNDO_BLOCKED'> & {
   details: { reason: 'TARGET_CHANGED' | 'SMS_CLAIMED' | 'ALREADY_UNDONE' };
 };
+
+// ── S05 예약·문의 카드(M5-F1·F2·F5·F6·F11). 웹 가정(apps/web features/cards/api.ts)과 같은 모양 ──
+
+/** 출처 목록(SOURCE_CHANNELS)의 일부. 원장 명령으로 생긴 카드는 null. */
+export type CardChannel = 'sms' | 'call' | 'naver' | 'naver_talktalk' | 'kakao' | null;
+
+/** 고객 후보(M5-R6). id가 null이면 처음 보는 손님 — 수락할 때 등록한다. */
+export interface CardCustomer {
+  id: string | null;
+  name: string | null;
+  /** 숫자만. null이면 확정 문자를 못 보낸다(M5-R7). */
+  phone: string | null;
+  /** 같은 번호의 숨긴 고객 — 수락하면 되살린다(ST-M5-26). */
+  hidden: boolean;
+}
+
+/** crm BookingWarning과 같은 모양(카드에는 겹침·영업시간·휴무만). */
+export interface BookingWarningItem {
+  code: 'OVERLAP_APPOINTMENT' | 'OVERLAP_BLOCK' | 'OUTSIDE_BUSINESS_HOURS' | 'CLOSED_DAY';
+  relatedIds: string[];
+}
+
+interface CardBase {
+  id: string;
+  status: 'pending';
+  cardVersion: number;
+  channel: CardChannel;
+  /** 마지막 연락을 받은 시각(표시용, 정렬 키 아님). */
+  receivedAt: string;
+  /**
+   * 예약 등록 카드는 제안 시각, 문의 카드는 48시간 뒤(M5-R5). timeCheck 카드는 두 후보 중 늦은 시각(D-157).
+   * 취소 카드는 대상 예약 시각(D-144), 변경 카드는 대상·새 시각 중 이른 쪽(ASSUMPTION).
+   */
+  expiresAt: string;
+  summary: string;
+  customer: CardCustomer;
+}
+
+export interface BookingCard extends CardBase {
+  kind: 'booking_registration';
+  startAt: string | null;
+  durationMin: number | null;
+  menu: { id: string; name: string } | null;
+  /** 규칙·모델 날짜가 다르다 — changes.startAt 없이는 수락할 수 없다. */
+  timeCheck: { ruleStartAt: string | null; modelStartAt: string | null } | null;
+  warnings: BookingWarningItem[];
+  /** 폰 알림에서 바로 [수락]을 보여 줘도 되는지(목록 시점 서버 판정). */
+  quickAcceptable: boolean;
+  /** "메뉴 확인"(D-155) — 포함·첫 낱말로 맞췄거나 못 맞춘 메뉴. 깨끗한 카드가 아니다. */
+  menuCheck: boolean;
+  /** 연락에 적힌 시술명 그대로(D-155). 시술명이 없으면 null. */
+  menuText: string | null;
+}
+
+export interface InquiryCard extends CardBase {
+  kind: 'inquiry';
+  askedStartAt: string | null;
+  suggestedReply: 'available' | 'other_time';
+}
+
+/** A6 변경·취소할 예약. 목록을 읽을 때의 지금 예약 값(version도 지금 버전, 표시용). */
+export interface CardTarget {
+  appointmentId: string;
+  version: number;
+  startAt: string;
+  durationMin: number;
+  menu: { id: string; name: string } | null;
+}
+
+/** 대상이 하나면 target, 여럿이면 targetCandidates(시간순 최대 5, D-146). 둘 중 하나만 채운다. */
+interface CardTargetChoice {
+  target: CardTarget | null;
+  targetCandidates: CardTarget[];
+  /** 후보로 맞은 예약 수(target이면 1). 5보다 크면 "그 밖에 N건". */
+  candidateTotal: number;
+  /** target의 시각·상태가 카드가 만들어질 때와 다르다 — 수락하면 409 TARGET_CHANGED, 웹은 안내와 [치우기]만. */
+  targetChanged: boolean;
+}
+
+/** A6 예약 변경 카드(ST-M5-6). 늘 원장 승인, 알림 바로 수락 없음. customer.id는 늘 기존 고객(D-147). */
+export interface BookingChangeCard extends CardBase, CardTargetChoice {
+  kind: 'booking_change';
+  /** 새 시각. null이면 시각은 그대로. */
+  startAt: string | null;
+  durationMin: number | null;
+  menu: { id: string; name: string } | null;
+  /** "메뉴 확인"(D-155) — 포함·첫 낱말로 맞췄거나 못 맞춘 메뉴. */
+  menuCheck: boolean;
+  /** 연락에 적힌 시술명 그대로(D-155). 시술명이 없으면 null. */
+  menuText: string | null;
+  timeCheck: { ruleStartAt: string | null; modelStartAt: string | null } | null;
+  warnings: BookingWarningItem[];
+}
+
+/** A6 예약 취소 카드(ST-M5-6). 늘 카드(D-49·D-50). customer.id는 늘 기존 고객(D-147). */
+export interface BookingCancelCard extends CardBase, CardTargetChoice {
+  kind: 'booking_cancel';
+}
+
+export type HomeCard = BookingCard | InquiryCard | BookingChangeCard | BookingCancelCard;
+
+/**
+ * status=pending 대기 목록 전체: 완료 계열 카드 다음에 예약·문의 카드(S05). 순서는 서버가 정한다.
+ * 웹이 가정 타입(features/cards/api.ts)을 이 계약으로 바꾸는 PR에서 CompletionActionPage를 이것으로 합친다.
+ */
+export type PendingActionPage = Page<ActionCard | HomeCard>;
+
+
+export type BlankField = 'customerName' | 'customerPhone' | 'menu';
+
+/** 원장이 손댄 칸만. 보내지 않은 칸은 카드 값 그대로. */
+export interface BookingChanges {
+  customerId?: string;
+  customerName?: string;
+  customerPhone?: string;
+  startAt?: string;
+  durationMin?: number;
+  menuId?: string;
+  memo?: string;
+  /** false면 확정 문자를 보내지 않는다(기본 true). 이것만 바꾼 수락은 as_is. */
+  sendConfirmation?: boolean;
+}
+
+export interface BookingAcceptPreviewRequest {
+  cardVersion: number;
+  changes: BookingChanges;
+  /** A6 변경·취소 카드에서 targetCandidates 중 고른 예약(D-146). 후보가 있는 카드만. */
+  targetAppointmentId?: string;
+}
+
+/** action_logs.accept_surface(#217)와 같은 값. */
+export type AcceptSurface = 'web' | 'app' | 'notification';
+
+export interface BookingAcceptRequest extends BookingAcceptPreviewRequest {
+  /** 어디서 눌렀는지. notification이면 서버가 깨끗한 카드인지 다시 판정한다(메뉴가 빈 카드면 menuId 하나는 허용). */
+  acceptSurface: AcceptSurface;
+  /** 원장이 "비우기"로 확인한 빈 칸. 남은 빈 칸이 모두 있어야 한다(M5-R17). */
+  clearedBlanks?: BlankField[];
+}
+
+export interface ConfirmationSmsPlan {
+  willSend: boolean;
+  reason: 'missing_phone' | 'invalid_phone' | 'landline' | 'opted_out' | 'missing_owner_phone' | 'turned_off' | null;
+  /** 밤이라 미뤘을 때만 그 시각(ST-M5-23). willSend=true인데 null이면 수락 직후 보낸다. */
+  scheduledAt: string | null;
+}
+
+export interface AcceptResult {
+  result: 'as_is' | 'edited';
+  editedFields: ('customer' | 'date' | 'time' | 'duration' | 'menu')[];
+}
+
+export interface BookingAcceptPreview extends AcceptResult {
+  kind: 'booking_registration';
+  cardVersion: number;
+  customer: { id: string | null; name: string | null; phone: string | null; action: 'existing' | 'create' | 'revive' };
+  startAt: string | null;
+  durationMin: number;
+  menu: { id: string; name: string } | null;
+  blanks: BlankField[];
+  warnings: BookingWarningItem[];
+  confirmationSms: ConfirmationSmsPlan;
+}
+
+export interface BookingAccepted extends AcceptResult {
+  kind: 'booking_registration';
+  outcome: 'accepted';
+  appointmentId: string;
+  /** 수락 직후 [되돌리기](PATCH status voided)에 보낼 예약 버전. */
+  appointmentVersion: number;
+  customerId: string;
+  startAt: string;
+  warnings: BookingWarningItem[];
+  confirmationSms: ConfirmationSmsPlan;
+}
+
+export interface BookingChangePreview extends AcceptResult {
+  kind: 'booking_change';
+  cardVersion: number;
+  target: CardTarget;
+  startAt: string;
+  durationMin: number;
+  menu: { id: string; name: string } | null;
+  warnings: BookingWarningItem[];
+  confirmationSms: ConfirmationSmsPlan;
+}
+
+export interface BookingCancelPreview extends AcceptResult {
+  kind: 'booking_cancel';
+  cardVersion: number;
+  target: CardTarget;
+  confirmationSms: ConfirmationSmsPlan;
+}
+
+export interface BookingChangeAccepted extends AcceptResult {
+  kind: 'booking_change';
+  outcome: 'accepted';
+  appointmentId: string;
+  /** 바뀐 뒤 예약 버전. 24시간 되돌리기 대상은 아니다(ASSUMPTION). */
+  appointmentVersion: number;
+  previousStartAt: string;
+  startAt: string;
+  warnings: BookingWarningItem[];
+  confirmationSms: ConfirmationSmsPlan;
+}
+
+export interface BookingCancelAccepted extends AcceptResult {
+  kind: 'booking_cancel';
+  outcome: 'accepted';
+  appointmentId: string;
+  appointmentVersion: number;
+  confirmationSms: ConfirmationSmsPlan;
+}
+
+/** /accept 200 — 카드 종류(kind)로 나뉜다. */
+export type BookingCardAccepted = BookingAccepted | BookingChangeAccepted | BookingCancelAccepted;
+
+export interface InquiryReplied {
+  status: 'resolved';
+}
+
+/** 422 BLANKS_UNCONFIRMED: 확인하지 않은 빈 칸. */
+export type BlanksUnconfirmed = ErrorResponse<'BLANKS_UNCONFIRMED'> & { details: { fields: BlankField[] } };
+
+/** 422 VALIDATION_FAILED(수락 본문). 공통 R5 모양 details.fields. */
+export type AcceptValidationFailed = ErrorResponse<'VALIDATION_FAILED'> & {
+  details: { fields: { field: string; code: 'REQUIRED' | 'NOT_BLANK' | 'BOTH_FILLED_AND_CLEARED' | 'CUSTOMER_LOCKED' | 'NOT_ALLOWED' | 'INVALID' }[] };
+};
+

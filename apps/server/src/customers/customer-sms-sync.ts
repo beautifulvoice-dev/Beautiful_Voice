@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { normalizePhone } from '@bv/customers';
 import type { PoolClient } from 'pg';
 import { ROOT_CARD_OF_SENDER, recordAfter } from '../common/action-log';
+import { cycleDeductionChanged } from '../wallet/deduct-cancel-sms';
 import { syncPreVisit } from '../sms/pre-visit-sync';
 
 /** 고객 쪽에서 문자를 정리해야 하는 이유. 문자 엔진·카드가 취소 사유로 남긴다. */
@@ -74,14 +75,13 @@ export class CustomerSmsSync {
       JOIN crm.action_cards sender ON sender.shop_id = m.shop_id AND sender.id = m.action_card_id
       JOIN crm.action_cards root ON root.shop_id = m.shop_id
         AND root.id = CASE WHEN sender.kind = 'completion_cycle' THEN sender.id ELSE sender.source_action_card_id END
-      JOIN crm.appointment_m1 a ON a.shop_id = m.shop_id AND a.id = m.appointment_id
+      JOIN crm.appointment a ON a.shop_id = m.shop_id AND a.id = m.appointment_id
       WHERE m.shop_id = $1 AND m.customer_id = $2 AND m.kind = 'post_visit_approved'
         AND m.status = 'cancelled' AND m.cancel_reason = 'phone_changed'
         AND root.kind = 'completion_cycle' AND root.status = 'resolved' AND root.customer_id = m.customer_id
         AND a.status = 'completed' AND a.customer_id = m.customer_id AND a.cycle_seq = root.cycle_seq
-        -- 그 회차 차감을 취소했으면(F02-a) 취소된 차감 값을 안내하는 문자라 다시 만들지 않는다.
-        AND NOT EXISTS (SELECT 1 FROM crm.wallet_entry w WHERE w.shop_id = m.shop_id AND w.appointment_id = m.appointment_id
-          AND w.cycle_seq = root.cycle_seq AND w.label = 'deduct_cancel')
+        -- 그 회차 차감을 취소했거나(F02-a) 고쳤거나 지웠으면(D-151) 옛 차감 값을 안내하는 문자라 다시 만들지 않는다.
+        AND NOT ${cycleDeductionChanged('m.shop_id', 'm.appointment_id', 'root.cycle_seq')}
         AND NOT EXISTS (SELECT 1 FROM crm.action_cards r WHERE r.shop_id = m.shop_id AND r.source_sms_id = m.id
           AND (r.status IN ('pending', 'resolved') OR r.dismiss_reason IN ('user', 'sms_opt_out')))
       ORDER BY m.created_at, m.id
@@ -95,7 +95,7 @@ export class CustomerSmsSync {
   /** 주드(문자 엔진): 앞으로 예약의 사전 안내를 지금 번호·수신 거부 기준으로 다시 만든다. */
   async resyncPreVisit(client: PoolClient, shopId: string, customerId: string): Promise<void> {
     const { rows } = await client.query<{ id: string }>(`
-      SELECT id FROM crm.appointment_m1 WHERE shop_id = $1 AND customer_id = $2
+      SELECT id FROM crm.appointment WHERE shop_id = $1 AND customer_id = $2
         AND status = 'scheduled' AND start_at > clock_timestamp() ORDER BY start_at, id`, [shopId, customerId]);
     for (const { id } of rows) await syncPreVisit(client, shopId, id);
   }

@@ -26,17 +26,16 @@ before(async () => {
   await admin.connect();
   await database.onModuleInit();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'S6-12 shop'), ($2, 'S6-12 other shop')", shops);
-  await admin.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = ANY($1::uuid[])", [shops]);
+  await admin.query("UPDATE crm.shop SET owner_contact_phone = '01000000000' WHERE id = ANY($1::uuid[])", [shops]);
   await admin.query("INSERT INTO crm.menu (id, shop_id, name, default_price) VALUES ($1, $2, 'Synthetic menu', 30000)", [menu, shop]);
   await admin.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'post_amount', '{오늘 차감 금액} / {지갑 잔액}')", [shop]);
-  await admin.query("INSERT INTO crm.shop_settings (shop_id) VALUES ($1) ON CONFLICT DO NOTHING", [shop]);
 });
 
 after(async () => {
   try {
     await database.onModuleDestroy();
-    const tables = ['sms_messages', 'action_logs', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment_m1',
-      'customer', 'menu', 'sms_templates', 'shop_settings', 'idempotency_key'];
+    const tables = ['sms_messages', 'event_log', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment',
+      'customer', 'menu', 'sms_templates', 'idempotency_key'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
   } finally {
@@ -55,7 +54,7 @@ async function fixture(phone = null, quantity = 30000) {
   const customerId = await customer(phone);
   const appointmentId = randomUUID();
   const cardId = randomUUID();
-  await admin.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
+  await admin.query(`INSERT INTO crm.appointment (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
     VALUES ($1, $2, $3, $4, now() - interval '56 min', 60, 'web_manual')`, [appointmentId, shop, customerId, menu]);
   await admin.query(`INSERT INTO crm.action_cards (id, shop_id, customer_id, appointment_id, appointment_version, available_at, initial_deduction)
     VALUES ($1, $2, $3, $4, 1, now(), $5)`, [cardId, shop, customerId, appointmentId, { instrument: 'prepaid', quantity }]);
@@ -150,7 +149,7 @@ test('다른 고객이 쓰는 번호는 409 PHONE_IN_USE로 막고 카드·문�
 test('완료가 되돌려져 회차가 바뀌었으면 보내지 않고 카드를 failed(target_changed)로 닫는다', async () => {
   const card = await fixture();
   const followUpId = await followUpFor(card);
-  await admin.query("UPDATE crm.appointment_m1 SET status = 'scheduled', cycle_seq = cycle_seq + 1 WHERE id = $1", [card.appointmentId]);
+  await admin.query("UPDATE crm.appointment SET status = 'scheduled', cycle_seq = cycle_seq + 1 WHERE id = $1", [card.appointmentId]);
   const { result } = await fillIn(followUpId, { customerPhone: '01000000203' });
   assert.deepEqual([result.outcome, result.cardStatus], ['failed', 'failed']);
   const { rows: [owner] } = await admin.query('SELECT phone FROM crm.customer WHERE id = $1', [card.customerId]);
