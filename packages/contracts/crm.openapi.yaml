@@ -152,9 +152,16 @@ paths:
   /api/customers:
     get:
       security: [{ownerSession: []}, {appBearer: []}]
-      summary: 고객 목록·검색. q는 이름(띄어쓰기 무시) 또는 전화번호 숫자 3자리 이상. 이름순
+      summary: 고객 목록·검색(M6-R11). q가 없으면 이름순, 있으면 이름 → 초성 → 번호 뒷자리 → 동네 순위, 같은 순위는 이름순
       parameters:
-        - {in: query, name: q, schema: {type: string}}
+        - in: query
+          name: q
+          schema: {type: string}
+          description: |
+            하나로 찾는다(띄어쓰기·대소문자 무시). 여러 갈래로 걸리면 가장 높은 순위로 한 번 나온다.
+            1 이름 부분 일치. 2 초성 — 한글 자음(ㄱ~ㅎ)만 쓴 검색어면 이름의 초성에서 부분 일치(ㄱㄱㅁ → 감경민).
+            3 번호 — 숫자 4자리 이상이면 뒷자리 일치, 전체 번호면 등록과 같은 정규화로 일치(3자리·가운데 숫자로는 찾지 않는다).
+            4 동네(neighborhood) 부분 일치. 커서는 순위를 품으므로 같은 q로만 이어 쓴다.
         - {$ref: '#/components/parameters/IncludeInactive'}
         - {in: query, name: active, schema: {type: boolean}, description: '주면 그 상태 고객만(false = 비활성만). 주면 includeInactive는 무시. true·false 아니면 400 INVALID_ACTIVE'}
         - {in: query, name: cursor, schema: {type: string}}
@@ -279,6 +286,43 @@ paths:
             application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [note], properties: {note: {$ref: '#/components/schemas/CustomerNote'}}}}}]}}
         '422': {$ref: '#/components/responses/NegotiatedError'} # VALIDATION_FAILED, fields [{field: content, code: CONTENT_REQUIRED}]
         default: {$ref: '#/components/responses/NegotiatedError'}
+  /api/customers/{customerId}/appointments:
+    parameters: [{$ref: '#/components/parameters/CustomerId'}]
+    get:
+      security: [{ownerSession: []}, {appBearer: []}]
+      summary: 이 고객의 예약 목록. when=upcoming = 예정이고 시작이 지금 이후(숨길 때 경고, M6-R9), when=past = 시작이 지난 예약과 그 차감(방문 기록, M6-R13)
+      description: |
+        upcoming: 상태 scheduled이고 시작이 지금 이후, 시작·ID 오름차순.
+        past: 시작이 지금 이전인 예약(완료·노쇼·취소·아직 표시 안 한 예정, 무효 제외), 시작·ID 내림차순(최근 먼저).
+        past 항목에는 deductions(완료 카드 차감 거래, 지움 표시한 거래 제외)가 붙는다 — 손으로 완료했거나 차감이 없으면 빈 배열. upcoming 항목에는 없다.
+        커서 페이지. 숨긴 고객도 읽힌다. 다른 매장 고객·없는 고객·uuid가 아닌 id는 404 NOT_FOUND.
+        예약 목록(GET /api/appointments)처럼 늘 공통 응답 { success, data, error }다.
+      parameters:
+        - {in: query, name: when, required: true, schema: {type: string, enum: [upcoming, past]}, description: '없으면 422 VALIDATION_FAILED(when REQUIRED), 다른 값·여러 번이면 when INVALID_VALUE'}
+        - {in: query, name: cursor, schema: {type: string}, description: 이전 페이지가 돌려준 불투명 커서}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data, error]
+                properties:
+                  success: {const: true}
+                  data:
+                    type: object
+                    required: [appointments, nextCursor]
+                    properties:
+                      appointments: {type: array, items: {$ref: '#/components/schemas/CustomerAppointment'}}
+                      nextCursor: {type: [string, 'null']}
+                  error: {type: 'null'}
+        '400': {$ref: '#/components/responses/AppointmentListError'} # INVALID_CURSOR / INVALID_LIMIT
+        '401': {$ref: '#/components/responses/AppointmentListError'}
+        '404': {$ref: '#/components/responses/AppointmentListError'} # NOT_FOUND — 이 매장 고객이 아님
+        '422': {$ref: '#/components/responses/AppointmentListError'} # VALIDATION_FAILED — when
+        default: {$ref: '#/components/responses/AppointmentListError'}
   # ── 캘린더·예약 (BEA-175·160·177·176·178·179, 2A-3) ─────
   /api/appointments:
     get:
@@ -664,6 +708,22 @@ components:
       properties:
         version: {type: integer, minimum: 1}
         status: {enum: [scheduled, completed, cancelled, no_show, voided], description: 'voided = 24시간 되돌리기(되돌리기 대상 예약만, PATCH에서만)'}
+    CustomerAppointment:
+      description: 고객의 예약 목록 항목. when=past면 deductions(방문 기록의 차감, 정본 M6-R13·M8-R7)가 붙는다.
+      allOf:
+        - {$ref: '#/components/schemas/Appointment'}
+        - type: object
+          properties:
+            deductions: {type: array, items: {$ref: '#/components/schemas/VisitDeduction'}}
+    VisitDeduction:
+      type: object
+      required: [entryId, unitType, passName, amount, cancelled]
+      properties:
+        entryId: {type: string, format: uuid, description: 지갑 차감 거래 id}
+        unitType: {type: string, enum: [amount, sessions], description: 'amount = 선불금(원), sessions = 횟수권(회)'}
+        passName: {type: [string, 'null'], description: 횟수권 이름. 선불금이면 null}
+        amount: {type: integer, minimum: 1, description: 차감한 원 또는 횟수(양수)}
+        cancelled: {type: boolean, description: '24시간 되돌리기로 차감취소 거래가 생겼으면 true(방문 기록은 그대로, M8-R18)'}
     Appointment:
       allOf:
         - {$ref: '#/components/schemas/AppointmentFields'}

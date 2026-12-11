@@ -6,7 +6,7 @@
 // 다시 찾는 동안에는 앞 목록을 그대로 두고 "찾는 중…"만 보인다(목록이 접혔다 펴지며 흔들리지 않게).
 // 검색어(고객 이름·전화번호)는 주소에 넣지 않는다 — 복사·공유되는 URL에 개인정보가 남지 않게.
 // 대신 라우터 기록 상태(location.state)에 둬서 고객 카드에서 뒤로 오면 검색이 유지된다.
-// 거르기 칩 `활성 · 비활성`(결정 R30, 기본 활성, BEA-173): 서버 active 거르기로 그 상태 고객만 받는다.
+// 거르기 칩 `보이는 고객 · 숨긴 고객`(정본 M6-R9 "숨김", 기본 보이는 고객, BEA-173): 서버 active 거르기로 그 상태 고객만 받는다.
 // 쪽 나누기: 처음 50명, 다음 쪽이 있으면 목록 아래 [더 보기]. 검색어·거르기를 바꾸면 첫 쪽부터 다시 읽는다.
 // ASSUMPTION: 디자인의 "마지막 방문"·잔액·장부 옮기기 카드는 아직 데이터(계약 목록에 마지막 방문 없음, 지갑 M2, 장부 M4)가 없어 넣지 않는다.
 import type { CustomerPage } from '@/features/customers/api';
@@ -113,7 +113,7 @@ export function CustomersPage() {
           {refreshing && <p className="text-sm text-ink-soft">찾는 중…</p>}
           {state.status === 'ok' && (
             <p className="text-sm text-ink-soft">
-              {q ? `찾은 고객 ${count}` : `${show === 'inactive' ? '비활성' : '활성'} 고객 ${count}`}
+              {q ? `찾은 고객 ${count}` : `${show === 'inactive' ? '숨긴 고객' : '고객'} ${count}`}
             </p>
           )}
         </div>
@@ -132,11 +132,11 @@ export function CustomersPage() {
       <Chip.RadioRoot aria-label="고객 거르기" value={show} onValueChange={(v) => keep({ show: v as Show })} className="flex gap-2">
         <Chip.RadioItem value="active" variant="solid" size="medium">
           <RadioGroupItemHiddenInput />
-          <Chip.Label>활성</Chip.Label>
+          <Chip.Label>보이는 고객</Chip.Label>
         </Chip.RadioItem>
         <Chip.RadioItem value="inactive" variant="solid" size="medium">
           <RadioGroupItemHiddenInput />
-          <Chip.Label>비활성</Chip.Label>
+          <Chip.Label>숨긴 고객</Chip.Label>
         </Chip.RadioItem>
       </Chip.RadioRoot>
 
@@ -147,7 +147,7 @@ export function CustomersPage() {
         (q ? (
           <EmptyState title="검색 결과가 없어요" description={`"${q}"와 맞는 고객이 없어요.`} />
         ) : show === 'inactive' ? (
-          <EmptyState title="비활성 고객이 없어요" />
+          <EmptyState title="숨긴 고객이 없어요" />
         ) : (
           <EmptyState title="아직 고객이 없어요" description="직접 넣어 첫 고객을 등록해 보세요." action={addButton} />
         ))}

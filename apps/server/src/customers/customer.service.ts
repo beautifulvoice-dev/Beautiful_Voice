@@ -24,10 +24,13 @@ export class CustomerService {
   constructor(private readonly smsSync: CustomerSmsSync) {}
 
   /**
-   * 이름(띄어쓰기·대소문자 무시) 또는 전화번호 숫자 3자리 이상, 부분 일치. 이름순 + keyset 커서(설계 D1·D2).
-   * 전화는 전체 번호면 등록과 같은 normalizePhone으로 맞춘다("+82 10-…"로 등록·검색해도 찾음).
-   * 인덱스 없이 매장 고객을 훑는다 — 1인 매장 규모(수백~수천 명)에서 충분. 커지면 name_key + pg_trgm(스키마 변경).
-   * active=true|false면 그 상태만 돌려준다(비활성 보기가 쪽마다 비지 않게). 없으면 includeInactive를 따른다.
+   * 검색(정본 M6-R11, ST-M6-20): 이름 일부 · 초성 · 번호 뒷자리 4자리 이상 · 동네. 이름과 동네는 띄어쓰기·대소문자 무시 부분 일치.
+   * 초성은 검색어가 한글 자음(ㄱ~ㅎ)만일 때 이름의 초성 줄(055 crm.hangul_initials)에서 부분 일치.
+   * 번호는 숫자 4자리 이상이면 뒷자리 일치, 전체 번호면 등록과 같은 normalizePhone으로 맞춘다("+82 10-…"로 찾아도 됨).
+   * 순서(rev.3.1 §4.1.5 가중치): 이름 1 → 초성 2 → 번호 3 → 동네 4, 같은 순위는 이름순. 여러 갈래로 걸리면 가장 높은 순위로 한 번.
+   * 검색어가 없으면 이름순. keyset 커서 — 검색 중이면 순위를 커서에 넣는다("순위|이름").
+   * 인덱스 없이 매장 고객을 훑는다 — 1인 매장 규모(수백~수천 명)에서 충분. 커지면 name_key·초성 생성 칸 + pg_trgm(스키마 변경).
+   * active=true|false면 그 상태만 돌려준다(숨긴 고객 보기가 쪽마다 비지 않게). 없으면 includeInactive를 따른다.
    */
   async list(
     client: PoolClient, shopId: string,
@@ -38,24 +41,48 @@ export class CustomerService {
       throw new ApiError(400, 'INVALID_ACTIVE', 'active must be true or false');
     }
     const active = query.active === undefined ? null : query.active === 'true';
-    const cursor = decodeCursor(query.cursor);
-    if (cursor && (typeof cursor.v !== 'string' || !UUID.test(cursor.id))) throw new ApiError(400, 'INVALID_CURSOR', 'cursor is invalid');
     const q = typeof query.q === 'string' ? query.q.trim() : '';
-    const key = q === '' ? null : `%${escapeLike(nameKey(q))}%`;
-    // 전체 번호면 등록 때와 같은 정규화(+82 10-… → 010…)로 찾고, 아니면 숫자만 뽑아 부분 일치(#47 리뷰).
-    const full = q === '' ? null : normalizePhone(q);
-    const digits = full?.ok ? full.phone : q.normalize('NFKC').replace(/\D/g, '');
-    const phone = digits.length >= 3 ? `%${digits}%` : null;
-    const { rows } = await client.query<CustomerRow>(
-      `SELECT ${COLUMNS} FROM crm.customer
+    const searching = q !== '';
+    const cursor = decodeCursor(query.cursor);
+    const invalidCursor = () => new ApiError(400, 'INVALID_CURSOR', 'cursor is invalid');
+    if (cursor && (typeof cursor.v !== 'string' || !UUID.test(cursor.id))) throw invalidCursor();
+    // 검색 중 커서는 "순위|이름". 검색어 없는 커서는 예전처럼 이름만.
+    const after = cursor === null ? null : searching ? /^([1-4])\|([\s\S]*)$/.exec(cursor.v as string) : null;
+    if (cursor && searching && !after) throw invalidCursor();
+
+    const key = searching ? `%${escapeLike(nameKey(q))}%` : null;
+    const compact = q.replace(/\s/gu, '');
+    const initials = /^[ㄱ-ㅎ]+$/u.test(compact) ? `%${compact}%` : null;
+    const full = searching ? normalizePhone(q) : null;
+    const digits = q.normalize('NFKC').replace(/\D/g, '');
+    const exactPhone = full?.ok ? full.phone : null;
+    const tailPhone = digits.length >= 4 ? `%${digits}` : null;
+    const { rows } = await client.query<CustomerRow & { rank: number }>(
+      `SELECT * FROM (
+         SELECT ${COLUMNS},
+           CASE WHEN $3::text IS NULL THEN 0
+                WHEN ${NAME_KEY_SQL} LIKE $3 ESCAPE '\\' THEN 1
+                WHEN $9::text IS NOT NULL AND crm.hangul_initials(name) LIKE $9 THEN 2
+                WHEN phone = $10 OR phone LIKE $4 THEN 3
+                WHEN ${NEIGHBORHOOD_KEY_SQL} LIKE $3 ESCAPE '\\' THEN 4
+           END AS rank
+         FROM crm.customer
         WHERE shop_id = $1
           AND (CASE WHEN $8::boolean IS NULL THEN active OR $2 ELSE active = $8 END)
-          AND ($3::text IS NULL OR ${NAME_KEY_SQL} LIKE $3 ESCAPE '\\' OR ($4::text IS NOT NULL AND phone LIKE $4))
-          AND ($5::text IS NULL OR (name COLLATE "C", id) > ($5::text COLLATE "C", $6::uuid))
-        ORDER BY name COLLATE "C", id
-        LIMIT $7`,
-      [shopId, query.includeInactive === 'true', key, phone, cursor?.v ?? null, cursor?.id ?? null, limit + 1, active]);
-    return toPage(rows.map(toCustomer), limit, (c) => ({ v: c.name, id: c.id }));
+       ) found
+       WHERE rank IS NOT NULL
+         AND ($5::text IS NULL OR (rank, name COLLATE "C", id) > ($11::int, $5::text COLLATE "C", $6::uuid))
+       ORDER BY rank, name COLLATE "C", id
+       LIMIT $7`,
+      [shopId, query.includeInactive === 'true', key, tailPhone, cursor === null ? null : after ? after[2] : cursor.v,
+        cursor?.id ?? null, limit + 1, active, initials, exactPhone, after ? Number(after[1]) : 0]);
+    const page = toPage(rows, limit, (c) => ({ v: searching ? `${c.rank}|${c.name}` : c.name, id: c.id }));
+    // 순위는 정렬·커서에만 쓰고 응답에는 넣지 않는다(toCustomer는 줄을 그대로 펼친다).
+    const items = page.items.map(({ rank, ...row }) => {
+      void rank;
+      return toCustomer(row);
+    });
+    return { items, nextCursor: page.nextCursor };
   }
 
   async get(client: PoolClient, shopId: string, customerId: string): Promise<Customer> {
@@ -269,6 +296,7 @@ function toCustomer(row: CustomerRow): Customer {
 }
 // @bv/customers nameKey와 같은 규칙: 공백을 모두 지우고 소문자.
 const NAME_KEY_SQL = `regexp_replace(lower(name), '\\s', '', 'g')`;
+const NEIGHBORHOOD_KEY_SQL = `regexp_replace(lower(coalesce(neighborhood, '')), '\\s', '', 'g')`;
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FIELDS = ['name', 'phone', 'memo', 'birthdate', 'address', 'neighborhood'] as const;
 
