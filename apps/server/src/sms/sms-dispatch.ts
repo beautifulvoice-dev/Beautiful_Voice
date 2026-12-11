@@ -90,7 +90,7 @@ export async function dispatchSmsForShop(
       [shopId, id, version, outcome, result.status === 'sent' ? result.providerId : null, retryDelay ?? null, clock()]);
       if (result.status === 'halt') {
         const { rows } = await client.query(
-          'UPDATE crm.shop_settings SET sms_paused_at = $2 WHERE shop_id = $1 AND sms_paused_at IS NULL RETURNING shop_id',
+          'UPDATE crm.shop SET sms_paused_at = $2 WHERE id = $1 AND sms_paused_at IS NULL RETURNING id',
           [shopId, clock()],
         );
         if (rows.length) {
@@ -112,7 +112,7 @@ async function claimDueSms(client: PoolClient, shopId: string, now: Date, testRe
     SELECT m.id, m.recipient_phone AS recipient, m.rendered_body AS body, m.message_type AS type, m.lms_title AS title,
       m.kind, m.action_card_id AS "actionCardId", m.status AS "pendingStatus", m.version, m.retry_count AS "retryCount",
       m.claimed_at AS "claimedAt", m.quota_reserved_at AS "quotaReservedAt",
-      a.start_at AS "startAt", s.timezone, c.phone AS "currentPhone", settings.owner_contact_phone AS "ownerPhone",
+      a.start_at AS "startAt", s.timezone, c.phone AS "currentPhone", s.owner_contact_phone AS "ownerPhone",
       (a.customer_id = m.customer_id AND CASE m.kind
         WHEN 'pre_visit_auto' THEN a.status = 'scheduled' AND a.start_at = m.appointment_start_at
         -- J2: 등록 확정 문자도 예약이 그대로 예정일 때만(되돌리기·취소·시각 변경이면 보내지 않는다).
@@ -123,11 +123,10 @@ async function claimDueSms(client: PoolClient, shopId: string, now: Date, testRe
       END) AS "validAppointment",
       (c.active AND NOT c.sms_opt_out) AS "eligibleCustomer"
       FROM crm.sms_messages m
-      JOIN crm.appointment_m1 a ON a.shop_id = m.shop_id AND a.id = m.appointment_id
+      JOIN crm.appointment a ON a.shop_id = m.shop_id AND a.id = m.appointment_id
       JOIN crm.customer c ON c.shop_id = m.shop_id AND c.id = m.customer_id
       LEFT JOIN crm.action_cards card ON card.shop_id = m.shop_id AND card.id = m.action_card_id
-      JOIN crm.shop s ON s.id = m.shop_id
-      JOIN crm.shop_settings settings ON settings.shop_id = m.shop_id AND settings.sms_paused_at IS NULL
+      JOIN crm.shop s ON s.id = m.shop_id AND s.sms_paused_at IS NULL
      WHERE m.shop_id = $1 AND m.scheduled_at <= $2
        AND ($3::text IS NULL OR m.recipient_phone = $3)
        AND ((m.kind IN ('pre_visit_auto', 'booking_confirmed') AND m.status = 'scheduled')

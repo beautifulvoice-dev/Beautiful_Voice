@@ -32,23 +32,23 @@ const systemDb = { withSystem: (run) => as('bv_system', null, run) };
 async function fixture(t, { startAt, customerPhone = phone, optOut = false } = {}) {
   const [shopId, customerId, appointmentId] = Array.from({ length: 3 }, () => randomUUID());
   t.after(async () => {
-    for (const table of ['action_logs', 'sms_messages', 'sms_templates', 'appointment_m1', 'customer', 'shop_settings']) {
+    for (const table of ['event_log', 'sms_messages', 'sms_templates', 'appointment', 'customer']) {
       await pool.query(`DELETE FROM crm.${table} WHERE shop_id = $1`, [shopId]);
     }
     await pool.query('DELETE FROM crm.shop WHERE id = $1', [shopId]);
   });
   await pool.query("INSERT INTO crm.shop (id, name) VALUES ($1, '합성 매장')", [shopId]);
-  await pool.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = $1", [shopId]);
+  await pool.query("UPDATE crm.shop SET owner_contact_phone = '01000000000' WHERE id = $1", [shopId]);
   await pool.query(`INSERT INTO crm.sms_templates (shop_id, template_key, body)
     VALUES ($1, 'confirm_booking', '[{매장 이름}] {고객 이름}님, {예약 날짜·시간} 예약되었습니다. 감사합니다.')`, [shopId]);
   await pool.query(`INSERT INTO crm.customer (id, shop_id, name, phone, sms_opt_out, created_source)
     VALUES ($1, $2, '합성 손님', $3, $4, 'web_manual')`, [customerId, shopId, customerPhone, optOut]);
-  await pool.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, start_at, duration_min, created_source)
+  await pool.query(`INSERT INTO crm.appointment (id, shop_id, customer_id, start_at, duration_min, created_source)
     VALUES ($1, $2, $3, $4, 60, 'web_manual')`, [appointmentId, shopId, customerId, startAt]);
   const plan = (options) => as('bv_app', shopId, (client) => planBookingConfirmation(client, shopId, appointmentId, options));
   const rows = () => pool.query(`SELECT status, scheduled_at, quiet_hour_adjusted, rendered_body, recipient_phone
     FROM crm.sms_messages WHERE shop_id = $1 AND kind = 'booking_confirmed'`, [shopId]).then((r) => r.rows);
-  const reasons = () => pool.query(`SELECT result_code, reason_code FROM crm.action_logs
+  const reasons = () => pool.query(`SELECT result_code, reason_code FROM crm.event_log
     WHERE shop_id = $1 AND event_type = 'booking_confirmation' ORDER BY recorded_at`, [shopId]).then((r) => r.rows);
   return { shopId, customerId, appointmentId, plan, rows, reasons };
 }
@@ -97,7 +97,7 @@ test('끔·번호 없음·유선·수신 거부·원장 번호 없음은 만들�
   assert.equal((await (await fixture(t, { startAt, customerPhone: '0212345678' })).plan({ send: true, now })).reason, 'landline');
   assert.equal((await (await fixture(t, { startAt, optOut: true })).plan({ send: true, now })).reason, 'opted_out');
   const noOwner = await fixture(t, { startAt });
-  await pool.query('UPDATE crm.shop_settings SET owner_contact_phone = NULL WHERE shop_id = $1', [noOwner.shopId]);
+  await pool.query('UPDATE crm.shop SET owner_contact_phone = NULL WHERE id = $1', [noOwner.shopId]);
   assert.equal((await noOwner.plan({ send: true, now })).reason, 'missing_owner_phone');
   for (const f of [off, noOwner]) assert.deepEqual(await f.rows(), []);
 });
@@ -132,7 +132,7 @@ test('발송: 번호당 4통이 찬 번호에도 확정 문자는 나간다(D-72
 
   const moved = await fixture(t, { startAt: new Date(Date.now() + 3 * 24 * 3_600_000) });
   await moved.plan({ send: true, now: daytime });
-  await pool.query("UPDATE crm.appointment_m1 SET start_at = start_at + interval '1 hour' WHERE id = $1", [moved.appointmentId]);
+  await pool.query("UPDATE crm.appointment SET start_at = start_at + interval '1 hour' WHERE id = $1", [moved.appointmentId]);
   await due(moved.shopId);
   await dispatchSmsForShop(systemDb, moved.shopId, async () => assert.fail('바뀐 예약에는 보내지 않는다'), { clock: () => daytime, testRecipient: phone });
   assert.equal((await moved.rows())[0].status, 'cancelled');

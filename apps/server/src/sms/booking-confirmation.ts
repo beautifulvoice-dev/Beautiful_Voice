@@ -111,12 +111,11 @@ async function readInputs(client: PoolClient, shopId: string, appointmentId: str
   const { rows: [input] } = await client.query<ConfirmationInputs>(`
     SELECT a.customer_id, a.start_at, a.status, a.menu_name_snapshot AS menu_name,
       c.name AS customer_name, c.phone, c.active, c.sms_opt_out, s.timezone, s.name AS shop_name,
-      settings.owner_contact_phone, template.body AS template_body,
-      concat_ws(' ', nullif(btrim(settings.location_text), ''), nullif(btrim(settings.naver_place_url), '')) AS shop_location
-    FROM crm.appointment_m1 a
+      s.owner_contact_phone, template.body AS template_body,
+      concat_ws(' ', nullif(btrim(s.location_text), ''), nullif(btrim(s.naver_place_url), '')) AS shop_location
+    FROM crm.appointment a
     JOIN crm.customer c ON c.shop_id = a.shop_id AND c.id = a.customer_id
     JOIN crm.shop s ON s.id = a.shop_id
-    JOIN crm.shop_settings settings ON settings.shop_id = a.shop_id
     LEFT JOIN crm.sms_templates template ON template.shop_id = a.shop_id AND template.template_key = 'confirm_booking'
     WHERE a.shop_id = $1 AND a.id = $2`, [shopId, appointmentId]);
   return input;

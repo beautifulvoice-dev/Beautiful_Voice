@@ -73,8 +73,8 @@ it('번호가 없는 카드는 안내를 보이고 이름만으로 수락된다.
 });
 
 it('날짜·시각이 빈 카드, 이름·번호가 모두 빈 카드는 수락할 수 없다', async () => {
-  const empty: BookingCard = { ...(seedHomeCards(TODAY)[0] as BookingCard), id: 'x1', customer: { id: null, name: '고객P', phone: null }, startAt: null };
-  const nobody: BookingCard = { ...empty, id: 'x2', customer: { id: null, name: null, phone: null }, startAt: '2026-12-08T06:00:00.000Z', summary: '누군지 모름' };
+  const empty: BookingCard = { ...(seedHomeCards(TODAY)[0] as BookingCard), id: 'x1', customer: { id: null, name: '고객P', phone: null, hidden: false }, startAt: null };
+  const nobody: BookingCard = { ...empty, id: 'x2', customer: { id: null, name: null, phone: null, hidden: false }, startAt: '2026-12-08T06:00:00.000Z', summary: '누군지 모름' };
   const { user } = setup([empty, nobody]);
   const panel = await openCard(/고객P/, user);
   expect(within(panel).getByText('채워야 수락돼요.')).toBeInTheDocument();

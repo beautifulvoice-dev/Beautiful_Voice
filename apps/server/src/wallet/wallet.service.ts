@@ -195,7 +195,7 @@ export class WalletService {
     if (!Number.isInteger(deduction.cycleSeq) || deduction.cycleSeq < 1) throw invalid([{ field: 'cycleSeq', code: 'INVALID_VALUE' }]);
     await lockShopWrites(client, shopId);
     const { rows: [appointment] } = await client.query<{ customer_id: string }>(
-      'SELECT customer_id FROM crm.appointment_m1 WHERE shop_id = $1 AND id = $2 FOR UPDATE', [shopId, deduction.appointmentId]);
+      'SELECT customer_id FROM crm.appointment WHERE shop_id = $1 AND id = $2 FOR UPDATE', [shopId, deduction.appointmentId]);
     if (!appointment || appointment.customer_id !== deduction.customerId) {
       throw invalid([{ field: 'appointmentId', code: 'NOT_FOUND' }]);
     }

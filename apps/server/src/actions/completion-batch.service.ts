@@ -163,7 +163,7 @@ async function record(client: PoolClient, shopId: string, batchId: string, cardI
     WHERE shop_id = $1 AND batch_id = $2 AND card_id = $3 AND result_code IS NULL`, [shopId, batchId, cardId, result]);
   // 제외 판정은 "왜 안 됐어"에 답할 수 있게 남긴다(S8 형식이 정해지면 맞춘다).
   if (rowCount && result !== 'queued' && result !== 'completed_without_sms') {
-    await client.query(`INSERT INTO crm.action_logs (shop_id, trace_id, causation_id, event_type, result_code)
+    await client.query(`INSERT INTO crm.event_log (shop_id, trace_id, causation_id, event_type, result_code)
       VALUES ($1, $2, NULL, 'completion_batch_skip', $3)`, [shopId, cardId, result]);
   }
 }

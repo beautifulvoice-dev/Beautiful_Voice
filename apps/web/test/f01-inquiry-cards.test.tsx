@@ -72,7 +72,7 @@ it('번호가 없으면 문자 앱 열기를 끈다', async () => {
   const { cards, user } = setup();
   await screen.findByRole('button', { name: /고객N/ });
   const inquiry = cards.pending().find(({ id }) => id.endsWith('205'))!;
-  act(() => cards.upsert({ ...inquiry, customer: { id: null, name: '고객Q', phone: null } }));
+  act(() => cards.upsert({ ...inquiry, customer: { id: null, name: '고객Q', phone: null, hidden: false } }));
   await act(async () => { window.dispatchEvent(new Event('focus')); });
   const panel = await openInquiry(/고객Q/, user);
   expect(within(panel).getByRole('button', { name: '문자 앱 열기' })).toBeDisabled();
@@ -91,7 +91,7 @@ it('같은 손님의 예약 카드가 오면 문의는 대체돼 목록에서 �
   const { cards } = setup();
   expect(await screen.findByRole('button', { name: /문의.*고객N/ })).toBeInTheDocument();
   const booking = cards.pending().find(({ kind }) => kind === 'booking_registration') as BookingCard;
-  act(() => cards.upsert({ ...booking, id: 'new-booking', customer: { id: null, name: '고객N', phone: '01000000205' } }));
+  act(() => cards.upsert({ ...booking, id: 'new-booking', customer: { id: null, name: '고객N', phone: '01000000205', hidden: false } }));
   await act(async () => { window.dispatchEvent(new Event('focus')); });
   await waitFor(() => expect(screen.queryByRole('button', { name: /문의.*고객N/ })).not.toBeInTheDocument());
   expect(screen.getByRole('button', { name: /예약.*고객N/ })).toBeInTheDocument();
