@@ -38,6 +38,14 @@ test('본문 모양: 모르는 칸·잘못된 값은 422 INVALID, 번호는 숫�
   assert.deepEqual(readAcceptBody({ cardVersion: 1, changes: {} }, 'preview'), { cardVersion: 1, changes: {}, clearedBlanks: [] });
 });
 
+test('startAt은 달력에 있는 날짜만 받는다(평년 2/29·2/30은 넘겨 받지 않고 422)', () => {
+  const accept = (startAt) => readAcceptBody({ cardVersion: 1, changes: { startAt }, acceptSurface: 'web' }, 'accept');
+  for (const startAt of ['2027-02-29T05:00:00Z', '2027-02-30T05:00:00Z', '2027-04-31T05:00:00Z', '2027-03-02T24:00:00Z']) {
+    fails(() => accept(startAt), 422, 'VALIDATION_FAILED', { fields: [{ field: 'startAt', code: 'INVALID' }] });
+  }
+  assert.equal(accept('2028-02-29T05:00:00Z').changes.startAt, '2028-02-29T05:00:00.000Z'); // 윤년 2/29는 받는다
+});
+
 test('시간 확인 카드는 고른 시각이 있어야 하고, 대상 고르기는 등록 카드에 없다', () => {
   const timeCheck = card({ startAt: null, timeCheck: { ruleStartAt: START, modelStartAt: '2027-03-03T05:00:00.000Z' } });
   fails(() => planAcceptance(timeCheck, body({ targetAppointmentId: CUSTOMER })), 422, 'VALIDATION_FAILED', { fields: [

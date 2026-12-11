@@ -52,7 +52,7 @@ const PREVIEW_KEYS = ['cardVersion', 'changes', 'targetAppointmentId'];
 const CHANGE_KEYS = ['customerId', 'customerName', 'customerPhone', 'startAt', 'durationMin', 'menuId', 'memo', 'sendConfirmation'];
 const SURFACES: readonly AcceptSurface[] = ['web', 'app', 'notification'];
 const BLANKS: readonly BlankField[] = ['customerName', 'customerPhone', 'menu'];
-const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})$/;
+const ISO = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,6})?)?(?:Z|[+-](\d{2}):(\d{2}))$/;
 
 /** 본문 모양(계약 BookingAcceptRequest·BookingAcceptPreviewRequest). 틀리면 422 VALIDATION_FAILED(INVALID). */
 export function readAcceptBody(input: unknown, mode: 'accept' | 'preview'): AcceptBody {
@@ -229,4 +229,13 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 const isUuid = (value: unknown): value is string => typeof value === 'string' && value.length === 36 && UUID.test(value);
-const isInstant = (value: unknown): value is string => typeof value === 'string' && ISO.test(value) && Number.isFinite(Date.parse(value));
+// Date.parse는 2027-02-30을 3/2로 넘겨 버리므로, UTC로 바꾸기 전에 달력에 있는 날짜·시각인지 먼저 본다.
+function isInstant(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const match = ISO.exec(value);
+  if (!match) return false;
+  const [year, month, day, hour, minute, second, offsetHour, offsetMinute] = match.slice(1).map((part) => Number(part ?? 0));
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return month >= 1 && month <= 12 && day >= 1 && day <= lastDay && hour <= 23 && minute <= 59 && second <= 59
+    && offsetHour <= 23 && offsetMinute <= 59 && Number.isFinite(Date.parse(value));
+}
