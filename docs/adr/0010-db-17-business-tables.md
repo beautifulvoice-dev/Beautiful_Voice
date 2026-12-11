@@ -6,7 +6,7 @@
 - 관련: 12/08 멘토 피드백(테이블 수), ADR-0002(쓰기 위험 단계), ADR-0009(매장 범위), 절대 규칙 3·4·5·6, PR #250·#251
 
 ## 맥락
-마이그레이션 041 기준 `crm` 스키마의 업무 테이블은 27개다(리뷰 중인 #243의 `wallet_entry_revision` 포함, `schema_migration` 제외).
+마이그레이션 040 직전 기준 `crm` 스키마의 업무 테이블은 29개다(쓰지 않는 006 옛 예약 표 2개와 #243의 `wallet_entry_revision` 포함, `schema_migration` 제외). 옛 예약 표를 빼면 27개다.
 기능마다 표를 새로 만들어 온 결과, 매장당 1벌인 설정이 따로 있고 이력·배치 표가 기능마다 흩어져 있다. 옛 예약 표처럼 코드가 쓰지 않는 표도 남아 있었다.
 12/21 기능 동결 전에 앱(v2.6.1)의 녹음·알림·통화 받기를 붙여야 해서, 받은 연락을 담을 자리도 정해야 한다.
 
@@ -20,25 +20,26 @@
 
 | 영역 | 표 | 지금 표에서 |
 | --- | --- | --- |
-| 매장·계정 | `shop` | `shop` + `shop_settings`(보통 칸 10개로, #256) + `sms_templates`(시연 뒤) |
+| 매장·계정 | `shop` | `shop` + `shop_settings`(보통 칸 10개로, #256) + `sms_templates`(JSON 칸 `sms_templates`, #264) |
 | 매장·계정 | `shop_member` | `user_membership` + `owner_invite` + `owner_consent`(지금 값은 칸, 동의·초대 이력은 `event_log`) |
 | 매장·계정 | `owner_session` | 그대로(웹·앱 기기 세션) |
 | 기준 정보 | `staff`, `menu` | 그대로 |
-| 고객 | `customer`, `customer_note` | 그대로(이름만 단수형) |
+| 고객 | `customer`, `customer_notes` | 그대로 |
 | 예약 | `appointment` | `appointment_m1` 이름 정리. 006 옛 표 2개는 삭제(#250) |
 | 예약 | `calendar_block` | + `calendar_block_staff` + `shop_closure`(`staff_id` 행, `group_id`로 묶음) — 시연 뒤 |
-| 지갑 | `customer_pass`, `wallet_entry` | 그대로. 고친 내역은 `event_log`(#243의 `value_changed` 판정 — 메모만 고친 수정은 세지 않음, D-156 — 은 옮긴 뒤에도 칸으로 유지) |
-| 카드·문자 | `action_card` | + `card_outcomes`(결과 칸). 종류별 칸은 `payload` JSONB |
-| 카드·문자 | `sms_message` | 그대로 |
-| 받은 연락 | `inbound_contact` | 새로(#251). 원본 불변, 지금 전사·정리 칸만 고침 |
+| 지갑 | `customer_pass`, `wallet_entry` | 그대로. 고친 내역은 `event_log` 영구 줄(#263). 값 바뀜 판정(D-156, 메모만 고친 수정은 세지 않음)은 `event_log.value_changed` 계산 칸이다 — 발송기는 이 칸만 읽고 전후 값(`detail`)은 못 읽으며, 지갑 내역이 아닌 줄은 NULL이라 다른 값이 새지 않는다 |
+| 카드·문자 | `action_cards` | + `card_outcomes`(결과 칸, S05 수락 PR). 종류별 칸은 `payload` JSONB |
+| 카드·문자 | `sms_messages` | 그대로 |
+| 받은 연락 | `inbound_contact` | 새로(#251). 원본 불변, 전사는 처음 한 번만, 통화 녹음 키는 늦게 한 번만, 정리·상태만 고침 |
 | 공통 | `event_log` | `action_logs` + `appointment_m1_event` + `wallet_entry_revision` |
 | 공통 | `batch_job` | `completion_batches` + `customer_imports`(#261). `completion_batch_items`는 시연 뒤 |
 | 공통 | `idempotency_key` | 그대로 |
 
-모든 표에 같은 규칙을 건다: `shop_id` + `UNIQUE (shop_id, id)` + 복합 FK, RLS `FORCE`, `bv_app` 칸 단위 GRANT, 상태는 `text` + `CHECK`, 이름은 단수형.
+모든 표에 같은 규칙을 건다: `shop_id` + `UNIQUE (shop_id, id)` + 복합 FK, RLS `FORCE`, `bv_app` 칸 단위 GRANT, 상태는 `text` + `CHECK`. 새로 만드는 표는 단수형으로 짓고, 지금 있는 복수형 이름(`action_cards`·`sms_messages`·`customer_notes`)은 이름만 바꾸는 이익이 작아 그대로 둔다.
+`event_log`가 복합 FK를 가질 수 없는 대상(지갑 내역 → 거래)은 넣을 때 같은 매장 대상이 있는지 트리거가 검사한다(23503).
 JSONB로 옮기는 값은 다른 표가 가리키지 않고, 따로 검색하지 않고, 본체와 한 번에 읽는 값만이다. 모양은 서버 스키마로 검사한다.
 
-적용은 두 번에 나눈다. 단계마다 마이그레이션 1개·PR 1개로, 새 표·칸 → 데이터 복사·대조 → 코드 전환 → 옛 표 삭제 순서다. 호환 뷰는 칸 단위 GRANT만 가진 역할에서 권한 오류가 나서 쓰지 않고, 이름을 바꿀 때 코드·테스트를 같은 PR에서 함께 고친다.
+적용은 두 번에 나눈다. 단계마다 마이그레이션 1개·PR 1개로, 새 표·칸 → 데이터 복사·대조 → 코드 전환 → 옛 표 삭제 순서다. 복사·대조·삭제는 옛 표를 잠근 채(`NO FORCE ROW LEVEL SECURITY`가 가장 강한 잠금을 먼저 건다) 한 트랜잭션에서 하므로, 그 사이에 옛 서버가 옛 표에 쓴 줄을 잃지 않는다. 운영 RDS의 마이그레이션 계정은 RLS를 우회하지 못하므로, 읽는 표 모두 잠시 `NO FORCE`로 푼다. 호환 뷰는 칸 단위 GRANT만 가진 역할에서 권한 오류가 나서 쓰지 않고, 이름을 바꿀 때 코드·테스트를 같은 PR에서 함께 고친다.
 
 | 단계 | 내용 | 마이그레이션·PR | 표 수 |
 | --- | --- | --- | --- |
@@ -58,6 +59,8 @@ JSONB로 옮기는 값은 다른 표가 가리키지 않고, 따로 검색하지
 마이그레이션 번호는 파일 이름 순서로 적용된다(적용 안 된 것만). 044~047이 먼저 머지돼 041~043을 049~051로 옮겼다. 그대로 두면 이미 047까지 올린 DB에서 뒤늦게 돌며 옛 표 이름을 찾다 실패한다.
 
 카드 결과(8단계)는 S05 수락·치움·만료 흐름과 같은 트랜잭션에서 쓰는 값이라, 그 흐름을 만드는 수락 PR에서 `action_cards` 칸으로 함께 옮긴다. 흐름보다 먼저 칸을 정하면 다시 고쳐야 한다. 지금은 쓰는 코드가 없다.
+
+발송기(`bv_system`)는 053 뒤 그 매장의 예약 이력·지갑 내역 줄의 종류·결과·대상·시각을 본다(전후 값 `detail`은 못 본다). 예전엔 예약 이력은 못 보고 지갑은 세 칸만 봤다. 손님 값이 드러나지 않아 받아들인다.
 
 ### 일정 막기를 시연 뒤로 미루는 이유
 - 예약 겹침·영업시간 판정의 입력이다. 웹 수동 저장, AI Tier 1 바로 반영, S05 카드 수락이 모두 매장 쓰기 잠금 안에서 `calendar_block`·`calendar_block_staff`·`shop_closure`를 읽는다(절대 규칙 4). 옮기다 틀리면 빈 시간이 막히거나, 휴무·막힌 시간에 예약이 들어간다. 둘 다 원장이 바로 보는 오류다.
