@@ -98,6 +98,34 @@ test('the app role can read and change only its current shop', async () => {
   }
 });
 
+test('legacy 006 appointment tables are gone (DB cleanup step 1, 040)', async () => {
+  const db = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
+  await db.connect();
+  try {
+    const { rows } = await db.query(`SELECT to_regclass('crm.appointment') AS appointment, to_regclass('crm.appointment_event') AS event,
+      to_regprocedure('crm.record_appointment_event()') AS fn, to_regclass('crm.appointment_m1') AS current`);
+    assert.deepEqual(rows[0], { appointment: null, event: null, fn: null, current: 'crm.appointment_m1' });
+  } finally {
+    await db.end();
+  }
+});
+
+test('040 stops instead of dropping legacy appointment tables that still hold rows (#250 review)', async () => {
+  const sql = require('node:fs').readFileSync(require('node:path').join(__dirname, '../db/migrations/040-drop-legacy-appointment.sql'), 'utf8');
+  const db = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
+  await db.connect();
+  try {
+    await db.query('BEGIN');
+    // 이미 지운 DB에서 옛 표 모양만 잠깐 되살려 합성 행 하나를 넣고 040을 다시 돌린다. 끝에서 모두 되돌린다.
+    await db.query('CREATE TABLE crm.appointment (id uuid); CREATE TABLE crm.appointment_event (id uuid)');
+    await db.query('INSERT INTO crm.appointment VALUES (gen_random_uuid())');
+    await assert.rejects(db.query(sql), { code: '23514', message: /legacy crm\.appointment still has data: 1 appointment rows, 0 event rows/ });
+  } finally {
+    await db.query('ROLLBACK');
+    await db.end();
+  }
+});
+
 test('AI cannot write settings, supervisors cannot write CRM, and owners cannot append history directly', async () => {
   assert.ok(process.env.DATABASE_MIGRATION_URL);
   const db = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
@@ -107,7 +135,7 @@ test('AI cannot write settings, supervisors cannot write CRM, and owners cannot 
       ['bv_ai_executor', 'UPDATE crm.shop_settings SET business_hours = business_hours'],
       ['bv_ops', "UPDATE crm.customer SET name = 'Synthetic customer'"],
       ['bv_app', 'UPDATE crm.shop_settings SET sms_paused_at = now()'],
-      ['bv_app', 'INSERT INTO crm.appointment_event DEFAULT VALUES'],
+      ['bv_app', 'INSERT INTO crm.appointment_m1_event DEFAULT VALUES'],
     ]) {
       await db.query('BEGIN');
       try {
