@@ -25,12 +25,15 @@ LANGUAGE sql IMMUTABLE AS $$
     ('post_general', '[{매장 이름}] {고객 이름}님, 방문 감사합니다.'),
     ('confirm_booking', '[{매장 이름}] {고객 이름}님, {예약 날짜·시간} 예약되었습니다. 감사합니다.')
 $$;
+-- 운영 RDS 마이그레이션 계정은 RLS를 우회하지 못한다. shop도 FORCE라 풀지 않으면 0행으로 조용히 지나간다(009·019와 같음, #254 리뷰).
+ALTER TABLE crm.shop NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE crm.sms_templates NO FORCE ROW LEVEL SECURITY;
 INSERT INTO crm.sms_templates (shop_id, template_key, body)
 SELECT s.id, d.template_key, d.body FROM crm.shop s CROSS JOIN crm.default_sms_templates() d
  WHERE d.template_key = 'confirm_booking'
 ON CONFLICT (shop_id, template_key) DO NOTHING;
 ALTER TABLE crm.sms_templates FORCE ROW LEVEL SECURITY;
+ALTER TABLE crm.shop FORCE ROW LEVEL SECURITY;
 
 -- 3. 앱 서버는 수락·저장 트랜잭션에서 확정 문자 한 줄을 넣는다(018의 INSERT 칸 권한 그대로).
 --    고치기는 아직 없다 — 018·028의 bv_app 수정 제한 정책이 booking_confirmed를 받지 않는다(되돌리기 정리 PR에서 연다).

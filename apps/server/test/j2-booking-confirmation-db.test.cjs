@@ -137,3 +137,27 @@ test('발송: 번호당 4통이 찬 번호에도 확정 문자는 나간다(D-72
   await dispatchSmsForShop(systemDb, moved.shopId, async () => assert.fail('바뀐 예약에는 보내지 않는다'), { clock: () => daytime, testRecipient: phone });
   assert.equal((await moved.rows())[0].status, 'cancelled');
 });
+
+test('이름에 문자로 못 보내는 글자(이모지)가 있으면 원장 번호 없음이 아니라 unsendable_text로 건너뛴다 (#254 리뷰)', async (t) => {
+  const f = await fixture(t, { startAt: kst('2026-12-12T15:00:00') });
+  await pool.query("UPDATE crm.customer SET name = '합성 손님😀' WHERE id = $1", [f.customerId]);
+  assert.deepEqual(await f.plan({ send: true, now: kst('2026-12-10T15:00:00') }),
+    { willSend: false, reason: 'unsendable_text', scheduledAt: null });
+  assert.deepEqual(await f.rows(), []);
+  assert.deepEqual(await f.reasons(), [{ result_code: 'skipped', reason_code: 'unsendable_text' }]);
+});
+
+test('건너뛴 예약을 다시 불러도 "보냄"이라 답하거나 queued를 남기지 않는다 (#254 리뷰)', async (t) => {
+  const early = await fixture(t, { startAt: kst('2026-12-11T07:30:00') });
+  const night = kst('2026-12-10T23:00:00');
+  const skipped = { willSend: false, reason: 'starts_before_send', scheduledAt: null };
+  assert.deepEqual(await early.plan({ send: true, now: night }), skipped);
+  assert.deepEqual(await early.plan({ send: true, now: night }), { willSend: false, reason: null, scheduledAt: null });
+  assert.deepEqual(await early.reasons(), [{ result_code: 'skipped', reason_code: 'starts_before_send' }]);
+
+  const later = await fixture(t, { startAt: kst('2026-12-12T15:00:00') });
+  const morning = { willSend: true, reason: null, scheduledAt: kst('2026-12-11T08:00:00').toISOString() };
+  assert.deepEqual(await later.plan({ send: true, now: night }), morning);
+  assert.deepEqual(await later.plan({ send: true, now: night }), morning, '밤에 다시 불러도 같은 08:00');
+  assert.deepEqual(await later.reasons(), [{ result_code: 'queued', reason_code: null }]);
+});
