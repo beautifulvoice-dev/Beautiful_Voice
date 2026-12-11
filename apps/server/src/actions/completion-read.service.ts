@@ -1,6 +1,6 @@
 import type {
-  ActionCard, CompletionAction, CompletionActionPage, ConfirmedDeduction, FollowUpAction, FollowUpCategory, CompletionActionWarning, CompletionDeduction, CompletionPlan,
-  CompletionPreview, CompletionWalletOverride, DismissedCompletionPage,
+  ActionCard, CompletionAction, ConfirmedDeduction, FollowUpAction, FollowUpCategory, CompletionActionWarning, CompletionDeduction, CompletionPlan,
+  CompletionPreview, CompletionWalletOverride, DismissedCompletionPage, HomeCard, PendingActionPage,
 } from '@bv/contracts';
 import { normalizePhone, validateCustomerPatch } from '@bv/customers';
 import { matchCompletion, type CompletionPass, type WalletOverride } from '@bv/scheduling/completion';
@@ -13,6 +13,7 @@ import { renderSmsTemplate } from '@bv/sms';
 import { WalletService } from '../wallet/wallet.service';
 import { readCompletionPreviewRequest } from './completion-approval';
 import { listDismissedCompletions } from './completion-dismiss.service';
+import { listHomeCards } from './home-cards';
 
 type ListQuery = Record<string, string | string[] | undefined>;
 type ListRow = Omit<CompletionAction, 'kind' | 'status' | 'deduction' | 'warnings'> & {
@@ -31,7 +32,7 @@ const wallet = new WalletService();
 
 export async function listCompletionActions(
   client: PoolClient, shopId: string, query: ListQuery,
-): Promise<CompletionActionPage | DismissedCompletionPage> {
+): Promise<PendingActionPage | DismissedCompletionPage> {
   if (Object.keys(query).some((key) => !['status', 'cursor', 'limit'].includes(key))
     || (query.status !== undefined && query.status !== 'pending' && query.status !== 'dismissed')) {
     throw new ApiError(400, 'BAD_REQUEST', '완료 카드 목록 필터를 확인해 주세요.');
@@ -63,11 +64,16 @@ export async function listCompletionActions(
     WHERE $2::integer IS NULL OR "priorityRank" < $2 OR ("priorityRank" = $2 AND ("sortAt", id) > ($3::timestamptz, $4::uuid))
     ORDER BY "priorityRank" DESC, "sortAt" ASC, id ASC LIMIT $5`,
   [shopId, cursor?.rank ?? null, cursor?.at ?? null, cursor?.id ?? null, limit + 1]);
-  const page = toPage(rows, limit, ({ priorityRank, appointmentStartAt, id }) => ({ v: `${priorityRank}|${appointmentStartAt}`, id }));
-  return {
-    nextCursor: page.nextCursor,
-    items: page.items.map(toActionCard),
-  };
+  // S05: 완료 계열 카드(순위 1 이상)를 다 내린 뒤 예약·문의 카드(순위 0)를 생긴 순서로 잇는다. 커서 순위 0 = 예약·문의 카드 안의 위치.
+  const completion = rows.map((row) => ({ card: toActionCard(row) as ActionCard | HomeCard, v: `${row.priorityRank}|${row.appointmentStartAt}` }));
+  if (completion.length <= limit) {
+    const after = cursor?.rank === 0 ? { at: cursor.at, id: cursor.id } : null;
+    for (const { createdAt, ...card } of await listHomeCards(client, shopId, after, limit + 1 - completion.length)) {
+      completion.push({ card, v: `0|${createdAt}` });
+    }
+  }
+  const page = toPage(completion, limit, ({ card, v }) => ({ v, id: card.id }));
+  return { nextCursor: page.nextCursor, items: page.items.map(({ card }) => card) };
 }
 
 function toActionCard(row: ListRow & { sortAt?: unknown }): ActionCard {
