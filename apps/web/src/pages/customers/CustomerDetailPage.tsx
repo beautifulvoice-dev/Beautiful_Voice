@@ -6,6 +6,7 @@
 // 두 목록은 고객과 따로, 서로도 따로 읽는다(GET …/appointments?when) — 한쪽이 실패해도 다른 칸은 보이고 그 칸만 다시 불러온다.
 // 지난 방문에는 그 예약에서 빠진 차감을 함께 적는다(M6-R13). 24시간 되돌리기로 차감취소된 차감은 "차감취소"로 따로 적는다(방문 기록은 남는다, M6-R30).
 // 되돌린(voided) 예약은 오지 않는다(명세 1 §3.3).
+// 같은 화면의 지갑에서 쓰기(차감취소·거래 고치기·지움 등)가 성공하면 지난 방문을 다시 읽는다 — 차감 줄이 지갑과 어긋나지 않게(#280 리뷰).
 // 지갑 칸은 WalletPanel(S4 지갑 API, rev.3.1 §4.3 D-4). 문자 칸은 아직 "준비 중" 자리만 있다(설계서 W6, 2A-2-B3).
 // 버튼(설계서 W6): 주 `예약 넣기`(캘린더의 예약 넣기 W3를 이 고객으로 채워 연다), `정보 고치기`, `문자 보내기`(M3라 꺼짐), ⋯(숨기기·되살리기).
 // 숨김(BEA-173, 정본 M6-R9·ST-M6-17·18): 배지 "숨김". 숨길 때 확인 창 — 예정 예약이 있으면 "예정 예약 N건이 남아 있습니다",
@@ -16,7 +17,7 @@
 // 문자 수신 거부 스위치(켤 때만 확인 — 예약된 안내 문자가 취소된다), 배지 "수신 거부 고객"(warning)·"문자 수신 불가 번호"(neutral, 유선).
 import { ActionButton, AlertDialog, Badge, Callout, Icon, Popover, Switch, Tabs, useBreakpointValue } from '@seed-design/react';
 import { Ellipsis, MessageSquare } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { HttpError, NetworkError } from '@/lib/http';
 import { useRetryKey } from '@/lib/retryKey';
@@ -28,6 +29,7 @@ import {
   formatBirthdate, formatNoteTime, formatPhone, VISIT_STATUS_TEXT, type CustomerDetail, type CustomerNote, type Visit, type VisitDeduction,
   type VisitScope,
 } from '@/features/customers/model';
+import { useWalletApi, WalletApiProvider, type WalletApi } from '@/features/wallet/api';
 import { formatValue } from '@/features/wallet/model';
 import { useLoad } from '@/lib/useLoad';
 import { DetailSection } from './DetailSection';
@@ -174,8 +176,15 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
   const book = () => navigate('/calendar', { state: { entryFor: { id: c.id, name: c.name, phone: c.phone ?? null } } });
   const info = <InfoSection customer={c} collapsible={isWeb} />;
   const notes = <NotesCard customerId={c.id} />;
-  const visits = <VisitsCard key={c.id} customerId={c.id} />;
-  const wallet = <WalletPanel key={c.id} customerId={c.id} />;
+  const [walletWrites, setWalletWrites] = useState(0);
+  const countWalletWrite = useCallback(() => setWalletWrites((n) => n + 1), []);
+  const walletApi = useWalletWritesCounted(countWalletWrite);
+  const visits = <VisitsCard key={c.id} customerId={c.id} walletWrites={walletWrites} />;
+  const wallet = (
+    <WalletApiProvider value={walletApi}>
+      <WalletPanel key={c.id} customerId={c.id} />
+    </WalletApiProvider>
+  );
   // 문자는 아직 자리만(설계서 W6 "준비 중", 2A-2-B3)
   const messages = <ComingCard title="문자" text="준비 중" />;
 
@@ -507,53 +516,74 @@ function NotesCard({ customerId }: { customerId: string }) {
   );
 }
 
+/**
+ * 지갑 API를 그대로 쓰되 쓰기(결제·차감·발급·차감취소·고치기·지움)가 성공하면 onWrite를 부른다.
+ * 지갑 화면(WalletPanel·WalletDialogs)은 고치지 않고 이 화면이 감싸서 넘긴다.
+ */
+function useWalletWritesCounted(onWrite: () => void): WalletApi {
+  const base = useWalletApi();
+  return useMemo(() => {
+    const after = <T,>(done: Promise<T>) => done.then((r) => { onWrite(); return r; });
+    return {
+      ...base,
+      record: (input, options) => after(base.record(input, options)),
+      issuePass: (input, options) => after(base.issuePass(input, options)),
+      cancelDeduct: (entry, options) => after(base.cancelDeduct(entry, options)),
+      patchEntry: (customerId, entryId, patch, options) => after(base.patchEntry(customerId, entryId, patch, options)),
+    };
+  }, [base, onWrite]);
+}
+
 /** 한 목록(예정 또는 지난)의 읽기 상태. 첫 쪽 + [더 보기]로 이어 붙인다. */
 interface VisitList {
   page: VisitPage | null;
-  failed: boolean;
+  /** first = 첫 쪽(또는 다시 읽기) 실패 → retry, more = 더 보기 실패 → loadMore */
+  failed: 'first' | 'more' | null;
   loadingMore: boolean;
   retry: () => void;
   loadMore: () => void;
 }
 
-function useVisits(customerId: string, scope: VisitScope, limit: number): VisitList {
+/** refreshKey가 바뀌면 첫 쪽을 다시 읽는다. 읽는 동안 지금 목록은 그대로 둔다. */
+function useVisits(customerId: string, scope: VisitScope, limit: number, refreshKey = 0): VisitList {
   const api = useCustomerApi();
   const [page, setPage] = useState<VisitPage | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<VisitList['failed']>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [attempt, setAttempt] = useState(0);
   // 다시 읽으면 늦게 온 앞 응답을 버린다(고객이 바뀌면 VisitsCard가 key로 새로 생긴다).
   const current = useRef(0);
   useEffect(() => {
     const call = ++current.current;
-    setPage(null);
-    setFailed(false);
+    setFailed(null);
+    setLoadingMore(false);
     api.listVisits(customerId, scope, { limit }).then(
       (p) => { if (call === current.current) setPage(p); },
-      () => { if (call === current.current) setFailed(true); },
+      () => { if (call === current.current) setFailed('first'); },
     );
-  }, [api, customerId, scope, limit, attempt]);
+  }, [api, customerId, scope, limit, attempt, refreshKey]);
   const loadMore = async () => {
     if (!page?.nextCursor || loadingMore) return;
     const call = current.current;
     setLoadingMore(true);
-    setFailed(false);
+    setFailed(null);
     try {
       const next = await api.listVisits(customerId, scope, { limit, cursor: page.nextCursor });
       if (call === current.current) setPage({ items: [...page.items, ...next.items], nextCursor: next.nextCursor });
     } catch {
-      if (call === current.current) setFailed(true);
+      if (call === current.current) setFailed('more');
     } finally {
-      setLoadingMore(false);
+      if (call === current.current) setLoadingMore(false);
     }
   };
   return { page, failed, loadingMore, retry: () => setAttempt((n) => n + 1), loadMore };
 }
 
-function VisitsCard({ customerId }: { customerId: string }) {
+function VisitsCard({ customerId, walletWrites }: { customerId: string; walletWrites: number }) {
   // 예정은 한 번에 넉넉히(1인 매장 한 고객의 앞으로 예약은 많지 않다), 지난 방문은 20건씩 더 보기.
   const upcoming = useVisits(customerId, 'upcoming', 100);
-  const past = useVisits(customerId, 'past', 20);
+  // 지갑 쓰기가 성공하면 지난 방문(차감 줄)만 다시 읽는다. 다가오는 예약에는 차감이 없다.
+  const past = useVisits(customerId, 'past', 20, walletWrites);
   const count = (l: VisitList) => (l.page ? `${l.page.items.length}${l.page.nextCursor ? '+' : ''}` : '–');
   const bothEmpty = upcoming.page?.items.length === 0 && past.page?.items.length === 0;
   return (
@@ -595,14 +625,14 @@ function VisitListView({ list, what, render }: { list: VisitList; what: string; 
   const { page, failed } = list;
   return (
     <div className="flex flex-col gap-2">
-      {page === null && !failed && <p className="text-sm text-ink-soft">불러오는 중…</p>}
+      {page === null && failed === null && <p className="text-sm text-ink-soft">불러오는 중…</p>}
       {page !== null && page.items.length === 0 && <p className="text-sm text-ink-soft">{what}이 없어요</p>}
       {page !== null && page.items.length > 0 && render(page.items)}
       {failed ? (
         <p className="text-sm text-ink-soft">
           {what}을 불러오지 못했어요.{' '}
           {/* 첫 쪽이 실패하면 그 목록만 다시, 더 보기가 실패하면 그 쪽만 다시 */}
-          <button type="button" className="underline" onClick={page === null ? list.retry : list.loadMore}>
+          <button type="button" className="underline" onClick={failed === 'more' ? list.loadMore : list.retry}>
             다시 불러오기
           </button>
         </p>
