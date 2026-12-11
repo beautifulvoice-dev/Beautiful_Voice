@@ -8,7 +8,7 @@ import { SessionLoaderProvider } from '@/features/auth/session';
 import { CalendarApiProvider, createMemoryCalendarApi, type CalendarApi } from '@/features/calendar/api';
 import { createHttpCalendarApi } from '@/features/calendar/httpApi';
 import { createMemoryCustomerApi, CustomerApiProvider } from '@/features/customers/api';
-import { blockChangeOf, blockEditStart, blockEndChoices } from '@/pages/calendar/BlockPanel';
+import { blockChangeOf, blockDraftPeriod, blockEditStart, blockEndChoices } from '@/pages/calendar/BlockPanel';
 import { blockRejectText } from '@/pages/calendar/EntrySheet';
 import { HttpError } from '@/lib/http';
 import { seedCalendar } from '@/features/calendar/mockData';
@@ -225,6 +225,16 @@ describe('바꾸기 칸 계산', () => {
   it('끝 목록은 시작보다 늦은 15분 단위 ~ 24:00', () => {
     expect(blockEndChoices('23:15')).toEqual(['23:30', '23:45', '24:00']);
     expect(blockEndChoices('10:07')[0]).toBe('10:15');
+  });
+  it('날짜·시각을 그대로 두면 초가 있는 원래 시각을 그대로 써서 메모만 고치면 메모만 보낸다(#270 리뷰)', () => {
+    const b = { startAt: '2026-12-01T03:00:30.250Z', endAt: '2026-12-01T04:00:45.000Z', memo: '점심', version: 2 };
+    const same = blockDraftPeriod(b, '2026-12-01', { from: '12:00', to: '13:00' });
+    expect(same).toEqual({ startAt: b.startAt, endAt: b.endAt });
+    expect(blockChangeOf(b, { ...same, memo: '병원' })).toEqual({ version: 2, memo: '병원' });
+    // 끝만 바꾸면 시작은 원래 값 그대로, 끝만 새 값
+    expect(blockDraftPeriod(b, '2026-12-01', { from: '12:00', to: '14:00' })).toEqual({ startAt: b.startAt, endAt: '2026-12-01T05:00:00.000Z' });
+    // 날짜를 바꾸면 둘 다 새 값
+    expect(blockDraftPeriod(b, '2026-12-02', { from: '12:00', to: '13:00' })).toEqual({ startAt: '2026-12-02T03:00:00.000Z', endAt: '2026-12-02T04:00:00.000Z' });
   });
   it('바뀐 칸만 담고, 안 바뀌었으면 null(메모 공백은 없음과 같다)', () => {
     const b = { startAt: blockRow.startAt, endAt: blockRow.endAt, memo: '점심', version: 4 };

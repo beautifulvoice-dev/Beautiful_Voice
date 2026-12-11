@@ -201,6 +201,24 @@ export function blockEndChoices(from: string): string[] {
   return out;
 }
 
+/**
+ * 고친 칸 → 보낼 시작·끝. 날짜·시각을 그대로 두면 원래 값을 쓴다 — 분까지만 보이는 칸으로 다시 만들면
+ * 초가 있는 차단(AI·앱)에서 메모만 고쳐도 시각이 바뀐다(#270 리뷰). 여러 날 차단은 늘 원래 값.
+ */
+export function blockDraftPeriod(
+  b: Pick<CalendarBlock, 'startAt' | 'endAt'>,
+  date: string,
+  times: { from: string; to: string },
+): { startAt: string; endAt: string } {
+  const first = blockEditStart(b);
+  if (!first.oneDay) return { startAt: b.startAt, endAt: b.endAt };
+  const sameDate = date === first.date;
+  return {
+    startAt: sameDate && times.from === first.from ? b.startAt : shopIso(date, times.from),
+    endAt: sameDate && times.to === first.to ? b.endAt : shopIso(date, times.to),
+  };
+}
+
 /** 바뀐 칸만 담는다. 아무것도 안 바뀌었으면 null(요청하지 않는다). */
 export function blockChangeOf(
   b: Pick<CalendarBlock, 'startAt' | 'endAt' | 'memo' | 'version'>,
@@ -257,8 +275,7 @@ function EditForm({
   const key = useRetryKey();
   const starts = appointmentStartTimes(date, businessHours);
   const ends = blockEndChoices(times.from);
-  const startAt = first.oneDay ? shopIso(date, times.from) : b.startAt;
-  const endAt = first.oneDay ? shopIso(date, times.to) : b.endAt;
+  const { startAt, endAt } = blockDraftPeriod(b, date, times);
 
   const save = async () => {
     if (busy) return;
@@ -273,15 +290,15 @@ function EditForm({
       return onSaved();
     }
     if (r.reason !== 'NETWORK') key.settle();
-    if (r.reason === 'NOT_FOUND' || r.reason === 'VERSION_CONFLICT') onGone();
+    // 이미 지워졌으면 다시 불러오는 동안 패널이 닫힌다 — 안내할 자리가 없어 문구를 두지 않는다(#270 리뷰).
+    if (r.reason === 'NOT_FOUND') return onGone();
+    if (r.reason === 'VERSION_CONFLICT') onGone();
     setError(
       r.reason === 'VERSION_CONFLICT'
         ? '그사이 다른 곳에서 이 관리 불가 시간이 바뀌었어요. 다시 불러왔으니 확인해 주세요.'
-        : r.reason === 'NOT_FOUND'
-          ? '이 관리 불가 시간은 이미 지워졌어요.'
-          : r.reason === 'INVALID_INPUT'
-            ? '시작과 끝 시각을 확인해 주세요.'
-            : rejectText(r.reason),
+        : r.reason === 'INVALID_INPUT'
+          ? '시작과 끝 시각을 확인해 주세요.'
+          : rejectText(r.reason),
     );
   };
 
