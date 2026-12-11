@@ -1,6 +1,6 @@
 // 고객 창구의 실제 API 구현(#47·#48 서버, 계약 #42). 화면은 CustomerApi만 안다.
 import type { FieldError } from '@bv/customers';
-import type { Customer as ContractCustomer, CustomerNote as ContractNote, Page, SameNameCheckResponse } from '@bv/contracts';
+import type { AppointmentListResponse, Customer as ContractCustomer, CustomerNote as ContractNote, Page, SameNameCheckResponse } from '@bv/contracts';
 import { HttpError, isRecord, resourceOf, sessionPath, type Http } from '@/lib/http';
 import { randomKey } from '@/features/settings/useSaveAction';
 import { CustomerConflictError, CustomerPhoneInUseError, CustomerValidationError, NoteContentError, type CustomerApi } from './api';
@@ -112,6 +112,11 @@ export function createHttpCustomerApi(http: Http): CustomerApi {
     async setActive(id, active, options) {
       if (options?.version === undefined) throw new Error('활성 바꾸기에는 읽은 version이 필요하다');
       return patchFlag(id, { active }, options.version, options.idempotencyKey);
+    },
+    async countUpcoming(customerId) {
+      // 예약 목록처럼 늘 공통 응답이라 envelope을 고르지 않는다(calendar/httpApi와 같음).
+      const { data } = await http.get<AppointmentListResponse>(path(customerId, 'appointments'), { query: { when: 'upcoming', limit: PAGE } });
+      return { count: data.appointments.length, more: data.nextCursor !== null };
     },
     async listNotes(customerId, cursor) {
       const page = await http.get<Page<ContractNote>>(path(customerId, 'notes'), { envelope: pageOf('notes'), query: { limit: 20, cursor: cursor ?? null } });

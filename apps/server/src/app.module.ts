@@ -5,6 +5,7 @@ import { CompletionDismissController } from './actions/completion-dismiss.contro
 import { CompletionReadController } from './actions/completion-read.controller';
 import { CompletionResolveController } from './actions/completion-resolve.controller';
 import { AppointmentM1Controller } from './appointments-m1/appointment-m1.controller';
+import { CustomerAppointmentController } from './appointments-m1/customer-appointment.controller';
 import { CalendarBlockController } from './calendar-blocks/calendar-block.controller';
 import { CalendarBlockService } from './calendar-blocks/calendar-block.service';
 import { AppointmentM1Service } from './appointments-m1/appointment-m1.service';
@@ -40,7 +41,7 @@ class HealthController {
 }
 
 @Module({
-  controllers: [HealthController, ActionTraceController, OwnerAuthController, SettingsController, CatalogController, CustomerController, AppointmentM1Controller, CalendarBlockController, WalletController, CompletionReadController, CompletionResolveController, CompletionDismissController, SmsTemplateController, CustomerImportController, ContactImportController],
+  controllers: [HealthController, ActionTraceController, OwnerAuthController, SettingsController, CatalogController, CustomerController, AppointmentM1Controller, CustomerAppointmentController, CalendarBlockController, WalletController, CompletionReadController, CompletionResolveController, CompletionDismissController, SmsTemplateController, CustomerImportController, ContactImportController],
   providers: [
     DatabaseService, SettingsService, CatalogService, CustomerService, CustomerNoteService, CustomerSmsSync, AppointmentM1Service, CalendarBlockService, WalletService, SmsTemplateService, CustomerImportService, ContactImportService,
     CompletionPromotionScheduler, SmsDispatchScheduler,
