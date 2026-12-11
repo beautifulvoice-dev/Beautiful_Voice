@@ -47,10 +47,10 @@ before(async () => {
   await database.onModuleInit();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'D138 shop'), ($2, 'D138 other shop')", shops);
   // 원장 연락 번호가 비면 사후 문자를 만들지 않는다(M7-R14).
-  await admin.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = ANY($1::uuid[])", [shops]);
+  await admin.query("UPDATE crm.shop SET owner_contact_phone = '01000000000' WHERE id = ANY($1::uuid[])", [shops]);
   await admin.query("INSERT INTO crm.menu (id, shop_id, name, default_price) VALUES ($1, $2, 'Synthetic menu', 30000)", [menu, shop]);
   await admin.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'post_amount', '{오늘 차감 금액} / {지갑 잔액}')", [shop]);
-  await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shop, owner, otherShop, otherOwner]);
+  await admin.query('INSERT INTO crm.shop_member (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shop, owner, otherShop, otherOwner]);
   class TestModule {}
   Module({ controllers: [WalletController], providers: [DatabaseService, WalletService] })(TestModule);
   app = await NestFactory.create(TestModule, { logger: false });
@@ -63,8 +63,8 @@ after(async () => {
   try {
     await app?.close();
     await database.onModuleDestroy();
-    const tables = ['sms_messages', 'action_logs', 'action_cards', 'wallet_entry_revision', 'wallet_entry', 'customer_pass', 'appointment_m1',
-      'customer', 'menu', 'sms_templates', 'shop_settings', 'idempotency_key', 'user_membership'];
+    const tables = ['sms_messages', 'event_log', 'action_cards', 'wallet_entry_revision', 'wallet_entry', 'customer_pass', 'appointment',
+      'customer', 'menu', 'sms_templates', 'idempotency_key', 'shop_member'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
   } finally {
@@ -93,7 +93,7 @@ const manual = (customerId, label, value) => inShop((tx) => wallet.recordManual(
 const revisions = async (entryId) => (await admin.query(
   'SELECT seq, kind, before_json AS before, after_json AS after, actor_id FROM crm.wallet_entry_revision WHERE entry_id = $1 ORDER BY seq', [entryId])).rows;
 const logs = async (traceId) => (await admin.query(`SELECT event_type, result_code, actor, channel, target_kind, target_id, before_ref, after_ref
-  FROM crm.action_logs WHERE trace_id = $1 AND event_type LIKE 'wallet.%' ORDER BY recorded_at, id`, [traceId])).rows;
+  FROM crm.event_log WHERE trace_id = $1 AND event_type LIKE 'wallet.%' ORDER BY recorded_at, id`, [traceId])).rows;
 
 let customerCount = 0;
 async function customer() {
@@ -112,7 +112,7 @@ const approve = (cardId, cardVersion = 1) => resolver.resolve(database, shop, ca
 /** 선불 50,000원 고객의 완료 카드를 승인한 차감(30,000원)과 대기 사후 문자. */
 async function completionDeduct() {
   const [customerId, appointmentId, cardId] = [await customer(), randomUUID(), randomUUID()];
-  await admin.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
+  await admin.query(`INSERT INTO crm.appointment (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
     VALUES ($1, $2, $3, $4, now() - interval '56 min', 60, 'web_manual')`, [appointmentId, shop, customerId, menu]);
   await manual(customerId, 'payment', 50000);
   await admin.query(`INSERT INTO crm.action_cards (id, shop_id, customer_id, appointment_id, appointment_version, available_at, initial_deduction)

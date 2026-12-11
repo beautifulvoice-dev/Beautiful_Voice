@@ -34,8 +34,8 @@ before(async () => {
   Object.assign(process.env, env);
   await admin.connect();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic Actions A'), ($2, 'Synthetic Actions B')", [shopA, shopB]);
-  await admin.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = ANY($1::uuid[])", [[shopA, shopB]]);
-  await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
+  await admin.query("UPDATE crm.shop SET owner_contact_phone = '01000000000' WHERE id = ANY($1::uuid[])", [[shopA, shopB]]);
+  await admin.query('INSERT INTO crm.shop_member (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
   await admin.query("INSERT INTO crm.menu (id, shop_id, name, default_price) VALUES ($1, $2, 'Synthetic menu', 30000)", [menu, shopA]);
   class TestModule {}
   Module({
@@ -51,8 +51,8 @@ before(async () => {
 after(async () => {
   await app?.close();
   try {
-    const tables = ['completion_batch_items', 'batch_job', 'sms_messages', 'action_logs', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment_m1',
-      'customer', 'menu', 'sms_templates', 'shop_settings', 'idempotency_key', 'user_membership'];
+    const tables = ['completion_batch_items', 'batch_job', 'sms_messages', 'event_log', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment',
+      'customer', 'menu', 'sms_templates', 'idempotency_key', 'shop_member'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
   } finally {
@@ -87,7 +87,7 @@ async function call(method, path, { cookie = ownerA, body, raw, key = randomUUID
 async function card() {
   const [customerId, appointmentId, cardId] = [randomUUID(), randomUUID(), randomUUID()];
   await admin.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, 'Synthetic', 'web_manual')", [customerId, shopA]);
-  await admin.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
+  await admin.query(`INSERT INTO crm.appointment (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
     VALUES ($1, $2, $3, $4, now() - interval '56 min', 60, 'web_manual')`, [appointmentId, shopA, customerId, menu]);
   await admin.query(`INSERT INTO crm.action_cards (id, shop_id, customer_id, appointment_id, appointment_version, available_at, initial_deduction)
     VALUES ($1, $2, $3, $4, 1, now(), $5)`, [cardId, shopA, customerId, appointmentId, { instrument: 'skipped', quantity: 0 }]);

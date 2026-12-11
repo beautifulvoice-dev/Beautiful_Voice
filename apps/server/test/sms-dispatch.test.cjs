@@ -52,31 +52,31 @@ async function asApp(shopId, run) {
 async function fixture(t, startAt = start) {
   const [shopId, customerId, appointmentId] = Array.from({ length: 3 }, () => randomUUID());
   t.after(async () => {
-    for (const table of ['action_logs', 'sms_messages', 'action_cards', 'sms_templates', 'appointment_m1', 'customer', 'shop_settings']) {
+    for (const table of ['event_log', 'sms_messages', 'action_cards', 'sms_templates', 'appointment', 'customer']) {
       await pool.query('DELETE FROM crm.' + table + ' WHERE shop_id = $1', [shopId]);
     }
     await pool.query('DELETE FROM crm.shop WHERE id = $1', [shopId]);
   });
   await pool.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic dispatch')", [shopId]);
-  await pool.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = $1", [shopId]);
+  await pool.query("UPDATE crm.shop SET owner_contact_phone = '01000000000' WHERE id = $1", [shopId]);
   await pool.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'pre_visit', 'Reminder')", [shopId]);
   await pool.query("INSERT INTO crm.customer (id, shop_id, name, phone, created_source) VALUES ($1,$2,'Fixture',$3,'web_manual')",
     [customerId, shopId, phone]);
-  await pool.query("INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, start_at, duration_min, created_source) VALUES ($1,$2,$3,$4,60,'web_manual')",
+  await pool.query("INSERT INTO crm.appointment (id, shop_id, customer_id, start_at, duration_min, created_source) VALUES ($1,$2,$3,$4,60,'web_manual')",
     [appointmentId, shopId, customerId, startAt]);
   return {
     shopId,
-    clearOwnerPhone: () => pool.query('UPDATE crm.shop_settings SET owner_contact_phone = NULL WHERE shop_id = $1', [shopId]),
+    clearOwnerPhone: () => pool.query('UPDATE crm.shop SET owner_contact_phone = NULL WHERE id = $1', [shopId]),
     // 설정 화면 저장과 같은 길 — 번호를 채우면 보류된 사전 안내 되살리기까지 돈다.
     fillOwnerPhone: () => asApp(shopId, (client) => new SettingsService().saveShopInfo(client, shopId, {
       refundPolicy: null, naverPlaceUrl: null, instagramUrl: null, landingUrl: null, locationText: null, ownerContactPhone: '010-0000-0000',
     })),
     editTemplate: (body) => pool.query("UPDATE crm.sms_templates SET body = $2 WHERE shop_id = $1 AND template_key = 'pre_visit'", [shopId, body]),
     async seedApproved() {
-      await pool.query("UPDATE crm.appointment_m1 SET status = 'completed' WHERE shop_id = $1 AND id = $2", [shopId, appointmentId]);
+      await pool.query("UPDATE crm.appointment SET status = 'completed' WHERE shop_id = $1 AND id = $2", [shopId, appointmentId]);
       const { rows: [card] } = await pool.query(`INSERT INTO crm.action_cards
         (shop_id, customer_id, appointment_id, appointment_version, available_at, resolved_at, status)
-        SELECT shop_id, customer_id, id, version, $3, $3, 'resolved' FROM crm.appointment_m1 WHERE shop_id = $1 AND id = $2
+        SELECT shop_id, customer_id, id, version, $3, $3, 'resolved' FROM crm.appointment WHERE shop_id = $1 AND id = $2
         RETURNING id`, [shopId, appointmentId, now]);
       const { rows: [message] } = await pool.query(`INSERT INTO crm.sms_messages
         (shop_id, customer_id, appointment_id, action_card_id, operation_key, recipient_phone, rendered_body, byte_length, message_type, scheduled_at)
@@ -177,7 +177,7 @@ test('an AI-applied booking delays the same-day 08:00 pre-visit by 10 minutes an
 test('a Naver booking with a mobile number gets the same pre-visit schedule (S6-R4)', async (t) => {
   const [shopId, customerId, appointmentId] = Array.from({ length: 3 }, () => randomUUID());
   t.after(async () => {
-    for (const table of ['sms_messages', 'sms_templates', 'appointment_m1', 'customer', 'shop_settings']) {
+    for (const table of ['sms_messages', 'sms_templates', 'appointment', 'customer']) {
       await pool.query('DELETE FROM crm.' + table + ' WHERE shop_id = $1', [shopId]);
     }
     await pool.query('DELETE FROM crm.shop WHERE id = $1', [shopId]);
@@ -187,11 +187,11 @@ test('a Naver booking with a mobile number gets the same pre-visit schedule (S6-
   const startAt = kst(day + 'T14:00');
   await pool.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic naver')", [shopId]);
   // 원장 연락 번호가 비면 문자를 만들지 않는다(M7-R14).
-  await pool.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = $1", [shopId]);
+  await pool.query("UPDATE crm.shop SET owner_contact_phone = '01000000000' WHERE id = $1", [shopId]);
   await pool.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'pre_visit', 'Reminder')", [shopId]);
   await pool.query("INSERT INTO crm.customer (id, shop_id, name, phone, created_source) VALUES ($1,$2,'Fixture',$3,'naver')",
     [customerId, shopId, phone]);
-  await pool.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, start_at, duration_min, created_source)
+  await pool.query(`INSERT INTO crm.appointment (id, shop_id, customer_id, start_at, duration_min, created_source)
     VALUES ($1,$2,$3,$4,60,'naver')`, [appointmentId, shopId, customerId, startAt]);
   await asApp(shopId, (client) => syncPreVisit(client, shopId, appointmentId));
   const { rows } = await pool.query(`SELECT status, scheduled_at FROM crm.sms_messages
@@ -234,7 +234,7 @@ test('known rejection can retry, a stale or ambiguous attempt cannot, and halt p
   const recordUnexpectedSend = async () => { attempts++; return { status: 'unknown' }; };
   await dispatchSmsForShop(db, shop.shopId, recordUnexpectedSend, { clock: () => retry.scheduled_at });
   assert.equal(attempts, 0);
-  await pool.query('UPDATE crm.shop_settings SET sms_paused_at = NULL WHERE shop_id = $1', [shop.shopId]);
+  await pool.query('UPDATE crm.shop SET sms_paused_at = NULL WHERE id = $1', [shop.shopId]);
   await dispatchSmsForShop(db, shop.shopId, async () => { throw new Error('synthetic network failure'); }, { clock: () => retry.scheduled_at });
   assert.equal((await state(id)).status, 'unknown');
   await dispatchSmsForShop(db, shop.shopId, recordUnexpectedSend, { clock: () => retry.scheduled_at });
@@ -309,7 +309,7 @@ test('M8-R9: an approved post-visit SMS due at night waits as queued until 08:00
   }
   assert.deepEqual(sent, []);
   const { rows: logs } = await pool.query(
-    "SELECT result_code FROM crm.action_logs WHERE shop_id = $1 AND event_type = 'post_visit_dispatch'", [shop.shopId]);
+    "SELECT result_code FROM crm.event_log WHERE shop_id = $1 AND event_type = 'post_visit_dispatch'", [shop.shopId]);
   assert.deepEqual(logs.map((row) => row.result_code), ['quiet_hours', 'quiet_hours']);
 
   await dispatchSmsForShop(db, shop.shopId, deliver, { clock: () => new Date('2026-11-30T23:00:00Z') });
@@ -377,7 +377,7 @@ test('S5-R9: a cleared owner contact phone holds the reminder and cancels claime
   assert.deepEqual([held.status, held.quota_reserved_at], ['blocked_missing_vars', null]);
   assert.equal((await state(retry)).status, 'cancelled');
   assert.equal((await state(post)).status, 'cancelled');
-  const { rows } = await pool.query(`SELECT shop_id, count(*)::int AS n FROM crm.action_logs
+  const { rows } = await pool.query(`SELECT shop_id, count(*)::int AS n FROM crm.event_log
     WHERE shop_id = ANY($1::uuid[]) AND result_code = 'owner_phone_missing' GROUP BY shop_id`, [[shop.shopId, approved.shopId]]);
   assert.deepEqual(Object.fromEntries(rows.map(({ shop_id, n }) => [shop_id, n])), { [shop.shopId]: 2, [approved.shopId]: 1 });
 });
@@ -386,7 +386,7 @@ test('M7-R14: a reminder held at dispatch is re-planned once the owner phone is 
   // 되살리기는 실제 시계로 돈다. 사흘 뒤 서울 15:00 예약에 168시간 전 안내 → 보낼 때는 이미 지났고 당일 08:00이 남는다.
   const day = new Date(Date.now() + 3 * 86400_000).toLocaleDateString('en-CA', { timeZone: 'Asia/Seoul' });
   const later = await fixture(t, kst(day + 'T15:00'));
-  await pool.query('UPDATE crm.shop_settings SET pre_visit_hours = 168 WHERE shop_id = $1', [later.shopId]);
+  await pool.query('UPDATE crm.shop SET pre_visit_hours = 168 WHERE id = $1', [later.shopId]);
   // 20분 뒤 예약은 당일 08:00이 시작 30분 전보다 늦어(또는 이미 지나) 건너뛴다.
   const soon = await fixture(t, new Date(Date.now() + 20 * 60_000));
   const ids = [await later.seed(), await soon.seed()];

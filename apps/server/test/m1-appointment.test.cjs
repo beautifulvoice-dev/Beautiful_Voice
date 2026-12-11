@@ -27,7 +27,7 @@ after(async () => {
   await db.onModuleDestroy();
   try {
     if (!process.env.DATABASE_MIGRATION_URL) return;
-    for (const table of ['appointment_m1', 'staff', 'menu', 'customer', 'shop_settings']) {
+    for (const table of ['appointment', 'staff', 'menu', 'customer']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
@@ -39,7 +39,7 @@ after(async () => {
 function add({ start, staff = staffA, customer = customerA, menu = menuA, cleanup = 20, duration = 60, status = 'scheduled' }) {
   return db.withShop(shopA, async (client) => {
     const { rows: [row] } = await client.query(
-      `INSERT INTO crm.appointment_m1
+      `INSERT INTO crm.appointment
          (shop_id, customer_id, menu_id, staff_id, start_at, duration_min, cleanup_min, status, created_source)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'web_manual')
        RETURNING id, version, lower(occupied) AS starts, upper(occupied) AS ends`,
@@ -78,7 +78,7 @@ test('same-shop references and read access are enforced independently by Postgre
     await assert.rejects(add({ start, ...input }), { code: '23503', constraint });
   }
   const own = await add({ start });
-  const visible = await db.withShop(shopB, (client) => client.query('SELECT id FROM crm.appointment_m1 WHERE id = $1', [own.id]));
+  const visible = await db.withShop(shopB, (client) => client.query('SELECT id FROM crm.appointment WHERE id = $1', [own.id]));
   assert.equal(visible.rowCount, 0);
 });
 
@@ -87,7 +87,7 @@ test('concurrent same-slot rows are both stored, and a stale version predicate m
   const [saved, other] = await Promise.all([add({ start }), add({ start })]);
   assert.notEqual(saved.id, other.id);
   const patch = (version) => db.withShop(shopA, (client) => client.query(
-    "UPDATE crm.appointment_m1 SET status = 'cancelled' WHERE id = $1 AND version = $2 RETURNING version",
+    "UPDATE crm.appointment SET status = 'cancelled' WHERE id = $1 AND version = $2 RETURNING version",
     [saved.id, version],
   ));
   assert.deepEqual((await patch(1)).rows, [{ version: 2 }]);
@@ -100,11 +100,11 @@ test('the app role can write the new columns: menu price, menu name snapshot, st
       'UPDATE crm.menu SET default_price = 50000, default_cleanup_min = 10 WHERE shop_id = $1 AND id = $2 RETURNING default_price', [shopA, menuA]);
     assert.equal(menu.default_price, 50000);
     const { rows: [appointment] } = await client.query(
-      `INSERT INTO crm.appointment_m1 (shop_id, customer_id, menu_id, staff_id, start_at, duration_min, menu_name_snapshot, created_source)
+      `INSERT INTO crm.appointment (shop_id, customer_id, menu_id, staff_id, start_at, duration_min, menu_name_snapshot, created_source)
        VALUES ($1, $2, $3, $4, '2026-12-05T01:00:00Z', 60, 'A', 'web_manual') RETURNING id`, [shopA, customerA, menuA, staffA]);
-    await client.query('UPDATE crm.appointment_m1 SET menu_name_snapshot = NULL WHERE shop_id = $1 AND id = $2', [shopA, appointment.id]);
+    await client.query('UPDATE crm.appointment SET menu_name_snapshot = NULL WHERE shop_id = $1 AND id = $2', [shopA, appointment.id]);
     const { rows: [settings] } = await client.query(
-      'UPDATE crm.shop_settings SET require_staff_selection = true WHERE shop_id = $1 RETURNING require_staff_selection', [shopA]);
+      'UPDATE crm.shop SET require_staff_selection = true WHERE id = $1 RETURNING require_staff_selection', [shopA]);
     assert.equal(settings.require_staff_selection, true);
   });
   await assert.rejects(db.withShop(shopA, (client) =>

@@ -21,7 +21,7 @@ before(async () => {
 after(async () => {
   try {
     await database.onModuleDestroy();
-    for (const table of ['owner_invite', 'sms_templates', 'shop_settings', 'user_membership']) {
+    for (const table of ['owner_invite', 'sms_templates', 'shop_member']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [created]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [created]);
@@ -49,7 +49,7 @@ async function open() {
   return result;
 }
 
-const owner = (shopId) => admin.query('SELECT user_id, kakao_user_id FROM crm.user_membership WHERE shop_id = $1', [shopId])
+const owner = (shopId) => admin.query('SELECT user_id, kakao_user_id FROM crm.shop_member WHERE shop_id = $1', [shopId])
   .then(({ rows: [row] }) => row);
 
 test('초대를 쓰면 카카오 ID가 원장 자리에 묶이고, 그 뒤엔 보통 로그인으로 매장이 열린다', async () => {
@@ -125,14 +125,14 @@ test('함수 주인이 슈퍼유저가 아니어도(RLS를 받아도) 초대를 
   try {
     await admin.query(`CREATE ROLE ${role} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
     await admin.query(`GRANT USAGE ON SCHEMA crm TO ${role}`);
-    await admin.query(`GRANT SELECT, UPDATE ON crm.owner_invite, crm.user_membership TO ${role}`);
+    await admin.query(`GRANT SELECT, UPDATE ON crm.owner_invite, crm.shop_member TO ${role}`);
     await admin.query(`ALTER FUNCTION crm.redeem_owner_invite(bytea, text) OWNER TO ${role}`);
     await admin.query('SET LOCAL ROLE bv_app');
     const { rows: [row] } = await admin.query('SELECT * FROM crm.redeem_owner_invite($1, $2)', [hashInviteToken(invite.token), kakaoId]);
     assert.equal(row.result, 'linked');
     assert.equal(row.owner_shop_id, shopId);
     await admin.query('RESET ROLE');
-    const { rows: [seat] } = await admin.query('SELECT kakao_user_id FROM crm.user_membership WHERE shop_id = $1', [shopId]);
+    const { rows: [seat] } = await admin.query('SELECT kakao_user_id FROM crm.shop_member WHERE shop_id = $1', [shopId]);
     assert.equal(seat.kakao_user_id, kakaoId);
   } finally {
     await admin.query('ROLLBACK');

@@ -125,8 +125,8 @@ async function readReminderInputs(client: PoolClient, shopId: string, appointmen
   const { rows: [input] } = await client.query<ReminderInputs>(`
     SELECT a.customer_id, a.start_at, a.status, a.menu_name_snapshot AS menu_name,
       c.name AS customer_name, c.phone, c.active, c.sms_opt_out, s.timezone, s.name AS shop_name,
-      settings.pre_visit_hours AS lead_hours, settings.owner_contact_phone, template.body AS template_body,
-      concat_ws(' ', nullif(btrim(settings.location_text), ''), nullif(btrim(settings.naver_place_url), '')) AS shop_location,
+      s.pre_visit_hours AS lead_hours, s.owner_contact_phone, template.body AS template_body,
+      concat_ws(' ', nullif(btrim(s.location_text), ''), nullif(btrim(s.naver_place_url), '')) AS shop_location,
       (SELECT coalesce(sum(e.signed_delta), 0)::text FROM crm.wallet_entry e
         WHERE e.shop_id = a.shop_id AND e.customer_id = a.customer_id
           AND e.unit_type = 'amount' AND e.deleted_at IS NULL) AS wallet_balance,
@@ -134,10 +134,9 @@ async function readReminderInputs(client: PoolClient, shopId: string, appointmen
       CASE WHEN pass.id IS NOT NULL THEN (SELECT coalesce(sum(e.signed_delta), 0)::text FROM crm.wallet_entry e
         WHERE e.shop_id = a.shop_id AND e.customer_id = a.customer_id AND e.pass_id = pass.id
           AND e.unit_type = 'sessions' AND e.deleted_at IS NULL) END AS remaining_sessions
-    FROM crm.appointment_m1 a
+    FROM crm.appointment a
     JOIN crm.customer c ON c.shop_id = a.shop_id AND c.id = a.customer_id
     JOIN crm.shop s ON s.id = a.shop_id
-    JOIN crm.shop_settings settings ON settings.shop_id = a.shop_id
     LEFT JOIN crm.sms_templates template ON template.shop_id = a.shop_id AND template.template_key = 'pre_visit'
     LEFT JOIN crm.customer_pass pass ON pass.shop_id = a.shop_id AND pass.customer_id = a.customer_id
       AND pass.is_primary AND pass.is_active
