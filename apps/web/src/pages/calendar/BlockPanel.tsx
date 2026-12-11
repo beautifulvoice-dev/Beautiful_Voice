@@ -244,6 +244,14 @@ function EditForm({
   const [date, setDate] = useState(first.date);
   const [times, setTimes] = useState({ from: first.from, to: first.to });
   const [memo, setMemo] = useState(b.memo ?? '');
+  // 409 뒤 다시 불러와 version이 바뀌면 칸도 새 값으로 — 옛 칸 그대로 다시 저장하면 다른 곳의 변경을 덮어쓴다(#270 리뷰).
+  const [seenVersion, setSeenVersion] = useState(b.version);
+  if (b.version !== seenVersion) {
+    setSeenVersion(b.version);
+    setDate(first.date);
+    setTimes({ from: first.from, to: first.to });
+    setMemo(b.memo ?? '');
+  }
   const [error, setError] = useState<string | null>(null);
   // 응답을 못 받으면 같은 내용·같은 키로 다시(설계 05 D5).
   const key = useRetryKey();

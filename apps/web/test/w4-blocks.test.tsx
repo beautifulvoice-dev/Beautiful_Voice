@@ -279,4 +279,29 @@ describe('W4 관리 불가 시간 바꾸기', () => {
     await userEvent.click(within(panel).getByRole('button', { name: '그만두기' }));
     expect(within(panel).getByRole('button', { name: '지우기' })).toBeInTheDocument();
   });
+
+  it('그사이 다른 곳에서 바뀌어 409면 칸을 새 값으로 다시 채운다 — 다시 저장해도 다른 곳의 변경을 덮어쓰지 않는다 (#270 리뷰)', async () => {
+    const seed = seedCalendar('2026-11-18');
+    seed.blocks = seed.blocks.map((x) => ({ ...x, version: 1 }));
+    const base = createMemoryCalendarApi(seed);
+    let other = true;
+    const api: CalendarApi = {
+      ...base,
+      updateBlock: async (id, change, options) => {
+        if (other) {
+          other = false;
+          await base.updateBlock(id, { version: change.version, memo: '병원' });
+        }
+        return base.updateBlock(id, change, options);
+      },
+    };
+    renderAt(api);
+    await userEvent.click(await lunch());
+    const panel = await screen.findByRole('dialog', { name: '관리 불가 시간' });
+    await userEvent.click(within(panel).getByRole('button', { name: '바꾸기' }));
+    await userEvent.type(within(panel).getByRole('textbox'), '!');
+    await userEvent.click(within(panel).getByRole('button', { name: '저장' }));
+    expect(await within(panel).findByRole('alert')).toHaveTextContent('그사이 다른 곳에서');
+    await waitFor(() => expect(within(panel).getByRole('textbox')).toHaveValue('병원'));
+  });
 });
