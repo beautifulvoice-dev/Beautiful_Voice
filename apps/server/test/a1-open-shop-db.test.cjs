@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const { after, before, test } = require('node:test');
 const { Client } = require('pg');
+const { DatabaseService } = require('../dist/database.service.js');
 const { openShop, recordOperatorConsent, reissueOwnerInvite, INVITE_DAYS } = require('../dist/provisioning/open-shop.js');
 const { DEFAULT_SMS_TEMPLATES } = require('@bv/sms');
 
@@ -14,9 +15,7 @@ before(() => admin.connect());
 
 after(async () => {
   try {
-    await admin.query(`DELETE FROM crm.owner_consent WHERE user_id IN
-      (SELECT user_id FROM crm.shop_member WHERE shop_id = ANY($1))`, [created]);
-    for (const table of ['owner_invite', 'sms_templates', 'shop_member']) {
+    for (const table of ['event_log', 'sms_templates', 'shop_member']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [created]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [created]);
@@ -64,22 +63,21 @@ test('명령 한 번으로 매장·설정 행·기본 문자 양식·원장 자�
 
 test('초대 코드 원문은 DB에 없고 해시만 남는다', async () => {
   const { shopId, invite } = await open();
-  const { rows } = await admin.query('SELECT token_hash, used_at, revoked_at FROM crm.owner_invite WHERE shop_id = $1', [shopId]);
+  const { rows } = await admin.query('SELECT invite_token_hash, invite_expires_at, kakao_user_id FROM crm.shop_member WHERE shop_id = $1', [shopId]);
   assert.equal(rows.length, 1);
-  assert.deepEqual(rows[0].token_hash, hash(invite.token));
-  assert.equal(rows[0].used_at, null);
-  assert.equal(rows[0].revoked_at, null);
+  assert.deepEqual(rows[0].invite_token_hash, hash(invite.token));
+  assert.equal(rows[0].invite_expires_at.getTime(), invite.expiresAt.getTime());
+  assert.equal(rows[0].kakao_user_id, null);
 });
 
 test('초대를 다시 발급하면 이전 초대는 무효가 되고 새 초대 하나만 살아 있다', async () => {
   const { shopId, invite: first } = await open();
   const second = await asProvisioner((client) => reissueOwnerInvite(client, shopId));
   assert.notEqual(second.token, first.token);
-  const { rows } = await admin.query(`SELECT token_hash, revoked_at FROM crm.owner_invite WHERE shop_id = $1 ORDER BY created_at`, [shopId]);
-  assert.equal(rows.length, 2);
-  assert.ok(rows[0].revoked_at, '이전 초대는 무효');
-  assert.deepEqual(rows[1].token_hash, hash(second.token));
-  assert.equal(rows[1].revoked_at, null);
+  // 원장 자리의 초대 칸을 덮어쓴다(052). 이전 해시는 어디에도 남지 않아 쓸 수 없다.
+  const { rows } = await admin.query('SELECT invite_token_hash FROM crm.shop_member WHERE invite_token_hash = ANY($1)',
+    [[hash(first.token), hash(second.token)]]);
+  assert.deepEqual(rows.map((row) => row.invite_token_hash), [hash(second.token)]);
 });
 
 test('원장이 이미 연결된 매장에는 초대를 다시 발급하지 않는다', async () => {
@@ -141,7 +139,7 @@ test('앱 역할(bv_app)은 매장을 만들거나 초대를 읽을 수 없다',
   const { shopId } = await open();
   for (const sql of [
     "INSERT INTO crm.shop (name) VALUES ('Synthetic app shop')",
-    'SELECT token_hash FROM crm.owner_invite',
+    'SELECT invite_token_hash FROM crm.shop_member',
   ]) {
     await admin.query('BEGIN');
     try {
@@ -197,18 +195,18 @@ test('D-131: 운영자 명령으로 원장 동의를 기록하고, 다시 돌려
   assert.equal(first.recorded, true);
   const again = await asProvisioner((client) => recordOperatorConsent(client, shopId, CONSENT));
   assert.deepEqual(again, { userId: first.userId, recorded: false });
-  const { rows } = await admin.query('SELECT version, consent_text, source FROM crm.owner_consent WHERE user_id = $1', [first.userId]);
-  assert.deepEqual(rows, [{ version: CONSENT.version, consent_text: CONSENT.text, source: 'operator' }]);
+  // 동의는 그 매장 공통 기록에 영구 보관(expires_at NULL)으로 남는다(052).
+  const { rows } = await admin.query(`SELECT detail, actor, expires_at FROM crm.event_log
+    WHERE shop_id = $1 AND event_type = 'owner_consent'`, [shopId]);
+  assert.deepEqual(rows, [{ detail: { version: CONSENT.version, text: CONSENT.text }, actor: 'operator', expires_at: null }]);
 
   // 서버 동의 검사(bv_app, 로그인한 원장 본인)가 이 기록을 본다.
-  await admin.query('BEGIN');
+  const database = new DatabaseService();
   try {
-    await admin.query('SET LOCAL ROLE bv_app');
-    await admin.query("SELECT set_config('app.authenticated_user_id', $1, true)", [first.userId]);
-    const seen = await admin.query('SELECT version FROM crm.owner_consent WHERE user_id = $1', [first.userId]);
-    assert.deepEqual(seen.rows, [{ version: CONSENT.version }]);
+    assert.equal(await database.ownerConsentAccepted(first.userId, CONSENT.version), true);
+    assert.equal(await database.ownerConsentAccepted(first.userId, 'synthetic-consent-v2'), false);
   } finally {
-    await admin.query('ROLLBACK');
+    await database.onModuleDestroy();
   }
 });
 
@@ -217,21 +215,33 @@ test('D-131: 없는 매장이면 SHOP_NOT_FOUND이고 아무것도 남지 않는
     { code: 'SHOP_NOT_FOUND' });
 });
 
-test('D-131: 앱 역할은 운영자 동의(source operator)를 쓸 수 없고, 운영 역할은 원장 자리 밖 사용자에게 쓸 수 없다', async () => {
+test('D-131: 앱 역할은 운영자 동의(operator)나 영구 보관 줄을 쓸 수 없고, 운영 역할은 동의 말고 다른 기록을 쓸 수 없다', async () => {
   const { shopId } = await open();
-  const { rows: [{ user_id: userId }] } = await admin.query('SELECT user_id FROM crm.shop_member WHERE shop_id = $1', [shopId]);
-  await admin.query('BEGIN');
-  try {
-    await admin.query('SET LOCAL ROLE bv_app');
-    await admin.query("SELECT set_config('app.authenticated_user_id', $1, true)", [userId]);
-    await assert.rejects(admin.query(
-      "INSERT INTO crm.owner_consent (user_id, version, consent_text, source) VALUES ($1, 'v', 't', 'operator')", [userId]),
-    { code: '42501' });
-  } finally {
-    await admin.query('ROLLBACK');
+  const consentRow = (actor) => [`INSERT INTO crm.event_log (shop_id, trace_id, event_type, result_code, actor, detail, expires_at)
+    VALUES ($1, gen_random_uuid(), 'owner_consent', 'accepted', $2, '{"version":"v","text":"t"}', NULL)`, [shopId, actor]];
+  for (const [sql, params] of [
+    consentRow('operator'),
+    [`INSERT INTO crm.event_log (shop_id, trace_id, event_type, result_code, expires_at)
+      VALUES ($1, gen_random_uuid(), 'synthetic', 'ok', NULL)`, [shopId]],
+  ]) {
+    await admin.query('BEGIN');
+    try {
+      await admin.query('SET LOCAL ROLE bv_app');
+      await admin.query("SELECT set_config('app.shop_id', $1, true)", [shopId]);
+      await assert.rejects(admin.query(sql, params), { code: '42501' });
+    } finally {
+      await admin.query('ROLLBACK');
+    }
   }
-  await assert.rejects(asProvisioner((client) => client.query(
-    "INSERT INTO crm.owner_consent (user_id, version, consent_text, source) VALUES ($1, 'v', 't', 'operator')",
-    ['00000000-0000-4000-8000-000000000001'])), { code: '42501' });
+  await assert.rejects(asProvisioner(async (client) => {
+    await client.query("SELECT set_config('app.shop_id', $1, true)", [shopId]);
+    await client.query(`INSERT INTO crm.event_log (shop_id, trace_id, event_type, result_code, actor, expires_at)
+      VALUES ($1, gen_random_uuid(), 'synthetic', 'ok', 'operator', NULL)`, [shopId]);
+  }), { code: '42501' });
+  await assert.rejects(asProvisioner(async (client) => {
+    await client.query("SELECT set_config('app.shop_id', $1, true)", [shopId]);
+    const [sql, params] = consentRow('owner');
+    await client.query(sql, params);
+  }), { code: '42501' });
 });
 

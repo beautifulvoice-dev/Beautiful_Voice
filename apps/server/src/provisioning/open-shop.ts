@@ -62,9 +62,7 @@ export async function reissueOwnerInvite(client: ClientBase, shopId: string): Pr
      WHERE shop.id = $1`, [shopId]);
   if (!owner) throw new ProvisionError('SHOP_NOT_FOUND');
   if (owner.kakao_user_id !== null) throw new ProvisionError('OWNER_ALREADY_LINKED');
-  await client.query(`
-    UPDATE crm.owner_invite SET revoked_at = clock_timestamp()
-     WHERE shop_id = $1 AND used_at IS NULL AND revoked_at IS NULL`, [shopId]);
+  // 원장 자리의 초대 칸을 덮어쓰므로 이전 초대는 저절로 무효가 된다(052).
   return issueInvite(client, shopId);
 }
 
@@ -85,7 +83,7 @@ export function hashInviteToken(token: string): Buffer {
 async function issueInvite(client: ClientBase, shopId: string): Promise<OwnerInvite> {
   const token = randomBytes(32).toString('base64url');
   const expiresAt = new Date(Date.now() + INVITE_DAYS * 86_400_000);
-  await client.query('INSERT INTO crm.owner_invite (shop_id, token_hash, expires_at) VALUES ($1, $2, $3)',
+  await client.query('UPDATE crm.shop_member SET invite_token_hash = $2, invite_expires_at = $3 WHERE shop_id = $1',
     [shopId, hashInviteToken(token), expiresAt]);
   return { token, expiresAt };
 }
@@ -109,8 +107,11 @@ export async function recordOperatorConsent(
       FROM crm.shop JOIN crm.shop_member membership ON membership.shop_id = shop.id
      WHERE shop.id = $1`, [shopId]);
   if (!owner) throw new ProvisionError('SHOP_NOT_FOUND');
+  // 동의는 공통 기록에 영구 보관한다(052). 같은 매장·같은 판은 한 번만(event_log_one_consent_per_version).
+  await client.query("SELECT set_config('app.shop_id', $1, true)", [shopId]);
   const { rowCount } = await client.query(`
-    INSERT INTO crm.owner_consent (user_id, version, consent_text, source) VALUES ($1, $2, $3, 'operator')
-    ON CONFLICT (user_id, version) DO NOTHING`, [owner.user_id, consent.version, consent.text]);
+    INSERT INTO crm.event_log (shop_id, trace_id, event_type, result_code, actor, detail, expires_at)
+    VALUES ($1, $2, 'owner_consent', 'accepted', 'operator', jsonb_build_object('version', $3::text, 'text', $4::text), NULL)
+    ON CONFLICT DO NOTHING`, [shopId, randomUUID(), consent.version, consent.text]);
   return { userId: owner.user_id, recorded: rowCount === 1 };
 }
