@@ -32,11 +32,11 @@ test('M1 reference data is private to its shop and staff are not login members',
       }
       const hours = { 1: [{ open: '10:00', close: '18:00' }] };
       const { rows: [settings] } = await client.query(
-        'UPDATE crm.shop_settings SET location_text = $1, business_hours = $2 RETURNING business_hours',
+        'UPDATE crm.shop SET location_text = $1, business_hours = $2 RETURNING business_hours',
         ['Synthetic location', hours],
       );
       assert.deepEqual(settings.business_hours, hours);
-      assert.equal((await client.query('UPDATE crm.shop_settings SET business_hours = NULL RETURNING business_hours')).rows[0].business_hours, null);
+      assert.equal((await client.query('UPDATE crm.shop SET business_hours = NULL RETURNING business_hours')).rows[0].business_hours, null);
     });
     await db.withShop(shopB, async (client) => {
       assert.equal((await client.query('SELECT id FROM crm.staff')).rowCount, 0);
@@ -44,7 +44,7 @@ test('M1 reference data is private to its shop and staff are not login members',
       assert.equal((await client.query('SELECT id FROM crm.customer')).rowCount, 0);
       assert.equal((await client.query('SELECT id FROM crm.shop_closure')).rowCount, 0);
       assert.equal((await client.query('DELETE FROM crm.shop_closure WHERE shop_id = $1', [shopA])).rowCount, 0);
-      assert.equal((await client.query('SELECT location_text FROM crm.shop_settings')).rows[0].location_text, null);
+      assert.equal((await client.query('SELECT location_text FROM crm.shop')).rows[0].location_text, null);
     });
     await db.withShop(shopA, async (client) => {
       assert.equal((await client.query('DELETE FROM crm.shop_closure')).rowCount, 1);
@@ -59,12 +59,12 @@ test('M1 reference data is private to its shop and staff are not login members',
       "INSERT INTO crm.shop_closure (shop_id, kind, weekday) VALUES ($1, 'weekly', NULL)", [shopA],
     )), { code: '23514' });
     await assert.rejects(db.withShop(shopA, (client) => client.query(
-      "UPDATE crm.shop_settings SET business_hours = '[]'::jsonb",
+      "UPDATE crm.shop SET business_hours = '[]'::jsonb",
     )), { code: '23514' });
   } finally {
     try {
       await db.onModuleDestroy();
-      for (const table of ['shop_closure', 'customer', 'staff', 'menu', 'shop_settings']) {
+      for (const table of ['shop_closure', 'customer', 'staff', 'menu']) {
         await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
       }
       await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);

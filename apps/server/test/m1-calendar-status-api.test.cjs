@@ -45,7 +45,7 @@ before(async () => {
   await admin.query("INSERT INTO crm.menu (id, shop_id, name) VALUES ($1, $2, '합성 관리')", [menuA, shopA]);
   // 월~토 10:00~20:00(서울), 일요일은 키 없음 = 휴무.
   const week = Object.fromEntries([1, 2, 3, 4, 5, 6].map((d) => [d, [{ open: '10:00', close: '20:00' }]]));
-  await admin.query('UPDATE crm.shop_settings SET business_hours = $2 WHERE shop_id = $1', [shopA, JSON.stringify(week)]);
+  await admin.query('UPDATE crm.shop SET business_hours = $2 WHERE id = $1', [shopA, JSON.stringify(week)]);
 
   class TestModule {}
   Module({ controllers: [AppointmentM1Controller], providers: [DatabaseService, AppointmentM1Service] })(TestModule);
@@ -58,7 +58,7 @@ before(async () => {
 after(async () => {
   await app?.close();
   try {
-    for (const table of ['idempotency_key', 'action_logs', 'action_cards', 'appointment_m1', 'staff', 'menu', 'customer', 'shop_closure', 'shop_settings', 'shop_member']) {
+    for (const table of ['idempotency_key', 'event_log', 'action_cards', 'appointment', 'staff', 'menu', 'customer', 'shop_closure', 'shop_member']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
@@ -94,7 +94,7 @@ const setStatus = (id, body, opts = {}) => call('PATCH', `${A}/appointments/${id
 
 /** 영업시간 검사를 거치지 않고 행을 직접 넣는다(자정 근처·휴무일 예약 — 설정을 바꾸기 전 예약과 같은 상태). */
 async function insert({ shop = shopA, customer = customerA, staff = staff1, start, duration = 60, cleanup = 0, status = 'scheduled', menu = null }) {
-  const { rows: [{ id }] } = await admin.query(`INSERT INTO crm.appointment_m1
+  const { rows: [{ id }] } = await admin.query(`INSERT INTO crm.appointment
     (shop_id, customer_id, staff_id, menu_id, start_at, duration_min, cleanup_min, status, menu_name_snapshot, created_source)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (SELECT name FROM crm.menu WHERE id = $4), 'web_manual') RETURNING id`,
   [shop, customer, staff, menu, start, duration, cleanup, status]);
@@ -241,7 +241,7 @@ test('상태 오류: 오래된 version 409, 같은 상태 409 NO_CHANGE, voided 
   assert.equal((await setStatus(randomUUID(), { version: 1, status: 'cancelled' })).status, 404);
   assert.equal((await setStatus('not-a-uuid', { version: 1, status: 'cancelled' })).status, 404);
   assert.equal((await setStatus(id, { version: 1, status: 'cancelled' }, { cookie: ownerB })).status, 404);
-  const { rows: [row] } = await admin.query('SELECT status, version FROM crm.appointment_m1 WHERE id = $1', [id]);
+  const { rows: [row] } = await admin.query('SELECT status, version FROM crm.appointment WHERE id = $1', [id]);
   assert.deepEqual(row, { status: 'scheduled', version: 1 }, '거부된 요청은 아무것도 바꾸지 않는다');
 });
 
@@ -263,7 +263,7 @@ async function seedCompletionCard(appointmentId) {
   const { rows: [card] } = await admin.query(`
     INSERT INTO crm.action_cards (shop_id, customer_id, appointment_id, appointment_version, cycle_seq, available_at)
     SELECT shop_id, customer_id, id, version, cycle_seq, clock_timestamp()
-      FROM crm.appointment_m1 WHERE shop_id = $1 AND id = $2
+      FROM crm.appointment WHERE shop_id = $1 AND id = $2
     RETURNING id`, [shopA, appointmentId]);
   return card.id;
 }

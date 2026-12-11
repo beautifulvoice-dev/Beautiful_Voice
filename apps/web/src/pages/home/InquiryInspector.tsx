@@ -69,7 +69,7 @@ export function InquiryInspector({ card, onOpened, onDismiss }: {
     <aside ref={panel} tabIndex={-1} aria-label="문의 카드 상세" className="min-w-0 border-t border-line md:border-t-0 md:border-l">
       <h2 className="border-b border-line bg-neutral-weak px-4 py-3 text-base font-bold">상세</h2>
       <div className="space-y-4 p-4">
-        <p className="text-sm text-ink-soft">{customerText(card.customer)} · {channelText[card.channel]} · {when.format(new Date(card.receivedAt))} 받음</p>
+        <p className="text-sm text-ink-soft">{customerText(card.customer)} · {channelText(card.channel)} · {when.format(new Date(card.receivedAt))} 받음</p>
         <p className="text-sm">{card.summary}</p>
         <Chip.RadioRoot aria-label="답장 템플릿" value={reply} onValueChange={(value) => setReply(value as Reply)} className="flex gap-2">
           {(Object.keys(REPLY_TEMPLATES) as Reply[]).map((key) => (

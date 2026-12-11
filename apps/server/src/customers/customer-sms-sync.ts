@@ -75,7 +75,7 @@ export class CustomerSmsSync {
       JOIN crm.action_cards sender ON sender.shop_id = m.shop_id AND sender.id = m.action_card_id
       JOIN crm.action_cards root ON root.shop_id = m.shop_id
         AND root.id = CASE WHEN sender.kind = 'completion_cycle' THEN sender.id ELSE sender.source_action_card_id END
-      JOIN crm.appointment_m1 a ON a.shop_id = m.shop_id AND a.id = m.appointment_id
+      JOIN crm.appointment a ON a.shop_id = m.shop_id AND a.id = m.appointment_id
       WHERE m.shop_id = $1 AND m.customer_id = $2 AND m.kind = 'post_visit_approved'
         AND m.status = 'cancelled' AND m.cancel_reason = 'phone_changed'
         AND root.kind = 'completion_cycle' AND root.status = 'resolved' AND root.customer_id = m.customer_id
@@ -95,7 +95,7 @@ export class CustomerSmsSync {
   /** 주드(문자 엔진): 앞으로 예약의 사전 안내를 지금 번호·수신 거부 기준으로 다시 만든다. */
   async resyncPreVisit(client: PoolClient, shopId: string, customerId: string): Promise<void> {
     const { rows } = await client.query<{ id: string }>(`
-      SELECT id FROM crm.appointment_m1 WHERE shop_id = $1 AND customer_id = $2
+      SELECT id FROM crm.appointment WHERE shop_id = $1 AND customer_id = $2
         AND status = 'scheduled' AND start_at > clock_timestamp() ORDER BY start_at, id`, [shopId, customerId]);
     for (const { id } of rows) await syncPreVisit(client, shopId, id);
   }

@@ -40,7 +40,7 @@ export async function revertCompletedCycle(
 ): Promise<{ code: 'LINKED_DEDUCTION_REMAINS' | 'POST_VISIT_ALREADY_SENT'; relatedIds: string[] }[]> {
   const { rows: reverted } = await client.query<{ id: string }>(`
     UPDATE crm.action_cards c SET status = 'dismissed', dismiss_reason = 'reverted'
-      FROM crm.appointment_m1 a
+      FROM crm.appointment a
      WHERE c.shop_id = $1 AND c.appointment_id = $2 AND a.shop_id = c.shop_id AND a.id = c.appointment_id
        AND c.kind = 'completion_cycle' AND c.status = 'resolved' AND c.cycle_seq = a.cycle_seq
     RETURNING c.id`, [shopId, appointmentId]);
@@ -69,7 +69,7 @@ export async function revertCompletedCycle(
       await recordAfter(client, shopId, trace, { eventType: 'post_visit_cancel', resultCode: 'appointment_reverted' }, ['completion_revert']);
     }
   }
-  await client.query('UPDATE crm.appointment_m1 SET cycle_seq = cycle_seq + 1 WHERE shop_id = $1 AND id = $2', [shopId, appointmentId]);
+  await client.query('UPDATE crm.appointment SET cycle_seq = cycle_seq + 1 WHERE shop_id = $1 AND id = $2', [shopId, appointmentId]);
 
   const warnings: { code: 'LINKED_DEDUCTION_REMAINS' | 'POST_VISIT_ALREADY_SENT'; relatedIds: string[] }[] = [];
   // 순차감(Σ deduct − Σ deduct_cancel, 소프트 삭제 제외)이 단위별로 남아 있으면 그 차감 거래들을 알려 준다(§5.3-2·4).

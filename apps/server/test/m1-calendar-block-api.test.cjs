@@ -40,7 +40,7 @@ before(async () => {
   [staffA, staffB, staffOff, staffOther, shopA, shopB]);
   // 월~토 09:00~22:00(서울), 일요일 휴무.
   const week = Object.fromEntries([1, 2, 3, 4, 5, 6].map((d) => [d, [{ open: '09:00', close: '22:00' }]]));
-  for (const shop of [shopA, shopB]) await admin.query('UPDATE crm.shop_settings SET business_hours = $2 WHERE shop_id = $1', [shop, JSON.stringify(week)]);
+  for (const shop of [shopA, shopB]) await admin.query('UPDATE crm.shop SET business_hours = $2 WHERE id = $1', [shop, JSON.stringify(week)]);
 
   class TestModule {}
   Module({
@@ -60,7 +60,7 @@ after(async () => {
     await admin.query('BEGIN');
     for (const table of ['calendar_block_staff', 'calendar_block']) await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     await admin.query('COMMIT');
-    for (const table of ['idempotency_key', 'appointment_m1', 'staff', 'customer', 'shop_closure', 'shop_settings', 'shop_member']) {
+    for (const table of ['idempotency_key', 'appointment', 'staff', 'customer', 'shop_closure', 'shop_member']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
@@ -363,7 +363,7 @@ test('차단이 먼저 커밋되면 기다리던 예약은 그 차단을 보고 
 test('예약이 먼저 커밋되면 기다리던 차단도 저장되고 예약에 겹침이 표시된다', async () => {
   const held = randomUUID();
   const { race, pid } = await holdLock(shopA, async (c) => {
-    await c.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, staff_id, start_at, duration_min, created_source) VALUES ($1, $2, $3, $4, $5, 60, 'web_manual')`,
+    await c.query(`INSERT INTO crm.appointment (id, shop_id, customer_id, staff_id, start_at, duration_min, created_source) VALUES ($1, $2, $3, $4, $5, 60, 'web_manual')`,
       [held, shopA, customerA, staffA, at('13', '10:00')]);
   });
   try {
