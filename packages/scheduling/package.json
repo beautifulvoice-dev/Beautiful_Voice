@@ -16,7 +16,8 @@
     "./appointment-status": "./src/appointment-status.ts",
     "./shop-settings": "./src/shop-settings.ts",
     "./card-acceptance": "./src/card-acceptance.ts",
-    "./target-match": "./src/target-match.ts"
+    "./target-match": "./src/target-match.ts",
+    "./booking-target-card": "./src/booking-target-card.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

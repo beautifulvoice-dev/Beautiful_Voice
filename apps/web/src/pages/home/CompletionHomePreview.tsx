@@ -179,6 +179,10 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
         notify({ alert: true, text: acceptRejectText(error) });
         if (error.code !== 'BLANKS_UNCONFIRMED') return;
         setReask((n) => n + 1);
+      } else if (error.code === 'PHONE_IN_USE') {
+        // 카드는 그대로 남는 실패(카드 계약 409) — 상세를 열어 두어 원장이 넣은 번호를 고칠 수 있게 한다(FollowUpInspector와 같은 문구).
+        notify({ alert: true, text: '다른 고객이 쓰는 번호예요. 고객 화면에서 확인해 주세요.' });
+        return;
       } else {
         // ASSUMPTION: 만료(M5-R5) 안내 문구는 정본에 없다.
         notify({ alert: true, text: error.code === 'CARD_EXPIRED' ? '시간이 지나 만료된 카드예요.' : '이미 처리됐거나 바뀐 카드예요.' });
