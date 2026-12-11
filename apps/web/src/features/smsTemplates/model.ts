@@ -1,5 +1,5 @@
 // 문자 양식(BEA-169, rev.3.1 §7.1). 기본 4종 — 매장을 만들 때 서버가 넣고 지울 수 없다. 본문만 고친다(이름 칸 없음, 설계 D-T9).
-// 종류 키는 주드 018 `crm.sms_templates.template_key`와 같다.
+// 종류 키는 서버 `crm.shop.sms_templates` 칸의 양식 키와 같다(054).
 
 export type SmsTemplateKey = 'pre_visit' | 'post_session' | 'post_amount' | 'post_general';
 

@@ -43,7 +43,7 @@ export class SmsTemplateService {
     if (!UUID.test(templateId)) throw templateNotFound();
     await lockShopWrites(client, shopId);
     const { rows: [row] } = await client.query<TemplateRow>(
-      `${ENTRIES} FROM (SELECT sms_templates FROM crm.shop WHERE id = $1 FOR UPDATE) s, jsonb_each(s.sms_templates) t
+      `${ENTRIES} FROM (SELECT sms_templates FROM crm.shop WHERE id = $1 FOR NO KEY UPDATE) s, jsonb_each(s.sms_templates) t
         WHERE t.value->>'id' = $2 AND t.key = ANY($3::text[])`,
       [shopId, templateId, TEMPLATE_KEYS],
     );
