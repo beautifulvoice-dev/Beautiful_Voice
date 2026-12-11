@@ -116,20 +116,21 @@ describe('검색창 — 한글 조합·기다렸다 찾기·목록 유지 (QA-01
     expect(names()).toEqual(['이서윤010-0000-0003']);
   });
 
-  it('한글을 조합하는 동안은 찾지 않고, 조합이 끝나면 찾는다', async () => {
+  it('마지막 글자가 조합 중인 채로 멈춰도 찾고, 입력 칸 글자는 그대로다 (#267 리뷰 — 맥 크롬·안드로이드 한글 자판)', async () => {
     const { api, calls } = spied();
     renderAt('/customers', api);
     await screen.findByRole('list', { name: '고객 목록' });
     calls.length = 0;
     fireEvent.compositionStart(box());
-    fireEvent.change(box(), { target: { value: '이ㅅ' } });
-    await act(() => new Promise((r) => setTimeout(r, SEARCH_DELAY_MS + 50)));
-    expect(calls).toEqual([]);
-    expect(box()).toHaveValue('이ㅅ');
     fireEvent.change(box(), { target: { value: '이서' } });
-    fireEvent.compositionEnd(box());
     await settle();
     expect(calls).toEqual(['이서']);
+    expect(box()).toHaveValue('이서');
+    fireEvent.change(box(), { target: { value: '이서윤' } });
+    fireEvent.compositionEnd(box());
+    await settle();
+    expect(calls).toEqual(['이서', '이서윤']);
+    expect(box()).toHaveValue('이서윤');
   });
 
   it('다시 찾는 동안 앞 목록을 그대로 두고 "찾는 중…"만 보인다', async () => {

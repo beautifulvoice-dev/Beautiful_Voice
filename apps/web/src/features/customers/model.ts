@@ -1,7 +1,7 @@
 // 고객 화면(C-03)이 쓰는 데이터 모양과 표시 규칙.
 // 고객 필드는 @bv/customers와 같다: 이름(필수)·전화·메모·생년월일·거주지(BEA-172, 명세 1 §2.3).
 // rev.3.1: 거주지는 neighborhood(화면 이름 "거주지"), 특이사항은 누적 기록으로 — memo·address는 단계적 폐기(설계 D10).
-import type { CustomerValues } from '@bv/customers';
+import { nameKey, type CustomerValues } from '@bv/customers';
 
 export interface Customer extends CustomerValues {
   id: string;
@@ -105,10 +105,9 @@ export function hangulInitials(text: string): string {
     .join('');
 }
 
-const compact = (text: string) => text.toLowerCase().replace(/\s/gu, '');
 /** 검색어로 찾은 고객이 이름은 안 맞고 동네로만 맞았는가 — 목록 줄에 동네를 덧붙여 왜 나왔는지 보인다(설계 D6). */
 export function foundByNeighborhood(customer: { name: string; neighborhood?: string | null }, query: string): boolean {
-  const q = compact(query);
-  if (!q || !customer.neighborhood || compact(customer.name).includes(q)) return false;
-  return compact(customer.neighborhood).includes(q);
+  const q = nameKey(query);
+  if (!q || !customer.neighborhood || nameKey(customer.name).includes(q)) return false;
+  return nameKey(customer.neighborhood).includes(q);
 }

@@ -38,21 +38,22 @@ export function CustomersPage() {
   const show: Show = listState.show ?? 'active';
   const load = useCallback(() => api.listPage(q, { active: show === 'active', limit: PAGE_SIZE }), [api, q, show]);
   const { state, reload } = useLoad(load);
-  // 검색창 글자는 화면 상태 — 주소 상태(q)는 조합이 끝나고 입력이 멈춘 뒤에만 바꾼다. 뒤로 가기 등으로 q가 바뀌면 따라간다.
+  // 검색창 글자는 화면 상태 — 주소 상태(q)는 입력이 멈춘 뒤에만 바꾼다. 뒤로 가기 등으로 q가 바뀌면 따라간다.
+  // 조합(IME) 중인지는 보지 않는다: 맥 크롬·안드로이드 한글 자판은 마지막 글자를 다음 키까지 조합 중으로 두어,
+  // 조합이 끝나길 기다리면 "김민지"를 치고 멈춰도 찾지 않는다(#267 리뷰). 글자가 화면 상태라 주소를 바꿔도 조합은 깨지지 않는다.
   const [text, setText] = useState(q);
   const [shownQ, setShownQ] = useState(q);
   if (q !== shownQ) {
     setShownQ(q);
     setText(q);
   }
-  const [composing, setComposing] = useState(false);
   useEffect(() => {
-    if (composing || text === q) return;
+    if (text === q) return;
     const timer = setTimeout(() => {
       navigate(location.pathname, { replace: true, state: text || show === 'inactive' ? { q: text, show } : null });
     }, SEARCH_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [text, composing, q, show, navigate, location.pathname]);
+  }, [text, q, show, navigate, location.pathname]);
   // 다시 읽는 동안 앞 쪽을 그대로 보인다.
   const [lastFirst, setLastFirst] = useState<CustomerPage | null>(null);
   if (state.status === 'ok' && state.data !== lastFirst) setLastFirst(state.data);
@@ -124,11 +125,6 @@ export function CustomersPage() {
           type="search"
           aria-label="고객 검색"
           placeholder="이름·초성·번호 뒷자리·동네"
-          onCompositionStart={() => setComposing(true)}
-          onCompositionEnd={(e) => {
-            setComposing(false);
-            setText(e.currentTarget.value);
-          }}
         />
         <SearchInput.ClearButton aria-label="검색어 지우기" />
       </SearchInput.Root>
