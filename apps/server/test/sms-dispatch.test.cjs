@@ -52,7 +52,7 @@ async function asApp(shopId, run) {
 async function fixture(t, startAt = start) {
   const [shopId, customerId, appointmentId] = Array.from({ length: 3 }, () => randomUUID());
   t.after(async () => {
-    for (const table of ['action_logs', 'sms_messages', 'action_cards', 'sms_templates', 'appointment_m1', 'customer', 'shop_settings']) {
+    for (const table of ['action_logs', 'sms_messages', 'action_cards', 'sms_templates', 'appointment', 'customer', 'shop_settings']) {
       await pool.query('DELETE FROM crm.' + table + ' WHERE shop_id = $1', [shopId]);
     }
     await pool.query('DELETE FROM crm.shop WHERE id = $1', [shopId]);
@@ -62,7 +62,7 @@ async function fixture(t, startAt = start) {
   await pool.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'pre_visit', 'Reminder')", [shopId]);
   await pool.query("INSERT INTO crm.customer (id, shop_id, name, phone, created_source) VALUES ($1,$2,'Fixture',$3,'web_manual')",
     [customerId, shopId, phone]);
-  await pool.query("INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, start_at, duration_min, created_source) VALUES ($1,$2,$3,$4,60,'web_manual')",
+  await pool.query("INSERT INTO crm.appointment (id, shop_id, customer_id, start_at, duration_min, created_source) VALUES ($1,$2,$3,$4,60,'web_manual')",
     [appointmentId, shopId, customerId, startAt]);
   return {
     shopId,
@@ -73,10 +73,10 @@ async function fixture(t, startAt = start) {
     })),
     editTemplate: (body) => pool.query("UPDATE crm.sms_templates SET body = $2 WHERE shop_id = $1 AND template_key = 'pre_visit'", [shopId, body]),
     async seedApproved() {
-      await pool.query("UPDATE crm.appointment_m1 SET status = 'completed' WHERE shop_id = $1 AND id = $2", [shopId, appointmentId]);
+      await pool.query("UPDATE crm.appointment SET status = 'completed' WHERE shop_id = $1 AND id = $2", [shopId, appointmentId]);
       const { rows: [card] } = await pool.query(`INSERT INTO crm.action_cards
         (shop_id, customer_id, appointment_id, appointment_version, available_at, resolved_at, status)
-        SELECT shop_id, customer_id, id, version, $3, $3, 'resolved' FROM crm.appointment_m1 WHERE shop_id = $1 AND id = $2
+        SELECT shop_id, customer_id, id, version, $3, $3, 'resolved' FROM crm.appointment WHERE shop_id = $1 AND id = $2
         RETURNING id`, [shopId, appointmentId, now]);
       const { rows: [message] } = await pool.query(`INSERT INTO crm.sms_messages
         (shop_id, customer_id, appointment_id, action_card_id, operation_key, recipient_phone, rendered_body, byte_length, message_type, scheduled_at)
@@ -177,7 +177,7 @@ test('an AI-applied booking delays the same-day 08:00 pre-visit by 10 minutes an
 test('a Naver booking with a mobile number gets the same pre-visit schedule (S6-R4)', async (t) => {
   const [shopId, customerId, appointmentId] = Array.from({ length: 3 }, () => randomUUID());
   t.after(async () => {
-    for (const table of ['sms_messages', 'sms_templates', 'appointment_m1', 'customer', 'shop_settings']) {
+    for (const table of ['sms_messages', 'sms_templates', 'appointment', 'customer', 'shop_settings']) {
       await pool.query('DELETE FROM crm.' + table + ' WHERE shop_id = $1', [shopId]);
     }
     await pool.query('DELETE FROM crm.shop WHERE id = $1', [shopId]);
@@ -191,7 +191,7 @@ test('a Naver booking with a mobile number gets the same pre-visit schedule (S6-
   await pool.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'pre_visit', 'Reminder')", [shopId]);
   await pool.query("INSERT INTO crm.customer (id, shop_id, name, phone, created_source) VALUES ($1,$2,'Fixture',$3,'naver')",
     [customerId, shopId, phone]);
-  await pool.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, start_at, duration_min, created_source)
+  await pool.query(`INSERT INTO crm.appointment (id, shop_id, customer_id, start_at, duration_min, created_source)
     VALUES ($1,$2,$3,$4,60,'naver')`, [appointmentId, shopId, customerId, startAt]);
   await asApp(shopId, (client) => syncPreVisit(client, shopId, appointmentId));
   const { rows } = await pool.query(`SELECT status, scheduled_at FROM crm.sms_messages

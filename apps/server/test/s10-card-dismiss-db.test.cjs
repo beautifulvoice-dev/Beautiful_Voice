@@ -31,7 +31,7 @@ before(async () => {
 after(async () => {
   try {
     await database.onModuleDestroy();
-    const tables = ['sms_messages', 'action_logs', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment_m1',
+    const tables = ['sms_messages', 'action_logs', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment',
       'customer', 'menu', 'sms_templates', 'shop_settings', 'idempotency_key'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
@@ -45,7 +45,7 @@ async function fixture() {
   const appointmentId = randomUUID();
   const cardId = randomUUID();
   await admin.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, 'Synthetic', 'web_manual')", [customerId, shop]);
-  await admin.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
+  await admin.query(`INSERT INTO crm.appointment (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
     VALUES ($1, $2, $3, $4, now() - interval '56 min', 60, 'web_manual')`, [appointmentId, shop, customerId, menu]);
   await admin.query(`INSERT INTO crm.action_cards (id, shop_id, customer_id, appointment_id, appointment_version, available_at, initial_deduction)
     VALUES ($1, $2, $3, $4, 1, now(), $5)`, [cardId, shop, customerId, appointmentId, { instrument: 'skipped', quantity: 0 }]);
@@ -178,7 +178,7 @@ test('예약이 이미 끝났으면 다시 열기를 거부하고, 예약이 바
   await call('dismiss', done.cardId, soft(1));
   await expire(done.cardId);
   await finalizeAsSystem();
-  await admin.query("UPDATE crm.appointment_m1 SET status = 'completed' WHERE id = $1", [done.appointmentId]);
+  await admin.query("UPDATE crm.appointment SET status = 'completed' WHERE id = $1", [done.appointmentId]);
   await assert.rejects(call('reopen', done.cardId, { cardVersion: 3 }),
     { status: 409, code: 'INVALID_TRANSITION', details: { reason: 'APPOINTMENT_NOT_SCHEDULED' } });
 

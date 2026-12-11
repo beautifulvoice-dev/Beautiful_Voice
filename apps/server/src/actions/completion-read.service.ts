@@ -54,7 +54,7 @@ export async function listCompletionActions(
           AS "conflictingCustomer"
       FROM crm.action_cards c
       JOIN crm.customer u ON u.shop_id = c.shop_id AND u.id = c.customer_id
-      JOIN crm.appointment_m1 a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
+      JOIN crm.appointment a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
       LEFT JOIN crm.action_cards src ON src.shop_id = c.shop_id AND src.id = c.source_action_card_id
       LEFT JOIN crm.customer cc ON cc.shop_id = c.shop_id AND cc.id = c.conflicting_customer_id
       WHERE c.shop_id = $1 AND c.status = 'pending'
@@ -129,7 +129,7 @@ export async function previewCompletionAction(
         AND a.menu_id IS NOT DISTINCT FROM c.appointment_menu_id) AS matches
     FROM crm.action_cards c
     JOIN crm.customer u ON u.shop_id = c.shop_id AND u.id = c.customer_id
-    JOIN crm.appointment_m1 a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
+    JOIN crm.appointment a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
     JOIN crm.shop s ON s.id = c.shop_id
     LEFT JOIN crm.shop_settings ss ON ss.shop_id = c.shop_id
     LEFT JOIN crm.menu m ON m.shop_id = c.shop_id AND m.id = a.menu_id

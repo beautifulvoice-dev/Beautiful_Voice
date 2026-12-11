@@ -89,7 +89,7 @@ after(async () => {
     await systemPool.end();
     // [다시 보내기] 카드가 원래 문자를 가리킨다(source_sms_id) — 카드를 먼저 지운다. 이 파일은 그 카드로 문자를 쌓지 않는다.
     await admin.query('DELETE FROM crm.action_cards WHERE shop_id = ANY($1) AND source_sms_id IS NOT NULL', [shops]);
-    const tables = ['sms_messages', 'action_logs', 'action_cards', 'wallet_entry_revision', 'wallet_entry', 'customer_pass', 'appointment_m1',
+    const tables = ['sms_messages', 'action_logs', 'action_cards', 'wallet_entry_revision', 'wallet_entry', 'customer_pass', 'appointment',
       'customer', 'menu', 'sms_templates', 'shop_settings', 'idempotency_key', 'user_membership'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
@@ -123,7 +123,7 @@ async function fixture({ phone = null, pass = false } = {}) {
   const cardId = randomUUID();
   await admin.query("INSERT INTO crm.customer (id, shop_id, name, phone, created_source) VALUES ($1, $2, 'Synthetic', $3, 'web_manual')",
     [customerId, shop, phone]);
-  await admin.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
+  await admin.query(`INSERT INTO crm.appointment (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
     VALUES ($1, $2, $3, $4, now() - interval '56 min', 60, 'web_manual')`, [appointmentId, shop, customerId, menu]);
   await database.withShop(shop, (tx) => wallet.recordManual(tx, shop, { customerId, unitType: 'amount', label: 'payment', value: 50000 }));
   const passId = pass ? (await database.withShop(shop, (tx) => wallet.issuePass(tx, shop,
@@ -175,7 +175,7 @@ test('선불금 완료 차감 취소: 같은 크기의 반대 거래 하나, 잔
   assert.deepEqual(await smsOf(card.appointmentId), [{ id: queued.id, status: 'cancelled', reason: 'deduction_cancelled' }]);
   const { rows: [after] } = await admin.query('SELECT * FROM crm.wallet_entry WHERE id = $1', [card.debitId]);
   assert.deepEqual(after, before, '원래 차감은 고치지 않는다');
-  const { rows: [appointment] } = await admin.query('SELECT status FROM crm.appointment_m1 WHERE id = $1', [card.appointmentId]);
+  const { rows: [appointment] } = await admin.query('SELECT status FROM crm.appointment WHERE id = $1', [card.appointmentId]);
   assert.equal(appointment.status, 'completed', '관리 완료는 그대로');
 
   const relisted = await call('GET', `/api/customers/${card.customerId}/wallet/entries?unitType=amount`);
@@ -286,7 +286,7 @@ test('24시간 경계: 23시간 59분 전 차감은 취소되고, 24시간 1분 
 test('완료를 되돌린 뒤에도 취소되고, 다시 완료한 새 회차의 대기 사후 문자는 건드리지 않는다', async () => {
   const card = await approved({ phone: '01000000820' });
   const setStatus = async (status) => {
-    const { rows: [{ version }] } = await admin.query('SELECT version FROM crm.appointment_m1 WHERE id = $1', [card.appointmentId]);
+    const { rows: [{ version }] } = await admin.query('SELECT version FROM crm.appointment WHERE id = $1', [card.appointmentId]);
     const res = await call('PATCH', `/api/appointments/${card.appointmentId}`, { body: { version, status }, accept: 'application/json' });
     assert.equal(res.status, 200, JSON.stringify(res.body));
     return res.body;
@@ -294,7 +294,7 @@ test('완료를 되돌린 뒤에도 취소되고, 다시 완료한 새 회차의
   await setStatus('scheduled');
   const secondCard = randomUUID();
   await admin.query(`INSERT INTO crm.action_cards (id, shop_id, customer_id, appointment_id, appointment_version, cycle_seq, available_at, initial_deduction)
-    SELECT $1, shop_id, customer_id, id, version, cycle_seq, now(), $3 FROM crm.appointment_m1 WHERE id = $2`,
+    SELECT $1, shop_id, customer_id, id, version, cycle_seq, now(), $3 FROM crm.appointment WHERE id = $2`,
   [secondCard, card.appointmentId, { instrument: 'prepaid', quantity: 30000 }]);
   // 새 회차도 선불로 차감되게 잔액을 채운다(남은 20,000원으로는 수단 선택이 필요해진다).
   await database.withShop(shop, (tx) => wallet.recordManual(tx, shop, { customerId: card.customerId, unitType: 'amount', label: 'payment', value: 50000 }));
@@ -310,7 +310,7 @@ test('완료를 되돌린 뒤에도 취소되고, 다시 완료한 새 회차의
 test('차감취소 뒤 완료를 되돌리면 남은 차감 경고(LINKED_DEDUCTION_REMAINS)가 없다', async () => {
   const card = await approved();
   assert.equal((await cancel(card.debitId)).status, 201);
-  const { rows: [{ version }] } = await admin.query('SELECT version FROM crm.appointment_m1 WHERE id = $1', [card.appointmentId]);
+  const { rows: [{ version }] } = await admin.query('SELECT version FROM crm.appointment WHERE id = $1', [card.appointmentId]);
   const res = await call('PATCH', `/api/appointments/${card.appointmentId}`,
     { body: { version, status: 'scheduled' }, accept: 'application/json' });
   assert.equal(res.status, 200, JSON.stringify(res.body));

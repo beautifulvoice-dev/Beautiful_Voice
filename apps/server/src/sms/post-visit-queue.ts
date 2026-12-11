@@ -55,7 +55,7 @@ export async function queueApprovedPostVisit(
         WHERE e.shop_id = a.shop_id AND e.customer_id = a.customer_id AND e.pass_id = pass.id
           AND e.unit_type = 'sessions' AND e.deleted_at IS NULL) END AS primary_pass_remaining,
       EXISTS (SELECT 1 FROM crm.sms_messages m WHERE m.shop_id = a.shop_id AND m.action_card_id = card.id) AS already_queued
-    FROM crm.appointment_m1 a
+    FROM crm.appointment a
     JOIN crm.action_cards card ON card.shop_id = a.shop_id AND card.appointment_id = a.id
       AND card.customer_id = a.customer_id AND card.cycle_seq = a.cycle_seq
     JOIN crm.customer c ON c.shop_id = a.shop_id AND c.id = a.customer_id
