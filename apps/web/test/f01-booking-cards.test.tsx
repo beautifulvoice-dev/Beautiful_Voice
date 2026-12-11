@@ -126,6 +126,23 @@ it('결과를 모르면 입력을 잠그고, 카드가 목록에서 빠져도 �
   expect(create).toHaveBeenCalledTimes(1);
 });
 
+it('다른 고객이 쓰는 번호(409 PHONE_IN_USE)면 상세를 열어 둔 채 알리고, 넣은 번호가 남아 다시 고쳐 수락할 수 있다', async () => {
+  const { accept, user } = setup();
+  const panel = await openCard(/고객L/, user);
+  const phone = within(panel).getByRole('textbox', { name: '전화번호' });
+  await user.type(phone, '010-0000-0203');
+  accept.mockRejectedValueOnce(new HttpError(409, 'PHONE_IN_USE'));
+  await user.click(acceptButton());
+  expect(await screen.findByText('다른 고객이 쓰는 번호예요. 고객 화면에서 확인해 주세요.')).toBeInTheDocument();
+  expect(screen.getByRole('complementary', { name: '예약 카드 상세' })).toBe(panel);
+  expect(phone).toHaveValue('010-0000-0203');
+  await user.clear(phone);
+  await user.type(phone, '010-0000-0204');
+  await user.click(acceptButton());
+  expect((await screen.findAllByText(/^고객L님 예약을 넣었어요\./)).length).toBeGreaterThan(0);
+  expect(accept.mock.calls[1]![1].changes.customerPhone).toBe('01000000204');
+});
+
 it('버전이 바뀌면(409) 같은 카드를 최신 버전으로 다시 열고, 다시 수락은 새 키로 보낸다', async () => {
   const { accept, cards, user } = setup();
   await openCard(/고객K/, user);
