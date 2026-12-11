@@ -1,4 +1,4 @@
-// BEA-179 ② W4 실제 연결: 차단 넣기·지우기 창구, blockedBy 겹침 표시, 지우기 확인 시트, W3 관리 불가 경고. 합성 데이터만.
+// BEA-179 ② W4 실제 연결: 차단 넣기·고치기·지우기 창구, blockedBy 겹침 표시, 지우기 확인 시트, W3 관리 불가 경고. 합성 데이터만.
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter } from 'react-router';
@@ -8,6 +8,7 @@ import { SessionLoaderProvider } from '@/features/auth/session';
 import { CalendarApiProvider, createMemoryCalendarApi, type CalendarApi } from '@/features/calendar/api';
 import { createHttpCalendarApi } from '@/features/calendar/httpApi';
 import { createMemoryCustomerApi, CustomerApiProvider } from '@/features/customers/api';
+import { blockChangeOf, blockEditStart, blockEndChoices } from '@/pages/calendar/BlockPanel';
 import { blockRejectText } from '@/pages/calendar/EntrySheet';
 import { HttpError } from '@/lib/http';
 import { seedCalendar } from '@/features/calendar/mockData';
@@ -179,5 +180,103 @@ describe('W3: 관리 불가와 겹치면 저장 전 빨간 안내, 그대로 저
     await userEvent.click(await screen.findByRole('option', { name: '19:00' }));
     expect(await within(sheet).findByText('관리 불가 시간과 겹쳐요.')).toBeInTheDocument();
     expect(within(sheet).getByRole('button', { name: '저장' })).toBeEnabled();
+  });
+});
+
+describe('창구: 차단 고치기(#42 PATCH)', () => {
+  it('PATCH에 version·바뀐 칸·키, 봉투로 읽고, 409·422·404·연결 실패는 이유로, version이 없으면 보내지 않는다', async () => {
+    const { api, sent } = fake(
+      env(200, { success: true, data: { calendarBlock: { ...blockRow, endAt: '2026-12-01T05:00:00.000Z', memo: null, version: 2 } }, error: null }),
+      rejected(409, 'VERSION_CONFLICT', { currentVersion: 3 }),
+      rejected(422, 'VALIDATION_FAILED', { fields: [{ field: 'endAt', code: 'INVALID_PERIOD' }] }),
+      rejected(404, 'NOT_FOUND'),
+      new TypeError('Failed to fetch'),
+    );
+    const r = await api.updateBlock('b9', { version: 1, endAt: '2026-12-01T05:00:00.000Z', memo: null }, { idempotencyKey: 'k-u' });
+    expect(r).toEqual({ ok: true, value: { id: 'b9', startAt: blockRow.startAt, endAt: '2026-12-01T05:00:00.000Z', allStaff: true, staffIds: [], memo: null, version: 2 } });
+    expect(sent[0]).toMatchObject({ method: 'PATCH', url: '/api/calendar-blocks/b9', key: 'k-u', body: { version: 1, endAt: '2026-12-01T05:00:00.000Z', memo: null } });
+    expect(Object.keys(sent[0]!.body as object).sort()).toEqual(['endAt', 'memo', 'version']);
+    expect(sent[0]!.accept.startsWith(ENVELOPE)).toBe(true);
+    expect(await api.updateBlock('b9', { version: 1, memo: 'x' })).toMatchObject({ ok: false, reason: 'VERSION_CONFLICT' });
+    expect(await api.updateBlock('b9', { version: 1, endAt: blockRow.startAt })).toMatchObject({ ok: false, reason: 'INVALID_INPUT' });
+    expect(await api.updateBlock('b9', { version: 1, memo: 'x' })).toMatchObject({ ok: false, reason: 'NOT_FOUND' });
+    expect(await api.updateBlock('b9', { version: 1, memo: 'x' })).toMatchObject({ ok: false, reason: 'NETWORK' });
+    expect(await api.updateBlock('b9', { version: undefined, memo: 'x' })).toMatchObject({ ok: false, reason: 'VERSION_CONFLICT' });
+    expect(sent).toHaveLength(5);
+  });
+
+  it('가짜 저장소: version이 다르면 409, 끝이 시작보다 빠르면 거부, 고치면 version이 오른다', async () => {
+    const api = createMemoryCalendarApi(seedCalendar('2026-11-18'));
+    const b1 = (await api.range('2026-11-19', '2026-11-19')).blocks.find((b) => b.memo === '점심')!;
+    expect(await api.updateBlock(b1.id, { version: 2, memo: 'x' })).toMatchObject({ ok: false, reason: 'VERSION_CONFLICT' });
+    expect(await api.updateBlock(b1.id, { version: 1, endAt: b1.startAt })).toMatchObject({ ok: false, reason: 'INVALID_INPUT' });
+    expect(await api.updateBlock('none', { version: 1, memo: 'x' })).toMatchObject({ ok: false, reason: 'NOT_FOUND' });
+    const r = await api.updateBlock(b1.id, { version: 1, memo: '병원' });
+    expect(r).toMatchObject({ ok: true, value: { id: b1.id, memo: '병원', version: 2, startAt: b1.startAt } });
+  });
+});
+
+describe('바꾸기 칸 계산', () => {
+  it('하루 안이면 날짜·시작·끝(자정 끝은 24:00), 날을 넘으면 메모만', () => {
+    // 매장 시간(서울) 12/01 22:00–24:00, 12/01 22:00–12/02 01:00
+    expect(blockEditStart({ startAt: '2026-12-01T13:00:00Z', endAt: '2026-12-01T15:00:00Z' })).toEqual({ date: '2026-12-01', from: '22:00', to: '24:00', oneDay: true });
+    expect(blockEditStart({ startAt: '2026-12-01T13:00:00Z', endAt: '2026-12-01T16:00:00Z' })).toMatchObject({ oneDay: false });
+  });
+  it('끝 목록은 시작보다 늦은 15분 단위 ~ 24:00', () => {
+    expect(blockEndChoices('23:15')).toEqual(['23:30', '23:45', '24:00']);
+    expect(blockEndChoices('10:07')[0]).toBe('10:15');
+  });
+  it('바뀐 칸만 담고, 안 바뀌었으면 null(메모 공백은 없음과 같다)', () => {
+    const b = { startAt: blockRow.startAt, endAt: blockRow.endAt, memo: '점심', version: 4 };
+    expect(blockChangeOf(b, { startAt: '2026-12-01T03:00:00Z', endAt: blockRow.endAt, memo: ' 점심 ' })).toBeNull();
+    expect(blockChangeOf(b, { startAt: blockRow.startAt, endAt: '2026-12-01T05:00:00.000Z', memo: '  ' })).toEqual({ version: 4, endAt: '2026-12-01T05:00:00.000Z', memo: null });
+  });
+});
+
+describe('W4 관리 불가 시간 바꾸기', () => {
+  it('바꾸기 → 끝·메모를 고쳐 저장하면 패널과 캘린더에 새 시간이 보인다', async () => {
+    renderAt(createMemoryCalendarApi(seedCalendar('2026-11-18')));
+    await userEvent.click(await lunch());
+    const panel = await screen.findByRole('dialog', { name: '관리 불가 시간' });
+    await userEvent.click(within(panel).getByRole('button', { name: '바꾸기' }));
+    expect(panel.querySelector('#block-edit-from')).toHaveTextContent('12:00');
+    const to = panel.querySelector<HTMLElement>('#block-edit-to')!;
+    await userEvent.click(to);
+    const list = await waitFor(() => document.getElementById(to.getAttribute('aria-controls')!)!);
+    await userEvent.click(await within(list).findByRole('option', { name: '14:00' }));
+    const memo = within(panel).getByRole('textbox');
+    await userEvent.clear(memo);
+    await userEvent.type(memo, '병원');
+    await userEvent.click(within(panel).getByRole('button', { name: '저장' }));
+    const after = await screen.findByRole('dialog', { name: '관리 불가 시간' });
+    await waitFor(() => expect(after).toHaveTextContent('11/19(목) 12:00–14:00'));
+    expect(after).toHaveTextContent('병원');
+    expect(within(await screen.findByRole('region', { name: '11월 19일' })).getByRole('button', { name: /관리 불가 시간 11\/19\(목\) 12:00–14:00 · 병원/ })).toBeInTheDocument();
+  });
+
+  it('응답을 못 받으면 같은 키로 다시, 그사이 바뀌었으면 안내하고 다시 불러온다, 그만두기는 보기로', async () => {
+    const base = createMemoryCalendarApi(seedCalendar('2026-11-18'));
+    const keys: (string | undefined)[] = [];
+    const replies = ['NETWORK', 'VERSION_CONFLICT'] as const;
+    let i = 0;
+    const api: CalendarApi = {
+      ...base,
+      updateBlock: async (_id, _c, options) => {
+        keys.push(options?.idempotencyKey);
+        return { ok: false, reason: replies[i++]! };
+      },
+    };
+    renderAt(api);
+    await userEvent.click(await lunch());
+    const panel = await screen.findByRole('dialog', { name: '관리 불가 시간' });
+    await userEvent.click(within(panel).getByRole('button', { name: '바꾸기' }));
+    await userEvent.type(within(panel).getByRole('textbox'), '!');
+    await userEvent.click(within(panel).getByRole('button', { name: '저장' }));
+    expect(await within(panel).findByRole('alert')).toHaveTextContent('저장 결과를 확인하지 못했어요');
+    await userEvent.click(within(panel).getByRole('button', { name: '저장' }));
+    expect(keys[1]).toBe(keys[0]);
+    expect(await within(panel).findByRole('alert')).toHaveTextContent('그사이 다른 곳에서');
+    await userEvent.click(within(panel).getByRole('button', { name: '그만두기' }));
+    expect(within(panel).getByRole('button', { name: '지우기' })).toBeInTheDocument();
   });
 });

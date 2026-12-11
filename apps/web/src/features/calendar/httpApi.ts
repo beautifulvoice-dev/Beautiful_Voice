@@ -2,7 +2,7 @@
 // - 예약·담당자·차단·영업시간·휴무는 독립 조회한다.
 // - 취소·무효는 그대로 받고 화면이 뺀다(04 D6). 화면에 남는 예약이 없는 비활성 담당자는 열을 만들지 않는다(04 D7).
 // - 상태 바꾸기는 마지막으로 읽은(또는 방금 저장한) version을 보낸다 → 스낵바 되돌리기도 방금 저장한 version으로(04 §W2).
-// - 관리 불가 시간(BEA-179 서버 #84): 넣기·지우기. 예약의 겹침은 서버가 준 blockedBy·overlappingAppointmentIds를 쓴다(설계 09 D5·12 §3).
+// - 관리 불가 시간(BEA-179 서버 #84): 넣기·고치기·지우기. 예약의 겹침은 서버가 준 blockedBy·overlappingAppointmentIds를 쓴다(설계 09 D5·12 §3).
 // - rev.3.1: 예약 쓰기는 겹쳐도 저장되고 응답에 warnings가 온다. 정리 시간은 새 이름 cleanupMin으로만 보낸다.
 // - 공통 응답({ success, data, error })을 Accept로 고른다. 예약 목록은 서버가 늘 감싸 보내므로(#161) 직접 data를 읽는다.
 import type {
@@ -241,6 +241,19 @@ export function createHttpCalendarApi(http: Http): CalendarApi {
       try {
         await http.send<void>('DELETE', path('calendar-blocks', id), { envelope: true, query: { version }, idempotencyKey: options?.idempotencyKey ?? randomKey() });
         return { ok: true, value: null };
+      } catch (err) {
+        return toReject(err);
+      }
+    },
+    async updateBlock(id, { version, ...fields }, options) {
+      if (version === undefined) return { ok: false, reason: 'VERSION_CONFLICT' };
+      try {
+        const b = await http.send<ContractBlock>('PATCH', path('calendar-blocks', id), {
+          envelope: blockData,
+          body: { version, ...fields },
+          idempotencyKey: options?.idempotencyKey ?? randomKey(),
+        });
+        return { ok: true, value: toBlock(b) };
       } catch (err) {
         return toReject(err);
       }
