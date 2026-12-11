@@ -60,7 +60,8 @@ export async function planBookingConfirmation(
   if (!input.active || input.sms_opt_out) return skip('opted_out');
   if (!input.owner_contact_phone) return skip('missing_owner_phone');
   const message = render(input, options.omitCustomerName === true);
-  if (!message) return skip('missing_owner_phone');
+  // 원장 번호는 위에서 걸렀다. 여기서 못 그리면 이름·매장 이름에 문자로 못 보내는 글자(이모지 등)가 있는 경우다(#254 리뷰).
+  if (!message) return skip('unsendable_text');
 
   const earliest = options.aiAppliedAt ? new Date(Math.max(now.getTime(), options.aiAppliedAt.getTime() + AI_DELAY_MS)) : now;
   const morning = await quietHoursNextMorning(client, earliest, input.timezone);
@@ -68,17 +69,32 @@ export async function planBookingConfirmation(
   const reason = sendAt >= input.start_at ? 'starts_before_send' as const
     : await preVisitSoon(client, shopId, appointmentId, sendAt) ? 'pre_visit_soon' as const : null;
 
-  await client.query(`
+  const inserted = await client.query(`
     INSERT INTO crm.sms_messages (shop_id, appointment_id, customer_id, operation_key, kind, status, scheduled_at,
       appointment_start_at, quiet_hour_adjusted, recipient_phone, rendered_body, byte_length, message_type, lms_title)
     VALUES ($1, $2, $3, $4, 'booking_confirmed', $5, $6, $7, $8, $9, $10, $11, $12, $13)
-    ON CONFLICT (shop_id, appointment_id) WHERE kind = 'booking_confirmed' DO NOTHING`,
+    ON CONFLICT (shop_id, appointment_id) WHERE kind = 'booking_confirmed' DO NOTHING
+    RETURNING id`,
   [shopId, appointmentId, input.customer_id, `booking_confirmed_${appointmentId}`, reason ? 'skipped_last_minute' : 'scheduled',
     sendAt, input.start_at, morning !== null, phone.phone, message.body, message.byteLength, message.messageType,
     message.messageType === 'LMS' ? message.title : null]);
+  // 이미 한 통이 있으면(다시 부름) 새 기록 없이 그 줄 상태로 답한다(#254 리뷰). 건너뛴 줄의 이유는 처음 기록에 있다.
+  if (inserted.rowCount === 0) return existing(client, shopId, appointmentId, now);
   if (reason) return skip(reason);
   await recordActionLog(client, shopId, appointmentId, { eventType: 'booking_confirmation', resultCode: 'queued' });
   return { willSend: true, reason: null, scheduledAt: sendAt.getTime() > now.getTime() ? sendAt.toISOString() : null };
+}
+
+async function existing(client: PoolClient, shopId: string, appointmentId: string, now: Date): Promise<ConfirmationSmsPlan> {
+  const { rows: [row] } = await client.query<{ status: string; scheduled_at: Date }>(`
+    SELECT status, scheduled_at FROM crm.sms_messages
+     WHERE shop_id = $1 AND appointment_id = $2 AND kind = 'booking_confirmed'`, [shopId, appointmentId]);
+  const willSend = row !== undefined && ['scheduled', 'sending', 'sent'].includes(row.status);
+  return {
+    willSend,
+    reason: null,
+    scheduledAt: willSend && row.status === 'scheduled' && row.scheduled_at.getTime() > now.getTime() ? row.scheduled_at.toISOString() : null,
+  };
 }
 
 /** 같은 예약의 사전 안내가 보낼 때부터 30분 안에 나갈 예정인가(M7-R4, D-115 밤 임박 예약 포함). */
@@ -101,7 +117,7 @@ function render(input: ConfirmationInputs, omitCustomerName: boolean): RenderedS
   };
   const rendered = renderSmsTemplate('confirm_booking', body, values);
   if (rendered.ok) return rendered.value;
-  // 원장이 고친 양식이 그릴 수 없으면 기본 문구로 보낸다(D-123과 같은 방향). 원장 번호가 없으면 기본 문구도 실패한다.
+  // ASSUMPTION: 원장이 고친 양식이 그릴 수 없으면 기본 문구로 보낸다(D-123과 같은 방향, PM 확인 전). 원장 번호가 없으면 기본 문구도 실패한다.
   const fallback = renderSmsTemplate('confirm_booking', omitCustomerName
     ? DEFAULT_SMS_TEMPLATES.confirm_booking.replaceAll('{고객 이름}님, ', '') : DEFAULT_SMS_TEMPLATES.confirm_booking, values);
   return fallback.ok ? fallback.value : null;
