@@ -22,7 +22,7 @@ export type Deliver = (message: SmsDelivery) => Promise<
 
 interface DueMessage extends SmsDelivery {
   actionCardId: string | null;
-  kind: 'pre_visit_auto' | 'post_visit_approved';
+  kind: 'pre_visit_auto' | 'post_visit_approved' | 'booking_confirmed';
   pendingStatus: 'scheduled' | 'queued';
   startAt: Date;
   timezone: string;
@@ -56,7 +56,7 @@ export async function dispatchSmsForShop(
   await inShop(async (client) => {
     await client.query(`
       UPDATE crm.sms_messages SET status = 'unknown'
-       WHERE shop_id = $1 AND kind IN ('pre_visit_auto', 'post_visit_approved') AND status = 'sending'
+       WHERE shop_id = $1 AND kind IN ('pre_visit_auto', 'post_visit_approved', 'booking_confirmed') AND status = 'sending'
          AND claimed_at <= $2::timestamptz - interval '5 minutes'
          AND ($3::text IS NULL OR recipient_phone = $3)`, [shopId, clock(), testRecipient]);
   });
@@ -115,6 +115,8 @@ async function claimDueSms(client: PoolClient, shopId: string, now: Date, testRe
       a.start_at AS "startAt", s.timezone, c.phone AS "currentPhone", s.owner_contact_phone AS "ownerPhone",
       (a.customer_id = m.customer_id AND CASE m.kind
         WHEN 'pre_visit_auto' THEN a.status = 'scheduled' AND a.start_at = m.appointment_start_at
+        -- J2: 등록 확정 문자도 예약이 그대로 예정일 때만(되돌리기·취소·시각 변경이면 보내지 않는다).
+        WHEN 'booking_confirmed' THEN a.status = 'scheduled' AND a.start_at = m.appointment_start_at
         -- F02-a·D-151: 그 회차 차감을 취소했거나 고쳤거나 지웠으면 보내지 않는다. 발송 중 정리 뒤 통신사 거절로 대기에 돌아온 문자도 다음 선점에서 여기 걸린다.
         WHEN 'post_visit_approved' THEN a.status = 'completed' AND card.status = 'resolved' AND card.cycle_seq = a.cycle_seq
           AND NOT ${cycleDeductionChanged('m.shop_id', 'm.appointment_id', 'card.cycle_seq')}
@@ -127,7 +129,7 @@ async function claimDueSms(client: PoolClient, shopId: string, now: Date, testRe
       JOIN crm.shop s ON s.id = m.shop_id AND s.sms_paused_at IS NULL
      WHERE m.shop_id = $1 AND m.scheduled_at <= $2
        AND ($3::text IS NULL OR m.recipient_phone = $3)
-       AND ((m.kind = 'pre_visit_auto' AND m.status = 'scheduled')
+       AND ((m.kind IN ('pre_visit_auto', 'booking_confirmed') AND m.status = 'scheduled')
          OR (m.kind = 'post_visit_approved' AND m.status = 'queued' AND m.action_card_id IS NOT NULL))
      ORDER BY m.scheduled_at, m.id LIMIT 1 FOR UPDATE OF m`, [shopId, now, testRecipient]);
   if (!due) return null;
@@ -152,6 +154,16 @@ async function claimDueSms(client: PoolClient, shopId: string, now: Date, testRe
     } else if (timing.status === 'skipped_last_minute') {
       status = timing.status;
     }
+  } else if (due.kind === 'booking_confirmed') {
+    // S5-R4·M7-R4: 밤이면 다음 08:00으로 미루고, 미루는 사이 예약이 시작했으면 건너뛴다(AC-M7-6).
+    const nextMorning = due.startAt > now ? await quietHoursNextMorning(client, now, due.timezone) : null;
+    if (due.startAt <= now || (nextMorning && nextMorning >= due.startAt)) {
+      status = 'skipped_last_minute';
+    } else if (nextMorning) {
+      status = 'scheduled';
+      scheduledAt = nextMorning;
+      event = 'quiet_hours';
+    }
   } else if (due.kind === 'post_visit_approved') {
     // M8-R9: 21:00~08:00에 차례가 온 사후 문자는 대기 그대로 다음 08:00으로 미룬다(차감취소는 이 대기 문자도 취소한다).
     const nextMorning = await quietHoursNextMorning(client, now, due.timezone);
@@ -164,15 +176,18 @@ async function claimDueSms(client: PoolClient, shopId: string, now: Date, testRe
   if (status === 'sending' && !due.quotaReservedAt) {
     const { rows: [quota] } = await client.query<{ limited: boolean; nextMorning: Date }>(`
         WITH local_day AS (SELECT ($2::timestamptz AT TIME ZONE $3::text)::date AS day)
-        SELECT (SELECT count(*) >= 100 OR count(*) FILTER (WHERE recipient_phone = $4) >= 4
+        -- M7-R5(D-72): 확정 문자는 번호당 4통에 넣지 않고(보내는 것도, 세는 것도) 매장 100통에는 센다.
+        SELECT (SELECT count(*) >= 100
+                    OR ($5::text <> 'booking_confirmed' AND count(*) FILTER (WHERE recipient_phone = $4 AND kind <> 'booking_confirmed') >= 4)
                   FROM crm.sms_messages
                  WHERE shop_id = $1 AND quota_reserved_at >= day::timestamp AT TIME ZONE $3::text
                    AND quota_reserved_at < (day + 1)::timestamp AT TIME ZONE $3::text) AS limited,
           (day + 1 + time '08:00') AT TIME ZONE $3::text AS "nextMorning"
-        FROM local_day`, [shopId, now, due.timezone, due.recipient]);
+        FROM local_day`, [shopId, now, due.timezone, due.recipient, due.kind]);
     if (quota!.limited) {
       event = 'rate_limited';
-      if (due.kind === 'post_visit_approved') {
+      if (due.kind !== 'pre_visit_auto') {
+        // 사후·확정 문자는 한도에 걸리면 막고 후속 조치 카드로 보인다(M7 예외 칸, ST-M7-52 — 카드는 다음 PR).
         status = 'blocked_rate_limited';
       } else if (quota!.nextMorning.getTime() <= due.startAt.getTime() - 30 * 60_000) {
         status = 'scheduled';
@@ -215,7 +230,8 @@ async function recordDispatch(
   resultCode: 'provider_halt' | 'quiet_hours' | 'rate_limited' | 'template_invalid' | 'owner_phone_missing' | 'retry_scheduled' | 'accepted' | 'unknown' | 'failed',
 ): Promise<void> {
   const traceId = message.actionCardId ?? message.id;
-  const eventType = message.kind === 'pre_visit_auto' ? 'pre_visit_dispatch' : 'post_visit_dispatch';
+  const eventType = message.kind === 'pre_visit_auto' ? 'pre_visit_dispatch'
+    : message.kind === 'booking_confirmed' ? 'booking_confirmed_dispatch' : 'post_visit_dispatch';
   const parent = await latestTraceEvent(client, shopId, traceId, [eventType, 'post_visit_queue', 'completion_approval']);
   await recordActionLog(client, shopId, traceId, { eventType, resultCode }, parent);
 }

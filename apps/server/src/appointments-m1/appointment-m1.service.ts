@@ -246,6 +246,13 @@ async function judge(
   return appointmentWarnings(slot, hours, existing, blocks, { excludeId: check.excludeId, skipHoursCheck: !check.hours });
 }
 
+/** 아직 저장하지 않은 예약 칸(S05 예약 카드)의 겹침·영업시간 경고. 손 입력 저장과 같은 판정이다. */
+export function slotWarnings(
+  client: PoolClient, shopId: string, slot: { start: Date; durationMin: number; staffId: string | null; cleanupMin: number },
+): Promise<BookingWarning[]> {
+  return judge(client, shopId, { customerId: '', menuId: null, memo: null, ...slot }, { hours: true, overlap: true });
+}
+
 const NO_HOURS: ShopHours = { businessHours: null, closures: [] };
 
 /** 담당자 필수 설정(shop.require_staff_selection)이 켜졌는데 미지정이면 422 staffId REQUIRED. */
