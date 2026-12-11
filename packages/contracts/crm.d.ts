@@ -1,4 +1,6 @@
 // M1 CRM 계약 타입 — crm.openapi.yaml과 같은 모양. 웹(apps/web)과 서버(apps/server)가 같이 쓴다.
+import type { ConfirmationSmsPlan } from './actions';
+
 // yaml을 바꾸면 여기도 같이 바꾼다. 응답 타입은 모든 칸이 온다(값이 없으면 null) — yaml 응답 스키마의 required와 같다.
 
 /** 고칠 수 있는 행의 공통 칸. version은 동시 수정 거부(409 VERSION_CONFLICT)에 쓴다. 올리는 건 DB 트리거(#43). */
@@ -176,9 +178,16 @@ interface LegacyAppointmentFields {
   /** @deprecated cleanupMin을 쓴다(뜻도 015부터 시술 뒤 정리 시간) */
   prepMin: number;
 }
+/**
+ * 손 입력 확정 문자 스위치(M7-F2). 등록: 등록 확정 문자(D-34, 화면 기본 켬). 수정: 시작 시각이 바뀔 때 변경 확정 문자(D-79).
+ * 생략하면 문자를 만들지 않고 응답에 confirmationSms도 없다(스위치를 모르는 호출).
+ */
+export interface ConfirmationSwitch {
+  sendConfirmation?: boolean;
+}
 export type AppointmentInput = Pick<AppointmentFields, 'customerId' | 'startAt' | 'durationMin'> &
-  Partial<Omit<AppointmentFields, 'customerId' | 'startAt' | 'durationMin'> & LegacyAppointmentFields>;
-export type AppointmentPatch = PatchOf<AppointmentFields & LegacyAppointmentFields> & { status?: never };
+  Partial<Omit<AppointmentFields, 'customerId' | 'startAt' | 'durationMin'> & LegacyAppointmentFields> & ConfirmationSwitch;
+export type AppointmentPatch = PatchOf<AppointmentFields & LegacyAppointmentFields> & ConfirmationSwitch & { status?: never };
 /** PATCH appointments/{id} 상태 변경. voided = 24시간 되돌리기(되돌리기 대상 예약만, 이 PATCH에서만). */
 export interface AppointmentStatusPatch {
   version: number;
@@ -224,6 +233,11 @@ export interface BookingWarning {
 /** 예약 쓰기(등록·수정·상태) 응답 = 예약 + 그 저장 시점의 경고(없으면 []). */
 export interface AppointmentSaved extends Appointment {
   warnings: BookingWarning[];
+  /**
+   * 본문에 sendConfirmation을 보낸 저장에만: 등록·변경 확정 문자를 잡았는지와 안 보내는 이유. 수정은 예정 예약의 시작 시각이
+   * 바뀐 때만 온다. 공통 응답에서는 data.appointment 옆(data.confirmationSms)에 온다.
+   */
+  confirmationSms?: ConfirmationSmsPlan;
 }
 /**
  * POST appointments/preview-warnings — 새 예약(appointmentId 없음) 또는 기존 예약 수정(appointmentId·version + 바꿀 필드).

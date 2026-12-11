@@ -329,7 +329,7 @@ paths:
           description: Created
           content:
             application/json: {schema: {$ref: '#/components/schemas/AppointmentSaved'}}
-            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [appointment, warnings], properties: {appointment: {$ref: '#/components/schemas/Appointment'}, warnings: {type: array, items: {$ref: '#/components/schemas/BookingWarning'}}}}}}]}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [appointment, warnings], properties: {appointment: {$ref: '#/components/schemas/Appointment'}, warnings: {type: array, items: {$ref: '#/components/schemas/BookingWarning'}}, confirmationSms: {$ref: '#/components/schemas/ConfirmationSmsPlan'}}}}}]}}
         # VALIDATION_FAILED — 본문의 고객·메뉴·담당자 id가 이 매장에 없으면(다른 매장 것이든 없는 id든) 해당 필드 NOT_FOUND,
         # 담당자 필수 설정이 켜졌는데 미지정이면 staffId REQUIRED
         '422': {$ref: '#/components/responses/NegotiatedError'}
@@ -389,7 +389,7 @@ paths:
           description: OK
           content:
             application/json: {schema: {$ref: '#/components/schemas/AppointmentSaved'}}
-            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [appointment, warnings], properties: {appointment: {$ref: '#/components/schemas/Appointment'}, warnings: {type: array, items: {$ref: '#/components/schemas/BookingWarning'}}}}}}]}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [appointment, warnings], properties: {appointment: {$ref: '#/components/schemas/Appointment'}, warnings: {type: array, items: {$ref: '#/components/schemas/BookingWarning'}}, confirmationSms: {$ref: '#/components/schemas/ConfirmationSmsPlan'}}}}}]}}
         '404': {$ref: '#/components/responses/NegotiatedError'} # 경로의 예약 id가 이 매장에 없음(다른 매장 것이든 없는 id든)
         '409': {$ref: '#/components/responses/NegotiatedError'} # VERSION_CONFLICT · NO_CHANGE · INVALID_TRANSITION · UNDO_BLOCKED(details UndoBlockedDetails)
         '422': {$ref: '#/components/responses/NegotiatedError'}
@@ -641,7 +641,11 @@ components:
         - {type: object, required: [name, phone, memo, birthdate, address, neighborhood, active, deactivatedAt, smsOptOut, phoneKind], properties: {active: {type: boolean}, deactivatedAt: {type: [string, 'null'], format: date-time}, smsOptOut: {type: boolean, description: '문자 수신 거부. 바꾸기는 PATCH { smsOptOut }'}, phoneKind: {enum: [mobile, landline, null], description: '서버가 번호로 계산(저장 안 함). landline이면 문자 수신 불가 번호'}}}
     AppointmentStatus: {enum: [scheduled, completed, cancelled, no_show, voided]}
     AppointmentInput:
-      allOf: [{$ref: '#/components/schemas/AppointmentFields'}, {type: object, required: [customerId, startAt, durationMin]}]
+      allOf: [{$ref: '#/components/schemas/AppointmentFields'}, {type: object, required: [customerId, startAt, durationMin]}, {$ref: '#/components/schemas/ConfirmationSwitch'}]
+    ConfirmationSwitch:
+      type: object
+      properties:
+        sendConfirmation: {type: boolean, description: '손 입력 확정 문자 스위치(M7-F2). 등록 = 등록 확정 문자(D-34, 화면 기본 켬), 수정 = 예정 예약의 시작 시각이 바뀔 때 변경 확정 문자(D-79). 생략하면 문자를 만들지 않고 응답에 confirmationSms도 없다'}
     AppointmentFields:
       type: object
       properties:
@@ -654,7 +658,7 @@ components:
         prepMin: {type: integer, deprecated: true, description: 'S3 전환 기간 옛 이름 — cleanupMin과 같은 값(요청에는 둘 중 하나만). 웹 전환 뒤 지운다'}
         memo: {type: [string, 'null']}
     AppointmentPatch:
-      allOf: [{$ref: '#/components/schemas/AppointmentFields'}, {type: object, required: [version], properties: {version: {type: integer}}}]
+      allOf: [{$ref: '#/components/schemas/AppointmentFields'}, {type: object, required: [version], properties: {version: {type: integer}}}, {$ref: '#/components/schemas/ConfirmationSwitch'}]
       not: {required: [status]}
       description: version만 필수, 나머지는 보낸 것만 바뀐다.
     AppointmentStatusPatch:
@@ -691,7 +695,15 @@ components:
       description: 쓰기 응답 = 예약 + 그 저장 시점에 판정한 경고(없으면 빈 배열). 같은 Idempotency-Key 재전송은 처음 응답을 그대로 재생한다
       allOf:
         - {$ref: '#/components/schemas/Appointment'}
-        - {type: object, required: [warnings], properties: {warnings: {type: array, items: {$ref: '#/components/schemas/BookingWarning'}}}}
+        - {type: object, required: [warnings], properties: {warnings: {type: array, items: {$ref: '#/components/schemas/BookingWarning'}}, confirmationSms: {$ref: '#/components/schemas/ConfirmationSmsPlan'}}}
+    ConfirmationSmsPlan:
+      type: object
+      description: 'actions.openapi.yaml의 같은 이름 스키마와 같다. 본문에 sendConfirmation을 보낸 저장에만 온다(수정은 예정 예약의 시작 시각이 바뀐 때만). 안 나가면 reason이 있다'
+      required: [willSend, reason, scheduledAt]
+      properties:
+        willSend: {type: boolean}
+        reason: {type: [string, 'null'], enum: [missing_phone, invalid_phone, landline, opted_out, missing_owner_phone, turned_off, pre_visit_soon, starts_before_send, unsendable_text, null], description: '모르는 값은 "안 보냄"으로 보여 주세요'}
+        scheduledAt: {type: [string, 'null'], format: date-time, description: '바로 보내지 않을 때(밤 08:00)만 그 시각. willSend=true인데 null이면 저장 직후 보낸다'}
     BookingWarning:
       type: object
       required: [code, relatedIds]
