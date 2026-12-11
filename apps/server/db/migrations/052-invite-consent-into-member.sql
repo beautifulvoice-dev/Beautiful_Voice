@@ -22,12 +22,16 @@ CREATE UNIQUE INDEX event_log_one_consent_per_version ON crm.event_log (shop_id,
 
 GRANT INSERT (detail, expires_at) ON crm.event_log TO bv_app;
 -- 앱은 원장 본인 동의(owner)만, 운영 명령은 운영자 동의(operator)만 남긴다. 다른 줄은 지금처럼 90일 보관이다.
+-- 일반 줄의 보관 기한도 앱이 늘려 잡지 못하게 기본값(90일) 안으로만 받는다(#262 리뷰).
 CREATE POLICY app_consent_as_owner ON crm.event_log AS RESTRICTIVE FOR INSERT TO bv_app
   WITH CHECK ((event_type = 'owner_consent') = (expires_at IS NULL)
-    AND (event_type <> 'owner_consent' OR actor = 'owner'));
+    AND (event_type <> 'owner_consent' OR actor = 'owner')
+    AND (expires_at IS NULL OR expires_at <= clock_timestamp() + interval '90 days'));
 GRANT INSERT (shop_id, trace_id, event_type, result_code, actor, detail, expires_at) ON crm.event_log TO bv_provision;
+-- 개설 명령이 남기는 영구 줄은 운영자 동의와 다시 발급으로 무효가 된 초대 둘뿐이다.
 CREATE POLICY provision_consent_only ON crm.event_log AS RESTRICTIVE FOR INSERT TO bv_provision
-  WITH CHECK (event_type = 'owner_consent' AND actor = 'operator' AND expires_at IS NULL);
+  WITH CHECK (actor = 'operator' AND expires_at IS NULL
+    AND (event_type = 'owner_consent' OR (event_type = 'owner_invite' AND result_code = 'revoked')));
 
 -- 2) 원장 자리에 살아 있는 초대 칸.
 ALTER TABLE crm.shop_member
@@ -39,6 +43,8 @@ ALTER TABLE crm.shop_member
 REVOKE SELECT ON crm.shop_member FROM bv_app;
 GRANT SELECT (id, shop_id, user_id, kakao_user_id, created_at, updated_at) ON crm.shop_member TO bv_app;
 GRANT UPDATE (invite_token_hash, invite_expires_at) ON crm.shop_member TO bv_provision;
+-- 다시 발급할 때 살아 있던 초대가 있었는지(무효 기록용)만 본다. 해시는 읽지 못한다.
+GRANT SELECT (invite_expires_at) ON crm.shop_member TO bv_provision;
 
 -- 정의자 함수(redeem_owner_invite)만 코드 해시로 원장 자리 한 줄을 찾는다. 정의자(표 주인)도 FORCE RLS를 받는다.
 -- FOR UPDATE로 잠그므로 SELECT만이 아니라 모든 명령에 건다(032 redeem_invite와 같다). 다른 역할에는 걸리지 않는다.
