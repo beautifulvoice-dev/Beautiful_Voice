@@ -45,6 +45,31 @@ export class AppointmentM1Service {
   }
 
   /**
+   * 한 고객의 예정 예약(GET /api/customers/{id}/appointments?when=upcoming, 정본 M6-R9·ST-M6-18).
+   * 상태 scheduled이고 시작이 지금 이후인 것만, 시작·id 오름차순. 고객을 숨길 때 "예정 예약 N건"을 보이려고 읽는다.
+   * 이 매장 고객이 아니면(없거나 다른 매장, uuid 아님) 404 — 매장 격리는 shop_id 조건과 RLS가 같이 막는다.
+   */
+  async listForCustomer(client: PoolClient, shopId: string, customerId: string, query: {
+    when: unknown; cursor?: string | string[]; limit?: string | string[];
+  }): Promise<AppointmentListResponse> {
+    if (query.when === undefined) throw invalid([{ field: 'when', code: 'REQUIRED' }]);
+    if (query.when !== 'upcoming') throw invalid([{ field: 'when', code: 'INVALID_VALUE' }]);
+    const limit = parseLimit(query.limit);
+    const cursor = decodeTimestampCursor(query.cursor);
+    if (!UUID.test(customerId)) throw customerNotFound();
+    const { rowCount } = await client.query('SELECT 1 FROM crm.customer WHERE shop_id = $1 AND id = $2', [shopId, customerId]);
+    if (rowCount === 0) throw customerNotFound();
+    const { rows } = await client.query<ViewRow & { start_cursor: string }>(
+      `${VIEW_SELECT}
+        WHERE a.shop_id = $1 AND a.customer_id = $2 AND a.status = 'scheduled' AND a.start_at > clock_timestamp()
+          AND ($3::timestamptz IS NULL OR (a.start_at, a.id) > ($3::timestamptz, $4::uuid))
+        ORDER BY a.start_at, a.id LIMIT $5`,
+      [shopId, customerId, cursor?.v ?? null, cursor?.id ?? null, limit + 1]);
+    const { items, nextCursor } = toPage(rows, limit, (row) => ({ v: row.start_cursor, id: row.id }));
+    return { success: true, data: { appointments: await withConflicts(client, shopId, items), nextCursor }, error: null };
+  }
+
+  /**
    * 지금 되돌릴 수 있는 예약(GET ?revertible=true, 설계 24 §5). 판정은 setStatus voided와 같은 REVERT_STATE다.
    * 기한 내림차순·id 오름차순. 기간 조회 칸(from·to)과 함께 보내면 422.
    */
@@ -556,6 +581,10 @@ export function invalid(fields: FieldError[]): ApiError<'VALIDATION_FAILED'> {
 
 function appointmentNotFound(): ApiError<'NOT_FOUND'> {
   return notFound('예약을 찾을 수 없습니다.');
+}
+
+function customerNotFound(): ApiError<'NOT_FOUND'> {
+  return notFound('고객을 찾을 수 없습니다.');
 }
 
 export function notFound(message: string): ApiError<'NOT_FOUND'> {

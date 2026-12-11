@@ -279,6 +279,41 @@ paths:
             application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [note], properties: {note: {$ref: '#/components/schemas/CustomerNote'}}}}}]}}
         '422': {$ref: '#/components/responses/NegotiatedError'} # VALIDATION_FAILED, fields [{field: content, code: CONTENT_REQUIRED}]
         default: {$ref: '#/components/responses/NegotiatedError'}
+  /api/customers/{customerId}/appointments:
+    parameters: [{$ref: '#/components/parameters/CustomerId'}]
+    get:
+      security: [{ownerSession: []}, {appBearer: []}]
+      summary: 이 고객의 예약 목록. when=upcoming = 상태 예정(scheduled)이고 시작이 지금 이후인 예약(고객을 숨길 때 "예정 예약 N건이 남아 있습니다", 정본 M6-R9)
+      description: |
+        시작·ID 오름차순, 커서 페이지. 항목은 캘린더 예약 목록과 같은 Appointment다. 숨긴 고객도 읽힌다.
+        다른 매장 고객·없는 고객·uuid가 아닌 id는 404 NOT_FOUND. when은 지금 upcoming 하나만 받는다(지난 방문 이력은 다음 계약에서 값을 더한다).
+        예약 목록(GET /api/appointments)처럼 늘 공통 응답 { success, data, error }다.
+      parameters:
+        - {in: query, name: when, required: true, schema: {type: string, enum: [upcoming]}, description: '없으면 422 VALIDATION_FAILED(when REQUIRED), 다른 값·여러 번이면 when INVALID_VALUE'}
+        - {in: query, name: cursor, schema: {type: string}, description: 이전 페이지가 돌려준 불투명 커서}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data, error]
+                properties:
+                  success: {const: true}
+                  data:
+                    type: object
+                    required: [appointments, nextCursor]
+                    properties:
+                      appointments: {type: array, items: {$ref: '#/components/schemas/Appointment'}}
+                      nextCursor: {type: [string, 'null']}
+                  error: {type: 'null'}
+        '400': {$ref: '#/components/responses/AppointmentListError'} # INVALID_CURSOR / INVALID_LIMIT
+        '401': {$ref: '#/components/responses/AppointmentListError'}
+        '404': {$ref: '#/components/responses/AppointmentListError'} # NOT_FOUND — 이 매장 고객이 아님
+        '422': {$ref: '#/components/responses/AppointmentListError'} # VALIDATION_FAILED — when
+        default: {$ref: '#/components/responses/AppointmentListError'}
   # ── 캘린더·예약 (BEA-175·160·177·176·178·179, 2A-3) ─────
   /api/appointments:
     get:
