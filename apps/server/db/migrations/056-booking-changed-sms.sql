@@ -33,5 +33,16 @@ UPDATE crm.shop SET sms_templates = sms_templates || jsonb_build_object('confirm
  WHERE NOT sms_templates ? 'confirm_change';
 ALTER TABLE crm.shop FORCE ROW LEVEL SECURITY;
 
--- 3. 앱 서버는 예약 수정 트랜잭션에서 한 줄을 넣는다(018 INSERT 칸 권한 그대로). 고치기는 없다 — 018·028의
---    bv_app 수정 제한 정책이 booking_changed를 받지 않는다. 발송 워커(bv_system)는 사전 안내와 같게 보낸다.
+-- 3. 앱 서버는 예약 수정 트랜잭션에서 한 줄을 넣는다(018 INSERT 칸 권한 그대로). 발송 워커(bv_system)는 사전 안내와 같게 보낸다.
+--    다시 옮기면 앱 서버가 아직 안 나간(scheduled) 이전 변경 문자를 취소한다 — A→B→A로 되돌리면 처음 A 문자가
+--    다시 맞는 시각이 되어 두 번 나가기 때문이다. bv_app 수정 제한 정책에 그 한 가지만 더한다.
+--    028 주의대로 028의 목록(deduction_cancelled 포함)을 그대로 이어받는다. sms_messages_check는 cancel_reason NULL을 받으므로 그대로 둔다.
+DROP POLICY reschedule_pre_visit_only ON crm.sms_messages;
+CREATE POLICY reschedule_pre_visit_only ON crm.sms_messages AS RESTRICTIVE FOR UPDATE TO bv_app
+  USING ((kind = 'pre_visit_auto' AND status IN ('scheduled', 'skipped_last_minute', 'cancelled', 'blocked_missing_vars'))
+    OR (kind = 'post_visit_approved' AND status = 'queued')
+    OR (kind = 'booking_changed' AND status = 'scheduled'))
+  WITH CHECK ((kind = 'pre_visit_auto' AND status IN ('scheduled', 'skipped_last_minute', 'cancelled', 'blocked_missing_vars'))
+    OR (kind = 'post_visit_approved' AND status = 'cancelled'
+      AND cancel_reason IN ('sms_opt_out', 'phone_changed', 'appointment_reverted', 'deduction_cancelled'))
+    OR (kind = 'booking_changed' AND status = 'cancelled' AND cancel_reason IS NULL));

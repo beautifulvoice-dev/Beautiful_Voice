@@ -76,6 +76,18 @@ export function planBookingChange(
   return plan(client, shopId, appointmentId, options, CHANGE);
 }
 
+/**
+ * 예약 시각을 옮긴 트랜잭션에서, 새 변경 문자를 잡기 전에 부른다. 아직 안 나간(scheduled) 이전 변경 문자를 모두 취소한다.
+ * 발송 워커는 "예약 시각이 문자 시각과 같은가"만 보므로, A→B→A로 되돌리면 처음 A 문자가 다시 살아나 두 번 나간다(#277 리뷰).
+ * 스위치를 끄거나 안 보낸 이동이어도 취소한다 — 원장이 마지막에 고른 대로만 나가게.
+ */
+export async function cancelPendingBookingChanges(client: PoolClient, shopId: string, appointmentId: string): Promise<void> {
+  await client.query(`
+    UPDATE crm.sms_messages SET status = 'cancelled'
+     WHERE shop_id = $1 AND appointment_id = $2 AND kind = 'booking_changed' AND status = 'scheduled'`,
+  [shopId, appointmentId]);
+}
+
 async function plan(
   client: PoolClient, shopId: string, appointmentId: string, options: BookingConfirmationOptions, spec: ConfirmationKind,
 ): Promise<ConfirmationSmsPlan> {

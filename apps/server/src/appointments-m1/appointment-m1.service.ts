@@ -14,7 +14,7 @@ import { readCalendarRange } from '../common/calendar-range';
 import { decodeTimestampCursor, parseLimit, toPage, type CursorPosition } from '../common/pagination';
 import { lockShopWrites } from '../common/shop-lock';
 import type { SourceChannel } from '../common/source-channel';
-import { planBookingChange, planBookingConfirmation } from '../sms/booking-confirmation';
+import { cancelPendingBookingChanges, planBookingChange, planBookingConfirmation } from '../sms/booking-confirmation';
 import { cancelPreVisit } from '../sms/cancel-pre-visit';
 import { syncPreVisit } from '../sms/pre-visit-sync';
 import { dismissPendingCompletion, lockPendingCompletion, revertCompletedCycle } from '../completion/appointment-card';
@@ -224,6 +224,7 @@ export class AppointmentM1Service {
               AND kind = 'pre_visit_auto' AND status = 'sent' AND appointment_start_at <> $3 LIMIT 1`,
           [shopId, id, after.start]);
           if (previouslySent) warnings.push({ code: 'PRE_VISIT_ALREADY_SENT', relatedIds: [] });
+          await cancelPendingBookingChanges(client, shopId, id);
           // 사전 안내를 새 시각으로 맞춘 뒤라 "사전 안내가 30분 안에 나감"(M7-R4)을 새 시각으로 본다.
           if (sendConfirmation !== null) {
             confirmationSms = await planBookingChange(client, shopId, id, { send: sendConfirmation, aiAppliedAt });

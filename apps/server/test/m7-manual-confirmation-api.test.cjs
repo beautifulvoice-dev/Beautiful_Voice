@@ -144,3 +144,25 @@ test('끄고 옮기면 turned_off, 시각을 안 바꾸면(메모·시술 시간
   assert.equal(memo.body.confirmationSms, undefined);
   assert.deepEqual(await changes(id), []);
 });
+
+test('A→B→A로 되돌리면 처음 A 변경 문자는 취소되고 마지막 것 한 통만 남는다. 마지막에 끄고 옮기면 남는 문자가 없다 (#277 리뷰)', async () => {
+  const created = await book({ customerId: withPhone, startAt: at('12') });
+  const id = created.body.id;
+  const move = (version, startAt, sendConfirmation) =>
+    call('PATCH', `/api/appointments/${id}`, { body: { version, startAt, sendConfirmation } });
+  const A = '2027-03-12T16:00:00+09:00';
+  const B = '2027-03-12T18:00:00+09:00';
+  assert.equal((await move(1, A, true)).status, 200);
+  assert.equal((await move(2, B, true)).status, 200);
+  assert.equal((await move(3, A, true)).status, 200);
+  const live = async () => (await changes(id)).filter((r) => r.status === 'scheduled');
+  const { rows: alive } = await admin.query(`SELECT appointment_start_at FROM crm.sms_messages
+    WHERE shop_id = $1 AND appointment_id = $2 AND kind = 'booking_changed' AND status = 'scheduled'`, [shopId, id]);
+  assert.equal(alive.length, 1, '아직 안 나간 변경 문자는 마지막 이동 것 한 통');
+  assert.equal(alive[0].appointment_start_at.toISOString(), new Date(A).toISOString());
+  assert.equal((await changes(id)).length, 3);
+
+  assert.equal((await move(4, B, false)).body.confirmationSms.reason, 'turned_off');
+  assert.equal((await move(5, A, false)).body.confirmationSms.reason, 'turned_off');
+  assert.deepEqual(await live(), [], '마지막에 끄면 예전 A 문자도 나가지 않는다');
+});
