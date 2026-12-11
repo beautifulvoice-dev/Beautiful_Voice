@@ -26,7 +26,7 @@ before(async () => {
 after(async () => {
   try {
     await database.onModuleDestroy();
-    const tables = ['completion_batch_items', 'completion_batches', 'sms_messages', 'event_log', 'action_cards', 'wallet_entry',
+    const tables = ['completion_batch_items', 'batch_job', 'sms_messages', 'event_log', 'action_cards', 'wallet_entry',
       'customer_pass', 'appointment', 'customer', 'menu', 'sms_templates', 'idempotency_key'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
@@ -192,7 +192,7 @@ test('중간에 장애가 나면 결과를 남기지 않고 멈추고, 같은 �
   assert.deepEqual(await cardState(second.cardId), { status: 'pending', debit: 0, sms: 0 });
 
   await assert.rejects(batch(s.shop, undefined, { key }), { status: 409, code: 'BATCH_IN_PROGRESS' });
-  await admin.query("UPDATE crm.completion_batches SET lease_until = now() - interval '1 second' WHERE shop_id = $1", [s.shop]);
+  await admin.query("UPDATE crm.batch_job SET lease_until = now() - interval '1 second' WHERE shop_id = $1", [s.shop]);
   const later = await card(s, 'Synthetic later');
   const { result } = await batch(s.shop, undefined, { key });
   assert.deepEqual(result.queued.map(({ cardId }) => cardId), [first.cardId, second.cardId], '후보는 처음 요청 때 고정');
