@@ -714,6 +714,8 @@ function AppointmentForm({
                   setError(null);
                   setSameName(null);
                   setPicked(null);
+                  // 고객을 다시 고르면 앞 손님에게 적은 번호를 지운다 — 다른 새 손님이 그 번호로 등록되지 않게(#276 리뷰).
+                  setNewPhone('');
                   setQuery(e.target.value);
                 }}
               />
