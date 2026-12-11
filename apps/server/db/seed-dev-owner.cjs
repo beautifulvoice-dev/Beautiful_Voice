@@ -29,10 +29,7 @@ async function seed() {
     );
     if (rowCount !== 1) throw new Error('The demo shop already has a different owner.');
 
-    await client.query(
-      'INSERT INTO crm.shop_settings (shop_id) VALUES ($1) ON CONFLICT (shop_id) DO NOTHING',
-      [SHOP_ID],
-    );
+    // 매장 설정은 crm.shop의 칸이라(045) 따로 만들 줄이 없다.
     await client.query('COMMIT');
     console.log('Dev demo shop and owner are ready.');
   } catch (error) {

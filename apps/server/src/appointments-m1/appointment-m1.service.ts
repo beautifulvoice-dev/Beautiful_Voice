@@ -248,11 +248,11 @@ async function judge(
 
 const NO_HOURS: ShopHours = { businessHours: null, closures: [] };
 
-/** 담당자 필수 설정(shop_settings.require_staff_selection)이 켜졌는데 미지정이면 422 staffId REQUIRED. */
+/** 담당자 필수 설정(shop.require_staff_selection)이 켜졌는데 미지정이면 422 staffId REQUIRED. */
 async function requireStaff(client: PoolClient, shopId: string, staffId: string | null): Promise<void> {
   if (staffId !== null) return;
   const { rows: [settings] } = await client.query<{ require_staff_selection: boolean }>(
-    'SELECT require_staff_selection FROM crm.shop_settings WHERE shop_id = $1', [shopId]);
+    'SELECT require_staff_selection FROM crm.shop WHERE id = $1', [shopId]);
   if (settings?.require_staff_selection) {
     throw new ApiError(422, 'VALIDATION_FAILED', '담당자를 선택해 주세요.', { fields: [{ field: 'staffId', code: 'REQUIRED' }] });
   }
@@ -279,7 +279,7 @@ async function occupyingRows(
 
 async function shopHours(client: PoolClient, shopId: string): Promise<ShopHours> {
   const { rows: [settings] } = await client.query<{ business_hours: ShopHours['businessHours'] }>(
-    'SELECT business_hours FROM crm.shop_settings WHERE shop_id = $1', [shopId]);
+    'SELECT business_hours FROM crm.shop WHERE id = $1', [shopId]);
   const { rows } = await client.query<{ kind: string; weekday: number | null; start_date: string | null; end_date: string | null }>(
     'SELECT kind, weekday, start_date::text AS start_date, end_date::text AS end_date FROM crm.shop_closure WHERE shop_id = $1', [shopId]);
   const closures = rows.map((r) => (r.kind === 'weekly'

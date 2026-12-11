@@ -29,7 +29,7 @@ export interface OpenedShop {
 
 /**
  * A1 매장 열기(M01 O-3). 호출한 쪽이 bv_provision 역할의 한 트랜잭션 안에서 부른다 — 중간에 실패하면 하나도 남지 않는다.
- * 설정 행은 매장 INSERT 트리거(010)가 만든다. 메뉴·영업시간은 원장이 웹 설정에서 넣는다.
+ * 매장 설정은 crm.shop의 칸이라 기본값으로 함께 생긴다(045). 메뉴·영업시간은 원장이 웹 설정에서 넣는다.
  * 원장 연락 번호는 매장을 열 때 함께 넣는다(정본 M1-R2, 권장). 빼면 비어 있고, 원장이 웹에서 채울 때까지 문자가 나가지 않는다(D-73).
  */
 export async function openShop(client: ClientBase, input: { name: string; ownerContactPhone?: string }): Promise<OpenedShop> {
@@ -49,7 +49,7 @@ export async function openShop(client: ClientBase, input: { name: string; ownerC
     INSERT INTO crm.sms_templates (shop_id, template_key, body)
     SELECT $1, template_key, body FROM crm.default_sms_templates()`, [shopId]);
   if (phone?.ok) {
-    await client.query('UPDATE crm.shop_settings SET owner_contact_phone = $2 WHERE shop_id = $1', [shopId, phone.phone]);
+    await client.query('UPDATE crm.shop SET owner_contact_phone = $2 WHERE id = $1', [shopId, phone.phone]);
   }
   return { shopId, invite: await issueInvite(client, shopId) };
 }

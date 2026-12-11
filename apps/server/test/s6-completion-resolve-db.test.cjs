@@ -25,7 +25,7 @@ before(async () => {
   await admin.connect();
   await database.onModuleInit();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'S6 shop'), ($2, 'S6 other shop')", shops);
-  await admin.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = ANY($1::uuid[])", [shops]);
+  await admin.query("UPDATE crm.shop SET owner_contact_phone = '01000000000' WHERE id = ANY($1::uuid[])", [shops]);
   await admin.query("INSERT INTO crm.menu (id, shop_id, name, default_price) VALUES ($1, $2, 'Synthetic menu', 30000)", [menu, shop]);
   await admin.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'post_amount', '{오늘 차감 금액} / {지갑 잔액}')", [shop]);
 });
@@ -34,7 +34,7 @@ after(async () => {
   try {
     await database.onModuleDestroy();
     const tables = ['sms_messages', 'action_logs', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment',
-      'customer', 'menu', 'sms_templates', 'shop_settings', 'idempotency_key'];
+      'customer', 'menu', 'sms_templates', 'idempotency_key'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
   } finally {
@@ -92,8 +92,8 @@ test('승인·지갑·아웃박스가 한 번만 커밋되고 동시 요청은 �
 });
 
 test('M7-R14: 원장 연락 번호가 없으면 완료·차감은 진행하고 사후 문자는 만들지 않는다', async (t) => {
-  await admin.query('UPDATE crm.shop_settings SET owner_contact_phone = NULL WHERE shop_id = $1', [shop]);
-  t.after(() => admin.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = $1", [shop]));
+  await admin.query('UPDATE crm.shop SET owner_contact_phone = NULL WHERE id = $1', [shop]);
+  t.after(() => admin.query("UPDATE crm.shop SET owner_contact_phone = '01000000000' WHERE id = $1", [shop]));
   const card = await fixture('01000000024');
   const { result } = await approve(card);
   assert.equal(result.outcome, 'resolved');
