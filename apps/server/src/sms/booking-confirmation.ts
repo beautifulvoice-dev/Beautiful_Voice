@@ -117,7 +117,7 @@ function render(input: ConfirmationInputs, omitCustomerName: boolean): RenderedS
   };
   const rendered = renderSmsTemplate('confirm_booking', body, values);
   if (rendered.ok) return rendered.value;
-  // 원장이 고친 양식이 그릴 수 없으면 기본 문구로 보낸다(D-123과 같은 방향). 원장 번호가 없으면 기본 문구도 실패한다.
+  // ASSUMPTION: 원장이 고친 양식이 그릴 수 없으면 기본 문구로 보낸다(D-123과 같은 방향, PM 확인 전). 원장 번호가 없으면 기본 문구도 실패한다.
   const fallback = renderSmsTemplate('confirm_booking', omitCustomerName
     ? DEFAULT_SMS_TEMPLATES.confirm_booking.replaceAll('{고객 이름}님, ', '') : DEFAULT_SMS_TEMPLATES.confirm_booking, values);
   return fallback.ok ? fallback.value : null;
