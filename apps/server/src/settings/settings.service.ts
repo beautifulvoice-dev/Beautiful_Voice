@@ -17,7 +17,7 @@ export class SettingsService {
   // ── 영업시간 ──
   async businessHours(client: PoolClient, shopId: string): Promise<BusinessHoursResponse> {
     const { rows: [row] } = await client.query<{ business_hours: BusinessHours | null }>(
-      'SELECT business_hours FROM crm.shop_settings WHERE shop_id = $1', [shopId]);
+      'SELECT business_hours FROM crm.shop WHERE id = $1', [shopId]);
     if (!row) throw shopNotFound();
     return { businessHours: row.business_hours, businessHoursByDay: toDayList(row.business_hours) };
   }
@@ -30,7 +30,7 @@ export class SettingsService {
     if (!checked.ok) throw settingsInvalid(checked.error.code, checked.error.at);
     // 이미 있는 예약은 건드리지 않는다(파생 S2) — 새 영업시간은 다음 예약 저장부터 적용된다.
     const { rows: [row] } = await client.query<{ business_hours: BusinessHours | null }>(
-      'UPDATE crm.shop_settings SET business_hours = $2, updated_at = now() WHERE shop_id = $1 RETURNING business_hours',
+      'UPDATE crm.shop SET business_hours = $2, updated_at = now() WHERE id = $1 RETURNING business_hours',
       [shopId, checked.value === null ? null : JSON.stringify(checked.value)]);
     if (!row) throw shopNotFound();
     return { businessHours: row.business_hours };
@@ -38,7 +38,7 @@ export class SettingsService {
 
   // ── 매장 안내 정보 ──
   async shopInfo(client: PoolClient, shopId: string): Promise<ShopInfo> {
-    const { rows: [row] } = await client.query<ShopInfo>(`SELECT ${SHOP_INFO_COLUMNS} FROM crm.shop_settings WHERE shop_id = $1`, [shopId]);
+    const { rows: [row] } = await client.query<ShopInfo>(`SELECT ${SHOP_INFO_COLUMNS} FROM crm.shop WHERE id = $1`, [shopId]);
     if (!row) throw shopNotFound();
     return row;
   }
@@ -53,10 +53,10 @@ export class SettingsService {
     // 번호를 채우면 그 번호가 없어 보류됐던 사전 안내를 되살린다(D6). 예약 쓰기와 같은 매장 잠금 안에서.
     if (filled) await lockShopWrites(client, shopId);
     const { rows: [row] } = await client.query<ShopInfo>(
-      `UPDATE crm.shop_settings
+      `UPDATE crm.shop
           SET refund_policy = $2, naver_place_url = $3, instagram_url = $4, landing_url = $5, location_text = $6,
               owner_contact_phone = CASE WHEN $7::boolean THEN owner_contact_phone ELSE $8 END, updated_at = now()
-        WHERE shop_id = $1
+        WHERE id = $1
         RETURNING ${SHOP_INFO_COLUMNS}`,
       [shopId, v.refundPolicy, v.naverPlaceUrl, v.instagramUrl, v.landingUrl, v.locationText, phone === KEEP, phone === KEEP ? null : phone]);
     if (!row) throw shopNotFound();
@@ -68,7 +68,7 @@ export class SettingsService {
   // ASSUMPTION: shop-info처럼 version 없이 통째로 바꾼다(마지막 저장이 남음). 설정 버전 저장 방식은 리더 확인 뒤 더한다.
   async appointmentRules(client: PoolClient, shopId: string): Promise<AppointmentRules> {
     const { rows: [row] } = await client.query<AppointmentRules>(
-      'SELECT require_staff_selection AS "requireStaffSelection" FROM crm.shop_settings WHERE shop_id = $1', [shopId]);
+      'SELECT require_staff_selection AS "requireStaffSelection" FROM crm.shop WHERE id = $1', [shopId]);
     if (!row) throw shopNotFound();
     return row;
   }
@@ -83,7 +83,7 @@ export class SettingsService {
     await lockShopWrites(client, shopId);
     // 이미 있는 미지정 예약은 그대로 둔다 — 다음 새 예약·시간·담당자 변경부터 적용된다(설계 12 D3).
     const { rows: [row] } = await client.query<AppointmentRules>(
-      `UPDATE crm.shop_settings SET require_staff_selection = $2, updated_at = now() WHERE shop_id = $1
+      `UPDATE crm.shop SET require_staff_selection = $2, updated_at = now() WHERE id = $1
         RETURNING require_staff_selection AS "requireStaffSelection"`, [shopId, body!.requireStaffSelection]);
     if (!row) throw shopNotFound();
     return row;

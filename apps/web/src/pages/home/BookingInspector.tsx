@@ -36,7 +36,7 @@ export function HomeCardRow({ card }: { card: HomeCard }) {
           <Badge.Root tone="warning" variant="weak" size="medium"><Badge.Label>시간 확인</Badge.Label></Badge.Root>
         )}
       </span>
-      <span className="mt-1 block text-sm text-ink-soft">{channelText[card.channel]} · {card.kind === 'inquiry' ? card.summary : status}</span>
+      <span className="mt-1 block text-sm text-ink-soft">{channelText(card.channel)} · {card.kind === 'inquiry' ? card.summary : status}</span>
     </>
   );
 }
@@ -115,7 +115,7 @@ export function BookingInspector({ card, pending, preview, onAccept, onRetry, on
     <aside ref={panel} tabIndex={-1} aria-label="예약 카드 상세" className="min-w-0 border-t border-line md:border-t-0 md:border-l">
       <h2 className="border-b border-line bg-neutral-weak px-4 py-3 text-base font-bold">상세</h2>
       <div className="space-y-4 p-4">
-        <p className="text-sm text-ink-soft">{channelText[card.channel]} · {whenText(card.receivedAt)} 받음</p>
+        <p className="text-sm text-ink-soft">{channelText(card.channel)} · {whenText(card.receivedAt)} 받음</p>
         <p className="text-sm">{card.summary}</p>
         <fieldset disabled={!!pending} className="space-y-4">
           <Slot label="이름" value={card.customer.name} input={name} onInput={setName} required={!finalPhone} />

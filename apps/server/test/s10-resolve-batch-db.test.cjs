@@ -27,7 +27,7 @@ after(async () => {
   try {
     await database.onModuleDestroy();
     const tables = ['completion_batch_items', 'completion_batches', 'sms_messages', 'event_log', 'action_cards', 'wallet_entry',
-      'customer_pass', 'appointment_m1', 'customer', 'menu', 'sms_templates', 'shop_settings', 'idempotency_key'];
+      'customer_pass', 'appointment', 'customer', 'menu', 'sms_templates', 'idempotency_key'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
   } finally {
@@ -40,7 +40,7 @@ async function newShop() {
   const menu = randomUUID();
   shops.push(shop);
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'S10 batch shop')", [shop]);
-  await admin.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = ANY($1::uuid[])", [[shop]]);
+  await admin.query("UPDATE crm.shop SET owner_contact_phone = '01000000000' WHERE id = ANY($1::uuid[])", [[shop]]);
   await admin.query("INSERT INTO crm.menu (id, shop_id, name, default_price) VALUES ($1, $2, 'Synthetic menu', 30000)", [menu, shop]);
   await admin.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'post_amount', '{오늘 차감 금액} / {지갑 잔액}')", [shop]);
   return { shop, menu };
@@ -56,7 +56,7 @@ async function card({ shop, menu }, name, {
   const cardId = randomUUID();
   await admin.query(`INSERT INTO crm.customer (id, shop_id, name, phone, sms_opt_out, created_source)
     VALUES ($1, $2, $3, $4, $5, 'web_manual')`, [customerId, shop, name, phone, optOut]);
-  await admin.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
+  await admin.query(`INSERT INTO crm.appointment (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
     VALUES ($1, $2, $3, $4, now() - $5::interval, 60, 'web_manual')`, [appointmentId, shop, customerId, menu, startedAgo]);
   await admin.query(`INSERT INTO crm.action_cards (id, shop_id, customer_id, appointment_id, appointment_version, available_at, initial_deduction)
     VALUES ($1, $2, $3, $4, 1, now(), $5)`, [cardId, shop, customerId, appointmentId, initial]);
@@ -95,7 +95,7 @@ test('처리 가능한 카드만 승인하고 제외 사유별로 세며, 같은
   const switched = await card(s, 'Synthetic switched', { initial: { instrument: 'pass', quantity: 1, passId: randomUUID() } });
   const amount = await card(s, 'Synthetic amount', { initial: { instrument: 'prepaid', quantity: 20000 } });
   const moved = await card(s, 'Synthetic moved');
-  await admin.query("UPDATE crm.appointment_m1 SET start_at = start_at - interval '1 hour' WHERE id = $1", [moved.appointmentId]);
+  await admin.query("UPDATE crm.appointment SET start_at = start_at - interval '1 hour' WHERE id = $1", [moved.appointmentId]);
 
   const key = randomUUID();
   const { result, response } = await batch(s.shop, undefined, { key });
@@ -151,7 +151,7 @@ test('번호 없는 손님은 완료·차감하고 사후 문자 대신 연락�
   assert.deepEqual(await cardState(noPhone.cardId), { status: 'resolved', debit: 1, sms: 0 });
   assert.deepEqual(await cardState(invalidPhone.cardId), { status: 'pending', debit: 0, sms: 0 });
   const { rows: follows } = await admin.query(`SELECT c.kind, a.status AS appointment
-    FROM crm.action_cards c JOIN crm.appointment_m1 a ON a.id = $2 WHERE c.source_action_card_id = $1`,
+    FROM crm.action_cards c JOIN crm.appointment a ON a.id = $2 WHERE c.source_action_card_id = $1`,
   [noPhone.cardId, noPhone.appointmentId]);
   assert.deepEqual(follows, [{ kind: 'sms_follow_up', appointment: 'completed' }]);
   const { rows: [{ count }] } = await admin.query(
@@ -172,7 +172,7 @@ test('승인 중 문자 보완이 필요해진 카드만 되돌리고 다음 카
   assert.deepEqual(await cardState(skipped.cardId), { status: 'pending', debit: 0, sms: 0 });
   const { rows: [state] } = await admin.query(`SELECT a.status,
     (SELECT count(*)::integer FROM crm.action_cards WHERE source_action_card_id = $2) AS follow_ups
-    FROM crm.appointment_m1 a WHERE a.id = $1`, [skipped.appointmentId, skipped.cardId]);
+    FROM crm.appointment a WHERE a.id = $1`, [skipped.appointmentId, skipped.cardId]);
   assert.deepEqual(state, { status: 'scheduled', follow_ups: 0 });
 });
 

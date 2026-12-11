@@ -79,7 +79,7 @@ export async function reopenDismissed(client: PoolClient, shopId: string, cardId
 
   const { rows: [appointment] } = await client.query<{ version: number; menuId: string | null; reopenable: boolean }>(`
     SELECT version, menu_id AS "menuId", (status = 'scheduled' AND customer_id = $3 AND cycle_seq = $4) AS reopenable
-      FROM crm.appointment_m1 WHERE shop_id = $1 AND id = $2 FOR UPDATE`, [shopId, card.appointmentId, card.customerId, card.cycleSeq]);
+      FROM crm.appointment WHERE shop_id = $1 AND id = $2 FOR UPDATE`, [shopId, card.appointmentId, card.customerId, card.cycleSeq]);
   if (!appointment?.reopenable) throw invalidTransition('APPOINTMENT_NOT_SCHEDULED');
   const { rows: [active] } = await client.query(`
     SELECT 1 FROM crm.action_cards WHERE shop_id = $1 AND appointment_id = $2 AND kind = 'completion_cycle'
@@ -125,7 +125,7 @@ export async function listDismissedCompletions(
       to_char(c.appointment_start_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "appointmentStartAt"
     FROM crm.action_cards c
     JOIN crm.customer u ON u.shop_id = c.shop_id AND u.id = c.customer_id
-    JOIN crm.appointment_m1 a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
+    JOIN crm.appointment a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
     WHERE c.shop_id = $1 AND c.kind = 'completion_cycle'
       AND ((c.status = 'dismissed' AND c.dismiss_reason = 'user') OR (c.status = 'dismissing' AND c.undo_until < clock_timestamp()))
       AND ($2::timestamptz IS NULL OR (coalesce(c.resolved_at, c.undo_until) < $2
@@ -168,7 +168,7 @@ async function readPendingCard(client: PoolClient, shopId: string, cardId: strin
       c.initial_deduction AS "initialDeduction"
     FROM crm.action_cards c
     JOIN crm.customer u ON u.shop_id = c.shop_id AND u.id = c.customer_id
-    JOIN crm.appointment_m1 a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
+    JOIN crm.appointment a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
     WHERE c.shop_id = $1 AND c.id = $2`, [shopId, cardId]);
   const { initialDeduction: { instrument, quantity, passId }, ...card } = row!;
   return { ...card, kind: 'completion_cycle', status: 'pending', warnings: [],
