@@ -172,6 +172,20 @@ describe('고객 실제 어댑터', () => {
     expect(sent[0]!.url).toBe('/api/customers?limit=100&includeInactive=true');
   });
 
+  it('예정 예약 수는 고객의 예약 목록(when=upcoming, 100건)을 읽어 세고, 다음 쪽이 있으면 more다(M6-R9)', async () => {
+    const { fetcher, sent } = fakeFetch(
+      json(200, { success: true, data: { appointments: [{ id: 'a-1' }, { id: 'a-2' }], nextCursor: null }, error: null }),
+      json(200, { success: true, data: { appointments: [{ id: 'a-3' }], nextCursor: 'n1' }, error: null }),
+    );
+    const api = createHttpCustomerApi(createHttp(fetcher));
+    expect(await api.countUpcoming('c-1')).toEqual({ count: 2, more: false });
+    expect(await api.countUpcoming('c-1')).toEqual({ count: 1, more: true });
+    expect(sent.map((s) => [s.method, s.url])).toEqual([
+      ['GET', '/api/customers/c-1/appointments?when=upcoming&limit=100'],
+      ['GET', '/api/customers/c-1/appointments?when=upcoming&limit=100'],
+    ]);
+  });
+
   it('활성 바꾸기는 고객 PATCH에 version·active와 키를 보내고, 버전 충돌은 CustomerConflictError다(BEA-173, api-rules R2)', async () => {
     const { fetcher, sent } = fakeFetch(
       json(200, row({ version: 4, active: false })),
