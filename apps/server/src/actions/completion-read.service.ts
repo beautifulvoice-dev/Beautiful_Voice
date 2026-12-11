@@ -55,7 +55,7 @@ export async function listCompletionActions(
           AS "conflictingCustomer"
       FROM crm.action_cards c
       JOIN crm.customer u ON u.shop_id = c.shop_id AND u.id = c.customer_id
-      JOIN crm.appointment_m1 a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
+      JOIN crm.appointment a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
       LEFT JOIN crm.action_cards src ON src.shop_id = c.shop_id AND src.id = c.source_action_card_id
       LEFT JOIN crm.customer cc ON cc.shop_id = c.shop_id AND cc.id = c.conflicting_customer_id
       WHERE c.shop_id = $1 AND c.status = 'pending'
@@ -128,16 +128,15 @@ export async function previewCompletionAction(
       c.appointment_id AS "appointmentId",
       u.phone, u.active, u.sms_opt_out AS "optedOut", a.start_at AS "startAt", a.menu_id AS "menuId",
       a.menu_name_snapshot AS "menuName", m.default_price AS "defaultPrice", s.name AS "shopName", s.timezone,
-      ss.owner_contact_phone AS "ownerPhone",
-      concat_ws(' ', nullif(btrim(ss.location_text),''), nullif(btrim(ss.naver_place_url),'')) AS "shopLocation",
+      s.owner_contact_phone AS "ownerPhone",
+      concat_ws(' ', nullif(btrim(s.location_text),''), nullif(btrim(s.naver_place_url),'')) AS "shopLocation",
       (a.status = 'scheduled' AND a.customer_id = c.customer_id AND a.cycle_seq = c.cycle_seq
         AND a.start_at = c.appointment_start_at AND a.duration_min = c.appointment_duration_min
         AND a.menu_id IS NOT DISTINCT FROM c.appointment_menu_id) AS matches
     FROM crm.action_cards c
     JOIN crm.customer u ON u.shop_id = c.shop_id AND u.id = c.customer_id
-    JOIN crm.appointment_m1 a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
+    JOIN crm.appointment a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
     JOIN crm.shop s ON s.id = c.shop_id
-    LEFT JOIN crm.shop_settings ss ON ss.shop_id = c.shop_id
     LEFT JOIN crm.menu m ON m.shop_id = c.shop_id AND m.id = a.menu_id
     WHERE c.shop_id = $1 AND c.id = $2 AND c.kind = 'completion_cycle'`, [shopId, id]);
   if (!card) throw cardNotFound();

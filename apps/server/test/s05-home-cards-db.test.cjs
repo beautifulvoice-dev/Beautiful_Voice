@@ -7,7 +7,7 @@ const { DatabaseService } = require('../dist/database.service.js');
 const { listCompletionActions } = require('../dist/actions/completion-read.service.js');
 const { createHomeCard } = require('../dist/actions/home-cards.js');
 
-// S05 예약 등록·문의 카드 저장과 대기 목록(042, 계약 #229). 합성 매장·손님·번호만 쓴다.
+// S05 예약 등록·문의 카드 저장과 대기 목록(050, 계약 #229). 합성 매장·손님·번호만 쓴다.
 const admin = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
 const db = new DatabaseService();
 const shops = [randomUUID(), randomUUID()];
@@ -39,7 +39,7 @@ before(async () => {
 after(async () => {
   await db.onModuleDestroy();
   try {
-    for (const table of ['action_cards', 'inbound_contact', 'appointment_m1', 'customer', 'menu', 'sms_templates', 'shop_settings']) {
+    for (const table of ['action_cards', 'inbound_contact', 'appointment', 'customer', 'menu', 'sms_templates']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
@@ -115,7 +115,7 @@ test('문의 카드 답장 종류: 물어본 시각이 비어 있으면 "가능�
   const askedStartAt = future(50);
   const free = await create({ contactId: null, payload: inquiry({ askedStartAt }) });
   const unknown = await create({ contactId: null, payload: inquiry() });
-  await admin.query(`INSERT INTO crm.appointment_m1 (shop_id, customer_id, start_at, duration_min, created_source)
+  await admin.query(`INSERT INTO crm.appointment (shop_id, customer_id, start_at, duration_min, created_source)
     VALUES ($1, $2, $3, 60, 'web_manual')`, [shop, known, future(70)]);
   const busy = await create({ contactId: null, payload: inquiry({ askedStartAt: future(70) }) });
   const cards = await pendingHome();

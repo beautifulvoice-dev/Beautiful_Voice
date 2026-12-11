@@ -40,7 +40,7 @@ export interface BusinessHoursResponse extends BusinessHoursBody {
 }
 
 /**
- * 매장 안내 정보(shop_settings, BEA-166). GET 응답·PUT 본문이 같은 모양이고 모든 칸이 온다(없으면 null).
+ * 매장 안내 정보(crm.shop 칸, BEA-166). GET 응답·PUT 본문이 같은 모양이고 모든 칸이 온다(없으면 null).
  * 매장당 한 행이라 version 없이 통째로 바꾼다. 링크는 http·https만(ASSUMPTION).
  */
 export interface ShopInfo {

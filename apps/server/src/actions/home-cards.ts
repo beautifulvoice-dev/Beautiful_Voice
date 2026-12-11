@@ -6,7 +6,7 @@ import { ApiError } from '../common/api-error';
 import { UUID } from '../customers/customer.service';
 
 // S05 예약 등록·문의 카드(M5-F1·F2, 계약 #229). 완료 계열 카드와 같은 표(action_cards)에 두고,
-// 종류별 값은 payload에 담는다(042, ADR-0010). 목록 순서는 완료 계열 카드 다음, 카드가 생긴 순서다.
+// 종류별 값은 payload에 담는다(050, ADR-0010). 목록 순서는 완료 계열 카드 다음, 카드가 생긴 순서다.
 
 /** action_cards.payload에 저장하는 모양. 계약 응답은 목록에서 고객·메뉴·경고를 붙여 만든다. */
 export type HomeCardPayload =

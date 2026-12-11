@@ -71,7 +71,7 @@ export class CompletionResolveService {
         (a.status = 'scheduled' AND a.customer_id = c.customer_id AND a.cycle_seq = c.cycle_seq
           AND a.start_at = c.appointment_start_at
           AND a.duration_min = c.appointment_duration_min AND a.menu_id IS NOT DISTINCT FROM c.appointment_menu_id) AS matches
-      FROM crm.appointment_m1 a JOIN crm.action_cards c ON c.shop_id = a.shop_id AND c.appointment_id = a.id
+      FROM crm.appointment a JOIN crm.action_cards c ON c.shop_id = a.shop_id AND c.appointment_id = a.id
       WHERE a.shop_id = $1 AND c.id = $2 FOR UPDATE OF a`, [shopId, card.id]);
     if (!appointment?.matches) {
       const cardVersion = await settleCard(client, shopId, card.id, 'failed');

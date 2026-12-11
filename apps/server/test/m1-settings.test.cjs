@@ -28,9 +28,9 @@ let base;
 before(async () => {
   Object.assign(process.env, env);
   await admin.connect();
-  // 매장을 만들면 트리거가 shop_settings 행을 만든다(#43 010).
+  // 매장을 만들면 설정은 crm.shop의 칸이다(045).
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic A'), ($2, 'Synthetic B')", [shopA, shopB]);
-  await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
+  await admin.query('INSERT INTO crm.shop_member (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
   class TestModule {}
   Module({ controllers: [SettingsController], providers: [DatabaseService, SettingsService] })(TestModule);
   app = await NestFactory.create(TestModule, { logger: false });
@@ -42,7 +42,7 @@ before(async () => {
 after(async () => {
   await app?.close();
   try {
-    for (const table of ['idempotency_key', 'shop_closure', 'shop_settings', 'user_membership']) {
+    for (const table of ['idempotency_key', 'shop_closure', 'shop_member']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
@@ -89,10 +89,10 @@ test('영업시간: 처음엔 null(미입력), 저장하면 다시 읽어도 그
   assert.deepEqual(bad.body.details, { reason: 'OPEN_NOT_BEFORE_CLOSE', at: '2[0]' });
   assert.deepEqual((await call('GET', `${A}/settings/business-hours`)).body, read, '실패한 저장은 아무것도 바꾸지 않는다');
 
-  const { rows: [before] } = await admin.query('SELECT updated_at FROM crm.shop_settings WHERE shop_id = $1', [shopA]);
+  const { rows: [before] } = await admin.query('SELECT updated_at FROM crm.shop WHERE id = $1', [shopA]);
   assert.deepEqual((await call('PUT', `${A}/settings/business-hours`, { body: { businessHours: null } })).body, { businessHours: null });
-  const { rows: [after] } = await admin.query('SELECT updated_at FROM crm.shop_settings WHERE shop_id = $1', [shopA]);
-  assert.ok(after.updated_at > before.updated_at, '영업시간 저장도 updated_at을 갱신한다(shop_settings에는 트리거 없음)');
+  const { rows: [after] } = await admin.query('SELECT updated_at FROM crm.shop WHERE id = $1', [shopA]);
+  assert.ok(after.updated_at > before.updated_at, '영업시간 저장도 updated_at을 갱신한다(매장 칸, 트리거 없음)');
   // 다른 매장 설정은 그대로
   assert.deepEqual((await call('GET', `${A}/settings/business-hours`, { cookie: ownerB })).body,
     { businessHours: null, businessHoursByDay: null });

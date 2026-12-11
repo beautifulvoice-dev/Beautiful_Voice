@@ -17,7 +17,7 @@ import { cancelPreVisit } from '../sms/cancel-pre-visit';
 import { syncPreVisit } from '../sms/pre-visit-sync';
 import { dismissPendingCompletion, lockPendingCompletion, revertCompletedCycle } from '../completion/appointment-card';
 
-// M1 예약 쓰기(BEA-176·160) — `crm.appointment_m1`만 쓴다. 006 `crm.appointment`(옛 C-07 서비스, src/appointments)는
+// M1 예약 쓰기(BEA-176·160) — `crm.appointment`만 쓴다. 006 `crm.appointment`(옛 C-07 서비스, src/appointments)는
 // 이행 합의 전까지 건드리지 않는다. 모든 함수는 DatabaseService.withShop 트랜잭션의 client를 받고,
 // RLS와 별개로 쿼리마다 shop_id 조건을 쓴다(절대 규칙 5).
 // S3 rev.3.1(§4.2): 웹 수동 저장은 겹침·차단·영업시간 밖·휴무를 거부하지 않고 warnings와 함께 저장한다.
@@ -108,7 +108,7 @@ export class AppointmentM1Service {
     }
     const warnings = change.needsOverlapCheck
       ? await judge(client, shopId, toFields(current), { hours: false, overlap: true, excludeId: id }) : [];
-    await client.query('UPDATE crm.appointment_m1 SET status = $3 WHERE shop_id = $1 AND id = $2', [shopId, id, status]);
+    await client.query('UPDATE crm.appointment SET status = $3 WHERE shop_id = $1 AND id = $2', [shopId, id, status]);
     if (cardId && current.status === 'scheduled') await dismissPendingCompletion(client, shopId, cardId, 'status_changed');
     // 관리 완료에서 벗어나면 승인 카드·회차·대기 사후 문자를 정산하고, 남은 차감·이미 나간 문자를 경고로 알린다(§5.3).
     if (current.status === 'completed') warnings.push(...await revertCompletedCycle(client, shopId, id));
@@ -134,7 +134,7 @@ export class AppointmentM1Service {
     const { next, warnings } = await planCreate(client, shopId, values);
     // 메뉴 이름은 저장 시점의 이름을 남긴다(menu_name_snapshot, 015) — 메뉴 이름이 나중에 바뀌어도 예약 쪽은 그대로.
     const { rows: [row] } = await client.query<{ id: string }>(
-      `INSERT INTO crm.appointment_m1
+      `INSERT INTO crm.appointment
          (shop_id, customer_id, menu_id, staff_id, start_at, duration_min, cleanup_min, memo, menu_name_snapshot, created_source,
           revertible_until)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (SELECT m.name FROM crm.menu m WHERE m.shop_id = $1 AND m.id = $3), $9,
@@ -163,7 +163,7 @@ export class AppointmentM1Service {
         columns.push(`menu_name_snapshot = (SELECT m.name FROM crm.menu m WHERE m.shop_id = $1 AND m.id = $${changed.indexOf('menuId') + 3})`);
       }
       await client.query(
-        `UPDATE crm.appointment_m1 SET ${columns.join(', ')} WHERE shop_id = $1 AND id = $2`,
+        `UPDATE crm.appointment SET ${columns.join(', ')} WHERE shop_id = $1 AND id = $2`,
         [shopId, id, ...changed.map((k) => after[k])]);
       if (cardId && changed.some((field) => COMPLETION_FIELDS.includes(field))) {
         await dismissPendingCompletion(client, shopId, cardId, 'rescheduled');
@@ -255,11 +255,11 @@ export function slotWarnings(
 
 const NO_HOURS: ShopHours = { businessHours: null, closures: [] };
 
-/** 담당자 필수 설정(shop_settings.require_staff_selection)이 켜졌는데 미지정이면 422 staffId REQUIRED. */
+/** 담당자 필수 설정(shop.require_staff_selection)이 켜졌는데 미지정이면 422 staffId REQUIRED. */
 async function requireStaff(client: PoolClient, shopId: string, staffId: string | null): Promise<void> {
   if (staffId !== null) return;
   const { rows: [settings] } = await client.query<{ require_staff_selection: boolean }>(
-    'SELECT require_staff_selection FROM crm.shop_settings WHERE shop_id = $1', [shopId]);
+    'SELECT require_staff_selection FROM crm.shop WHERE id = $1', [shopId]);
   if (settings?.require_staff_selection) {
     throw new ApiError(422, 'VALIDATION_FAILED', '담당자를 선택해 주세요.', { fields: [{ field: 'staffId', code: 'REQUIRED' }] });
   }
@@ -268,7 +268,7 @@ async function requireStaff(client: PoolClient, shopId: string, staffId: string 
 async function loadCurrent(client: PoolClient, shopId: string, id: string, forUpdate: boolean): Promise<StoredRow | undefined> {
   const { rows: [row] } = await client.query<StoredRow>(
     `SELECT customer_id, menu_id, staff_id, start_at, duration_min, cleanup_min, memo, status, version
-       FROM crm.appointment_m1 WHERE shop_id = $1 AND id = $2${forUpdate ? ' FOR UPDATE' : ''}`, [shopId, id]);
+       FROM crm.appointment WHERE shop_id = $1 AND id = $2${forUpdate ? ' FOR UPDATE' : ''}`, [shopId, id]);
   return row;
 }
 
@@ -276,7 +276,7 @@ async function occupyingRows(
   client: PoolClient, shopId: string, occupied: Interval, excludeId: string | undefined,
 ): Promise<OccupyingAppointment[]> {
   const { rows } = await client.query<{ id: string; staff_id: string | null; status: AppointmentStatus; start: Date; end: Date }>(
-    `SELECT id, staff_id, status, lower(occupied) AS start, upper(occupied) AS "end" FROM crm.appointment_m1
+    `SELECT id, staff_id, status, lower(occupied) AS start, upper(occupied) AS "end" FROM crm.appointment
       WHERE shop_id = $1 AND status NOT IN ('cancelled', 'voided')
         AND occupied && tstzrange($2, $3, '[)') AND id IS DISTINCT FROM $4::uuid
       ORDER BY start_at, id`,
@@ -286,7 +286,7 @@ async function occupyingRows(
 
 async function shopHours(client: PoolClient, shopId: string): Promise<ShopHours> {
   const { rows: [settings] } = await client.query<{ business_hours: ShopHours['businessHours'] }>(
-    'SELECT business_hours FROM crm.shop_settings WHERE shop_id = $1', [shopId]);
+    'SELECT business_hours FROM crm.shop WHERE id = $1', [shopId]);
   const { rows } = await client.query<{ kind: string; weekday: number | null; start_date: string | null; end_date: string | null }>(
     'SELECT kind, weekday, start_date::text AS start_date, end_date::text AS end_date FROM crm.shop_closure WHERE shop_id = $1', [shopId]);
   const closures = rows.map((r) => (r.kind === 'weekly'
@@ -460,7 +460,7 @@ const UNDO_MESSAGE: Record<UndoBlockedDetails['reason'], string> = {
 /** 잠금 안에서 부른다. 되돌릴 수 없으면 409 UNDO_BLOCKED(details.reason). */
 async function assertRevertible(client: PoolClient, shopId: string, id: string): Promise<void> {
   const { rows: [row] } = await client.query<{ state: UndoBlockedDetails['reason'] | 'ok' }>(
-    `SELECT a.id ${REVERT_COLUMNS} FROM crm.appointment_m1 a ${REVERT_JOIN} WHERE a.shop_id = $1 AND a.id = $2`, [shopId, id]);
+    `SELECT a.id ${REVERT_COLUMNS} FROM crm.appointment a ${REVERT_JOIN} WHERE a.shop_id = $1 AND a.id = $2`, [shopId, id]);
   if (!row) throw appointmentNotFound();
   if (row.state === 'ok') return;
   const details: UndoBlockedDetails = { reason: row.state };
@@ -472,7 +472,7 @@ async function assertRevertible(client: PoolClient, shopId: string, id: string):
 const VIEW_COLUMNS = `to_char(a.start_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS start_cursor,
               a.id, a.customer_id, a.menu_id, a.staff_id, a.start_at, a.duration_min, a.cleanup_min, a.memo, a.status,
               a.version, a.created_at, a.updated_at, c.name AS customer_name, a.menu_name_snapshot AS menu_name`;
-const VIEW_FROM = `FROM crm.appointment_m1 a
+const VIEW_FROM = `FROM crm.appointment a
          JOIN crm.customer c ON c.shop_id = a.shop_id AND c.id = a.customer_id`;
 const VIEW_SELECT = `SELECT ${VIEW_COLUMNS} ${VIEW_FROM}`;
 
@@ -523,8 +523,8 @@ async function overlappingOf(client: PoolClient, shopId: string, ids: string[]):
   if (ids.length === 0) return out;
   const { rows } = await client.query<{ appointment_id: string; other_id: string }>(
     `SELECT a.id AS appointment_id, o.id AS other_id
-       FROM crm.appointment_m1 a
-       JOIN crm.appointment_m1 o
+       FROM crm.appointment a
+       JOIN crm.appointment o
          ON o.shop_id = a.shop_id AND o.id <> a.id AND o.status IN ('scheduled', 'completed', 'no_show')
         AND o.occupied && a.occupied AND (a.staff_id IS NULL OR o.staff_id IS NULL OR o.staff_id = a.staff_id)
       WHERE a.shop_id = $1 AND a.id = ANY($2::uuid[]) AND a.status IN ('scheduled', 'completed', 'no_show')

@@ -5,7 +5,7 @@ const { after, before, test } = require('node:test');
 const { Client } = require('pg');
 const { DatabaseService } = require('../dist/database.service.js');
 
-// DB 정리 3단계(041): 받은 연락 원본. 합성 매장·번호·글만 쓴다.
+// DB 정리 3단계(049): 받은 연락 원본. 합성 매장·번호·글만 쓴다.
 const admin = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
 const database = new DatabaseService();
 const shops = [randomUUID(), randomUUID()];
@@ -20,7 +20,7 @@ before(async () => {
 after(async () => {
   try {
     await database.onModuleDestroy();
-    for (const table of ['inbound_contact', 'owner_session', 'sms_templates', 'shop_settings']) {
+    for (const table of ['inbound_contact', 'owner_session', 'sms_templates']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
