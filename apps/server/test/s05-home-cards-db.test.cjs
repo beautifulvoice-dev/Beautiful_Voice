@@ -157,3 +157,44 @@ test('완료 계열 카드 칸은 예약·문의 카드에 쓸 수 없고, 예�
   await assert.rejects(admin.query(`INSERT INTO crm.action_cards (shop_id, kind, available_at, payload)
     VALUES ($1, 'inquiry', now(), '{"summary":"x","receivedAt":"2026-12-10T00:00:00Z"}')`, [shop]), { code: '23514' });
 });
+
+test('완료 카드 2장 뒤 예약 카드 3장 — limit 2로 넘겨도 완료 카드 먼저, 순위 100 → 0 커서 전환에서 빠지거나 겹치지 않는다 (#253 리뷰)', async () => {
+  const s = randomUUID();
+  await admin.query("INSERT INTO crm.shop (id,name) VALUES ($1,'S05 boundary')", [s]);
+  const completion = [];
+  for (const at of ['2026-11-29T08:00:00Z', '2026-11-29T09:00:00Z']) {
+    const [customer, appointment, id] = [randomUUID(), randomUUID(), randomUUID()];
+    await admin.query("INSERT INTO crm.customer (id,shop_id,name,phone,created_source) VALUES ($1,$2,'합성 완료',$3,'web_manual')",
+      [customer, s, `0109${String(completion.length).padStart(7, '0')}`]);
+    await admin.query(`INSERT INTO crm.appointment (id,shop_id,customer_id,start_at,duration_min,created_source)
+      VALUES ($1,$2,$3,$4,60,'web_manual')`, [appointment, s, customer, at]);
+    await admin.query(`INSERT INTO crm.action_cards (id,shop_id,customer_id,appointment_id,appointment_version,available_at,initial_deduction,priority_rank)
+      VALUES ($1,$2,$3,$4,1,now(),'{"instrument":"prepaid","quantity":20000}',100)`, [id, s, customer, appointment]);
+    completion.push(id);
+  }
+  const homes = [];
+  for (let i = 0; i < 3; i += 1) homes.push((await create({ contactId: null, payload: inquiry({ summary: `합성 문의 ${i}` }) }, s)).id);
+  const seen = [];
+  let cursor;
+  do {
+    const page = await list({ limit: '2', ...(cursor && { cursor }) }, s);
+    seen.push(...page.items.map((c) => c.id));
+    cursor = page.nextCursor;
+  } while (cursor);
+  assert.deepEqual(seen, [...completion, ...homes]);
+  for (const table of ['action_cards', 'appointment', 'customer']) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = $1`, [s]);
+  await admin.query('DELETE FROM crm.shop WHERE id = $1', [s]);
+});
+
+test('시각은 UTC ISO로 맞춰 저장하고, 못 맞춘 시술명은 표시와 상관없이 메뉴 확인, 숨긴 고객은 바로 수락에서 뺀다 (#253 리뷰, D-163·D-164)', async () => {
+  const plus9 = new Date(Date.now() + 30 * 3_600_000);
+  const local = new Date(plus9.getTime() + 9 * 3_600_000).toISOString().replace('Z', '+09:00');
+  const a = await create({ contactId: null, payload: booking({ startAt: local, menuText: '모르는 시술', menuCheck: false }) });
+  const b = await create({ contactId: null, payload: booking({ customerPhone: '01077778888', startAt: future(31) }) });
+  const cards = await pendingHome();
+  const cardA = cards.find((c) => c.id === a.id);
+  assert.equal(cardA.startAt, plus9.toISOString());
+  assert.deepEqual([cardA.menuCheck, cardA.quickAcceptable], [true, false]);
+  const cardB = cards.find((c) => c.id === b.id);
+  assert.deepEqual([cardB.customer.hidden, cardB.quickAcceptable], [true, false]);
+});

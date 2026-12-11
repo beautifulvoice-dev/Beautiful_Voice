@@ -36,6 +36,9 @@ const INQUIRY_TTL_MS = 48 * HOUR;
 /**
  * 받은 연락·원장 명령으로 예약·문의 카드를 만든다. 같은 받은 연락으로 대기 카드가 이미 있으면 그 카드를 돌려준다(재전송·재시도).
  * 같은 번호의 고객이 있으면(숨긴 고객 포함) 그 고객에 붙이고, 없으면 처음 보는 손님으로 둔다 — 고객 등록은 수락 때 한다(M5-R6).
+ * 고객 붙이기는 카드를 만들 때 한 번이다. 대기 중에 원장이 그 번호로 고객을 등록하면 수락 때 번호로 다시 맞춘다(S05 수락 PR).
+ * ASSUMPTION: 한 연락에 대기 카드는 한 장(대기 중 재전송은 같은 카드). 닫힌 뒤 같은 연락으로 다시 부르면 새 카드가 생긴다 —
+ * 재처리(만료 뒤 다시 정리)를 막지 않으려는 것이고, 재전송 중복은 받은 연락 표의 앱 연락 ID UNIQUE가 먼저 막는다.
  */
 export async function createHomeCard(client: PoolClient, shopId: string, input: NewHomeCard): Promise<{ id: string; created: boolean }> {
   const payload = readPayload(input.payload);
@@ -73,7 +76,6 @@ export function expiresAt(payload: HomeCardPayload): string {
 
 interface HomeRow {
   id: string;
-  kind: HomeCard['kind'];
   cardVersion: number;
   createdAt: string;
   expiresAt: string;
@@ -93,7 +95,7 @@ export async function listHomeCards(
   client: PoolClient, shopId: string, after: { at: string; id: string } | null, limit: number,
 ): Promise<(HomeCard & { createdAt: string })[]> {
   const { rows } = await client.query<HomeRow>(`
-    SELECT c.id, c.kind, c.version AS "cardVersion", c.payload,
+    SELECT c.id, c.version AS "cardVersion", c.payload,
       to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",
       to_char(c.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "expiresAt",
       ic.channel, u.id AS "customerId", u.name AS "customerName", u.phone AS "customerPhone", u.active AS "customerActive",
@@ -123,7 +125,8 @@ async function toHomeCard(client: PoolClient, shopId: string, row: HomeRow): Pro
   };
   if (payload.kind === 'inquiry') {
     // M5-R10: 물어본 시각에 겹침·영업시간 경고가 없으면 "가능해요", 아니면(시각을 모르면 포함) "다른 시간".
-    const warnings = payload.askedStartAt === null ? null
+    // ASSUMPTION: 문의에는 메뉴·담당자가 없어 기본 60분·담당자 미지정으로 판정한다. 이미 지난 시각은 "다른 시간"으로 본다.
+    const warnings = payload.askedStartAt === null || Date.parse(payload.askedStartAt) <= Date.now() ? null
       : await slotWarnings(client, shopId, { start: new Date(payload.askedStartAt), durationMin: DEFAULT_DURATION_MIN, staffId: null, cleanupMin: 0 });
     const card: InquiryCard = {
       ...base, kind: 'inquiry', askedStartAt: payload.askedStartAt,
@@ -140,8 +143,9 @@ async function toHomeCard(client: PoolClient, shopId: string, row: HomeRow): Pro
     menu: payload.menuId !== null && row.menuName !== null ? { id: payload.menuId, name: row.menuName } : null,
     menuCheck: payload.menuCheck, menuText: payload.menuText, timeCheck: payload.timeCheck, warnings,
     // ST-M5-12·13: 경고 없음, 메뉴 말고 빈 칸 없음, 메뉴 확인 없음(D-155), 날짜 후보 하나. 수락 때 잠금 안에서 다시 판정한다.
+    // ASSUMPTION: 숨긴 고객의 카드는 "되살린다" 안내(M5-R6)를 봐야 해서 바로 수락에서 뺀다.
     quickAcceptable: warnings.length === 0 && payload.timeCheck === null && payload.startAt !== null && !payload.menuCheck
-      && customer.name !== null && customer.phone !== null,
+      && customer.name !== null && customer.phone !== null && !customer.hidden,
   };
   return card;
 }
@@ -160,6 +164,8 @@ const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{
 const isInstant = (v: unknown): v is string => typeof v === 'string' && ISO.test(v) && Number.isFinite(Date.parse(v));
 const isInstantOrNull = (v: unknown) => v === null || isInstant(v);
 const isText = (v: unknown, max: number) => typeof v === 'string' && v.trim() !== '' && v.length <= max;
+/** 같은 시각이 다른 글자(+09:00 / Z)로 와도 하나로 보이게 UTC ISO로 맞춘다(웹이 글자로 비교한다). */
+const canon = (v: string | null) => (v === null ? null : new Date(v).toISOString());
 
 /** 저장 전 모양 검사. 손님 번호는 숫자만 남긴다(고객 쓰기와 같은 정규화). */
 function readPayload(raw: HomeCardPayload): HomeCardPayload {
@@ -174,10 +180,10 @@ function readPayload(raw: HomeCardPayload): HomeCardPayload {
   }
   if (!isText(raw.summary, 200)) throw badCard('summary');
   if (!isInstant(raw.receivedAt)) throw badCard('receivedAt');
-  const common = { summary: raw.summary.trim(), receivedAt: raw.receivedAt, customerName: name, customerPhone: phone };
+  const common = { summary: raw.summary.trim(), receivedAt: canon(raw.receivedAt)!, customerName: name, customerPhone: phone };
   if (raw.kind === 'inquiry') {
     if (!isInstantOrNull(raw.askedStartAt)) throw badCard('askedStartAt');
-    return { kind: 'inquiry', ...common, askedStartAt: raw.askedStartAt };
+    return { kind: 'inquiry', ...common, askedStartAt: canon(raw.askedStartAt) };
   }
   if (raw.kind !== 'booking_registration') throw badCard('kind');
   if (!isInstantOrNull(raw.startAt)) throw badCard('startAt');
@@ -189,9 +195,13 @@ function readPayload(raw: HomeCardPayload): HomeCardPayload {
   if (tc !== null && !(tc && isInstantOrNull(tc.ruleStartAt) && isInstantOrNull(tc.modelStartAt) && (tc.ruleStartAt ?? tc.modelStartAt) !== null)) {
     throw badCard('timeCheck');
   }
+  const menuText = raw.menuText === null ? null : raw.menuText.trim();
   return {
-    kind: 'booking_registration', ...common, startAt: tc === null ? raw.startAt : null, durationMin: raw.durationMin,
-    menuId: raw.menuId, menuText: raw.menuText === null ? null : raw.menuText.trim(), menuCheck: raw.menuCheck, timeCheck: tc === null ? null : { ruleStartAt: tc.ruleStartAt, modelStartAt: tc.modelStartAt },
+    kind: 'booking_registration', ...common, startAt: tc === null ? canon(raw.startAt) : null, durationMin: raw.durationMin,
+    menuId: raw.menuId, menuText,
+    // D-163·D-164: 못 맞춘 시술명(메뉴 없음 + 적힌 이름)은 보낸 쪽 표시와 상관없이 "메뉴 확인" 대상이다.
+    menuCheck: raw.menuCheck || (raw.menuId === null && menuText !== null),
+    timeCheck: tc === null ? null : { ruleStartAt: canon(tc.ruleStartAt), modelStartAt: canon(tc.modelStartAt) },
   };
 }
 
