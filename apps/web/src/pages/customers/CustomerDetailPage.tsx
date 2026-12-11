@@ -1,16 +1,17 @@
 // 고객 상세 (W6, BEA-172·174). 디자인(11/20 인계 w5.png "W6 고객 상세"):
-// 머리(큰 이름 · 전화) · 버튼 · 폰은 탭 [정보 · 기록 · 예약 · 지갑 · 문자].
+// 머리(큰 이름 · 전화) · 버튼 · 폰은 탭 [지갑·기록(처음) · 예약 · 정보 · 문자] — 기록 사항은 지갑 바로 아래(정본 M6-R12).
 // 웹(≥768)은 디자인 D-1(설계 2026-11-29 ⑧): 목록과 같은 흰 시트 안에서 카드 없이 1px 선으로 한 줄 — 지갑 → 기록 사항 → 예약 → 보조 정보(펼치기).
 // 웹에는 "문자 준비 중" 칸을 두지 않는다(머리의 문자 버튼이 자리).
 // 예약 칸: "다가오는 예약"(예정) 카드와 "지난 방문"(시각 옆 완료·취소·노쇼 글자, 노쇼 행은 연한 빨강 — 디자인 D-2). 되돌린(voided) 예약은 보이지 않는다(명세 1 §3.3).
 // 지갑 칸은 WalletPanel(S4 지갑 API, rev.3.1 §4.3 D-4). 문자 칸은 아직 "준비 중" 자리만 있다(설계서 W6, 2A-2-B3).
-// 버튼(설계서 W6): 주 `예약 넣기`(캘린더의 예약 넣기 W3를 이 고객으로 채워 연다), `정보 고치기`, `문자 보내기`(M3라 꺼짐), ⋯(비활성으로 바꾸기·다시 활성으로).
-// 비활성(BEA-173, 결정 R30·S4): 배지 "비활성". 바꿀 때 확인 창 — 예약·지갑 기록은 그대로, 예약은 취소되지 않는다. 비활성 고객은 새 예약에 고를 수 없어 `예약 넣기`를 끈다(04 D3).
+// 버튼(설계서 W6): 주 `예약 넣기`(캘린더의 예약 넣기 W3를 이 고객으로 채워 연다), `정보 고치기`, `문자 보내기`(M3라 꺼짐), ⋯(숨기기·되살리기).
+// 숨김(BEA-173, 정본 M6-R9·ST-M6-17·18): 배지 "숨김". 숨길 때 확인 창 — 예정 예약이 있으면 "예정 예약 N건이 남아 있습니다",
+// 예약·지갑 기록은 그대로, 예약은 취소되지 않는다. 숨긴 고객은 새 예약에 고를 수 없어 `예약 넣기`를 끈다(04 D3). API 칸은 그대로 active.
 // 날짜는 캘린더와 같은 `11/24(화) 16:00`(shortDate·shopTime).
 // ASSUMPTION: "고객 된 날"은 계약 Customer에 필드가 없어 넣지 않는다.
 // rev.3.1(BEA-227 ⑥, 설계 2026-11-29 G4~G7·F2): 특이사항 한 칸 → "기록 사항"(쌓기, 최신순, + 추가),
 // 문자 수신 거부 스위치(켤 때만 확인 — 예약된 안내 문자가 취소된다), 배지 "수신 거부 고객"(warning)·"문자 수신 불가 번호"(neutral, 유선).
-import { ActionButton, AlertDialog, Badge, Icon, Popover, Switch, Tabs, useBreakpointValue } from '@seed-design/react';
+import { ActionButton, AlertDialog, Badge, Callout, Icon, Popover, Switch, Tabs, useBreakpointValue } from '@seed-design/react';
 import { Ellipsis, MessageSquare } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
@@ -50,6 +51,24 @@ export function CustomerDetailPage() {
   );
 }
 
+type Upcoming = { status: 'loading' } | { status: 'failed' } | { status: 'ready'; count: number; more: boolean };
+
+/** 숨기기 확인 창의 예정 예약 줄(정본 M6-R9 문구). 0건이면 줄이 없다. */
+function UpcomingNotice({ upcoming }: { upcoming: Upcoming }) {
+  if (upcoming.status === 'loading') return <p className="text-sm text-ink-soft">예정 예약을 확인하는 중…</p>;
+  if (upcoming.status === 'failed') return <p className="text-sm text-ink-soft">예정 예약 수를 확인하지 못했어요.</p>;
+  if (upcoming.count === 0) return null;
+  return (
+    <Callout.Root tone="warning" role="status">
+      <Callout.Content>
+        <Callout.Description>
+          예정 예약 {upcoming.more ? `${upcoming.count}건 넘게` : `${upcoming.count}건이`} 남아 있습니다
+        </Callout.Description>
+      </Callout.Content>
+    </Callout.Root>
+  );
+}
+
 /** 예약 시각 — 캘린더와 같은 형식 "11/24(화) 16:00"(매장 시간대). */
 const visitTime = (iso: string) => `${shortDate(shopDate(Date.parse(iso)))} ${shopTime(iso)}`;
 
@@ -65,6 +84,20 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
   const changingActive = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  // 숨기기 확인 창이 열리면 예정 예약 수를 읽는다(정본 M6-R9). 경고만이라 못 읽어도 숨기기는 막지 않는다.
+  const [upcoming, setUpcoming] = useState<Upcoming>({ status: 'loading' });
+  useEffect(() => {
+    if (!confirming || inactive) return;
+    let live = true;
+    setUpcoming({ status: 'loading' });
+    api.countUpcoming(c.id).then(
+      (r) => live && setUpcoming({ status: 'ready', ...r }),
+      () => live && setUpcoming({ status: 'failed' }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [confirming, inactive, api, c.id]);
 
   // 같은 바꾸기를 다시 보내면(응답 유실 뒤) 같은 Idempotency-Key — 서버가 첫 결과를 돌려준다(#81 리뷰, 설계 05 D5).
   const retryKey = useRetryKey();
@@ -149,7 +182,7 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
             <h1 className="text-lg font-bold whitespace-nowrap text-ink">{c.name}</h1>
             {inactive && (
               <Badge.Root tone="neutral" variant="weak" size="large">
-                <Badge.Label>비활성</Badge.Label>
+                <Badge.Label>숨김</Badge.Label>
               </Badge.Root>
             )}
             {c.smsOptOut && (
@@ -223,13 +256,13 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
                     else setConfirming(true);
                   }}
                 >
-                  {inactive ? '다시 활성으로' : '비활성으로 바꾸기'}
+                  {inactive ? '되살리기' : '숨기기'}
                 </ActionButton>
               </Popover.Content>
             </Popover.Positioner>
           </Popover.Root>
         </div>
-        {inactive && <p className="text-sm text-ink-soft lg:hidden">비활성 고객은 새 예약에 고를 수 없어요.</p>}
+        {inactive && <p className="text-sm text-ink-soft lg:hidden">숨긴 고객은 새 예약에 고를 수 없어요.</p>}
         {error && !confirming && (
           <p role="alert" className="text-sm text-critical-text">
             {error}
@@ -242,8 +275,9 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
         <AlertDialog.Positioner>
           <AlertDialog.Content>
             <AlertDialog.Header>
-              <ConfirmTitle disabled={busy}>{c.name} 님을 비활성으로 바꿀까요?</ConfirmTitle>
-              <AlertDialog.Description>비활성으로 바꿔도 예약과 지갑 기록은 그대로 남아요. 예약도 취소되지 않아요.</AlertDialog.Description>
+              <ConfirmTitle disabled={busy}>{c.name} 님을 숨길까요?</ConfirmTitle>
+              <UpcomingNotice upcoming={upcoming} />
+              <AlertDialog.Description>숨겨도 예약과 지갑 기록은 그대로 남아요. 예약도 취소되지 않아요.</AlertDialog.Description>
               {error && (
                 // 확인 창은 모달이라 창 안에 알린다(뒤 화면은 가려짐)
                 <p role="alert" className="text-sm text-critical-text">
@@ -258,7 +292,7 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
                 </ActionButton>
               </AlertDialog.Action>
               <ActionButton variant="neutralSolid" size="large" flexGrow={1} loading={busy} onClick={() => setActive(false)}>
-                비활성으로 바꾸기
+                숨기기
               </ActionButton>
             </AlertDialog.Footer>
           </AlertDialog.Content>
@@ -298,26 +332,24 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
           {info}
         </div>
       ) : (
-        <Tabs.Root defaultValue="visits">
+        // 정본 M6-R12·ST-M6-21: 고객을 열면 지갑과 바로 아래 기록 사항이 먼저 보인다(rev.3.1 앱 시안 "지갑 요약 + 기록 사항 강조").
+        <Tabs.Root defaultValue="wallet">
           <Tabs.List>
-            <Tabs.Trigger value="info">정보</Tabs.Trigger>
-            <Tabs.Trigger value="notes">기록</Tabs.Trigger>
+            <Tabs.Trigger value="wallet">지갑·기록</Tabs.Trigger>
             <Tabs.Trigger value="visits">예약</Tabs.Trigger>
-            <Tabs.Trigger value="wallet">지갑</Tabs.Trigger>
+            <Tabs.Trigger value="info">정보</Tabs.Trigger>
             <Tabs.Trigger value="messages">문자</Tabs.Trigger>
             <Tabs.Indicator />
           </Tabs.List>
-          <Tabs.Content value="info" className="pt-4">
-            {info}
-          </Tabs.Content>
-          <Tabs.Content value="notes" className="pt-4">
+          <Tabs.Content value="wallet" className="pt-4">
+            {wallet}
             {notes}
           </Tabs.Content>
           <Tabs.Content value="visits" className="pt-4">
             {visits}
           </Tabs.Content>
-          <Tabs.Content value="wallet" className="pt-4">
-            {wallet}
+          <Tabs.Content value="info" className="pt-4">
+            {info}
           </Tabs.Content>
           <Tabs.Content value="messages" className="pt-4">
             {messages}
@@ -405,9 +437,12 @@ function NotesCard({ customerId }: { customerId: string }) {
   return (
     <DetailSection
       title="기록 사항"
+      emphasis
+      // 시안 "기록 사항 3건": 읽은 만큼 센다 — 더 있으면 "N건+".
+      count={items && items.length > 0 && `${items.length}건${cursor ? '+' : ''}`}
       action={!writing && (
         <button type="button" className="text-sm font-semibold text-brand-text" onClick={() => setWriting(true)}>
-          + 추가
+          + 기록 추가
         </button>
       )}
     >
@@ -415,6 +450,7 @@ function NotesCard({ customerId }: { customerId: string }) {
         <div className="mb-3 flex flex-col gap-2">
           <textarea
             aria-label="새 기록"
+            placeholder="시술 특이사항·압 세기·주의사항"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             rows={2}
