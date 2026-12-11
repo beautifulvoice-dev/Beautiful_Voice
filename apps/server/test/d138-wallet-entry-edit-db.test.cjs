@@ -1,5 +1,5 @@
 // D-138 지갑 거래 고치기·지움 표시(M6-R16) — 실제 PostgreSQL + Nest 앱. 합성 데이터만(절대 규칙 8).
-// 금액·메모·같은 부호 종류만 고친다. 지움은 행을 남기고 잔액·목록에서 뺀다. 변경 전후는 wallet_entry_revision에 남는다.
+// 금액·메모·같은 부호 종류만 고친다. 지움은 행을 남기고 잔액·목록에서 뺀다. 변경 전후는 event_log wallet_revision 줄(영구)에 남는다(053).
 require('reflect-metadata');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
@@ -63,7 +63,7 @@ after(async () => {
   try {
     await app?.close();
     await database.onModuleDestroy();
-    const tables = ['sms_messages', 'event_log', 'action_cards', 'wallet_entry_revision', 'wallet_entry', 'customer_pass', 'appointment',
+    const tables = ['sms_messages', 'event_log', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment',
       'customer', 'menu', 'sms_templates', 'idempotency_key', 'shop_member'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
@@ -91,7 +91,9 @@ const failure = (res, error = res.body.error ?? res.body) => [res.status, error.
 const inShop = (run) => database.withShop(shop, run);
 const manual = (customerId, label, value) => inShop((tx) => wallet.recordManual(tx, shop, { customerId, unitType: 'amount', label, value }));
 const revisions = async (entryId) => (await admin.query(
-  'SELECT seq, kind, before_json AS before, after_json AS after, actor_id FROM crm.wallet_entry_revision WHERE entry_id = $1 ORDER BY seq', [entryId])).rows;
+  `SELECT (detail->>'seq')::integer AS seq, result_code AS kind, detail->'before' AS before, detail->'after' AS after,
+          (detail->>'actor_id')::uuid AS actor_id FROM crm.event_log
+    WHERE event_type = 'wallet_revision' AND target_id = $1 ORDER BY 1`, [entryId])).rows;
 const logs = async (traceId) => (await admin.query(`SELECT event_type, result_code, actor, channel, target_kind, target_id, before_ref, after_ref
   FROM crm.event_log WHERE trace_id = $1 AND event_type LIKE 'wallet.%' ORDER BY recorded_at, id`, [traceId])).rows;
 
@@ -230,8 +232,10 @@ test('AI 실행기 역할은 거래를 고치지도, 변경 내역을 쓰지도 
   for (const sql of [
     "UPDATE crm.wallet_entry SET memo = 'x' WHERE id = $1",
     'UPDATE crm.wallet_entry SET deleted_at = now() WHERE id = $1',
-    "INSERT INTO crm.wallet_entry_revision (shop_id, entry_id, seq, kind, before_json, after_json, actor_id) SELECT shop_id, id, 1, 'edit', '{}', '{}', id FROM crm.wallet_entry WHERE id = $1",
-    'SELECT 1 FROM crm.wallet_entry_revision WHERE entry_id = $1',
+    `INSERT INTO crm.event_log (shop_id, trace_id, event_type, result_code, actor, target_kind, target_id, expires_at, detail)
+     SELECT shop_id, gen_random_uuid(), 'wallet_revision', 'edit', 'owner', 'wallet_entry', id, NULL,
+            jsonb_build_object('seq', 1, 'before', '{}'::jsonb, 'after', '{}'::jsonb, 'actor_id', id) FROM crm.wallet_entry WHERE id = $1`,
+    "SELECT 1 FROM crm.event_log WHERE event_type = 'wallet_revision' AND target_id = $1",
   ]) {
     await admin.query('BEGIN');
     try {

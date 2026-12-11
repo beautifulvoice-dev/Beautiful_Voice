@@ -139,7 +139,9 @@ test('AI cannot write settings, supervisors cannot write CRM, and owners cannot 
       ['bv_ai_executor', 'UPDATE crm.shop SET business_hours = business_hours'],
       ['bv_ops', "UPDATE crm.customer SET name = 'Synthetic customer'"],
       ['bv_app', 'UPDATE crm.shop SET sms_paused_at = now()'],
-      ['bv_app', 'INSERT INTO crm.appointment_m1_event DEFAULT VALUES'],
+      ['bv_app', `INSERT INTO crm.event_log (shop_id, trace_id, event_type, result_code, target_kind, target_id, expires_at, detail)
+        VALUES (gen_random_uuid(), gen_random_uuid(), 'appointment_history', 'created', 'appointment', gen_random_uuid(), NULL,
+                '{"version":1,"before":null,"after":{}}')`],
     ]) {
       await db.query('BEGIN');
       try {

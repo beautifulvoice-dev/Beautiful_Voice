@@ -34,6 +34,7 @@ after(async () => {
     for (const table of ['action_cards','wallet_entry','customer_pass','appointment','customer','menu','sms_templates','shop_member']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     }
+    await admin.query('DELETE FROM crm.event_log WHERE shop_id = ANY($1)', [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
   } finally {
     await admin.end();

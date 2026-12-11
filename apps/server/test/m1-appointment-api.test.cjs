@@ -59,7 +59,7 @@ before(async () => {
 after(async () => {
   await app?.close();
   try {
-    for (const table of ['idempotency_key', 'appointment_m1_event', 'appointment', 'staff', 'menu', 'customer', 'shop_closure', 'shop_member']) {
+    for (const table of ['idempotency_key', 'event_log', 'appointment', 'staff', 'menu', 'customer', 'shop_closure', 'shop_member']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
@@ -135,20 +135,23 @@ test('M1 API 등록·수정·상태 변경은 원자적으로 이력이 남고 �
   try {
     await appDb.withShop(shopA, async (client) => {
       const { rows } = await client.query(
-        `SELECT version, event_type, before_change->>'memo' AS old_memo, after_change->>'status' AS status
-         FROM crm.appointment_m1_event WHERE appointment_id = $1 ORDER BY version`, [id],
+        `SELECT (detail->>'version')::integer AS version, result_code AS event_type, detail->'before'->>'memo' AS old_memo,
+                detail->'after'->>'status' AS status, expires_at
+         FROM crm.event_log WHERE event_type = 'appointment_history' AND target_id = $1 ORDER BY 1`, [id],
       );
       assert.deepEqual(rows, [
-        { version: 1, event_type: 'created', old_memo: null, status: 'scheduled' },
-        { version: 2, event_type: 'updated', old_memo: '이전 메모', status: 'scheduled' },
-        { version: 3, event_type: 'status_changed', old_memo: '수정한 메모', status: 'cancelled' },
+        { version: 1, event_type: 'created', old_memo: null, status: 'scheduled', expires_at: null },
+        { version: 2, event_type: 'updated', old_memo: '이전 메모', status: 'scheduled', expires_at: null },
+        { version: 3, event_type: 'status_changed', old_memo: '수정한 메모', status: 'cancelled', expires_at: null },
       ]);
     });
     await appDb.withShop(shopB, async (client) => {
-      assert.equal((await client.query('SELECT 1 FROM crm.appointment_m1_event WHERE appointment_id = $1', [id])).rowCount, 0);
+      assert.equal((await client.query("SELECT 1 FROM crm.event_log WHERE event_type = 'appointment_history' AND target_id = $1", [id])).rowCount, 0);
     });
     await assert.rejects(appDb.withShop(shopA, (client) =>
-      client.query('INSERT INTO crm.appointment_m1_event DEFAULT VALUES')), { code: '42501' });
+      client.query(`INSERT INTO crm.event_log (shop_id, trace_id, event_type, result_code, target_kind, target_id, expires_at, detail)
+        VALUES ($1, gen_random_uuid(), 'appointment_history', 'created', 'appointment', $2, NULL, '{"version":9,"before":null,"after":{}}')`,
+      [shopA, id])), { code: '42501' }, '예약 이력은 트리거만 쓴다');
   } finally {
     await appDb.onModuleDestroy();
   }

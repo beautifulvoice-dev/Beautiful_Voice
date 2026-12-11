@@ -250,7 +250,7 @@ export class WalletService {
    * 잘못 넣은 거래 고치기·지움 표시(D-138, M6-R16). 원장 세션 컨트롤러만 부른다 — 에이전트 도구·AI 경로에는 열지 않는다
    * (절대 규칙 3: AI는 기존 지갑 거래를 고치거나 지우지 못한다. conventions 테스트가 호출자를 고정한다).
    * 판정 순서: 404(경로의 고객에게 없는 거래·지운 거래) → 422 본문 → 409 버전 → 422 고칠 수 없는 거래·못 바꾸는 종류.
-   * 바뀐 값이 없으면 저장하지 않는다(version 그대로, 경고 없음). 변경 전후는 wallet_entry_revision에, 행동 기록에는 참조만 남긴다.
+   * 바뀐 값이 없으면 저장하지 않는다(version 그대로, 경고 없음). 변경 전후는 event_log wallet_revision 줄(영구)에, 행동 기록에는 참조만 남긴다.
    * 완료 카드 차감이면 같은 트랜잭션에서 그 회차의 안 나간 사후 문자를 취소하고 결과를 warnings로 돌려준다(D-151).
    * 메모만 고친 수정은 이력만 남긴다 — 차감취소를 막지 않고 사후 문자도 건드리지 않는다(D-156).
    */
@@ -288,9 +288,12 @@ export class WalletService {
       [shopId, entryId, ...change.values]);
     const saved = rows[0]!;
     const { rows: [revision] } = await client.query<{ value_changed: boolean }>(
-      `INSERT INTO crm.wallet_entry_revision (shop_id, entry_id, seq, kind, before_json, after_json, actor_id)
-       SELECT $1::uuid, $2::uuid, coalesce(max(seq), 0) + 1, $3::text, $4::jsonb, $5::jsonb, $6::uuid
-         FROM crm.wallet_entry_revision WHERE shop_id = $1::uuid AND entry_id = $2::uuid
+      // 고친 내역은 공통 기록에 영구 보관한다(053). 순서(seq)는 거래마다 1부터, 같은 순서는 고유 인덱스가 막는다.
+      `INSERT INTO crm.event_log (shop_id, trace_id, event_type, result_code, actor, target_kind, target_id, expires_at, detail)
+       SELECT $1::uuid, gen_random_uuid(), 'wallet_revision', $3::text, 'owner', 'wallet_entry', $2::uuid, NULL,
+              jsonb_build_object('seq', coalesce(max((detail->>'seq')::integer), 0) + 1, 'before', $4::jsonb, 'after', $5::jsonb,
+                                 'actor_id', $6::uuid)
+         FROM crm.event_log WHERE shop_id = $1::uuid AND event_type = 'wallet_revision' AND target_id = $2::uuid
        RETURNING value_changed`,
       [shopId, entryId, voided ? 'void' : 'edit', revisionValues(current), { ...revisionValues(saved), ...(voided ? { voided: true } : {}) }, actor.userId]);
     // 완료 카드 차감이면 그 카드의 trace에 잇는다(카드가 예약·회차를 가리킨다). 손으로 넣은 거래는 거래 id가 trace다.
@@ -389,7 +392,7 @@ function itemOf(row: EntryRow): WalletItem {
   return row.unit_type === 'sessions' ? { unitType: 'sessions', passId: row.pass_id! } : { unitType: 'amount' };
 }
 
-/** 변경 전후로 남기는 값(039 wallet_entry_revision). */
+/** 변경 전후로 남기는 값(053 event_log wallet_revision의 detail). */
 function revisionValues(row: EntryRow) {
   return { label: row.label, signedDelta: row.signed_delta, memo: row.memo, version: row.version };
 }
