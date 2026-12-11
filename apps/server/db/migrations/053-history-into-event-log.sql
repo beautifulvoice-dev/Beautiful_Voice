@@ -43,7 +43,8 @@ ALTER TABLE crm.event_log ADD COLUMN value_changed boolean GENERATED ALWAYS AS (
 DROP POLICY app_consent_as_owner ON crm.event_log;
 CREATE POLICY app_permanent_rows ON crm.event_log AS RESTRICTIVE FOR INSERT TO bv_app
   WITH CHECK ((event_type IN ('owner_consent', 'wallet_revision')) = (expires_at IS NULL)
-    AND (event_type NOT IN ('owner_consent', 'wallet_revision') OR actor = 'owner'));
+    AND (event_type NOT IN ('owner_consent', 'wallet_revision') OR actor = 'owner')
+    AND (expires_at IS NULL OR expires_at <= clock_timestamp() + interval '90 days'));
 -- 발송기(bv_system)는 "그 회차 차감의 값을 고쳤거나 지웠나"만 본다(039와 같다). 값(detail)은 못 읽는다.
 GRANT SELECT (value_changed) ON crm.event_log TO bv_system;
 -- 운영 조회(bv_ops)는 039·013처럼 모든 매장의 예약 이력·지갑 내역을 읽는다.

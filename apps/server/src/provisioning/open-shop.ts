@@ -62,7 +62,12 @@ export async function reissueOwnerInvite(client: ClientBase, shopId: string): Pr
      WHERE shop.id = $1`, [shopId]);
   if (!owner) throw new ProvisionError('SHOP_NOT_FOUND');
   if (owner.kakao_user_id !== null) throw new ProvisionError('OWNER_ALREADY_LINKED');
-  // 원장 자리의 초대 칸을 덮어쓰므로 이전 초대는 저절로 무효가 된다(052).
+  // 원장 자리의 초대 칸을 덮어쓰므로 이전 초대는 저절로 무효가 된다(052). 무효가 된 사실은 영구 줄로 남긴다.
+  await client.query("SELECT set_config('app.shop_id', $1, true)", [shopId]);
+  await client.query(`
+    INSERT INTO crm.event_log (shop_id, trace_id, event_type, result_code, actor, expires_at)
+    SELECT shop_id, $2, 'owner_invite', 'revoked', 'operator', NULL FROM crm.shop_member
+     WHERE shop_id = $1 AND invite_expires_at IS NOT NULL`, [shopId, randomUUID()]);
   return issueInvite(client, shopId);
 }
 

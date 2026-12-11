@@ -78,6 +78,10 @@ test('초대를 다시 발급하면 이전 초대는 무효가 되고 새 초대
   const { rows } = await admin.query('SELECT invite_token_hash FROM crm.shop_member WHERE invite_token_hash = ANY($1)',
     [[hash(first.token), hash(second.token)]]);
   assert.deepEqual(rows.map((row) => row.invite_token_hash), [hash(second.token)]);
+  // 무효가 된 이전 초대는 영구 줄로 남는다(#262 리뷰).
+  const { rows: revoked } = await admin.query(`SELECT result_code, actor, expires_at FROM crm.event_log
+    WHERE shop_id = $1 AND event_type = 'owner_invite'`, [shopId]);
+  assert.deepEqual(revoked, [{ result_code: 'revoked', actor: 'operator', expires_at: null }]);
 });
 
 test('원장이 이미 연결된 매장에는 초대를 다시 발급하지 않는다', async () => {
@@ -117,12 +121,13 @@ test('개설 계정은 지금 매장(app.shop_id)의 원장 번호만 고친다 
 });
 
 test('이름이 비었거나 너무 길면 아무것도 만들지 않는다', async () => {
-  const before = await admin.query('SELECT count(*)::int AS n FROM crm.shop');
-  for (const name of ['', '   ', 'x'.repeat(61)]) {
+  const names = ['', '   ', 'x'.repeat(61)];
+  for (const name of names) {
     await assert.rejects(asProvisioner((client) => openShop(client, { name })), { code: 'INVALID_SHOP_NAME' });
   }
-  const afterCount = await admin.query('SELECT count(*)::int AS n FROM crm.shop');
-  assert.equal(afterCount.rows[0].n, before.rows[0].n);
+  // 다른 테스트 파일이 같은 DB에 매장을 만들므로 전체 수가 아니라 이 이름들로만 센다.
+  const { rows: [{ n }] } = await admin.query('SELECT count(*)::int AS n FROM crm.shop WHERE name = ANY($1)', [names]);
+  assert.equal(n, 0);
 });
 
 test('중간에 실패하면 매장·양식·원장 자리·초대가 하나도 남지 않는다', async () => {
