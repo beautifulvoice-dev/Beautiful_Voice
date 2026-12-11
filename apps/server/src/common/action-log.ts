@@ -58,7 +58,7 @@ export type FlowEvent =
   | { eventType: 'sms.result'; resultCode: 'sent' | 'failed' | 'skipped' }
   | { eventType: 'undo.applied'; resultCode: 'reverted' }
   | { eventType: 'naver.job_result'; resultCode: 'done' | 'failed' | 'stopped' }
-  // D-138 지갑 거래 고치기·지움. 대상·전후 참조는 wallet_entry(값은 지갑 쪽 wallet_entry_revision에 있다).
+  // D-138 지갑 거래 고치기·지움. 대상·전후 참조는 wallet_entry(값은 event_log wallet_revision 줄의 detail에 있다, 053).
   | { eventType: 'wallet.entry_edited'; resultCode: 'edited' }
   | { eventType: 'wallet.entry_voided'; resultCode: 'voided' };
 

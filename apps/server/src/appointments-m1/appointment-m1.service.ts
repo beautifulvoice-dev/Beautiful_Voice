@@ -426,15 +426,17 @@ function readStatusInput(input: unknown, allowRevert: boolean): AppointmentStatu
 /** 되돌리기 때 확정 문자 정리(주드 J2). 같은 트랜잭션에서 부르고, 응답에 실을 경고를 돌려준다. */
 export type SettleRevertSms = (client: PoolClient, shopId: string, appointmentId: string) => Promise<BookingWarning[]>;
 
-// 등록 스냅샷 = 이력 표(013)의 version 1 after_change(그 행의 칸 이름을 키로 쓰는 jsonb).
+// 등록 스냅샷 = 예약 이력(053 event_log appointment_history)의 version 1 detail.after(그 행의 칸 이름을 키로 쓰는 jsonb).
 // 손님·시작·시술 시간·정리 시간·담당자 다섯 칸과 상태만 본다. 메뉴·메모는 막지 않는다(D3-B).
 // 메뉴·메모만 고친 예약은 되돌릴 수 있다(D-145).
 // 상태가 한 번이라도 바뀌었으면(이력 status_changed) 지금 scheduled여도 막는다 — 완료 → 예정으로 바로잡은 예약은
 // 차감이 남아 있을 수 있어(revertCompletedCycle은 차감을 지우지 않음) 되돌리면 예약만 사라지고 차감은 남는다.
 // D-145의 "예약 상태가 바뀐 때"를 "한 번이라도 바뀜"으로 읽는다(완료를 거치면 차감이 남기 때문). 취소했다가 되살린 예약도 막힌다.
 
-const REVERT_JOIN = `LEFT JOIN crm.appointment_m1_event first_event
-  ON first_event.shop_id = a.shop_id AND first_event.appointment_id = a.id AND first_event.version = 1`;
+const REVERT_JOIN = `LEFT JOIN LATERAL (
+    SELECT e.detail->'after' AS after_change FROM crm.event_log e
+     WHERE e.shop_id = a.shop_id AND e.event_type = 'appointment_history' AND e.target_id = a.id
+       AND (e.detail->>'version')::integer = 1) first_event ON true`;
 const REVERT_COLUMNS = `, a.revertible_until,
   to_char(a.revertible_until AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS until_cursor,
   CASE
@@ -445,8 +447,9 @@ const REVERT_COLUMNS = `, a.revertible_until,
       OR (first_event.after_change->>'duration_min')::integer IS DISTINCT FROM a.duration_min
       OR (first_event.after_change->>'cleanup_min')::integer IS DISTINCT FROM a.cleanup_min
       OR (first_event.after_change->>'staff_id')::uuid IS DISTINCT FROM a.staff_id
-      OR EXISTS (SELECT 1 FROM crm.appointment_m1_event e
-                  WHERE e.shop_id = a.shop_id AND e.appointment_id = a.id AND e.event_type = 'status_changed') THEN 'TARGET_CHANGED'
+      OR EXISTS (SELECT 1 FROM crm.event_log e
+                  WHERE e.shop_id = a.shop_id AND e.event_type = 'appointment_history' AND e.target_id = a.id
+                    AND e.result_code = 'status_changed') THEN 'TARGET_CHANGED'
     WHEN clock_timestamp() >= a.revertible_until THEN 'EXPIRED'
     ELSE 'ok'
   END AS state`;

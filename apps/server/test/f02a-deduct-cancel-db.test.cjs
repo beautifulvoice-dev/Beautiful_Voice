@@ -89,7 +89,7 @@ after(async () => {
     await systemPool.end();
     // [다시 보내기] 카드가 원래 문자를 가리킨다(source_sms_id) — 카드를 먼저 지운다. 이 파일은 그 카드로 문자를 쌓지 않는다.
     await admin.query('DELETE FROM crm.action_cards WHERE shop_id = ANY($1) AND source_sms_id IS NOT NULL', [shops]);
-    const tables = ['sms_messages', 'event_log', 'action_cards', 'wallet_entry_revision', 'wallet_entry', 'customer_pass', 'appointment',
+    const tables = ['sms_messages', 'event_log', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment',
       'customer', 'menu', 'idempotency_key', 'shop_member'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
@@ -429,7 +429,7 @@ test('D-156 메모만 고치기: 이력만 남기고 사후 문자는 그대로 
     const res = await patch(card, { memo: '합성 메모' });
     assert.deepEqual([res.body.data?.warnings, res.body.data?.walletEntry.cancellableUntil !== null], [[], true], JSON.stringify(res.body));
     assert.deepEqual((await smsOf(card.appointmentId)).map(({ status }) => status), ['queued']);
-    assert.equal((await admin.query('SELECT value_changed FROM crm.wallet_entry_revision WHERE entry_id = $1', [card.debitId])).rows[0].value_changed, false);
+    assert.equal((await admin.query("SELECT value_changed FROM crm.event_log WHERE event_type = 'wallet_revision' AND target_id = $1", [card.debitId])).rows[0].value_changed, false);
   }
   // 발송기(bv_system)도 메모만 고친 이력은 세지 않는다 — 문자가 나간다.
   await dispatchSmsForShop(systemDb, shop, async ({ id }) => ({ status: 'sent', providerId: `synthetic-${id}` }), { clock: () => daytimeLater, testRecipient: '01000009840' });

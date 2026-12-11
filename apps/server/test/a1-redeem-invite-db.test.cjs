@@ -21,7 +21,7 @@ before(async () => {
 after(async () => {
   try {
     await database.onModuleDestroy();
-    for (const table of ['owner_invite', 'shop_member']) {
+    for (const table of ['event_log', 'shop_member']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [created]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [created]);
@@ -59,8 +59,10 @@ test('초대를 쓰면 카카오 ID가 원장 자리에 묶이고, 그 뒤엔 �
   const { user_id: userId } = await owner(shopId);
   assert.deepEqual(result, { status: 'linked', owner: { userId, shopId } });
   assert.equal((await owner(shopId)).kakao_user_id, kakaoId);
-  const { rows: [row] } = await admin.query('SELECT used_at FROM crm.owner_invite WHERE shop_id = $1', [shopId]);
-  assert.ok(row.used_at);
+  // 쓴 초대는 영구 기록으로 남는다(052).
+  const { rows } = await admin.query(`SELECT result_code, actor, expires_at FROM crm.event_log
+    WHERE shop_id = $1 AND event_type = 'owner_invite'`, [shopId]);
+  assert.deepEqual(rows, [{ result_code: 'used', actor: 'owner', expires_at: null }]);
   assert.deepEqual(await database.findKakaoOwner(kakaoId), { userId, shopId });
 });
 
@@ -92,8 +94,7 @@ test('모르는 코드·무효가 된 초대는 거절한다', async () => {
 
 test('만료된 초대는 따로 알려 준다(운영자에게 다시 발급 요청)', async () => {
   const { shopId, invite } = await open();
-  await admin.query(`UPDATE crm.owner_invite SET created_at = now() - interval '8 days', expires_at = now() - interval '1 day'
-    WHERE shop_id = $1`, [shopId]);
+  await admin.query("UPDATE crm.shop_member SET invite_expires_at = now() - interval '1 day' WHERE shop_id = $1", [shopId]);
   assert.deepEqual(await database.redeemOwnerInvite(invite.token, kakao()), { status: 'expired' });
   assert.equal((await owner(shopId)).kakao_user_id, null);
 });
@@ -105,18 +106,20 @@ test('이미 다른 매장 원장인 카카오 계정은 새 매장 초대를 �
   await database.redeemOwnerInvite(a.invite.token, kakaoId);
   assert.deepEqual(await database.redeemOwnerInvite(b.invite.token, kakaoId), { status: 'kakao_in_use' });
   assert.equal((await owner(b.shopId)).kakao_user_id, null);
-  const { rows: [row] } = await admin.query('SELECT used_at FROM crm.owner_invite WHERE shop_id = $1', [b.shopId]);
-  assert.equal(row.used_at, null, '거절되면 초대는 그대로 남는다');
+  const { rows: [row] } = await admin.query('SELECT invite_token_hash FROM crm.shop_member WHERE shop_id = $1', [b.shopId]);
+  assert.deepEqual(row.invite_token_hash, hashInviteToken(b.invite.token), '거절되면 초대는 그대로 남는다');
+  assert.equal((await database.redeemOwnerInvite(b.invite.token, kakao())).status, 'linked');
 });
 
-test('앱 역할은 초대 표를 직접 읽거나 고칠 수 없고 함수로만 쓴다', async () => {
-  for (const sql of ['SELECT shop_id FROM crm.owner_invite', 'UPDATE crm.owner_invite SET used_at = now()']) {
+test('앱 역할은 초대 칸을 직접 읽거나 고칠 수 없고 함수로만 쓴다', async () => {
+  for (const sql of ['SELECT invite_token_hash FROM crm.shop_member', 'SELECT * FROM crm.shop_member',
+    'UPDATE crm.shop_member SET invite_expires_at = now()', "UPDATE crm.shop_member SET kakao_user_id = '1'"]) {
     await assert.rejects(database.withShop(created[0], (tx) => tx.query(sql)), { code: '42501' });
   }
 });
 
 // 로컬·CI의 표 주인(bv_local)은 슈퍼유저라 RLS를 건너뛴다. 운영 DB(RDS)의 주인은 슈퍼유저가 아니므로,
-// 트랜잭션 안에서 함수 주인을 RLS를 받는 역할로 바꿔 정책(redeem_invite·membership_scope)만으로 동작하는지 본다.
+// 트랜잭션 안에서 함수 주인을 RLS를 받는 역할로 바꿔 정책(redeem_invite_lookup·membership_scope·event_log shop_scope)만으로 동작하는지 본다.
 test('함수 주인이 슈퍼유저가 아니어도(RLS를 받아도) 초대를 쓸 수 있다', async () => {
   const { shopId, invite } = await open();
   const role = `bv_a1_owner_${process.pid}`;
@@ -125,7 +128,11 @@ test('함수 주인이 슈퍼유저가 아니어도(RLS를 받아도) 초대를 
   try {
     await admin.query(`CREATE ROLE ${role} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
     await admin.query(`GRANT USAGE ON SCHEMA crm TO ${role}`);
-    await admin.query(`GRANT SELECT, UPDATE ON crm.owner_invite, crm.shop_member TO ${role}`);
+    await admin.query(`GRANT SELECT, UPDATE ON crm.shop_member TO ${role}`);
+    await admin.query(`GRANT INSERT ON crm.event_log TO ${role}`);
+    // 정의자만 코드 해시로 찾는 정책(052 redeem_invite_lookup)은 마이그레이션 역할에 걸려 있다. 바꾼 주인에게도 같은 정책을 준다.
+    await admin.query(`CREATE POLICY redeem_invite_lookup_test ON crm.shop_member TO ${role}
+      USING (invite_token_hash = decode(nullif(current_setting('app.invite_token_hash', true), ''), 'hex'))`);
     await admin.query(`ALTER FUNCTION crm.redeem_owner_invite(bytea, text) OWNER TO ${role}`);
     await admin.query('SET LOCAL ROLE bv_app');
     const { rows: [row] } = await admin.query('SELECT * FROM crm.redeem_owner_invite($1, $2)', [hashInviteToken(invite.token), kakaoId]);

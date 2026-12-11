@@ -177,7 +177,7 @@ test('an AI-applied booking delays the same-day 08:00 pre-visit by 10 minutes an
 test('a Naver booking with a mobile number gets the same pre-visit schedule (S6-R4)', async (t) => {
   const [shopId, customerId, appointmentId] = Array.from({ length: 3 }, () => randomUUID());
   t.after(async () => {
-    for (const table of ['sms_messages', 'appointment', 'customer']) {
+    for (const table of ['event_log', 'sms_messages', 'appointment', 'customer']) {
       await pool.query('DELETE FROM crm.' + table + ' WHERE shop_id = $1', [shopId]);
     }
     await pool.query('DELETE FROM crm.shop WHERE id = $1', [shopId]);
