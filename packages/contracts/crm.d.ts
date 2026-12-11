@@ -261,6 +261,27 @@ export interface AppointmentListResponse {
   error: null;
 }
 
+/** 방문 기록의 차감(정본 M6-R13·M8-R7). amount는 양수(원 또는 회). cancelled = 24시간 되돌리기로 차감취소됨. */
+export interface VisitDeduction {
+  entryId: string;
+  unitType: 'amount' | 'sessions';
+  passName: string | null;
+  amount: number;
+  cancelled: boolean;
+}
+
+/** GET /api/customers/{customerId}/appointments 항목 — when=past면 deductions가 붙는다. */
+export interface CustomerAppointment extends Appointment {
+  deductions?: VisitDeduction[];
+}
+
+/** GET /api/customers/{customerId}/appointments?when=upcoming|past */
+export interface CustomerAppointmentListResponse {
+  success: true;
+  data: { appointments: CustomerAppointment[]; nextCursor: string | null };
+  error: null;
+}
+
 /** CRM 쓰기 오류 코드(공통 코드에 더해). details에 개인정보를 넣지 않는다. */
 export type CrmErrorCode =
   | 'VALIDATION_FAILED' // 422, details.fields: [{field, code}]

@@ -32,7 +32,7 @@ test('모든 $ref가 풀린다', () => {
 
 test('CRM 주소는 모두 세션 주소다 — 웹과 앱 인증을 명시하고, 옛 /api/shops/{shopId} 주소·캘린더 묶음·상태 PUT은 없다(ADR-0009)', () => {
   const all = ops(crm);
-  assert.equal(all.length, 33, '고객 9·예약 5·차단 4·설정 6·휴무 3·메뉴 3·담당자 3');
+  assert.equal(all.length, 34, '고객 10(예정 예약 목록 포함)·예약 5·차단 4·설정 6·휴무 3·메뉴 3·담당자 3');
   for (const { path, method, op } of all) {
     assert.ok(!path.startsWith('/api/shops/'), path);
     assert.deepEqual(op.security, [{ ownerSession: [] }, { appBearer: [] }], `${method} ${path}`);
@@ -139,9 +139,25 @@ test('쓰기(POST·PUT·PATCH·DELETE)는 Idempotency-Key를 받는다 — 저�
   assert.deepEqual(missing, []);
 });
 
+test('고객의 예약 목록은 when=upcoming·past를 받고, 예약 목록처럼 늘 공통 응답이다(M6-R9·R13)', () => {
+  const list = crm.paths['/api/customers/{customerId}/appointments'].get;
+  assert.deepEqual(list.parameters.map(({ name, required }) => [name, required === true]),
+    [['when', true], ['cursor', false], ['limit', false]]);
+  assert.deepEqual(list.parameters[0].schema.enum, ['upcoming', 'past']);
+  const schema = list.responses['200'].content['application/json'].schema;
+  assert.deepEqual(schema.required, ['success', 'data', 'error']);
+  assert.deepEqual(schema.properties.data.required, ['appointments', 'nextCursor']);
+  assert.equal(schema.properties.data.properties.appointments.items.$ref, '#/components/schemas/CustomerAppointment');
+  assert.deepEqual(Object.keys(list.responses).sort(), ['200', '400', '401', '404', '422', 'default']);
+  const item = crm.components.schemas.CustomerAppointment;
+  assert.equal(item.allOf[0].$ref, '#/components/schemas/Appointment');
+  assert.deepEqual(crm.components.schemas.VisitDeduction.required, ['entryId', 'unitType', 'passName', 'amount', 'cancelled']);
+});
+
+const LIST_ENVELOPE_ONLY = new Set(['/api/appointments', '/api/customers/{customerId}/appointments']);
 test('모든 동작에 공통 오류 응답이 있다 — 공통 응답으로 옮긴 동작은 두 표현을 함께 적는다', () => {
   const missing = ops(crm).filter(({ path, method, op }) => op.responses.default?.$ref !== (
-    path === '/api/appointments' && method === 'get' ? '#/components/responses/AppointmentListError' : '#/components/responses/NegotiatedError'));
+    LIST_ENVELOPE_ONLY.has(path) && method === 'get' ? '#/components/responses/AppointmentListError' : '#/components/responses/NegotiatedError'));
   assert.deepEqual(missing.map(({ method, path }) => `${method} ${path}`), []);
   assert.deepEqual(crm.components.schemas.Error.required, ['code', 'message', 'details']);
   const negotiated = crm.components.responses.NegotiatedError.content;
