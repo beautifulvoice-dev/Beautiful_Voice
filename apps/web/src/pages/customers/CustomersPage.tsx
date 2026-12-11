@@ -3,6 +3,8 @@
 // 줄은 시안대로 이름 · 번호(같은 이름이면 "동명 n", 번호 없으면 "연락처 미등록"), 고른 고객은 연보라 표면(D-2).
 // 줄 오른쪽에 대표 횟수권 남은 횟수 · 선불 잔액(디자인 목록 줄). 목록 응답에 함께 오므로 줄마다 요청하지 않는다.
 // 잔액이 0이면 비우고, 음수면 빨간 글자(M6-R14 마이너스 잔액 경고). 대표 횟수권이 없으면 비운다.
+// 상세 지갑에서 저장하면 지갑 칸이 요약을 다시 읽는다 — 그 응답으로 목록 줄도 바꾼다(추가 요청 없음, 더 본 쪽도 그대로).
+// 요약 칸은 목록 너비의 절반까지만, 긴 횟수권 이름은 말줄임 — 고객 이름·번호가 밀려나지 않게.
 // 검색(정본 M6-R11): 이름·초성·번호 뒷자리·동네를 서버가 순위대로 찾는다. 동네로만 맞은 줄은 "· 동네"를 덧붙인다(설계 D6).
 // 검색창(카본 QA-01): 입력값은 화면 상태로 두고, 한글을 조합하는 동안은 찾지 않으며, 입력이 SEARCH_DELAY_MS 멈추면 찾는다.
 // 다시 찾는 동안에는 앞 목록을 그대로 두고 "찾는 중…"만 보인다(목록이 접혔다 펴지며 흔들리지 않게).
@@ -14,13 +16,14 @@
 import type { CustomerPage } from '@/features/customers/api';
 import type { CustomerListItem } from '@/features/customers/model';
 import { ActionButton, Chip, RadioGroupItemHiddenInput, ResponsiveDialog, SearchInput } from '@seed-design/react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, Outlet, useLocation, useMatch, useNavigate, useParams } from 'react-router';
 import { PhoneShopName } from '@/components/layout/PhoneShopName';
 import { EmptyState, ErrorState } from '@/components/states/DataState';
 import { useCustomerApi } from '@/features/customers/api';
 import { formatPhone, foundByNeighborhood } from '@/features/customers/model';
-import { formatValue } from '@/features/wallet/model';
+import { WalletApiProvider, useWalletApi } from '@/features/wallet/api';
+import { formatValue, type WalletSummary as WalletSummaryData } from '@/features/wallet/model';
 import { useLoad } from '@/lib/useLoad';
 import { CustomerForm } from './CustomerFormPage';
 import { DialogHeader } from '@/components/DialogHeader';
@@ -59,12 +62,26 @@ export function CustomersPage() {
   }, [text, q, show, navigate, location.pathname]);
   // 다시 읽는 동안 앞 쪽을 그대로 보인다.
   const [lastFirst, setLastFirst] = useState<CustomerPage | null>(null);
-  if (state.status === 'ok' && state.data !== lastFirst) setLastFirst(state.data);
+  // 지갑 칸이 읽은 요약(고객 id별). 목록을 새로 받으면 그 값이 더 새것이라 비운다.
+  const [walletNow, setWalletNow] = useState<Record<string, WalletLine>>({});
+  if (state.status === 'ok' && state.data !== lastFirst) {
+    setLastFirst(state.data);
+    setWalletNow({});
+  }
+  const baseWallet = useWalletApi();
+  const wallet = useMemo(() => ({
+    ...baseWallet,
+    async summary(customerId: string) {
+      const summary = await baseWallet.summary(customerId);
+      setWalletNow((now) => ({ ...now, [customerId]: walletLineOf(summary) }));
+      return summary;
+    },
+  }), [baseWallet]);
   const refreshing = state.status === 'loading' && lastFirst !== null;
   const [more, setMore] = useState<More | null>(null);
   const first = state.status === 'ok' ? state.data : refreshing ? lastFirst : null;
   const extra = first && more?.base === first ? more : null;
-  const customers = first ? [...first.items, ...(extra?.items ?? [])] : [];
+  const customers = first ? [...first.items, ...(extra?.items ?? [])].map((c) => (walletNow[c.id] ? { ...c, ...walletNow[c.id] } : c)) : [];
   // 다시 읽는 중엔 더 보기를 숨긴다 — 앞 목록의 커서를 새 검색어에 쓰지 않게.
   const nextCursor = refreshing ? null : extra ? extra.nextCursor : (first?.nextCursor ?? null);
   const loadMore = async () => {
@@ -183,7 +200,7 @@ export function CustomersPage() {
       </ResponsiveDialog.Root>
       {/* 오른쪽 칸: 고른 고객 상세, 아니면 안내(L2). 폰에서는 고객을 연 때만 보인다. */}
       <div data-testid="customer-pane" className={`min-w-0 md:flex-1 ${openId ? '' : 'hidden md:block'}`}>
-        {openId ? <Outlet /> : <div className="md:p-6"><EmptyState title="왼쪽에서 고객을 골라 주세요" /></div>}
+        {openId ? <WalletApiProvider value={wallet}><Outlet /></WalletApiProvider> : <div className="md:p-6"><EmptyState title="왼쪽에서 고객을 골라 주세요" /></div>}
       </div>
     </div>
   );
@@ -206,7 +223,7 @@ function CustomerRows({ customers, openId, query }: { customers: CustomerListIte
             aria-current={c.id === openId ? 'page' : undefined}
             className={`flex items-center justify-between gap-3 px-2 py-3 hover:bg-neutral-weak ${c.id === openId ? 'bg-brand-weak' : ''}`}
           >
-            <span className="flex min-w-0 flex-col">
+            <span className="flex min-w-0 flex-1 flex-col">
               <span className="flex items-baseline gap-2">
                 <span className="truncate text-base font-semibold text-ink">{c.name}</span>
                 {(sameName.get(c.name) ?? 0) > 1 && <span className="shrink-0 text-sm text-ink-soft">동명 {sameName.get(c.name)}</span>}
@@ -228,10 +245,11 @@ function CustomerRows({ customers, openId, query }: { customers: CustomerListIte
 function WalletSummary({ customer: c }: { customer: CustomerListItem }) {
   if (!c.primaryPass && c.prepaidBalance === 0) return null;
   return (
-    <span className="flex shrink-0 flex-col items-end text-sm tabular-nums" aria-label="지갑 요약">
+    <span className="flex max-w-[50%] min-w-0 flex-col items-end text-sm tabular-nums" aria-label="지갑 요약">
       {c.primaryPass && (
-        <span className="font-semibold whitespace-nowrap text-brand-text">
-          {c.primaryPass.name} {formatValue('sessions', c.primaryPass.remainingSessions)}
+        <span className="flex max-w-full min-w-0 gap-1 font-semibold text-brand-text" title={c.primaryPass.name}>
+          <span className="truncate">{c.primaryPass.name}</span>{' '}
+          <span className="shrink-0">{formatValue('sessions', c.primaryPass.remainingSessions)}</span>
         </span>
       )}
       {c.prepaidBalance !== 0 && (
@@ -241,4 +259,11 @@ function WalletSummary({ customer: c }: { customer: CustomerListItem }) {
       )}
     </span>
   );
+}
+
+type WalletLine = Pick<CustomerListItem, 'prepaidBalance' | 'primaryPass'>;
+/** 지갑 요약(GET …/wallet) → 목록 줄 칸. 서버 목록과 같은 기준: 보이는 횟수권 중 대표 하나. */
+function walletLineOf(summary: WalletSummaryData): WalletLine {
+  const primary = summary.passes.find((p) => p.isPrimary);
+  return { prepaidBalance: summary.prepaidBalance, primaryPass: primary ? { name: primary.name, remainingSessions: primary.remainingSessions } : null };
 }
