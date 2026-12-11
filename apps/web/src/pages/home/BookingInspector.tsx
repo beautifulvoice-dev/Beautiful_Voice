@@ -100,13 +100,13 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
   if (phoneIn && phoneIn !== card.customer.phone) changes.customerPhone = phoneIn;
   if (startAt && (card.timeCheck || startAt !== card.startAt)) changes.startAt = startAt;
   const menuCheck = needsMenuCheck(card);
-  // ASSUMPTION(D-155, PM 확인 전): 메뉴 확인 카드는 추천을 그대로 골라도 그 메뉴를 보낸다(카드와 같은 id). 표시 없는 카드는 바꿨을 때만 보낸다.
+  // D-163: 메뉴 확인 카드는 추천을 그대로 골라도 그 메뉴를 보낸다(카드와 같은 id, 원장이 누른 메뉴만 별칭으로 기억). 표시 없는 카드는 바꿨을 때만 보낸다.
   if (menuId && (menuCheck || menuId !== card.menu?.id)) changes.menuId = menuId;
   // 카드 경고는 서버가 카드의 원래 시각(card.startAt)으로 낸 것이다. 시각을 고치면 그 시각으로 다시 받는다(ST-M5-22).
   const moved = changes.startAt && !Number.isNaN(Date.parse(changes.startAt)) ? changes.startAt : null;
   const fresh = useAcceptPreview(card, changes, api);
   // 확인받을 빈 칸은 서버가 본 것(미리 보기)을 따른다. 받는 중이거나 못 받으면 카드 값으로 센다 — 어긋나면 서버가 422로 막는다.
-  // ASSUMPTION(D-155, PM 확인 전): 못 맞춘 메뉴(메뉴 확인인데 메뉴가 없음)는 미리 보기 blanks에 menu가 없어도 확인 대상으로 센다 — 고르거나 [비우기].
+  // D-164: 못 맞춘 메뉴(메뉴 확인인데 메뉴가 없음)는 미리 보기 blanks에 menu가 없어도 확인 대상으로 센다 — [메뉴 고르기]나 [비우기].
   const local = remainingBlanks(card, changes);
   const need: BlankField[] = !fresh ? local : menuCheck && local.includes('menu') && !fresh.blanks.includes('menu') ? [...fresh.blanks, 'menu'] : fresh.blanks;
   const blank = (field: BlankField) => need.includes(field) || remainingBlanks(card, {}).includes(field);
@@ -126,7 +126,7 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
   const sms = phone !== undefined && !finalPhone ? null
     : fresh ? `${fresh.confirmationSms.willSend ? '수락하면 ' : ''}${confirmationSmsText(fresh.confirmationSms)}`
     : finalPhone ? null : '번호가 없어 문자를 못 보내요.';
-  // ASSUMPTION(D-155, PM 확인 전): 추천으로 넣은 메뉴는 원장이 메뉴를 하나 눌러야 수락된다(시간 확인과 같은 방식).
+  // D-163: 추천으로 넣은 메뉴는 원장이 메뉴를 한 번 눌러야 [수락]이 켜진다(시간 확인과 같은 방식).
   const canAccept = !!startAt && !!(finalName || finalPhone) && need.every((field) => cleared.includes(field)) && (!(menuCheck && card.menu) || !!menuId) && !pending;
   // 묶음 이름은 낭독기가 "메뉴 확인" 한 번만 읽게 한다(보이는 제목 "메뉴"는 그대로).
   const menuTitle = <span className="flex items-center gap-2"><span aria-hidden>메뉴</span> {MENU_CHECK}</span>;
