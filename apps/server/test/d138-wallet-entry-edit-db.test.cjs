@@ -249,3 +249,39 @@ test('AI 실행기 역할은 거래를 고치지도, 변경 내역을 쓰지도 
   // 앱 역할도 고객·단위는 못 바꾼다(지우고 새로).
   await assert.rejects(inShop((tx) => tx.query("UPDATE crm.wallet_entry SET unit_type = 'sessions' WHERE id = $1", [entry.id])), { code: '42501' });
 });
+
+test('053: 지갑 고친 내역은 같은 매장의 거래만 가리킨다 — 다른 매장 거래·없는 id는 23503 (옛 복합 FK 대신)', async () => {
+  const customerId = await customer();
+  const entry = await manual(customerId, 'payment', 1000);
+  const revision = (shopId, targetId) => database.withShop(shopId, (tx) => tx.query(
+    `INSERT INTO crm.event_log (shop_id, trace_id, event_type, result_code, actor, target_kind, target_id, expires_at, detail)
+     VALUES ($1, gen_random_uuid(), 'wallet_revision', 'edit', 'owner', 'wallet_entry', $2::uuid, NULL,
+             jsonb_build_object('seq', 1, 'before', '{}'::jsonb, 'after', '{}'::jsonb, 'actor_id', $2::text))`, [shopId, targetId]));
+  await assert.rejects(revision(otherShop, entry.id), { code: '23503' }, '다른 매장 거래');
+  await assert.rejects(revision(shop, randomUUID()), { code: '23503' }, '없는 거래');
+});
+
+test('053: 지갑 내역 권한 경계 — 발송기는 값(detail)을 못 읽고 영구 줄을 못 지우며, 앱·운영은 고치거나 지울 수 없다', async () => {
+  const customerId = await customer();
+  const entry = await manual(customerId, 'payment', 1000);
+  await patch(customerId, entry.id, { version: 1, value: 2000 });
+  const asRole = async (role, sql, params) => {
+    await admin.query('BEGIN');
+    try {
+      await admin.query(`SET LOCAL ROLE ${role}`);
+      await admin.query("SELECT set_config('app.shop_id', $1, true)", [shop]);
+      return await admin.query(sql, params);
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+  };
+  const where = "FROM crm.event_log WHERE event_type = 'wallet_revision' AND target_id = $1";
+  assert.equal((await asRole('bv_system', `SELECT value_changed ${where}`, [entry.id])).rows[0].value_changed, true);
+  await assert.rejects(asRole('bv_system', `SELECT detail ${where}`, [entry.id]), { code: '42501' });
+  const deleted = await asRole('bv_system', `DELETE ${where}`, [entry.id]).catch((error) => error);
+  assert.ok(deleted.code === '42501' || deleted.rowCount === 0, '발송기는 영구 줄을 지우지 못한다');
+  for (const role of ['bv_app', 'bv_ops']) {
+    await assert.rejects(asRole(role, `UPDATE crm.event_log SET result_code = 'void' WHERE event_type = 'wallet_revision' AND target_id = $1`, [entry.id]), { code: '42501' }, role);
+    await assert.rejects(asRole(role, `DELETE ${where}`, [entry.id]), { code: '42501' }, role);
+  }
+});

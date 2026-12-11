@@ -5,8 +5,8 @@
 --           detail = {version, before, after}. 예약 행이 바뀔 때 트리거(정의자)가 쓴다 — 앱은 직접 못 쓴다(013과 같다).
 -- 지갑 고친 내역: event_type 'wallet_revision', result_code = edit·void, target = 거래,
 --           detail = {seq, before, after, actor_id}. 금액·횟수·종류를 바꿨나(value_changed, D-156)는 계산 칸으로 둔다.
--- ASSUMPTION: 옛 표의 매장 포함 FK(거래 → wallet_entry)는 event_log에 둘 수 없다. 내역은 wallet.service가 매장 쓰기 잠금 안에서
---             같은 매장 거래를 읽은 뒤에만 남기고, 매장 격리는 event_log shop_scope가 지킨다.
+-- 옛 표의 매장 포함 FK(거래 → wallet_entry)는 event_log에 둘 수 없어, 넣을 때 같은 매장 거래가 있는지 트리거가 본다(23503, #263 리뷰).
+-- 거래는 지우지 않고(deleted_at) 표시만 하므로 나중에 대상이 사라지지 않는다.
 
 -- 1) detail 모양: 종류별로 검사한다(052의 동의 검사를 넓힌다).
 ALTER TABLE crm.event_log DROP CONSTRAINT event_log_detail_consent_only;
@@ -109,6 +109,20 @@ BEGIN
 END
 $$;
 REVOKE ALL ON FUNCTION crm.record_appointment_m1_event() FROM PUBLIC;
+
+-- 5) 지갑 내역의 대상 거래 검사(옛 복합 FK 대신). 정의자로 돌아 RLS와 상관없이 같은 매장·같은 id만 찾는다.
+CREATE FUNCTION crm.check_wallet_revision_target() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM crm.wallet_entry WHERE shop_id = NEW.shop_id AND id = NEW.target_id) THEN
+    RAISE EXCEPTION 'wallet revision must point to a wallet entry of the same shop' USING ERRCODE = '23503';
+  END IF;
+  RETURN NEW;
+END
+$$;
+REVOKE ALL ON FUNCTION crm.check_wallet_revision_target() FROM PUBLIC;
+CREATE TRIGGER event_log_wallet_revision_target BEFORE INSERT ON crm.event_log
+  FOR EACH ROW WHEN (NEW.event_type = 'wallet_revision') EXECUTE FUNCTION crm.check_wallet_revision_target();
 
 DROP TABLE crm.appointment_m1_event;
 DROP TABLE crm.wallet_entry_revision;
