@@ -83,11 +83,11 @@ test('다른 매장의 연락은 보이지 않고, 다른 매장 ID로 넣을 �
   });
 });
 
-test('본문 없는 연락, 파일 없는 녹음, 받지 않는 채널은 거절한다', async () => {
+test('본문 없는 연락, 파일 없는 원장 녹음, 받지 않는 채널은 거절한다', async () => {
   await database.withShop(shop, async (client) => {
     for (const [values, constraint] of [
       [{ raw_text: null }, 'inbound_contact_has_body'],
-      [{ channel: 'call', raw_text: '통화 요약만' }, 'inbound_contact_audio_has_file'],
+      [{ channel: 'voice', raw_text: '녹음 요약만' }, 'inbound_contact_audio_has_file'],
     ]) {
       await client.query('SAVEPOINT s');
       await assert.rejects(insert(client, shop, values), { code: '23514', constraint });
@@ -133,4 +133,34 @@ test('AI는 읽기만, 운영자는 처리 상태만 보고 번호·본문은 �
   } finally {
     await admin.query('ROLLBACK');
   }
+});
+
+test('전사는 처음 한 번만 채운다 — 채운 전사를 바꾸거나 지우면 23514 (절대 규칙 6)', async () => {
+  await database.withShop(shop, async (client) => {
+    const created = await insert(client, shop, { channel: 'voice', file_key: 'shops/test/audio-2.m4a', raw_text: null, counterpart_phone: null });
+    await client.query("UPDATE crm.inbound_contact SET transcript = '첫 전사' WHERE id = $1", [created.id]);
+    for (const value of ['고친 전사', null]) {
+      await client.query('SAVEPOINT s');
+      await assert.rejects(client.query('UPDATE crm.inbound_contact SET transcript = $2 WHERE id = $1', [created.id, value]),
+        { code: '23514', constraint: 'inbound_contact_original_final' });
+      await client.query('ROLLBACK TO SAVEPOINT s');
+    }
+  });
+});
+
+test('통화 기록은 녹음 없이 먼저 받고, 늦게 온 녹음 키를 한 번만 붙인다 (M3-R12, M10-R10)', async () => {
+  await database.withShop(shop, async (client) => {
+    const call = await insert(client, shop, { channel: 'call', raw_text: null, file_key: null, duration_ms: 65000 });
+    assert.equal(call.file_key, null);
+    const { rows: [attached] } = await client.query(
+      "UPDATE crm.inbound_contact SET file_key = 'shops/test/call-1.m4a' WHERE id = $1 RETURNING file_key, version", [call.id]);
+    assert.deepEqual(attached, { file_key: 'shops/test/call-1.m4a', version: 2 });
+    const sms = await insert(client, shop);
+    for (const [id, key] of [[call.id, 'shops/test/call-2.m4a'], [sms.id, 'shops/test/sms.m4a']]) {
+      await client.query('SAVEPOINT s');
+      await assert.rejects(client.query('UPDATE crm.inbound_contact SET file_key = $2 WHERE id = $1', [id, key]),
+        { code: '23514', constraint: 'inbound_contact_original_final' });
+      await client.query('ROLLBACK TO SAVEPOINT s');
+    }
+  });
 });
