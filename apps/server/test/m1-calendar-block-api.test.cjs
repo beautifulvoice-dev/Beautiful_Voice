@@ -31,7 +31,7 @@ before(async () => {
   Object.assign(process.env, env);
   await admin.connect();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic BA'), ($2, 'Synthetic BB')", [shopA, shopB]);
-  await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
+  await admin.query('INSERT INTO crm.shop_member (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
   await admin.query(`INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $3, '합성 고객', 'web_manual'), ($2, $4, '합성 B', 'web_manual')`,
     [customerA, customerB, shopA, shopB]);
   await admin.query(`INSERT INTO crm.staff (id, shop_id, name, active, created_at) VALUES
@@ -60,7 +60,7 @@ after(async () => {
     await admin.query('BEGIN');
     for (const table of ['calendar_block_staff', 'calendar_block']) await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     await admin.query('COMMIT');
-    for (const table of ['idempotency_key', 'appointment', 'staff', 'customer', 'shop_closure', 'user_membership']) {
+    for (const table of ['idempotency_key', 'appointment', 'staff', 'customer', 'shop_closure', 'shop_member']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);

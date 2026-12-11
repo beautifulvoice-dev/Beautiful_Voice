@@ -15,8 +15,8 @@ before(() => admin.connect());
 after(async () => {
   try {
     await admin.query(`DELETE FROM crm.owner_consent WHERE user_id IN
-      (SELECT user_id FROM crm.user_membership WHERE shop_id = ANY($1))`, [created]);
-    for (const table of ['owner_invite', 'sms_templates', 'user_membership']) {
+      (SELECT user_id FROM crm.shop_member WHERE shop_id = ANY($1))`, [created]);
+    for (const table of ['owner_invite', 'sms_templates', 'shop_member']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [created]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [created]);
@@ -54,7 +54,7 @@ test('명령 한 번으로 매장·설정 행·기본 문자 양식·원장 자�
   // 기본 문구(정본 부록 91.1, D-96·D-116)는 빈 메뉴 대체 문구(D-123, @bv/sms)와 같다.
   const templates = await admin.query('SELECT template_key, body FROM crm.sms_templates WHERE shop_id = $1', [shopId]);
   assert.deepEqual(Object.fromEntries(templates.rows.map(({ template_key, body }) => [template_key, body])), { ...DEFAULT_SMS_TEMPLATES });
-  const { rows: [owner] } = await admin.query('SELECT user_id, kakao_user_id FROM crm.user_membership WHERE shop_id = $1', [shopId]);
+  const { rows: [owner] } = await admin.query('SELECT user_id, kakao_user_id FROM crm.shop_member WHERE shop_id = $1', [shopId]);
   assert.ok(owner.user_id);
   assert.equal(owner.kakao_user_id, null, '원장 카카오 계정은 초대를 쓸 때 묶인다');
   assert.match(invite.token, /^[A-Za-z0-9_-]{43}$/);
@@ -84,7 +84,7 @@ test('초대를 다시 발급하면 이전 초대는 무효가 되고 새 초대
 
 test('원장이 이미 연결된 매장에는 초대를 다시 발급하지 않는다', async () => {
   const { shopId } = await open();
-  await admin.query("UPDATE crm.user_membership SET kakao_user_id = '9900000001' WHERE shop_id = $1", [shopId]);
+  await admin.query("UPDATE crm.shop_member SET kakao_user_id = '9900000001' WHERE shop_id = $1", [shopId]);
   await assert.rejects(asProvisioner((client) => reissueOwnerInvite(client, shopId)), { code: 'OWNER_ALREADY_LINKED' });
   await assert.rejects(asProvisioner((client) => reissueOwnerInvite(client, '00000000-0000-4000-8000-000000000000')),
     { code: 'SHOP_NOT_FOUND' });
@@ -219,7 +219,7 @@ test('D-131: 없는 매장이면 SHOP_NOT_FOUND이고 아무것도 남지 않는
 
 test('D-131: 앱 역할은 운영자 동의(source operator)를 쓸 수 없고, 운영 역할은 원장 자리 밖 사용자에게 쓸 수 없다', async () => {
   const { shopId } = await open();
-  const { rows: [{ user_id: userId }] } = await admin.query('SELECT user_id FROM crm.user_membership WHERE shop_id = $1', [shopId]);
+  const { rows: [{ user_id: userId }] } = await admin.query('SELECT user_id FROM crm.shop_member WHERE shop_id = $1', [shopId]);
   await admin.query('BEGIN');
   try {
     await admin.query('SET LOCAL ROLE bv_app');

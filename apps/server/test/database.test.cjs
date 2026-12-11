@@ -20,13 +20,13 @@ test('the app role can read and change only its current shop', async () => {
       shopA, shopB, 'Synthetic A', 'Synthetic B',
     ]);
     await admin.query(
-      "INSERT INTO crm.user_membership (shop_id, user_id, kakao_user_id) VALUES ($1, $3, '123'), ($2, $4, '456')",
+      "INSERT INTO crm.shop_member (shop_id, user_id, kakao_user_id) VALUES ($1, $3, '123'), ($2, $4, '456')",
       [shopA, shopB, memberA, memberB],
     );
 
     await unscoped.connect();
     assert.equal((await unscoped.query('SELECT id FROM crm.shop')).rowCount, 0);
-    assert.equal((await unscoped.query('SELECT id FROM crm.user_membership')).rowCount, 0);
+    assert.equal((await unscoped.query('SELECT id FROM crm.shop_member')).rowCount, 0);
 
     await db.onModuleInit();
     assert.deepEqual(await db.findKakaoOwner('123'), { userId: memberA, shopId: shopA });
@@ -38,16 +38,16 @@ test('the app role can read and change only its current shop', async () => {
 
     await unscoped.query('BEGIN');
     await unscoped.query("SELECT set_config('app.authenticated_user_id', $1, true)", [memberA]);
-    assert.deepEqual((await unscoped.query('SELECT shop_id FROM crm.user_membership')).rows, [
+    assert.deepEqual((await unscoped.query('SELECT shop_id FROM crm.shop_member')).rows, [
       { shop_id: shopA },
     ]);
     assert.equal((await unscoped.query('SELECT id FROM crm.shop')).rowCount, 0);
     await unscoped.query("SELECT set_config('app.shop_id', $1, true)", [shopB]);
-    assert.deepEqual((await unscoped.query('SELECT shop_id FROM crm.user_membership')).rows, [
+    assert.deepEqual((await unscoped.query('SELECT shop_id FROM crm.shop_member')).rows, [
       { shop_id: shopB },
     ]);
     await unscoped.query('COMMIT');
-    assert.equal((await unscoped.query('SELECT id FROM crm.user_membership')).rowCount, 0);
+    assert.equal((await unscoped.query('SELECT id FROM crm.shop_member')).rowCount, 0);
 
     await db.withShop(shopA, async (client) => {
       const setHours = (shop) => client.query(
@@ -55,7 +55,7 @@ test('the app role can read and change only its current shop', async () => {
       assert.deepEqual((await setHours(shopA)).rows, [{ pre_visit_hours: 12 }]);
       assert.equal((await setHours(shopB)).rowCount, 0);
       assert.deepEqual((await client.query('SELECT id FROM crm.shop')).rows, [{ id: shopA }]);
-      assert.deepEqual((await client.query('SELECT user_id FROM crm.user_membership')).rows, [
+      assert.deepEqual((await client.query('SELECT user_id FROM crm.shop_member')).rows, [
         { user_id: memberA },
       ]);
       assert.equal((await client.query('UPDATE crm.shop SET name = $1', ['Updated A'])).rowCount, 1);
@@ -74,7 +74,7 @@ test('the app role can read and change only its current shop', async () => {
     assert.equal(receipt.consent_text, consent.text);
     assert.ok(receipt.accepted_at instanceof Date);
     await assert.rejects(
-      db.withShop(shopA, (client) => client.query('DELETE FROM crm.user_membership')),
+      db.withShop(shopA, (client) => client.query('DELETE FROM crm.shop_member')),
       { code: '42501' },
     );
 
@@ -84,13 +84,13 @@ test('the app role can read and change only its current shop', async () => {
       ]);
     });
 
-    await admin.query('UPDATE crm.user_membership SET user_id = $1 WHERE shop_id = $2', [memberA, shopB]);
+    await admin.query('UPDATE crm.shop_member SET user_id = $1 WHERE shop_id = $2', [memberA, shopB]);
     assert.equal(await db.findOwnerShop(memberA), null);
   } finally {
     await db.onModuleDestroy();
     await unscoped.end();
     await admin.query('DELETE FROM crm.owner_consent WHERE user_id IN ($1, $2)', [memberA, memberB]);
-    await admin.query('DELETE FROM crm.user_membership WHERE shop_id IN ($1, $2)', [shopA, shopB]);
+    await admin.query('DELETE FROM crm.shop_member WHERE shop_id IN ($1, $2)', [shopA, shopB]);
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
     await admin.end();
   }

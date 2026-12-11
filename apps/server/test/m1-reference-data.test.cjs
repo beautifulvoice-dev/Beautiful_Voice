@@ -20,7 +20,7 @@ test('M1 reference data is private to its shop and staff are not login members',
       await client.query("INSERT INTO crm.menu (shop_id, name, default_duration_min, default_cleanup_min) VALUES ($1, 'Synthetic menu', 60, 20)", [shopA]);
       await client.query("INSERT INTO crm.customer (shop_id, name, created_source) VALUES ($1, 'Synthetic customer', 'web_manual'), ($1, 'Synthetic customer', 'web_manual')", [shopA]);
       await client.query("INSERT INTO crm.shop_closure (shop_id, kind, weekday) VALUES ($1, 'weekly', 7)", [shopA]);
-      assert.equal((await client.query('SELECT id FROM crm.user_membership')).rowCount, 0);
+      assert.equal((await client.query('SELECT id FROM crm.shop_member')).rowCount, 0);
       assert.equal((await client.query('SELECT name FROM crm.customer')).rowCount, 2);
       for (const table of ['menu', 'staff', 'customer']) {
         const { rows, rowCount } = await client.query(

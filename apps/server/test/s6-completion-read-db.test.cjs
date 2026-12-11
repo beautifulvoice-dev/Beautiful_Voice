@@ -31,7 +31,7 @@ before(async () => {
 after(async () => {
   await db.onModuleDestroy();
   try {
-    for (const table of ['action_cards','wallet_entry','customer_pass','appointment','customer','menu','sms_templates','user_membership']) {
+    for (const table of ['action_cards','wallet_entry','customer_pass','appointment','customer','menu','sms_templates','shop_member']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
@@ -169,7 +169,7 @@ test('HTTP 목록·미리 보기는 쿠키와 Bearer의 검증된 매장을 쓰�
   const { AppModule } = require('../dist/app.module.js');
   const { signCookie, APP_SESSION_PURPOSE } = require('../dist/owner-session.js');
   const [owner, otherOwner] = [randomUUID(), randomUUID()];
-  await admin.query('INSERT INTO crm.user_membership (shop_id,user_id) VALUES ($1,$2),($3,$4)', [shop, owner, otherShop, otherOwner]);
+  await admin.query('INSERT INTO crm.shop_member (shop_id,user_id) VALUES ($1,$2),($3,$4)', [shop, owner, otherShop, otherOwner]);
   const { id } = await fixture();
   const key = Buffer.alloc(32, 0x73);
   Object.assign(process.env, { BV_OWNER_CONSENT_VERSION: '', BV_OWNER_CONSENT_TEXT: '',

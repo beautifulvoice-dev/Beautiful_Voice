@@ -117,7 +117,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     return this.inTransaction(async (client) => {
       await client.query(`SELECT set_config('app.authenticated_user_id', $1::uuid::text, true)`, [authenticatedUserId]);
       const { rows } = await client.query<{ shop_id: string }>(
-        `SELECT shop_id FROM crm.user_membership WHERE user_id = $1::uuid LIMIT 2`,
+        `SELECT shop_id FROM crm.shop_member WHERE user_id = $1::uuid LIMIT 2`,
         [authenticatedUserId],
       );
       return rows.length === 1 ? rows[0].shop_id : null;
@@ -129,7 +129,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     return this.inTransaction(async (client) => {
       await client.query(`SELECT set_config('app.authenticated_kakao_id', $1, true)`, [kakaoId]);
       const { rows: [owner] } = await client.query<{ user_id: string; shop_id: string }>(
-        'SELECT user_id, shop_id FROM crm.user_membership WHERE kakao_user_id = $1',
+        'SELECT user_id, shop_id FROM crm.shop_member WHERE kakao_user_id = $1',
         [kakaoId],
       );
       return owner ? { userId: owner.user_id, shopId: owner.shop_id } : null;
@@ -189,7 +189,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
       await client.query("SELECT set_config('app.authenticated_user_id', $1::uuid::text, true)", [session.user_id]);
       const { rows: memberships } = await client.query<{ shop_id: string }>(
-        'SELECT shop_id FROM crm.user_membership WHERE user_id = $1 LIMIT 2', [session.user_id]);
+        'SELECT shop_id FROM crm.shop_member WHERE user_id = $1 LIMIT 2', [session.user_id]);
       if (memberships.length !== 1 || memberships[0]!.shop_id !== session.shop_id) return null;
 
       let expiresAt = session.expires_at;
