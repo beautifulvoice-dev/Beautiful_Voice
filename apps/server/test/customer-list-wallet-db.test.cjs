@@ -45,10 +45,11 @@ before(async () => {
   await admin.connect();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic List Wallet A'), ($2, 'Synthetic List Wallet B')", [shopA, shopB]);
   await admin.query('INSERT INTO crm.shop_member (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
-  await admin.query(`INSERT INTO crm.customer (id, shop_id, name, active, created_source) VALUES
-    ($1, $6, '지갑줄 합성 가', true, 'web_manual'), ($2, $6, '지갑줄 합성 나', true, 'web_manual'),
-    ($3, $6, '지갑줄 합성 다', true, 'web_manual'), ($4, $6, '지갑줄 합성 라', false, 'web_manual'),
-    ($5, $7, '지갑줄 합성 B', true, 'web_manual')`, [rich, empty, onlyOther, hidden, customerB, shopA, shopB]);
+  // 숨긴 고객은 deactivated_at이 있어야 한다(CHECK active = (deactivated_at IS NULL)).
+  await admin.query(`INSERT INTO crm.customer (id, shop_id, name, active, deactivated_at, created_source) VALUES
+    ($1, $6, '지갑줄 합성 가', true, NULL, 'web_manual'), ($2, $6, '지갑줄 합성 나', true, NULL, 'web_manual'),
+    ($3, $6, '지갑줄 합성 다', true, NULL, 'web_manual'), ($4, $6, '지갑줄 합성 라', false, now(), 'web_manual'),
+    ($5, $7, '지갑줄 합성 B', true, NULL, 'web_manual')`, [rich, empty, onlyOther, hidden, customerB, shopA, shopB]);
   await admin.query(`INSERT INTO crm.appointment (id, shop_id, customer_id, start_at, duration_min, status, created_source)
     VALUES ($1, $2, $3, now() - interval '2 days', 60, 'completed', 'web_manual')`, [appointmentId, shopA, rich]);
   // 숨긴(is_active false) 횟수권은 대표였어도 목록에 나오지 않는다. 대표 없이 일반 횟수권만 있으면 비운다.
