@@ -1,7 +1,7 @@
 // 고객 화면(C-03)이 쓰는 데이터 모양과 표시 규칙.
 // 고객 필드는 @bv/customers와 같다: 이름(필수)·전화·메모·생년월일·거주지(BEA-172, 명세 1 §2.3).
 // rev.3.1: 거주지는 neighborhood(화면 이름 "거주지"), 특이사항은 누적 기록으로 — memo·address는 단계적 폐기(설계 D10).
-import type { CustomerValues } from '@bv/customers';
+import { nameKey, type CustomerValues } from '@bv/customers';
 
 export interface Customer extends CustomerValues {
   id: string;
@@ -93,3 +93,21 @@ export function formatBirthdate(ymd: string): string {
 const seoulYmd = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' });
 /** 매장 날짜 기준 오늘 "YYYY-MM-DD"(절대 규칙 7, 서울 고정). 생년월일 달력의 끝 날짜로 쓴다. */
 export const shopToday = (now: Date = new Date()) => seoulYmd.format(now);
+
+const INITIALS = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
+/** 이름의 초성 줄(서버 055 crm.hangul_initials와 같은 규칙): 완성형 음절은 초성 자모로, 띄어쓰기는 지우고, 나머지는 소문자. */
+export function hangulInitials(text: string): string {
+  return [...text.toLowerCase().replace(/\s/gu, '')]
+    .map((ch) => {
+      const code = ch.codePointAt(0)! - 0xac00;
+      return code >= 0 && code <= 0xd7a3 - 0xac00 ? INITIALS[Math.floor(code / 588)] : ch;
+    })
+    .join('');
+}
+
+/** 검색어로 찾은 고객이 이름은 안 맞고 동네로만 맞았는가 — 목록 줄에 동네를 덧붙여 왜 나왔는지 보인다(설계 D6). */
+export function foundByNeighborhood(customer: { name: string; neighborhood?: string | null }, query: string): boolean {
+  const q = nameKey(query);
+  if (!q || !customer.neighborhood || nameKey(customer.name).includes(q)) return false;
+  return nameKey(customer.neighborhood).includes(q);
+}

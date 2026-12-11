@@ -17,7 +17,7 @@ import { useOptionalSession } from '@/features/auth/session';
 import { FAKE_API } from '@/lib/apiMode';
 import { http } from '@/lib/http';
 import { createHttpCustomerApi } from './httpApi';
-import type { Customer, CustomerDetail, CustomerNote, Visit } from './model';
+import { hangulInitials, type Customer, type CustomerDetail, type CustomerNote, type Visit } from './model';
 import { seedCustomers, seedCustomersWithScene } from './mockData';
 
 export class CustomerValidationError extends Error {
@@ -137,14 +137,27 @@ export function createMemoryCustomerApi(seed: MemorySeed = seedCustomers()): Cus
     if (c.memo && !notes[c.id]) notes[c.id] = [{ id: `n-mig-${c.id}`, content: c.memo, createdAt: '2026-11-01T00:00:00Z' }];
   }
   let nextNote = 1;
+  // 서버 검색(M6-R11)과 같은 규칙: 이름 1 → 초성 2(자음만 친 검색어) → 번호 뒷자리 4자리 이상·전체 번호 3 → 동네 4, 같은 순위는 이름순.
   const search = (query: string, keep: (c: Customer) => boolean) => {
     const q = query.trim();
     const key = nameKey(q);
+    const jamo = q.replace(/\s/gu, '');
+    const initials = /^[ㄱ-ㅎ]+$/u.test(jamo) ? jamo : null;
     const digits = q.replace(/\D/g, '');
+    const rank = (c: Customer) => {
+      if (!q) return 0;
+      if (nameKey(c.name).includes(key)) return 1;
+      if (initials && hangulInitials(c.name).includes(initials)) return 2;
+      if (digits.length >= 4 && (c.phone ?? '').endsWith(digits)) return 3;
+      if (c.neighborhood && nameKey(c.neighborhood).includes(key)) return 4;
+      return null;
+    };
     return customers
       .filter(keep)
-      .filter((c) => !q || nameKey(c.name).includes(key) || (digits.length >= 3 && (c.phone ?? '').includes(digits)))
-      .sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+      .map((c) => ({ c, r: rank(c) }))
+      .filter((x): x is { c: Customer; r: number } => x.r !== null)
+      .sort((a, b) => a.r - b.r || a.c.name.localeCompare(b.c.name, 'ko'))
+      .map((x) => x.c);
   };
   const pushNote = (customerId: string, content: string) => {
     const note: CustomerNote = { id: `n-mem-${nextNote++}`, content, createdAt: new Date().toISOString() };
