@@ -68,11 +68,14 @@ test('the app role can read and change only its current shop', async () => {
     await db.recordOwnerConsent(memberA, consent);
     assert.equal(await db.ownerConsentAccepted(memberA, consent.version), true);
     assert.equal(await db.ownerConsentAccepted(memberB, consent.version), false);
-    const { rows: [receipt] } = await admin.query(
-      'SELECT consent_text, accepted_at FROM crm.owner_consent WHERE user_id = $1', [memberA],
+    const { rows: receipts } = await admin.query(
+      "SELECT detail, actor, recorded_at, expires_at FROM crm.event_log WHERE shop_id = $1 AND event_type = 'owner_consent'", [shopA],
     );
-    assert.equal(receipt.consent_text, consent.text);
-    assert.ok(receipt.accepted_at instanceof Date);
+    assert.equal(receipts.length, 1, '같은 판은 한 줄');
+    assert.deepEqual(receipts[0].detail, { version: consent.version, text: consent.text });
+    assert.equal(receipts[0].actor, 'owner');
+    assert.equal(receipts[0].expires_at, null, '동의는 영구 보관');
+    assert.ok(receipts[0].recorded_at instanceof Date);
     await assert.rejects(
       db.withShop(shopA, (client) => client.query('DELETE FROM crm.shop_member')),
       { code: '42501' },
@@ -89,7 +92,7 @@ test('the app role can read and change only its current shop', async () => {
   } finally {
     await db.onModuleDestroy();
     await unscoped.end();
-    await admin.query('DELETE FROM crm.owner_consent WHERE user_id IN ($1, $2)', [memberA, memberB]);
+    await admin.query('DELETE FROM crm.event_log WHERE shop_id IN ($1, $2)', [shopA, shopB]);
     await admin.query('DELETE FROM crm.shop_member WHERE shop_id IN ($1, $2)', [shopA, shopB]);
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
     await admin.end();
