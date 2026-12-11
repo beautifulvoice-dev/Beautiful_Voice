@@ -1,5 +1,5 @@
 // 고객 상세 (W6, BEA-172·174). 디자인(11/20 인계 w5.png "W6 고객 상세"):
-// 머리(큰 이름 · 전화) · 버튼 · 폰은 탭 [정보 · 기록 · 예약 · 지갑 · 문자].
+// 머리(큰 이름 · 전화) · 버튼 · 폰은 탭 [지갑·기록(처음) · 예약 · 정보 · 문자] — 기록 사항은 지갑 바로 아래(정본 M6-R12).
 // 웹(≥768)은 디자인 D-1(설계 2026-11-29 ⑧): 목록과 같은 흰 시트 안에서 카드 없이 1px 선으로 한 줄 — 지갑 → 기록 사항 → 예약 → 보조 정보(펼치기).
 // 웹에는 "문자 준비 중" 칸을 두지 않는다(머리의 문자 버튼이 자리).
 // 예약 칸: "다가오는 예약"(예정) 카드와 "지난 방문"(시각 옆 완료·취소·노쇼 글자, 노쇼 행은 연한 빨강 — 디자인 D-2). 되돌린(voided) 예약은 보이지 않는다(명세 1 §3.3).
@@ -332,26 +332,24 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
           {info}
         </div>
       ) : (
-        <Tabs.Root defaultValue="visits">
+        // 정본 M6-R12·ST-M6-21: 고객을 열면 지갑과 바로 아래 기록 사항이 먼저 보인다(rev.3.1 앱 시안 "지갑 요약 + 기록 사항 강조").
+        <Tabs.Root defaultValue="wallet">
           <Tabs.List>
-            <Tabs.Trigger value="info">정보</Tabs.Trigger>
-            <Tabs.Trigger value="notes">기록</Tabs.Trigger>
+            <Tabs.Trigger value="wallet">지갑·기록</Tabs.Trigger>
             <Tabs.Trigger value="visits">예약</Tabs.Trigger>
-            <Tabs.Trigger value="wallet">지갑</Tabs.Trigger>
+            <Tabs.Trigger value="info">정보</Tabs.Trigger>
             <Tabs.Trigger value="messages">문자</Tabs.Trigger>
             <Tabs.Indicator />
           </Tabs.List>
-          <Tabs.Content value="info" className="pt-4">
-            {info}
-          </Tabs.Content>
-          <Tabs.Content value="notes" className="pt-4">
+          <Tabs.Content value="wallet" className="pt-4">
+            {wallet}
             {notes}
           </Tabs.Content>
           <Tabs.Content value="visits" className="pt-4">
             {visits}
           </Tabs.Content>
-          <Tabs.Content value="wallet" className="pt-4">
-            {wallet}
+          <Tabs.Content value="info" className="pt-4">
+            {info}
           </Tabs.Content>
           <Tabs.Content value="messages" className="pt-4">
             {messages}
@@ -439,9 +437,12 @@ function NotesCard({ customerId }: { customerId: string }) {
   return (
     <DetailSection
       title="기록 사항"
+      emphasis
+      // 시안 "기록 사항 3건": 읽은 만큼 센다 — 더 있으면 "N건+".
+      count={items && items.length > 0 && `${items.length}건${cursor ? '+' : ''}`}
       action={!writing && (
         <button type="button" className="text-sm font-semibold text-brand-text" onClick={() => setWriting(true)}>
-          + 추가
+          + 기록 추가
         </button>
       )}
     >
@@ -449,6 +450,7 @@ function NotesCard({ customerId }: { customerId: string }) {
         <div className="mb-3 flex flex-col gap-2">
           <textarea
             aria-label="새 기록"
+            placeholder="시술 특이사항·압 세기·주의사항"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             rows={2}
