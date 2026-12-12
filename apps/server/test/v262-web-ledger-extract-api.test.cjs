@@ -10,7 +10,7 @@ const { Logger, Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const { DatabaseService } = require('../dist/database.service.js');
 const { LedgerImportController } = require('../dist/ledger-import/ledger-import.controller.js');
-const { LEDGER_READER, ReaderUnavailable } = require('../dist/ledger-import/ledger-reader.js');
+const { LEDGER_READER, parseReading, ReaderUnavailable } = require('../dist/ledger-import/ledger-reader.js');
 const { signCookie } = require('../dist/owner-session.js');
 
 const SECRET = 'ef'.repeat(32);
@@ -162,4 +162,11 @@ test('로그인하지 않으면 401이고 사진을 읽지 않는다', async () 
   const res = await fetch(`${base}/api/ledger-imports/extract`, { method: 'POST', headers: { 'Idempotency-Key': randomUUID() }, body: form });
   assert.equal(res.status, 401);
   assert.equal(reads.length, 0);
+});
+
+test('모델 답 모양이 다르거나 읽을 수 없다고 하면 그 사진은 실패(null)', () => {
+  assert.equal(parseReading('not json'), null);
+  assert.equal(parseReading('{"readable": false, "customers": []}'), null);
+  assert.equal(parseReading('{"customers": {}}'), null);
+  assert.deepEqual(parseReading('```json\n{"readable": true, "customers": [{"name": "박노을"}, 3]}\n```'), [{ name: '박노을' }]);
 });
