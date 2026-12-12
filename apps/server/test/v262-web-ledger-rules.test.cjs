@@ -19,6 +19,8 @@ test('횟수 읽는 법 4가지: 남은 횟수는 코드가 계산하고, 모르
   assert.equal(passRemaining({ total: null, mark: 3 }, 'paren_used'), null, '전체 횟수를 모르면 쓴 횟수로 계산할 수 없다');
   assert.equal(passRemaining({ total: 5, mark: 8 }, 'strokes_used'), null, '쓴 횟수가 전체보다 많으면 잘못 읽은 것');
   assert.equal(passRemaining({ total: 10, mark: null }, 'paren_remaining'), null);
+  assert.equal(passRemaining({ total: 5, mark: 8 }, 'paren_remaining'), null, '남은 횟수도 전체보다 많으면 잘못 읽은 것');
+  assert.equal(passRemaining({ total: null, mark: 4 }, 'strike_last_remaining'), 4, '남은 횟수 방식은 전체를 몰라도 된다');
 });
 
 test('잔액 = 마지막 적힌 잔액 − 그 뒤 방문(〃는 윗줄, 취소선·현장 결제는 빼지 않음). 계산했으면 노랑', () => {
@@ -73,4 +75,21 @@ test('번호 형식이 아니면 읽은 그대로 두고 노랑, 위치가 0~1 �
   assert.equal(row.phone, '010-12');
   assert.equal(row.box, null);
   assert.deepEqual(row.unsure, ['phone']);
+});
+
+test('마지막 방문 뒤에 적힌 입금도 잔액에 넣는다(노랑)', () => {
+  const customer = {
+    visits: [{ line: 1, amount: '10,000' }],
+    memos: [{ fromLine: 1, toLine: 1, text: '잔액 90,000' }, { fromLine: 2, toLine: 2, text: '50,000 입금' }],
+  };
+  assert.deepEqual(prepaidBalance(customer), { value: 140000, sure: false });
+  assert.deepEqual(prepaidBalance({ memos: [{ fromLine: 1, toLine: 1, text: '입금 50,000' }] }), { value: 50000, sure: false });
+});
+
+test('적힌 잔액 사이에 금액을 못 읽은 방문이 있으면 검산할 수 없어 노랑', () => {
+  const customer = {
+    visits: [{ line: 1, amount: '10,000' }, { line: 2, amount: '?' }, { line: 3, amount: '10,000' }],
+    memos: [{ fromLine: 1, toLine: 1, text: '잔액 100,000' }, { fromLine: 3, toLine: 3, text: '잔액 900,000' }],
+  };
+  assert.deepEqual(prepaidBalance(customer), { value: 900000, sure: false });
 });

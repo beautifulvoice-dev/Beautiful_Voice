@@ -38,10 +38,10 @@ export function readMoney(text: unknown): number | null {
 /** 남은 횟수. AI는 표기 숫자(mark)와 전체 횟수(total)만 옮기고, 읽는 법에 따라 여기서 계산한다. 모르면 null. */
 export function passRemaining(pass: RawPass, rule: TallyRule): number | null {
   const mark = Number.isInteger(pass.mark) && pass.mark! >= 0 ? pass.mark! : null;
-  if (mark === null) return null;
-  if (rule === 'paren_remaining' || rule === 'strike_last_remaining') return mark;
   const total = Number.isInteger(pass.total) ? pass.total! : null;
-  return total === null || mark > total ? null : total - mark; // 쓴 횟수 → 전체에서 뺀다. 넘치면 비워서 노랑
+  if (mark === null || (total !== null && mark > total)) return null; // 전체보다 크면 잘못 읽은 것 → 비워서 노랑
+  if (rule === 'paren_remaining' || rule === 'strike_last_remaining') return mark;
+  return total === null ? null : total - mark; // 쓴 횟수 → 전체에서 뺀다
 }
 
 interface Anchor { line: number; balance: number; deposit: number; marked: boolean; sure: boolean }
@@ -120,14 +120,16 @@ export function prepaidBalance(customer: RawCustomer): { value: number | null; s
   const amounts = visitAmounts(visits);
   const last = anchors.at(-1);
   const from = last?.line ?? 0;
-  const d = delta(visits, amounts, changes, from, Math.max(0, ...visits.map((v) => v.line)));
+  // 끝은 마지막 방문·입금 메모 가운데 아래쪽(마지막 방문 뒤에 적힌 입금도 넣는다)
+  const d = delta(visits, amounts, changes, from, Math.max(0, ...visits.map((v) => v.line), ...changes.map((c) => c.line)));
   const computed = (last?.balance ?? 0) + d.sum;
   const value = computed < 0 ? (last?.balance ?? null) : computed;
   // 장부 안 검산: 적힌 잔액끼리 모두. 메모가 줄 사이에 걸쳐 적히니 앞뒤 한 줄 어긋남까지는 맞은 걸로 본다.
+  // 사이에 금액을 못 읽은 방문이 있으면 검산할 수 없으니 맞은 걸로 치지 않는다(노랑).
   const consistent = anchors.slice(1).every((anchor, i) => {
     const prev = anchors[i]!;
     const tries = [0, -1, 1].flatMap((x) => [0, -1, 1].map((y) => delta(visits, amounts, changes, prev.line + x, anchor.line + y)));
-    return tries.some((t) => t.unknown) || tries.some((t) => prev.balance + t.sum + anchor.deposit === anchor.balance);
+    return tries.some((t) => !t.unknown && prev.balance + t.sum + anchor.deposit === anchor.balance);
   });
   const sure = !!last && last.marked && last.sure && computed >= 0 && consistent && d.counted === 0 && d.unknown === 0 && d.repeated === 0
     && !unclear.some((line) => line > from) && !changes.some((c) => c.line > from);
