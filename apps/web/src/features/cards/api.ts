@@ -12,10 +12,10 @@ export type HomeCard = BookingCard | InquiryCard | CancelSmsCard;
  * 취소 문자 카드(D-143·D-144, M7-F13): 카드 수락으로 넣은 예약을 되돌렸는데 손님이 확정·사전 안내 문자를 이미 받았을 때 한 장.
  * ASSUMPTION(D-143): 계약은 아직 없다(서버 담당이 정한다) — 종류 이름·칸·수락 결과는 웹 가정이고, 정해지면 여기와 어댑터만 맞춘다.
  */
-export interface CancelSmsCard extends Pick<BookingCard, 'id' | 'status' | 'cardVersion'> {
+export interface CancelSmsCard extends Pick<BookingCard, 'id' | 'status' | 'cardVersion' | 'expiresAt'> {
   kind: 'booking_revert_sms';
   customer: Pick<CardCustomer, 'name'>;
-  /** 되돌린 예약. 이 시각이 지나면 카드는 알림 없이 만료된다(D-144). */
+  /** 되돌린 예약. 만료 시각(expiresAt, 계약의 카드 공통 칸)은 이 예약 시각과 같다 — 지나면 알림 없이 만료(D-144). */
   appointment: { id: string; startAt: string };
   /** 서버가 만든 발송 문구 그대로 — 웹은 보여 주기만 한다. */
   smsText: string;

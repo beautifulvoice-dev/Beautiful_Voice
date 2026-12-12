@@ -49,7 +49,7 @@ export function seedHomeCards(today = shopDate(Date.now())): HomeCard[] {
     booking(208, { summary: '두피 케어 예약되나요', customer: { id: null, name: '고객V', phone: '01000000208', hidden: false },
       startAt: at(3, '11:00'), menuCheck: true, menuText: '두피 케어' }),
     // 취소 문자 카드(D-143): 되돌리기 가짜 저장소(revertMock)의 고객B 예약 id(901)·카드 id(961)과 맞춘다. 문구는 가짜 예시다(실제 문구는 서버가 만든다).
-    { id: id(961), kind: 'booking_revert_sms', status: 'pending', cardVersion: 1, customer: { name: '고객B' }, appointment: { id: id(901), startAt: at(1, '11:00') },
+    { id: id(961), kind: 'booking_revert_sms', status: 'pending', cardVersion: 1, expiresAt: at(1, '11:00'), customer: { name: '고객B' }, appointment: { id: id(901), startAt: at(1, '11:00') },
       smsText: `[가짜 매장] 고객B님, ${shortDate(addDays(today, 1))} 11:00 예약 취소 안내 문자예요. (가짜 미리 보기)` },
   ];
 }

@@ -105,7 +105,7 @@ describe('홈 — 실제 API로 읽은 예약·문의 카드', () => {
     // 예약 변경·취소 카드(A6)는 아직 그리지 않는다 — 목록에 섞여 와도 건너뛴다.
     const change = { ...base, id: 'x1', kind: 'booking_change', cardVersion: 1, summary: '시간을 바꾸고 싶어요', customer: { id: 'c9', name: '고객X', phone: null, hidden: false } };
     // 취소 문자 카드(D-143)는 실제 API에 수락 주소가 아직 없다 — 서버가 내려 줘도 보이지 않는다.
-    const cancelSms = { id: 'x2', kind: 'booking_revert_sms', status: 'pending', cardVersion: 1, customer: { name: '고객Y' }, appointment: { id: 'a9', startAt: '2026-12-10T02:00:00Z' }, smsText: '가짜 문구' };
+    const cancelSms = { id: 'x2', kind: 'booking_revert_sms', status: 'pending', cardVersion: 1, expiresAt: '2026-12-10T02:00:00Z', customer: { name: '고객Y' }, appointment: { id: 'a9', startAt: '2026-12-10T02:00:00Z' }, smsText: '가짜 문구' };
     let pending: unknown[] = [booking, change, cancelSms, inquiry];
     const server = serve(({ method }) => {
       if (method === 'GET') return ok({ actions: pending, nextCursor: null });
