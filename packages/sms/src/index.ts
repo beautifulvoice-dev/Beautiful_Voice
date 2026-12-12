@@ -1,4 +1,4 @@
-export type SmsTemplateSlot = 'pre_visit' | 'post_session' | 'post_amount' | 'post_general' | 'confirm_booking';
+export type SmsTemplateSlot = 'pre_visit' | 'post_session' | 'post_amount' | 'post_general' | 'confirm_booking' | 'confirm_change';
 
 export const VARIABLE_KEYS = {
   '고객 이름': 'customerName',
@@ -30,6 +30,8 @@ export const ALLOWED: Readonly<Record<SmsTemplateSlot, readonly VariableKey[]>> 
   post_amount: [...COMMON, ...BALANCES, 'deductedAmount'],
   post_general: COMMON,
   confirm_booking: COMMON,
+  // 확정 문구 변수는 매장 이름·고객 이름·예약 날짜·시간 셋(2.6.2 웹 명세 2.7, 예약 확정 틀과 같은 셋).
+  confirm_change: ['shopName', 'customerName', 'appointmentStart'],
 };
 
 const SMS_MAX_BYTES = 90;
@@ -76,6 +78,8 @@ export const DEFAULT_SMS_TEMPLATES: Readonly<Record<SmsTemplateSlot, string>> = 
   post_general: VISIT_THANKS,
   // 등록 확정 문자(M7-F1, S5-R1). 매장 양식 칸은 아직 없다(M7-F10) — 서버가 이 기본 문구로 보낸다.
   confirm_booking: '[{매장 이름}] {고객 이름}님, {예약 날짜·시간} 예약되었습니다. 감사합니다.',
+  // 변경 확정 문자(M7-R10, D-79·D-160). 064 `crm.default_sms_templates()`와 같다.
+  confirm_change: '[{매장 이름}] {고객 이름}님, 예약이 {예약 날짜·시간}으로 변경되었습니다.',
 };
 
 /** Use the same renderer for a preview and for rendering immediately before queueing. */

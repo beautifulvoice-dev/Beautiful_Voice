@@ -147,8 +147,15 @@ test('default templates are valid, use only the four 91.1 variables, and fit in 
   for (const [slot, body] of Object.entries(sms.DEFAULT_SMS_TEMPLATES)) {
     assert.equal(validateSmsTemplate(slot, body).ok, true, slot);
     for (const [token] of body.matchAll(/\{[^{}]*\}/gu)) assert.match(token, four, slot);
-    // 등록 확정 문구(부록 91.1)는 "예약되었습니다. 감사합니다."가 길어 이 예시 값에서 90바이트를 넘는다 — 문구는 PM 확정본 그대로 두고 LMS를 허용한다.
-    if (slot !== 'confirm_booking') assert.equal(renderSmsTemplate(slot, body, visit).value.messageType, 'SMS', slot);
+    // 확정 문구(부록 91.1, 등록·변경)는 이 예시 값에서 90바이트를 넘는다 — 문구는 PM 확정본 그대로 두고 LMS를 허용한다.
+    if (!slot.startsWith('confirm_')) assert.equal(renderSmsTemplate(slot, body, visit).value.messageType, 'SMS', slot);
     else assert.equal(renderSmsTemplate(slot, body, visit).ok, true, slot);
   }
+});
+
+test('변경 확정 문구는 매장 이름·고객 이름·예약 날짜·시간 셋만 쓴다 (2.6.2 웹 명세 2.7)', () => {
+  assert.equal(validateSmsTemplate('confirm_change', '[{매장 이름}] {고객 이름}님, {예약 날짜·시간}').ok, true);
+  const menu = validateSmsTemplate('confirm_change', '{고객 이름}님 {메뉴}');
+  assert.equal(menu.ok, false);
+  assert.equal(menu.error.code, 'DISALLOWED_VARIABLE');
 });

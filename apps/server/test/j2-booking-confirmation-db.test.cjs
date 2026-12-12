@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { after, test } = require('node:test');
 const { Pool } = require('pg');
-const { planBookingConfirmation } = require('../dist/sms/booking-confirmation.js');
+const { planBookingChange, planBookingConfirmation } = require('../dist/sms/booking-confirmation.js');
 const { dispatchSmsForShop } = require('../dist/sms/sms-dispatch.js');
 
 // J2 등록 확정 문자(M7-F1, S5-R4·R7, M7-R4·R5, 부록 91.1). 합성 매장·손님·번호만 쓴다. 시각은 서울(+09:00).
@@ -199,4 +199,35 @@ test('발송 워커: 매장이 오늘 100통을 채웠으면 확정 문자는 �
   await pool.query("UPDATE crm.sms_messages SET scheduled_at = $2::timestamptz - interval '1 minute' WHERE shop_id = $1 AND kind = 'booking_confirmed'", [f.shopId, daytime]);
   await dispatchSmsForShop(systemDb, f.shopId, async () => assert.fail('한도를 넘으면 보내지 않는다'), { clock: () => daytime, testRecipient: phone });
   assert.equal((await f.rows())[0].status, 'blocked_rate_limited');
+});
+
+test('변경 확정 문자(D-79·M7-R10): 같은 판에 두 번 불러도 한 통, 다시 옮기면 새 통. 발송은 지금 시각 문자만, 번호당 4통 밖(AC-M7-12)', async (t) => {
+  const f = await fixture(t, { startAt: new Date(Date.now() + 3 * 24 * 3_600_000) });
+  const daytime = kst(new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' }) + 'T12:00:00');
+  const change = () => as('bv_app', f.shopId, (client) => planBookingChange(client, f.shopId, f.appointmentId, { send: true, now: daytime }));
+  const changes = () => pool.query(`SELECT status, rendered_body FROM crm.sms_messages WHERE shop_id = $1 AND kind = 'booking_changed'
+    ORDER BY appointment_start_at`, [f.shopId]).then((r) => r.rows);
+  for (let i = 0; i < 4; i++) {
+    await pool.query(`INSERT INTO crm.sms_messages (shop_id, appointment_id, customer_id, operation_key, kind, status, scheduled_at,
+        appointment_start_at, recipient_phone, rendered_body, byte_length, message_type, quota_reserved_at, claimed_at)
+      VALUES ($1, $2, $3, $4, 'pre_visit_auto', 'sent', now(), now(), $5, '합성', 6, 'SMS', now(), now())`,
+    [f.shopId, f.appointmentId, f.customerId, `sent-${i}`, phone]);
+  }
+  await pool.query("UPDATE crm.appointment SET start_at = start_at + interval '1 hour' WHERE id = $1", [f.appointmentId]);
+  assert.deepEqual(await change(), { willSend: true, reason: null, scheduledAt: null });
+  assert.deepEqual(await change(), { willSend: true, reason: null, scheduledAt: null });
+  assert.equal((await changes()).length, 1);
+  await pool.query("UPDATE crm.appointment SET start_at = start_at + interval '1 hour' WHERE id = $1", [f.appointmentId]);
+  await change();
+  assert.equal((await changes()).length, 2);
+  assert.match((await changes())[1].rendered_body, /^\[합성 매장\] 합성 손님님, 예약이 .+으로 변경되었습니다\.\n문의 010-0000-0000$/u);
+
+  await pool.query("UPDATE crm.sms_messages SET scheduled_at = $2::timestamptz - interval '1 minute' WHERE shop_id = $1 AND kind = 'booking_changed'", [f.shopId, daytime]);
+  const sent = [];
+  await dispatchSmsForShop(systemDb, f.shopId, async (m) => { sent.push(m); return { status: 'sent', providerId: `synthetic-${m.id}` }; },
+    { clock: () => daytime, testRecipient: phone });
+  assert.equal(sent.length, 1, '옛 시각 변경 문자는 취소, 지금 시각 문자만');
+  assert.deepEqual((await changes()).map((r) => r.status), ['cancelled', 'sent']);
+  const { rows: events } = await pool.query(`SELECT result_code FROM crm.event_log WHERE shop_id = $1 AND event_type = 'booking_change_confirmation'`, [f.shopId]);
+  assert.deepEqual(events.map((e) => e.result_code), ['queued', 'queued']);
 });
