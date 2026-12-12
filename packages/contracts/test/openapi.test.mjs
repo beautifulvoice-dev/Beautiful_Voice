@@ -16,7 +16,7 @@ const ops = (doc) =>
   );
 
 test('모든 $ref가 풀린다', () => {
-  for (const f of ['crm.openapi.yaml', 'auth.openapi.yaml', 'actions.openapi.yaml', 'wallet.openapi.yaml', 'sms.openapi.yaml', 'imports.openapi.yaml', 'contact-imports.openapi.yaml', 'ops-logs.openapi.yaml']) {
+  for (const f of ['crm.openapi.yaml', 'auth.openapi.yaml', 'actions.openapi.yaml', 'wallet.openapi.yaml', 'sms.openapi.yaml', 'imports.openapi.yaml', 'contact-imports.openapi.yaml', 'ledger-import.openapi.yaml', 'ops-logs.openapi.yaml']) {
     const doc = load(f);
     const refs = [];
     (function walk(o) {
@@ -32,7 +32,7 @@ test('모든 $ref가 풀린다', () => {
 
 test('CRM 주소는 모두 세션 주소다 — 웹과 앱 인증을 명시하고, 옛 /api/shops/{shopId} 주소·캘린더 묶음·상태 PUT은 없다(ADR-0009)', () => {
   const all = ops(crm);
-  assert.equal(all.length, 34, '고객 10(예정 예약 목록 포함)·예약 5·차단 4·설정 6·휴무 3·메뉴 3·담당자 3');
+  assert.equal(all.length, 35, '고객 11(예정 예약 목록·합치기 포함)·예약 5·차단 4·설정 6·휴무 3·메뉴 3·담당자 3');
   for (const { path, method, op } of all) {
     assert.ok(!path.startsWith('/api/shops/'), path);
     assert.deepEqual(op.security, [{ ownerSession: [] }, { appBearer: [] }], `${method} ${path}`);
@@ -154,10 +154,21 @@ test('고객의 예약 목록은 when=upcoming·past를 받고, 예약 목록처
   assert.deepEqual(crm.components.schemas.VisitDeduction.required, ['entryId', 'unitType', 'passName', 'amount', 'cancelled']);
 });
 
-const LIST_ENVELOPE_ONLY = new Set(['/api/appointments', '/api/customers/{customerId}/appointments']);
+test('번호 합치기는 고객 아래 POST merges, 멱등 키·두 version 필수, 늘 공통 응답이다(M6-R10)', () => {
+  const merge = crm.paths['/api/customers/{customerId}/merges'].post;
+  assert.equal(merge.parameters[0].$ref, '#/components/parameters/IdempotencyKey');
+  const body = merge.requestBody.content['application/json'].schema;
+  assert.deepEqual(body.required, ['fromCustomerId', 'fromCustomerVersion', 'customerVersion']);
+  assert.ok(body.properties.actionCardId);
+  const ok = merge.responses['200'].content['application/json'].schema;
+  assert.deepEqual(ok.properties.data.required, ['customer', 'moved']);
+  assert.deepEqual(crm.components.schemas.CustomerMergeMoved.required, ['appointments', 'notes', 'walletEntries', 'passes', 'smsMessages', 'cards']);
+});
+
+const ENVELOPE_ONLY = new Set(['get /api/appointments', 'get /api/customers/{customerId}/appointments', 'post /api/customers/{customerId}/merges']);
 test('모든 동작에 공통 오류 응답이 있다 — 공통 응답으로 옮긴 동작은 두 표현을 함께 적는다', () => {
   const missing = ops(crm).filter(({ path, method, op }) => op.responses.default?.$ref !== (
-    LIST_ENVELOPE_ONLY.has(path) && method === 'get' ? '#/components/responses/AppointmentListError' : '#/components/responses/NegotiatedError'));
+    ENVELOPE_ONLY.has(`${method} ${path}`) ? '#/components/responses/AppointmentListError' : '#/components/responses/NegotiatedError'));
   assert.deepEqual(missing.map(({ method, path }) => `${method} ${path}`), []);
   assert.deepEqual(crm.components.schemas.Error.required, ['code', 'message', 'details']);
   const negotiated = crm.components.responses.NegotiatedError.content;
@@ -406,12 +417,13 @@ test('S10 카드 동작: 보류 목록·치우기·실행 취소·다시 열기�
   assert.deepEqual(schemas.UndoBlocked.allOf[1].properties.code.enum, ['UNDO_BLOCKED']);
 });
 
-test('카드 9개 경로는 공통 응답을 함께 적는다 — 목록은 data.actions, 나머지는 본문 그대로 data, 오류는 두 표현', () => {
+test('카드 10개 경로는 공통 응답을 함께 적는다 — 목록은 data.actions, 나머지는 본문 그대로 data, 오류는 두 표현', () => {
   const actions = load('actions.openapi.yaml');
   const { schemas, responses } = actions.components;
   const expected = {
     '/api/actions': ['get', '#/components/schemas/ActionListData'],
     '/api/actions/{id}/preview': ['post', null],
+    '/api/actions/{id}/accept/preview': ['post', '#/components/schemas/BookingAcceptPreview'],
     '/api/actions/{id}/accept': ['post', '#/components/schemas/BookingCardAccepted'],
     '/api/actions/{id}/reply': ['post', '#/components/schemas/InquiryReplied'],
     '/api/actions/{id}/resolve': ['post', null],
@@ -601,6 +613,23 @@ test('연락처 가져오기 계약(A2): 고른 연락처만 받고, 응답에 �
     ['NAME_REQUIRED', 'PHONE_INVALID', 'PHONE_EXISTS', 'PHONE_REPEATED', 'PHONE_MISSING', 'LANDLINE']);
 });
 
+test('종이 장부 판독 계약(W10): 멱등키 필수, 사진 1~20장, 서약, 칸은 고객 장부 CSV와 같다', () => {
+  const doc = load('ledger-import.openapi.yaml');
+  assert.deepEqual(ops(doc).map(({ method, path }) => `${method} ${path}`), ['post /api/ledger-imports/extract']);
+  const extract = doc.paths['/api/ledger-imports/extract'].post;
+  assert.equal(doc.components.parameters.IdempotencyKey.required, true);
+  for (const status of ['400', '401', '403', '422', '503', 'default']) assert.equal(extract.responses[status].$ref, '#/components/responses/Error', status);
+  const { schemas } = doc.components;
+  const photos = schemas.LedgerExtractRequest.properties.photos;
+  assert.deepEqual([photos.minItems, photos.maxItems], [1, 20]);
+  assert.equal(schemas.LedgerExtractRequest.properties.pledge.const, 'agreed');
+  assert.deepEqual(schemas.TallyRule.enum, ['strokes_used', 'paren_remaining', 'paren_used', 'strike_last_remaining']);
+  assert.deepEqual(schemas.LedgerExtractEnvelope.properties.data.required, ['ledgerExtract'], 'data 안은 리소스 이름(R4)');
+  const row = schemas.LedgerRow;
+  assert.deepEqual([...row.required].sort(), Object.keys(row.properties).sort(), '모든 칸을 보낸다');
+  assert.deepEqual(schemas.LedgerField.enum, ['name', 'phone', 'prepaidBalance', 'passName', 'passRemaining', 'memo']);
+});
+
 /** oneOf의 각 갈래가 받는 code 목록. code에 enum이 없으면(공통 Error) 모든 code를 받는다 → null. */
 function codesOf(doc, ref) {
   const schema = resolve(doc, ref);
@@ -750,6 +779,13 @@ test('S05 예약·문의 카드: 같은 대기 목록에 섞이고, 수락·문�
     ['PreviewRequest', 'BookingAcceptPreviewRequest']);
   assert.equal(preview.parameters, undefined);
   assert.equal(preview.responses['409'].$ref, '#/components/responses/CardConflict');
+
+  // v2.6.2 A7 주소 /accept/preview는 예약 등록 카드 미리 보기만 받는 별칭이다(본문·응답·충돌이 /preview의 예약 카드와 같다).
+  const acceptPreview = actions.paths['/api/actions/{id}/accept/preview'].post;
+  assert.equal(acceptPreview.requestBody.content['application/json'].schema.$ref, '#/components/schemas/BookingAcceptPreviewRequest');
+  assert.equal(acceptPreview.responses['200'].content['application/json'].schema.$ref, '#/components/schemas/BookingAcceptPreview');
+  assert.equal(acceptPreview.parameters, undefined);
+  assert.equal(acceptPreview.responses['409'].$ref, '#/components/responses/CardConflict');
 });
 
 test('S05 수락 본문은 하나의 object라 빈 칸 확인(clearedBlanks)과 누른 곳(acceptSurface)을 실제 검증기로도 보낼 수 있다 (#229 리뷰)', () => {

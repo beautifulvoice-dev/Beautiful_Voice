@@ -127,6 +127,13 @@ export interface Customer extends CustomerFields, RowMeta {
   /** 서버가 번호로 계산(저장 안 함). landline이면 화면이 "문자 수신 불가 번호" 표시. 번호 없거나 알 수 없으면 null. */
   phoneKind: 'mobile' | 'landline' | null;
 }
+/** 고객 목록 한 줄 = 고객 + 지갑 요약(디자인 목록 줄). 목록 쿼리가 함께 읽는다(줄마다 지갑 요청 없음). */
+export interface CustomerListItem extends Customer {
+  /** 선불 잔액(원). 지움 표시 거래를 뺀 합, 음수 그대로(M6-R14). */
+  prepaidBalance: number;
+  /** 보이는 대표 횟수권(is_primary)과 남은 횟수. 없으면 null. */
+  primaryPass: { name: string; remainingSessions: number } | null;
+}
 /** 고객 누적 기록(customer_notes). 쓰기만 — 고치기·지우기 없음. 출처는 응답에 없다(M12-R8). */
 export interface CustomerNote {
   id: string;
@@ -296,6 +303,22 @@ export interface CustomerAppointmentListResponse {
   error: null;
 }
 
+/** POST /api/customers/{customerId}/merges — 번호 합치기(정본 M6-R10). */
+export interface CustomerMergeRequest {
+  fromCustomerId: string;
+  fromCustomerVersion: number;
+  customerVersion: number;
+  actionCardId?: string;
+}
+export interface CustomerMergeMoved {
+  appointments: number; notes: number; walletEntries: number; passes: number; smsMessages: number; cards: number;
+}
+export interface CustomerMergeResponse {
+  success: true;
+  data: { customer: Customer; moved: CustomerMergeMoved };
+  error: null;
+}
+
 /** CRM 쓰기 오류 코드(공통 코드에 더해). details에 개인정보를 넣지 않는다. */
 export type CrmErrorCode =
   | 'VALIDATION_FAILED' // 422, details.fields: [{field, code}]
@@ -304,6 +327,7 @@ export type CrmErrorCode =
   | 'NO_CHANGE' // 409
   | 'PHONE_IN_USE' // 409, 같은 매장에 같은 번호 고객(숨김 포함). details: {customerId, active} — 이름·번호는 넣지 않음
   | 'INVALID_TRANSITION' // 409
+  | 'TARGET_CHANGED' // 409, 고르기 카드가 생긴 뒤 합칠 고객이 바뀜(카드는 failed)
   | 'UNDO_BLOCKED' // 409, details: UndoBlockedDetails
   // S3 rev.3.1부터 예약 쓰기는 아래 네 코드로 거부하지 않는다(warnings로 알림). 웹 전환(S3 ③) 뒤 지운다.
   | 'STAFF_OVERLAP'

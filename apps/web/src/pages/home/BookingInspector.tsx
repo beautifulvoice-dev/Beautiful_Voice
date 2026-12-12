@@ -101,7 +101,6 @@ export function BookingInspector({ card, pending, preview, onAccept, onRetry, on
     : fresh === 'loading' || (!moved && card.timeCheck) || !card.startAt ? { warnings: [], at: '', original: false }
     : { warnings: card.warnings, at: card.startAt, original: !!moved };
   const canAccept = !!startAt && !!(finalName || finalPhone) && !pending;
-  const relinks = !!card.customer.id && !!(changes.customerName || changes.customerPhone);
   const { all, inside } = appointmentStartTimes(date || shopDate(Date.now()), null);
 
   const timeFields = (
@@ -118,11 +117,11 @@ export function BookingInspector({ card, pending, preview, onAccept, onRetry, on
         <p className="text-sm text-ink-soft">{channelText(card.channel)} · {whenText(card.receivedAt)} 받음</p>
         <p className="text-sm">{card.summary}</p>
         <fieldset disabled={!!pending} className="space-y-4">
-          <Slot label="이름" value={card.customer.name} input={name} onInput={setName} required={!finalPhone} />
-          <Slot label="전화번호" value={card.customer.phone && formatPhone(card.customer.phone)} input={phone} onInput={setPhone} required={!finalName} type="tel" />
+          {/* 명단 손님에 붙은 카드는 값이 있는 이름·번호를 못 고친다(계약 422 CUSTOMER_LOCKED) — 고객 화면에서 고친다. 빈 칸은 채울 수 있다. */}
+          <Slot label="이름" value={card.customer.name} input={name} onInput={setName} required={!finalPhone} locked={!!card.customer.id} />
+          <Slot label="전화번호" value={card.customer.phone && formatPhone(card.customer.phone)} input={phone} onInput={setPhone} required={!finalName} locked={!!card.customer.id} type="tel" />
           {/* ASSUMPTION: 확정 문자를 보낼지(ST-M5-5)는 S05 계약에 칸이 생기면 그 값을 쓴다. 지금은 번호가 있으면 보낸다고 본다. */}
           {finalPhone ? <p className="text-sm text-ink-soft">수락하면 확정 문자를 보내요.</p> : <p className="text-sm text-ink-soft">번호가 없어 문자를 못 보내요.</p>}
-          {relinks && <p className="text-sm text-ink-soft">수락할 때 고친 이름·번호로 손님을 다시 찾아요.</p>}
           <section className="space-y-2">
             <h3 className="text-sm font-semibold">날짜·시각</h3>
             {card.timeCheck ? (
@@ -202,15 +201,15 @@ function useMovedWarnings(card: BookingCard, moved: string | null, preview: Prev
   return result.warnings ?? 'unavailable';
 }
 
-/** 카드 칸 하나: 빈 칸이면 바로 입력, 값이 있으면 글 + [고치기]. */
-function Slot({ label, value, input, onInput, required, type }: {
-  label: string; value: string | null; input: string | undefined; onInput: (value: string) => void; required: boolean; type?: string;
+/** 카드 칸 하나: 빈 칸이면 바로 입력, 값이 있으면 글 + [고치기](locked면 글만). */
+function Slot({ label, value, input, onInput, required, locked, type }: {
+  label: string; value: string | null; input: string | undefined; onInput: (value: string) => void; required: boolean; locked: boolean; type?: string;
 }) {
   if (value && input === undefined) {
     return (
       <p className="flex items-center justify-between gap-2 text-sm">
         <span><span className="font-semibold">{label}</span> {value}</span>
-        <ActionButton type="button" variant="ghost" size="small" onClick={() => onInput(value)}>{label} 고치기</ActionButton>
+        {!locked && <ActionButton type="button" variant="ghost" size="small" onClick={() => onInput(value)}>{label} 고치기</ActionButton>}
       </p>
     );
   }

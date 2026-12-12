@@ -211,6 +211,29 @@ paths:
             application/vnd.beautifulvoice.envelope+json: { schema: { allOf: [{ $ref: '#/components/schemas/JsonSuccess' }, { properties: { data: { oneOf: [{ $ref: '#/components/schemas/CompletionPreview' }, { $ref: '#/components/schemas/BookingAcceptPreview' }, { $ref: '#/components/schemas/BookingChangePreview' }, { $ref: '#/components/schemas/BookingCancelPreview' }] } } }] } }
         '409': { $ref: '#/components/responses/CardConflict' }
         default: { $ref: '#/components/responses/NegotiatedError' }
+  /api/actions/{id}/accept/preview:
+    parameters: [{ $ref: '#/components/parameters/ActionId' }]
+    post:
+      operationId: previewBookingAccept
+      summary: 예약 등록 카드 수락 미리 보기 — /preview의 예약 등록 카드 처리와 같은 주소 별칭(v2.6.2 A7 주소)
+      description: |
+        /preview에 예약 등록 카드를 보낸 것과 같습니다(같은 본문·응답·오류 순서). 캘린더·고객 명단은 바뀌지 않고 멱등키가 없습니다.
+        완료 카드는 이 주소에서 미리 볼 수 없어 409 INVALID_TRANSITION(reason WRONG_KIND)이고, 문의 카드도 같습니다.
+        변경·취소 카드는 아직 이 주소에 없습니다(/preview를 씁니다). 오류 코드 이름은 지금 저장소 계약을 따릅니다(PM 질문 #145·#146 대기).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BookingAcceptPreviewRequest' }
+      responses:
+        '200':
+          description: 미리 보기
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BookingAcceptPreview' }
+            application/vnd.beautifulvoice.envelope+json: { schema: { allOf: [{ $ref: '#/components/schemas/JsonSuccess' }, { properties: { data: { $ref: '#/components/schemas/BookingAcceptPreview' } } }] } }
+        '409': { $ref: '#/components/responses/CardConflict' }
+        default: { $ref: '#/components/responses/NegotiatedError' }
   /api/actions/{id}/resolve:
     parameters: [{ $ref: '#/components/parameters/ActionId' }]
     post:
@@ -272,6 +295,8 @@ paths:
         422 VALIDATION_FAILED(details.fields[{field, code}], 공통 R5 모양): startAt이 없음(REQUIRED, timeCheck 카드에 changes.startAt이 없을 때도),
         빈 칸이 아닌 칸을 clearedBlanks에 넣음(NOT_BLANK), 같은 칸을 changes로 채우면서 clearedBlanks에도 넣음(BOTH_FILLED_AND_CLEARED), 본문 형식 오류(INVALID).
         같은 멱등키에 다른 본문이면 422 IDEMPOTENCY_KEY_REUSED입니다.
+        메뉴 확인(menuCheck) 카드: 추천 메뉴가 있으면 원장이 고른 changes.menuId가 필수(없으면 422 REQUIRED field menuId, D-163)이고, 못 맞춰 메뉴가 없으면
+        빈 칸 menu로 묻습니다. 비우면 메뉴 없는 예약이 되고 적힌 시술명을 예약 메모에 남깁니다(D-164).
         acceptSurface=notification(폰 알림의 [수락])이면 서버가 잠금 안에서 깨끗한 카드인지 다시 판정합니다(ST-M5-12·13, S8-R4, D-135): 겹침·영업시간 경고 없음,
         메뉴 말고는 빈 칸 없음, 메뉴 확인(menuCheck, D-155) 없음, timeCheck 없음, changes 없음 — 단, 카드 메뉴가 빈 칸이면 알림에서 고른 menuId 하나만 허용합니다(ST-M5-33, M5-R18, AC-M5-12).
         아니면 409 CARD_NOT_CLEAN(details.reasons)이고 원장은 앱에서 카드를 엽니다. 카드의 quickAcceptable은 같은 판정의 목록 시점 값입니다.
