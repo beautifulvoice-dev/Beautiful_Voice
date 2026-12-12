@@ -406,12 +406,13 @@ test('S10 카드 동작: 보류 목록·치우기·실행 취소·다시 열기�
   assert.deepEqual(schemas.UndoBlocked.allOf[1].properties.code.enum, ['UNDO_BLOCKED']);
 });
 
-test('카드 9개 경로는 공통 응답을 함께 적는다 — 목록은 data.actions, 나머지는 본문 그대로 data, 오류는 두 표현', () => {
+test('카드 10개 경로는 공통 응답을 함께 적는다 — 목록은 data.actions, 나머지는 본문 그대로 data, 오류는 두 표현', () => {
   const actions = load('actions.openapi.yaml');
   const { schemas, responses } = actions.components;
   const expected = {
     '/api/actions': ['get', '#/components/schemas/ActionListData'],
     '/api/actions/{id}/preview': ['post', null],
+    '/api/actions/{id}/accept/preview': ['post', '#/components/schemas/BookingAcceptPreview'],
     '/api/actions/{id}/accept': ['post', '#/components/schemas/BookingCardAccepted'],
     '/api/actions/{id}/reply': ['post', '#/components/schemas/InquiryReplied'],
     '/api/actions/{id}/resolve': ['post', null],
@@ -750,6 +751,13 @@ test('S05 예약·문의 카드: 같은 대기 목록에 섞이고, 수락·문�
     ['PreviewRequest', 'BookingAcceptPreviewRequest']);
   assert.equal(preview.parameters, undefined);
   assert.equal(preview.responses['409'].$ref, '#/components/responses/CardConflict');
+
+  // v2.6.2 A7 주소 /accept/preview는 예약 등록 카드 미리 보기만 받는 별칭이다(본문·응답·충돌이 /preview의 예약 카드와 같다).
+  const acceptPreview = actions.paths['/api/actions/{id}/accept/preview'].post;
+  assert.equal(acceptPreview.requestBody.content['application/json'].schema.$ref, '#/components/schemas/BookingAcceptPreviewRequest');
+  assert.equal(acceptPreview.responses['200'].content['application/json'].schema.$ref, '#/components/schemas/BookingAcceptPreview');
+  assert.equal(acceptPreview.parameters, undefined);
+  assert.equal(acceptPreview.responses['409'].$ref, '#/components/responses/CardConflict');
 });
 
 test('S05 수락 본문은 하나의 object라 빈 칸 확인(clearedBlanks)과 누른 곳(acceptSurface)을 실제 검증기로도 보낼 수 있다 (#229 리뷰)', () => {

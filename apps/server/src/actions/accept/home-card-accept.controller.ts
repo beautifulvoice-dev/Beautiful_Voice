@@ -9,7 +9,11 @@ import { HomeCardAcceptService } from './home-card-accept.service';
 
 type Request = OwnerSessionRequest & WriteRequest & { ownerSurface?: OwnerSurface };
 
-/** 예약 등록 카드 수락 미리 보기·수락, 문의 카드 답장(v2.6.2 A7: /accept/preview·/accept·/reply). 지금 계약의 /preview 주소도 CompletionReadController가 카드 종류로 갈라 같은 처리로 보낸다. */
+/**
+ * 예약 등록 카드 수락 미리 보기·수락, 문의 카드 답장(/accept/preview·/accept·/reply). 파일 위치·주소는 v2.6.2 A7을 따르고,
+ * 본문·응답·오류 코드는 지금 저장소 계약(actions.openapi.yaml, #229)을 따른다 — 초안과 다른 이름은 PM 질문 #145·#146 대기.
+ * 지금 계약의 /preview 주소도 CompletionReadController가 카드 종류로 갈라 같은 처리로 보낸다.
+ */
 @Controller('api/actions')
 @UseGuards(OwnerSessionGuard)
 @JsonRepresentation()

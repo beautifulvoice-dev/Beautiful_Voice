@@ -1,5 +1,5 @@
 import type {
-  AcceptSurface, BookingAccepted, BookingAcceptPreview, BookingWarningItem, ConfirmationSmsPlan, InquiryReplied,
+  AcceptSurface, BookingAccepted, BookingAcceptPreview, BookingChanges, BookingWarningItem, ConfirmationSmsPlan, InquiryReplied,
 } from '@bv/contracts';
 import { toLocalParts, type CardFields } from '@bv/scheduling/card-acceptance';
 import type { PoolClient } from 'pg';
@@ -66,7 +66,7 @@ export class HomeCardAcceptService {
   async acceptCard(client: PoolClient, shopId: string, cardId: string, body: AcceptBody): Promise<BookingAccepted> {
     const { card, seen, view } = await this.openBooking(client, shopId, cardId, body);
     if (body.acceptSurface === 'notification') {
-      const reasons = notCleanReasons(view, body.changes, await this.cardWarnings(client, shopId, view));
+      const reasons = notCleanReasons(view, body.changes, await this.cardWarnings(client, shopId, view, body.changes));
       if (reasons.length > 0) {
         throw new ApiError(409, 'CARD_NOT_CLEAN', '앱에서 카드를 열어 수락해 주세요.', { reasons });
       }
@@ -102,7 +102,8 @@ export class HomeCardAcceptService {
     const { card, seen, view } = await this.openBooking(client, shopId, cardId, body);
     const plan = planAcceptance(view, body);
     const menu = await this.readMenu(client, shopId, plan.menuId);
-    const durationMin = plan.durationMin ?? menu?.durationMin ?? DEFAULT_DURATION_MIN;
+    const slot = slotOf(plan.startAt, plan.durationMin, menu);
+    const { durationMin } = slot;
     // 남은 빈 칸은 비운 것으로 쳐서 해 본다. 이름·번호가 다 비면 고객을 만들 수 없어 경고만 본다.
     const dryPlan: AcceptPlan = { ...plan, blanks: [], nameCleared: plan.customerName === null };
     let customer: BookingAcceptPreview['customer'];
@@ -110,9 +111,7 @@ export class HomeCardAcceptService {
     let confirmationSms: ConfirmationSmsPlan;
     if (view.customer.id === null && plan.customerName === null && plan.customerPhone === null) {
       customer = { id: null, name: null, phone: null, action: 'create' };
-      warnings = (await slotWarnings(client, shopId, {
-        start: new Date(plan.startAt), durationMin, staffId: null, cleanupMin: menu?.cleanupMin ?? 0,
-      })).filter(isSlotWarning);
+      warnings = (await slotWarnings(client, shopId, { ...slot, staffId: null })).filter(isSlotWarning);
       confirmationSms = { willSend: false, reason: plan.sendConfirmation ? 'missing_phone' : 'turned_off', scheduledAt: null };
     } else {
       await client.query('SAVEPOINT card_preview');
@@ -162,14 +161,16 @@ export class HomeCardAcceptService {
     return { card, seen, view };
   }
 
-  /** 지금 카드 값(고치기 전)의 겹침·영업시간 경고 — 목록의 warnings와 같은 판정. */
-  private async cardWarnings(client: PoolClient, shopId: string, view: AcceptCard): Promise<BookingWarningItem[]> {
-    if (view.startAt === null || view.timeCheck !== null) return [];
-    const menu = await this.readMenu(client, shopId, view.menuId);
-    return (await slotWarnings(client, shopId, {
-      start: new Date(view.startAt), durationMin: view.durationMin ?? menu?.durationMin ?? DEFAULT_DURATION_MIN,
-      staffId: null, cleanupMin: menu?.cleanupMin ?? 0,
-    })).filter(isSlotWarning);
+  /**
+   * 알림 수락으로 실제 저장할 칸(원장이 고른 메뉴의 길이·정리 시간 포함)의 겹침·영업시간 경고. 저장(write)과 같은 slotOf를 써서,
+   * 메뉴가 빈 카드에 긴 메뉴를 골라 겹치게 되면 깨끗한 카드가 아니다(#273 해나 리뷰).
+   */
+  private async cardWarnings(client: PoolClient, shopId: string, view: AcceptCard, changes: BookingChanges): Promise<BookingWarningItem[]> {
+    const startAt = changes.startAt ?? view.startAt;
+    if (startAt === null || view.timeCheck !== null) return [];
+    const menu = await this.readMenu(client, shopId, changes.menuId ?? view.menuId);
+    const slot = slotOf(startAt, changes.durationMin ?? view.durationMin, menu);
+    return (await slotWarnings(client, shopId, { ...slot, staffId: null })).filter(isSlotWarning);
   }
 
   private async readMenu(client: PoolClient, shopId: string, menuId: string | null): Promise<MenuRow | null> {
@@ -185,10 +186,11 @@ export class HomeCardAcceptService {
   private async write(client: PoolClient, shopId: string, card: LockedCard, view: AcceptCard, plan: AcceptPlan, menu: MenuRow | null) {
     const source = sourceOf(card);
     const { customer, action } = await this.settleCustomer(client, shopId, view, plan, source);
-    const durationMin = plan.durationMin ?? menu?.durationMin ?? DEFAULT_DURATION_MIN;
+    const { durationMin, cleanupMin } = slotOf(plan.startAt, plan.durationMin, menu);
+    // ASSUMPTION: 지금 수락 계약(#229)에 담당자 칸이 없어 담당자 미지정으로 등록한다. 매장이 담당자 필수면 422 staffId REQUIRED가 된다.
+    // 담당자 칸 추가는 v2.6.2 A7과 함께 A0(주드)과 정한다.
     const saved = await this.appointments.create(client, shopId, {
-      customerId: customer.id, menuId: plan.menuId, staffId: null, startAt: plan.startAt, durationMin,
-      cleanupMin: menu?.cleanupMin ?? 0, memo: plan.memo,
+      customerId: customer.id, menuId: plan.menuId, staffId: null, startAt: plan.startAt, durationMin, cleanupMin, memo: plan.memo,
     }, source, null, { revertible: true });
     // 원장이 확인한 카드라 AI 바로 반영의 10분 늦춤(D-35)은 걸지 않는다. 밤이면 08:00(S5-R4).
     const confirmationSms = await planBookingConfirmation(client, shopId, saved.id, {
@@ -227,7 +229,10 @@ export class HomeCardAcceptService {
   }
 }
 
-/** 문의 카드 [문자 앱 열기] — 답장하러 감 → 완료(M5-R10, D-117). 서버는 답장을 보내지 않는다(ST-M5-42). */
+/**
+ * 문의 카드 [문자 앱 열기] — 답장하러 감 → 완료(M5-R10, D-117). 서버는 답장을 보내지 않는다(ST-M5-42).
+ * 답장 발송 주체는 지금 저장소 계약을 따른다(v2.6.2 초안과 다름, PM 질문 #145·#146 대기).
+ */
 export async function replyInquiry(
   client: PoolClient, shopId: string, cardId: string, cardVersion: number, surface: AcceptSurface,
 ): Promise<InquiryReplied> {
@@ -262,6 +267,11 @@ export async function homeCardKind(client: PoolClient, shopId: string, cardId: s
   return row?.kind ?? null;
 }
 
+/** 예약에 실제로 쓸 시간 칸. 길이는 고친 값 → 카드 값 → 메뉴 기본 → 60분, 정리 시간은 메뉴 값. 알림 수락의 겹침 판정·미리 보기·저장이 같이 쓴다. */
+function slotOf(startAt: string, durationMin: number | null, menu: MenuRow | null) {
+  return { start: new Date(startAt), durationMin: durationMin ?? menu?.durationMin ?? DEFAULT_DURATION_MIN, cleanupMin: menu?.cleanupMin ?? 0 };
+}
+
 async function lockCard(client: PoolClient, shopId: string, cardId: string): Promise<LockedCard> {
   if (!UUID.test(cardId) || cardId.length !== 36) throw cardNotFound();
   // 고객·예약·문자 행보다 매장 쓰기 잠금이 먼저다(shop-lock 규칙). 같은 카드를 다른 키로 두 번 누르면 뒤의 것은 처리된 카드를 본다.
@@ -277,6 +287,7 @@ async function lockCard(client: PoolClient, shopId: string, cardId: string): Pro
 }
 
 /** 이미 처리됨 → 버전 → 만료 순. M5-R5: 카드의 만료 시각부터(정각 포함) 수락·문의 완료를 막는다 — 1분 틱이 아직 닫지 않았어도. */
+// 오류 코드 이름(VERSION_CONFLICT·INVALID_TRANSITION·CARD_EXPIRED)은 지금 저장소 계약(#229)을 따른다. v2.6.2 초안 이름과의 차이는 PM 질문 #145·#146 대기.
 function assertOpen(card: LockedCard, cardVersion: number): void {
   if (card.status !== 'pending') throw invalidTransition();
   if (card.version !== cardVersion) throw versionConflict(card.version);
