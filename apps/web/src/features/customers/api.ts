@@ -17,7 +17,7 @@ import { useOptionalSession } from '@/features/auth/session';
 import { FAKE_API } from '@/lib/apiMode';
 import { http } from '@/lib/http';
 import { createHttpCustomerApi } from './httpApi';
-import type { Customer, CustomerDetail, CustomerNote, Visit } from './model';
+import { hangulInitials, visitsOf, type Customer, type CustomerDetail, type CustomerNote, type Visit, type VisitScope } from './model';
 import { seedCustomers, seedCustomersWithScene } from './mockData';
 
 export class CustomerValidationError extends Error {
@@ -74,6 +74,10 @@ export interface CustomerPage {
   items: Customer[];
   nextCursor: string | null;
 }
+export interface VisitPage {
+  items: Visit[];
+  nextCursor: string | null;
+}
 
 export interface CustomerApi {
   /**
@@ -85,6 +89,11 @@ export interface CustomerApi {
   /** 한 쪽씩 읽는다. active를 주면 그 상태 고객만(서버 active 거르기). nextCursor가 있으면 더 보기. */
   listPage(query: string, options?: CustomerPageOptions): Promise<CustomerPage>;
   get(id: string): Promise<CustomerDetail | null>;
+  /**
+   * 고객 예약·방문 이력(ST-M6-21·22, GET …/appointments?when). upcoming = 시작 전 예정(가까운 순),
+   * past = 시작이 지난 예약(완료·취소·노쇼·예정, 최근 순) + 차감. 되돌린(voided) 예약은 없다. 고객 칸과 따로 읽는다.
+   */
+  listVisits(customerId: string, scope: VisitScope, options?: { cursor?: string | null; limit?: number }): Promise<VisitPage>;
   checkSameName(subject: Subject): Promise<SameNameCheck>;
   create(input: NewCustomerInput, options?: CustomerWriteOptions): Promise<Customer>;
   update(id: string, patch: CustomerPatch, options?: CustomerWriteOptions): Promise<Customer>;
@@ -137,14 +146,27 @@ export function createMemoryCustomerApi(seed: MemorySeed = seedCustomers()): Cus
     if (c.memo && !notes[c.id]) notes[c.id] = [{ id: `n-mig-${c.id}`, content: c.memo, createdAt: '2026-11-01T00:00:00Z' }];
   }
   let nextNote = 1;
+  // 서버 검색(M6-R11)과 같은 규칙: 이름 1 → 초성 2(자음만 친 검색어) → 번호 뒷자리 4자리 이상·전체 번호 3 → 동네 4, 같은 순위는 이름순.
   const search = (query: string, keep: (c: Customer) => boolean) => {
     const q = query.trim();
     const key = nameKey(q);
+    const jamo = q.replace(/\s/gu, '');
+    const initials = /^[ㄱ-ㅎ]+$/u.test(jamo) ? jamo : null;
     const digits = q.replace(/\D/g, '');
+    const rank = (c: Customer) => {
+      if (!q) return 0;
+      if (nameKey(c.name).includes(key)) return 1;
+      if (initials && hangulInitials(c.name).includes(initials)) return 2;
+      if (digits.length >= 4 && (c.phone ?? '').endsWith(digits)) return 3;
+      if (c.neighborhood && nameKey(c.neighborhood).includes(key)) return 4;
+      return null;
+    };
     return customers
       .filter(keep)
-      .filter((c) => !q || nameKey(c.name).includes(key) || (digits.length >= 3 && (c.phone ?? '').includes(digits)))
-      .sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+      .map((c) => ({ c, r: rank(c) }))
+      .filter((x): x is { c: Customer; r: number } => x.r !== null)
+      .sort((a, b) => a.r - b.r || a.c.name.localeCompare(b.c.name, 'ko'))
+      .map((x) => x.c);
   };
   const pushNote = (customerId: string, content: string) => {
     const note: CustomerNote = { id: `n-mem-${nextNote++}`, content, createdAt: new Date().toISOString() };
@@ -165,8 +187,15 @@ export function createMemoryCustomerApi(seed: MemorySeed = seedCustomers()): Cus
     },
     async get(id) {
       const c = find(id);
-      if (!c) return null;
-      return { ...out(c), visits: [...(seed.visits[id] ?? [])] };
+      return c ? out(c) : null;
+    },
+    async listVisits(customerId, scope, options) {
+      if (!find(customerId)) throw new Error('CUSTOMER_NOT_FOUND');
+      // 커서는 앞에서 몇 건째인지(메모리 저장소 전용). 실제 서버는 시작 시각 keyset 커서.
+      const all = visitsOf(seed.visits[customerId] ?? [], scope);
+      const from = Number(options?.cursor ?? 0);
+      const to = from + (options?.limit ?? 20);
+      return { items: all.slice(from, to), nextCursor: to < all.length ? String(to) : null };
     },
     async checkSameName(subject) {
       return checkSameName(subject, customers);
