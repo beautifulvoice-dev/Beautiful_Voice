@@ -33,9 +33,50 @@ CREATE UNIQUE INDEX appointment_one_per_naver_booking ON crm.appointment (shop_i
 CREATE INDEX appointment_auto_applied_recent ON crm.appointment (shop_id, auto_applied_at DESC, id)
   WHERE auto_applied_at IS NOT NULL;
 
--- 원본 칸: 넣을 때만. 손님 묻기 카드에서 고객을 정할 때 guest_name만 비운다(customer_id 고치기는 기존 권한).
+-- 원본 칸: 넣을 때만. 앱 서버는 guest_name을 고치지 못한다 — 고객을 정하면(customer_id 고치기는 기존 권한) 아래 트리거가 비운다.
 GRANT INSERT (naver_booking_key, auto_applied_at, auto_applied_contact_id, guest_name) ON crm.appointment TO bv_app;
-GRANT UPDATE (guest_name) ON crm.appointment TO bv_app;
+
+-- 고객을 정하면 알림 속 이름을 비우고, 한 번 정한 고객은 다시 "고객 없음"으로 되돌리지 못한다
+-- (customer_id = NULL과 guest_name을 한 문장에 보내 두 CHECK를 함께 통과하던 길을 막는다).
+CREATE FUNCTION crm.appointment_link_guest() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+  IF OLD.customer_id IS NOT NULL AND NEW.customer_id IS NULL THEN
+    RAISE EXCEPTION 'a linked appointment cannot lose its customer' USING ERRCODE = '23514',
+      CONSTRAINT = 'appointment_customer_stays_linked';
+  END IF;
+  IF NEW.customer_id IS NOT NULL THEN
+    NEW.guest_name := NULL;
+  END IF;
+  RETURN NEW;
+END
+$$;
+REVOKE ALL ON FUNCTION crm.appointment_link_guest() FROM PUBLIC;
+CREATE TRIGGER appointment_link_guest BEFORE UPDATE OF customer_id, guest_name ON crm.appointment
+  FOR EACH ROW EXECUTE FUNCTION crm.appointment_link_guest();
+
+-- 예약 이력(053, 기한 없는 event_log, 운영자도 읽음)에는 알림 속 손님 이름을 남기지 않는다. 나머지는 053과 같다.
+CREATE OR REPLACE FUNCTION crm.record_appointment_m1_event() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
+DECLARE
+  history_type text := 'created';
+  before_change jsonb;
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    IF OLD.version = NEW.version THEN RETURN NEW; END IF;
+    history_type := CASE WHEN OLD.status IS DISTINCT FROM NEW.status THEN 'status_changed' ELSE 'updated' END;
+    before_change := to_jsonb(OLD) - 'occupied' - 'guest_name';
+  END IF;
+
+  INSERT INTO crm.event_log (shop_id, trace_id, event_type, result_code, actor, target_kind, target_id, expires_at, detail)
+  VALUES (NEW.shop_id, gen_random_uuid(), 'appointment_history', history_type, 'system', 'appointment', NEW.id, NULL,
+          jsonb_build_object('version', NEW.version, 'before', before_change, 'after', to_jsonb(NEW) - 'occupied' - 'guest_name'));
+  RETURN NEW;
+END
+$$;
+REVOKE ALL ON FUNCTION crm.record_appointment_m1_event() FROM PUBLIC;
 GRANT SELECT (naver_booking_key, auto_applied_at, auto_applied_contact_id, guest_name) ON crm.appointment TO bv_ai_executor;
 
 -- 매장 스위치: 네이버 확정 자동 등록(기본 켜짐). 끄면 확정 알림도 카드로 묻는다. 사고 때 운영자가 끈다.

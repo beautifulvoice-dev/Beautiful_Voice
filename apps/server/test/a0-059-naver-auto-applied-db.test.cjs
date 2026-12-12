@@ -77,11 +77,30 @@ test('살아 있는 네이버 예약 하나에 캘린더 예약 하나 — 되�
 test('손님 묻기 카드에서 고객을 정하면 고객을 채우고 알림 속 이름을 비운다', async () => {
   const created = await book({ contact: await naverContact() });
   const { rows: [linked] } = await db.withShop(shop, (client) => client.query(
-    'UPDATE crm.appointment SET customer_id = $2, guest_name = NULL WHERE id = $1 RETURNING customer_id, guest_name, version',
+    'UPDATE crm.appointment SET customer_id = $2 WHERE id = $1 RETURNING customer_id, guest_name, version',
     [created.id, customer]));
   assert.deepEqual(linked, { customer_id: customer, guest_name: null, version: 2 });
   await assert.rejects(db.withShop(shop, (client) => client.query(
     'UPDATE crm.appointment SET customer_id = NULL WHERE id = $1', [created.id])), { code: '23514' });
+  // 앱 서버는 이름을 고칠 권한이 없어서, 고객을 비우며 이름을 다시 넣는 한 문장도 막힌다.
+  await assert.rejects(db.withShop(shop, (client) => client.query(
+    "UPDATE crm.appointment SET customer_id = NULL, guest_name = '합성 손님' WHERE id = $1", [created.id])), { code: '42501' });
+  // 운영 역할로 보내도 트리거가 막는다.
+  await assert.rejects(admin.query(
+    "UPDATE crm.appointment SET customer_id = NULL, guest_name = '합성 손님' WHERE id = $1", [created.id]),
+  { code: '23514', constraint: 'appointment_customer_stays_linked' });
+});
+
+test('예약 이력(영구 기록)에는 알림 속 손님 이름이 남지 않는다', async () => {
+  const created = await book({ contact: await naverContact() });
+  await db.withShop(shop, (client) => client.query('UPDATE crm.appointment SET customer_id = $2 WHERE id = $1', [created.id, customer]));
+  const { rows } = await admin.query(
+    "SELECT detail FROM crm.event_log WHERE shop_id = $1 AND target_id = $2 AND event_type = 'appointment_history'", [shop, created.id]);
+  assert.ok(rows.length >= 2);
+  for (const { detail } of rows) {
+    assert.equal('guest_name' in (detail.after ?? {}), false);
+    assert.equal('guest_name' in (detail.before ?? {}), false);
+  }
 });
 
 test('근거 알림은 같은 매장 연락만', async () => {
