@@ -52,12 +52,14 @@ export async function createHomeCard(client: PoolClient, shopId: string, input: 
   const { rows: [inserted] } = await client.query<{ id: string }>(`
     INSERT INTO crm.action_cards (shop_id, customer_id, kind, contact_id, payload, expires_at, priority_rank, available_at)
     VALUES ($1, $2, $3, $4, $5, $6, 0, clock_timestamp())
-    ON CONFLICT (shop_id, contact_id) WHERE contact_id IS NOT NULL AND status = 'pending' DO NOTHING
+    ON CONFLICT (shop_id, contact_id, (coalesce(payload->>'actionKey', ''))) WHERE contact_id IS NOT NULL AND status = 'pending'
+    DO NOTHING
     RETURNING id`,
   [shopId, customerId, payload.kind, input.contactId, payload, expiresAt(payload)]);
   if (inserted) return { id: inserted.id, created: true };
   const { rows: [existing] } = await client.query<{ id: string }>(
-    "SELECT id FROM crm.action_cards WHERE shop_id = $1 AND contact_id = $2 AND status = 'pending'", [shopId, input.contactId]);
+    `SELECT id FROM crm.action_cards WHERE shop_id = $1 AND contact_id = $2 AND status = 'pending'
+      AND coalesce(payload->>'actionKey', '') = ''`, [shopId, input.contactId]);
   return { id: existing.id, created: false };
 }
 
