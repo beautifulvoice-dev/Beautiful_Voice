@@ -13,7 +13,7 @@ export type LedgerField = 'name' | 'phone' | 'prepaidBalance' | 'passName' | 'pa
 
 /**
  * POST /api/ledger-imports/extract — multipart/form-data. Idempotency-Key 필수.
- *   photos: 사진 1~20장(image/jpeg·png, 한 장 10MB 이하)
+ *   photos: 사진 1~20장(image/jpeg·png, 한 장 10MB·합쳐 60MB 이하)
  *   tallyRule: TallyRule
  *   pledge: 'agreed' (없으면 422)
  * 서버는 사진을 저장하지 않는다. 판독 응답을 보낸 뒤 버리고, 기록에는 장 수·줄 수만 남긴다.
