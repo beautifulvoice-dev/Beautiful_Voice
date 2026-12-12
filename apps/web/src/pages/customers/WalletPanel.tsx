@@ -59,8 +59,8 @@ export function WalletPanel({ customerId }: { customerId: string }) {
       title="지갑"
       action={summary && (
         <div className="flex shrink-0 gap-3 text-sm font-semibold">
-          <button type="button" className="text-ink-soft" onClick={() => setWriting('pass')}>+ 횟수권</button>
-          <button type="button" className="text-brand-text" onClick={() => setWriting('entry')}>+ 내역 추가</button>
+          <button type="button" className="text-brand-text hover:underline" onClick={() => setWriting('pass')}>+ 횟수권</button>
+          <button type="button" className="text-brand-text hover:underline" onClick={() => setWriting('entry')}>+ 내역 추가</button>
         </div>
       )}
     >

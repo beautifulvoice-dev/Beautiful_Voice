@@ -69,6 +69,8 @@ export async function readCsvFile(file: File): Promise<{ ok: true; content: stri
   } catch {
     content = new TextDecoder('euc-kr').decode(bytes);
   }
+  // 0바이트·BOM만·빈 줄만이면 올리지 않는다(QA-07). UTF-8 디코더가 BOM을 떼지만 EUC-KR로 읽힌 경우도 같이 막는다.
+  if (content.replace(/^\uFEFF/u, '').trim() === '') return { ok: false, message: CSV_INVALID_TEXT.EMPTY_FILE! };
   if (new TextEncoder().encode(content).length > MAX_FILE_BYTES) return { ok: false, message: '파일이 너무 커요. 1MB까지 올릴 수 있어요.' };
   return { ok: true, content };
 }
