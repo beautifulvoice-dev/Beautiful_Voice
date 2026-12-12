@@ -14,7 +14,7 @@ export interface CustomerMergeRefused { success: false; data: null; error: Error
 
 /**
  * 번호 합치기(정본 M6-R10, ST-M6-19, rev.3.1 §4.1.4). from 고객의 예약·기록·지갑·횟수권·문자·카드를 이 고객으로 옮긴다.
- * 옮기기는 DB 함수 crm.merge_customers(056)가 한 번에 한다. 여기서는 본문·카드 검사, 사전 안내 다시 맞추기, 행동 로그.
+ * 옮기기는 DB 함수 crm.merge_customers(062)가 한 번에 한다. 여기서는 본문·카드 검사, 사전 안내 다시 맞추기, 행동 로그.
  * 되돌리기 없음 — 그래서 AI 경로는 이 함수를 늘 원장 확인 뒤에 부른다(ADR-0002 Tier 2 이상).
  */
 @Injectable()
