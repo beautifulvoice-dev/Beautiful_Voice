@@ -202,6 +202,26 @@ describe('고객 실제 어댑터', () => {
     ]);
   });
 
+  it('예약·방문 이력은 when=upcoming|past로 따로 읽고, 지난 방문은 차감을 그대로 옮긴다(ST-M6-21·22)', async () => {
+    const appt = (id: string, extra: object) => ({ id, startAt: '2026-11-18T02:00:00Z', menuName: '합성 관리', status: 'completed', ...extra });
+    const deduction = { entryId: 'e-1', unitType: 'sessions', passName: '합성 10회권', amount: 1, cancelled: true };
+    const { fetcher, sent } = fakeFetch(
+      json(200, { success: true, data: { appointments: [appt('a-1', { status: 'scheduled' })], nextCursor: null }, error: null }),
+      json(200, { success: true, data: { appointments: [appt('a-2', { menuName: null, deductions: [deduction] })], nextCursor: 'p2' }, error: null }),
+    );
+    const api = createHttpCustomerApi(createHttp(fetcher));
+    expect(await api.listVisits('c-1', 'upcoming', { limit: 100 })).toEqual({
+      items: [{ id: 'a-1', startsAt: '2026-11-18T02:00:00Z', menu: '합성 관리', status: 'scheduled' }], nextCursor: null,
+    });
+    expect(await api.listVisits('c-1', 'past', { cursor: 'p1' })).toEqual({
+      items: [{ id: 'a-2', startsAt: '2026-11-18T02:00:00Z', menu: null, status: 'completed', deductions: [deduction] }], nextCursor: 'p2',
+    });
+    expect(sent.map((s) => [s.method, s.url])).toEqual([
+      ['GET', '/api/customers/c-1/appointments?when=upcoming&limit=100'],
+      ['GET', '/api/customers/c-1/appointments?when=past&limit=20&cursor=p1'],
+    ]);
+  });
+
   it('활성 바꾸기는 고객 PATCH에 version·active와 키를 보내고, 버전 충돌은 CustomerConflictError다(BEA-173, api-rules R2)', async () => {
     const { fetcher, sent } = fakeFetch(
       json(200, row({ version: 4, active: false })),
@@ -300,7 +320,9 @@ describe('고객 실제 어댑터 — 공통 응답(success·data·error)', () =
     );
     const api = createHttpCustomerApi(createHttp(fetcher));
     expect((await api.list('')).map((c) => c.id)).toEqual(['c-1']);
-    expect(await api.get('c-1')).toMatchObject({ id: 'c-1', visits: null });
+    const got = await api.get('c-1');
+    expect(got).toMatchObject({ id: 'c-1' });
+    expect(got).not.toHaveProperty('visits');
     expect(await api.checkSameName({ name: '합성 고객', phone: null })).toEqual({ needsReview: true, candidates: [candidate] });
     expect(await api.listNotes('c-1')).toEqual({ items: [{ id: 'n-1', content: '합성 기록', createdAt: '2026-11-29T01:00:00Z' }], nextCursor: 'nx' });
     expect(await api.create({ name: '합성 고객' })).toMatchObject({ id: 'c-2', version: 1 });

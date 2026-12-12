@@ -51,7 +51,7 @@ describe('고객 수정 — 같은 번호면 그 고객과 합치기(정본 M6-R
     expect(await screen.findByRole('heading', { level: 1, name: '합성 셋' })).toBeInTheDocument();
     expect(router.state.location.pathname).toBe('/customers/c3');
     expect((await api.get('c1'))?.active).toBe(false);
-    expect((await api.get('c3'))?.visits?.map((v) => v.id)).toEqual(['v1']);
+    expect((await api.listVisits('c3', 'past')).items.map((v) => v.id)).toEqual(['v1']);
   });
 
   it('숨긴 고객 번호여도 합칠 수 있다(합치면 되살아난다) — [복구하고 보기]와 함께 보인다', async () => {
