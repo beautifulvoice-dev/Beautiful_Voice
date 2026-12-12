@@ -8,9 +8,9 @@ const { AppointmentM1Service } = require('../dist/appointments-m1/appointment-m1
 const { CustomerService } = require('../dist/customers/customer.service.js');
 const { CustomerSmsSync } = require('../dist/customers/customer-sms-sync.js');
 const { createHomeCard } = require('../dist/actions/home-cards.js');
-const { HomeCardAcceptService } = require('../dist/actions/home-card-accept.service.js');
+const { HomeCardAcceptService } = require('../dist/actions/accept/home-card-accept.service.js');
 
-// S05 예약 등록 카드 수락·미리 보기, 문의 카드 완료(계약 /accept·/preview·/reply). 합성 매장·손님·번호만 쓴다.
+// S05 예약 등록 카드 수락·미리 보기, 문의 카드 완료(v2.6.2 A7 /accept·/accept/preview·/reply). 합성 매장·손님·번호만 쓴다.
 const admin = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
 const db = new DatabaseService();
 const service = new HomeCardAcceptService(new AppointmentM1Service(), new CustomerService(new CustomerSmsSync()));
