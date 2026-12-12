@@ -1,8 +1,9 @@
-// 예약·문의 카드(S05)의 실제 API 구현(actions.openapi.yaml /accept·/reply·/dismiss). 매장은 세션으로 정해진다(ADR-0009).
+// 예약·문의 카드(S05)의 실제 API 구현(actions.openapi.yaml /preview·/accept·/reply·/dismiss). 매장은 세션으로 정해진다(ADR-0009).
 // 오류는 서버 코드 그대로 던진다 — 홈이 404·409·422를 따로 다룬다(완료 카드 어댑터처럼 버전 충돌로 바꾸지 않는다).
 import type { BookingAcceptRequest, CardVersionRequest, DismissRequest } from '@bv/contracts';
+import { createHttpCalendarApi } from '@/features/calendar/httpApi';
 import { isRecord, sessionPath, type Http } from '@/lib/http';
-import type { BookingAcceptResult, CardsApi } from './api';
+import type { BookingAcceptResult, BookingPreview, CardsApi } from './api';
 
 /** 수락됨이 아닌 본문이면 던진다 — lib/http가 결과 모름(NetworkError)으로 바꿔 홈이 같은 키로 [다시 확인]한다. */
 function accepted(data: unknown) {
@@ -12,10 +13,18 @@ function accepted(data: unknown) {
   return data;
 }
 
+function previewed(data: unknown) {
+  if (isRecord(data) && Array.isArray(data.blanks) && Array.isArray(data.warnings) && isRecord(data.confirmationSms)) return data;
+  throw new Error('공통 응답 data가 수락 미리 보기가 아니다');
+}
+
 export function createHttpCardsApi(http: Http): CardsApi {
   const post = <T,>(id: string, action: string, body: unknown, key: string, envelope: true | typeof accepted = true) =>
     http.send<T>('POST', sessionPath('actions', id, action), { body, envelope, idempotencyKey: key });
   return {
+    // 읽기 전용이라 Idempotency-Key 없이 보낸다(계약 preview).
+    preview: (id, request) => http.send<BookingPreview>('POST', sessionPath('actions', id, 'preview'), { body: request, envelope: previewed }),
+    menus: () => createHttpCalendarApi(http).menus(),
     accept(id, request, key) {
       const body: BookingAcceptRequest = { ...request, acceptSurface: 'web' };
       return post<BookingAcceptResult>(id, 'accept', body, key, accepted);

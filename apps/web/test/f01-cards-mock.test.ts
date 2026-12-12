@@ -38,7 +38,7 @@ describe('수락', () => {
 
   it('처음 보는 손님은 수락할 때마다 다른 고객 id를 받는다 — 카드가 빠진 뒤에도 겹치지 않는다', async () => {
     const { cards } = setup();
-    const first = await cards.accept(cardId(202), { cardVersion: 1, changes: { startAt: '2026-12-09T02:00:00.000Z' } }, 'k1');
+    const first = await cards.accept(cardId(202), { cardVersion: 1, changes: { startAt: '2026-12-09T02:00:00.000Z' }, clearedBlanks: ['customerName', 'menu'] }, 'k1');
     const booking = seedHomeCards(TODAY)[0] as BookingCard;
     cards.upsert({ ...booking, id: 'x1', customer: { id: null, name: '고객S', phone: '01000000901', hidden: false } });
     const second = await cards.accept('x1', { cardVersion: 1, changes: {} }, 'k2');
@@ -62,24 +62,37 @@ describe('수락', () => {
     ]);
     expect(first).toEqual({ status: 'rejected', reason: new HttpError(422, 'VALIDATION_FAILED', { fields: [{ field: 'startAt', code: 'REQUIRED' }] }) });
     expect(second).toEqual({ status: 'rejected', reason: new HttpError(409, 'INVALID_TRANSITION') });
-    expect(await code(cards.accept(cardId(202), { cardVersion: 1, changes: { startAt: '2026-12-09T02:00:00.000Z' } }, 'k5'))).toBe('ok');
+    expect(await code(cards.accept(cardId(202), { cardVersion: 1, changes: { startAt: '2026-12-09T02:00:00.000Z' }, clearedBlanks: ['customerName', 'menu'] }, 'k5'))).toBe('ok');
   });
 
   it('실패한 키는 보관하지 않아 고쳐서 같은 키로 다시 보낼 수 있다', async () => {
     const { cards } = setup();
     expect(await code(cards.accept(cardId(202), { cardVersion: 1, changes: {} }, 'k1'))).toBe('422 VALIDATION_FAILED');
-    expect(await code(cards.accept(cardId(202), { cardVersion: 1, changes: { startAt: '2026-12-09T02:00:00.000Z' } }, 'k1'))).toBe('ok');
+    expect(await code(cards.accept(cardId(202), { cardVersion: 1, changes: { startAt: '2026-12-09T02:00:00.000Z' }, clearedBlanks: ['customerName', 'menu'] }, 'k1'))).toBe('ok');
   });
 
   it('버전이 다르면 409, 필수 칸이 비면 422, 시간 확인 카드는 고른 시각이 없으면 422', async () => {
     const { cards } = setup();
     expect(await code(cards.accept(cardId(201), { cardVersion: 2, changes: {} }, 'k1'))).toBe('409 VERSION_CONFLICT');
     expect(await code(cards.accept(cardId(202), { cardVersion: 1, changes: {} }, 'k2'))).toBe('422 VALIDATION_FAILED');
-    expect(await code(cards.accept(cardId(202), { cardVersion: 1, changes: { startAt: '2026-12-09T02:00:00.000Z' } }, 'k3'))).toBe('ok');
+    expect(await code(cards.accept(cardId(202), { cardVersion: 1, changes: { startAt: '2026-12-09T02:00:00.000Z' }, clearedBlanks: ['customerName', 'menu'] }, 'k3'))).toBe('ok');
     const empty: BookingCard = { ...(seedHomeCards(TODAY)[0] as BookingCard), id: 'x1', customer: { id: null, name: null, phone: null, hidden: false } };
     cards.upsert(empty);
     expect(await code(cards.accept('x1', { cardVersion: 1, changes: {} }, 'k4'))).toBe('422 VALIDATION_FAILED');
     expect(await code(cards.accept(cardId(205), { cardVersion: 1, changes: {} }, 'k5'))).toBe('409 INVALID_TRANSITION');
+  });
+});
+
+describe('빈 칸 확인·미리 보기(M5-R17)', () => {
+  it('남은 빈 칸을 칸마다 비우기로 확인받지 않으면 422 BLANKS_UNCONFIRMED. 미리 보기는 남은 빈 칸과 문자 판정만 알려 주고 아무것도 만들지 않는다', async () => {
+    const { calendar, cards } = setup();
+    expect(await cards.preview(cardId(204), { cardVersion: 1, changes: {} })).toMatchObject({ blanks: ['menu'], confirmationSms: { willSend: true } });
+    expect(await cards.preview(cardId(203), { cardVersion: 1, changes: {} })).toMatchObject({ blanks: ['customerPhone'], confirmationSms: { willSend: false, reason: 'missing_phone' } });
+    expect((await calendar.range('2026-12-08', '2026-12-09')).appointments.some(({ customerName }) => customerName === '고객M')).toBe(false);
+    await expect(cards.accept(cardId(204), { cardVersion: 1, changes: {} }, 'k1')).rejects.toEqual(new HttpError(422, 'BLANKS_UNCONFIRMED', { fields: ['menu'] }));
+    expect(await code(cards.accept(cardId(204), { cardVersion: 1, changes: {}, clearedBlanks: ['menu'] }, 'k1'))).toBe('ok');
+    expect(await code(cards.preview(cardId(205), { cardVersion: 1, changes: {} }))).toBe('409 INVALID_TRANSITION');
+    expect(await code(cards.preview(cardId(203), { cardVersion: 2, changes: {} }))).toBe('409 VERSION_CONFLICT');
   });
 });
 

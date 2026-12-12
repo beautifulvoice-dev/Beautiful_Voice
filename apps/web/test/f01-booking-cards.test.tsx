@@ -1,28 +1,28 @@
-// F01 홈 예약 카드(설계 20 §7): 빈 칸만 채워 수락, 시간 확인, 결과를 모를 때 최초 요청 재생, 수락 전 아무것도 안 만듦.
+// F01 홈 예약 카드(설계 20 §7): 빈 칸마다 [비우기]/[수정] 확인(M5-R17, D-153), 시간 확인, 결과를 모를 때 최초 요청 재생, 수락 전 아무것도 안 만듦.
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
 import { createMockActions } from '@/features/actions/mockApi';
-import type { BookingWarning } from '@bv/contracts';
 import type { BookingCard } from '@/features/cards/api';
 import { createMockCards, seedHomeCards } from '@/features/cards/mockApi';
-import { createMemoryCalendarApi } from '@/features/calendar/api';
+import { createMemoryCalendarApi, type CalendarApi } from '@/features/calendar/api';
 import { seedDesignScene } from '@/features/calendar/mockData';
 import { HttpError, NetworkError } from '@/lib/http';
-import type { PreviewWarnings } from '@/pages/home/BookingInspector';
 import { CompletionHomePreview } from '@/pages/home/CompletionHomePreview';
 
 const TODAY = '2026-12-07';
 
-function setup(seed = seedHomeCards(TODAY), preview?: PreviewWarnings) {
+function setup(seed = seedHomeCards(TODAY), preview?: CalendarApi['previewWarnings']) {
   // 캘린더 예시 예약을 카드 주(12/07~) 앞 주에 고정한다. 기본값은 오늘 기준이라 날짜가 바뀌면 겹침 경고가 생긴다.
   const calendar = createMemoryCalendarApi(seedDesignScene('2026-11-30'));
   const create = vi.spyOn(calendar, 'createAppointment');
+  // 가짜 카드 미리 보기는 고친 시각의 경고를 캘린더에 묻는다.
+  if (preview) vi.spyOn(calendar, 'previewWarnings').mockImplementation(preview);
   const cards = createMockCards(() => calendar, seed);
   const real = cards.accept.bind(cards);
   const accept = vi.spyOn(cards, 'accept');
-  render(<MemoryRouter><CompletionHomePreview api={createMockActions(() => cards.pending())} cards={cards} preview={preview} /></MemoryRouter>);
+  render(<MemoryRouter><CompletionHomePreview api={createMockActions(() => cards.pending())} cards={cards} /></MemoryRouter>);
   return { calendar, create, cards, accept, real, user: userEvent.setup() };
 }
 
@@ -32,6 +32,9 @@ async function openCard(name: RegExp, user: ReturnType<typeof userEvent.setup>) 
 }
 
 const acceptButton = () => screen.getByRole('button', { name: '수락' });
+/** 빈 칸 하나의 확인 묶음([비우기]·[수정]). */
+const blankOf = (panel: HTMLElement, title: string) => within(within(panel).getByRole('group', { name: title }));
+const timeRadios = (panel: HTMLElement) => within(within(panel).getByRole('radiogroup', { name: '날짜·시각 고르기' })).getAllByRole('radio');
 
 it('예약·문의 카드가 완료 카드와 한 목록에 보이고, 수락 창구가 없으면(실제 모드 전) 보이지 않는다', async () => {
   const cards = createMockCards(() => null, seedHomeCards(TODAY));
@@ -45,10 +48,10 @@ it('예약·문의 카드가 완료 카드와 한 목록에 보이고, 수락 �
   await waitFor(() => expect(screen.queryByRole('button', { name: /고객K/ })).not.toBeInTheDocument());
 });
 
-it('메뉴만 빈 카드는 바로 수락되고, 그 전에는 캘린더에 아무것도 만들지 않으며, 수락하면 캘린더에서 볼 수 있다', async () => {
+it('빈 칸이 없는 카드는 바로 수락되고, 그 전에는 캘린더에 아무것도 만들지 않으며, 수락하면 캘린더에서 볼 수 있다', async () => {
   const { create, accept, user } = setup();
   const panel = await openCard(/고객K/, user);
-  expect(within(panel).getByText(/비워도 수락돼요/)).toBeInTheDocument();
+  expect(within(panel).queryByRole('radio', { name: '비우기' })).not.toBeInTheDocument();
   expect(create).not.toHaveBeenCalled();
   await user.click(acceptButton());
   expect(accept).toHaveBeenCalledWith(expect.any(String), { cardVersion: 1, changes: {} }, expect.any(String));
@@ -58,12 +61,16 @@ it('메뉴만 빈 카드는 바로 수락되고, 그 전에는 캘린더에 아�
   await waitFor(() => expect(screen.queryByRole('button', { name: /고객K/ })).not.toBeInTheDocument());
 });
 
-it('번호가 없는 카드는 안내를 보이고 이름만으로 수락된다. 값 있는 칸은 [고치기]를 눌러야 바뀐다', async () => {
+it('번호가 없는 카드는 안내를 보이고, [수정]으로 번호를 채워 수락한다. 값 있는 칸은 [고치기]를 눌러야 바뀐다', async () => {
   const { accept, user } = setup();
   const panel = await openCard(/고객L/, user);
   expect(within(panel).getByText('번호가 없어 문자를 못 보내요.')).toBeInTheDocument();
   expect(within(panel).queryByRole('textbox', { name: '이름' })).not.toBeInTheDocument();
+  await user.click(blankOf(panel, '전화번호가 비어 있어요').getByRole('radio', { name: '수정' }));
+  // 번호 입력 칸이 비어 있는 동안은 문자 줄을 감추고, 번호를 치면 미리 보기 판정을 따른다.
+  expect(within(panel).queryByText('번호가 없어 문자를 못 보내요.')).not.toBeInTheDocument();
   await user.type(within(panel).getByRole('textbox', { name: '전화번호' }), '010-0000-0203');
+  expect(await within(panel).findByText('수락하면 확정 문자를 보내요.')).toBeInTheDocument();
   await user.click(within(panel).getByRole('button', { name: '이름 고치기' }));
   const name = within(panel).getByRole('textbox', { name: '이름' });
   await user.clear(name);
@@ -83,14 +90,61 @@ it('날짜·시각이 빈 카드, 이름·번호가 모두 빈 카드는 수락�
   expect(acceptButton()).toBeDisabled();
 });
 
+describe('빈 칸 확인(M5-R17, D-153)', () => {
+  it('메뉴가 빈 카드는 [비우기]나 [수정]을 고르기 전에는 수락할 수 없고, [비우기]를 고르면 그 칸을 clearedBlanks로 보낸다(AC-M5-8·9)', async () => {
+    const { accept, user } = setup();
+    const panel = await openCard(/고객M/, user);
+    expect(acceptButton()).toBeDisabled();
+    await user.click(blankOf(panel, '메뉴가 비어 있어요').getByRole('radio', { name: '비우기' }));
+    await user.click(acceptButton());
+    expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: {}, clearedBlanks: ['menu'] });
+    expect(await screen.findByText(/고객M님 예약을 넣었어요/)).toBeInTheDocument();
+  });
+
+  it('메뉴 [수정]은 매장 메뉴에서 고른 것을 보내고, 고르기 전에는 수락할 수 없다', async () => {
+    const { accept, calendar, user } = setup();
+    const [menu] = await calendar.menus();
+    const panel = await openCard(/고객M/, user);
+    await user.click(blankOf(panel, '메뉴가 비어 있어요').getByRole('radio', { name: '수정' }));
+    expect(acceptButton()).toBeDisabled();
+    await user.click(await within(panel).findByRole('radio', { name: menu!.name }));
+    await user.click(acceptButton());
+    expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: { menuId: menu!.id } });
+  });
+
+  it('이름이 빈 카드는 [수정]으로 이름을 써서 수락한다(AC-M5-10). 쓰기 전에는 수락할 수 없다', async () => {
+    const nameless: BookingCard = { ...(seedHomeCards(TODAY)[0] as BookingCard), id: 'x1', customer: { id: null, name: null, phone: '01000000911', hidden: false } };
+    const { accept, user } = setup([nameless]);
+    const panel = await openCard(/010-0000-0911/, user);
+    expect(acceptButton()).toBeDisabled();
+    await user.click(blankOf(panel, '이름이 비어 있어요').getByRole('radio', { name: '수정' }));
+    expect(acceptButton()).toBeDisabled();
+    await user.type(within(panel).getByRole('textbox', { name: '이름' }), '고객T');
+    await user.click(acceptButton());
+    expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: { customerName: '고객T' } });
+  });
+
+  it('번호가 빈 카드에서 [비우기]를 고르면 예약만 넣고 문자는 보내지 않는다고 알린다(ST-M5-30)', async () => {
+    const { accept, user } = setup();
+    const panel = await openCard(/고객L/, user);
+    await user.click(blankOf(panel, '전화번호가 비어 있어요').getByRole('radio', { name: '비우기' }));
+    await user.click(acceptButton());
+    expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: {}, clearedBlanks: ['customerPhone'] });
+    expect(await screen.findByText(/고객L님 예약을 넣었어요/)).toBeInTheDocument();
+    expect(screen.getByText('번호가 없어 문자를 못 보내요.')).toBeInTheDocument();
+  });
+});
+
 it('시간 확인 카드는 날짜를 고르기 전에는 수락할 수 없고, 고른 시각을 늘 보낸다', async () => {
   const { accept, user } = setup();
   const panel = await openCard(/010-0000-0202/, user);
   expect(within(panel).getByText(/시간 확인/)).toBeInTheDocument();
   expect(acceptButton()).toBeDisabled();
-  const [rule] = within(panel).getAllByRole('radio');
+  const [rule] = timeRadios(panel);
   await user.click(rule!);
+  for (const clear of within(panel).getAllByRole('radio', { name: '비우기' })) await user.click(clear);
   await user.click(acceptButton());
+  expect(accept.mock.calls[0]![1].clearedBlanks).toEqual(['customerName', 'menu']);
   expect(accept.mock.calls[0]![1].changes.startAt).toBe('2026-12-09T02:00:00.000Z');
 });
 
@@ -101,7 +155,7 @@ it('시간 확인 카드에 휴무일·영업시간 경고가 있어도 열리�
   const { user } = setup(seed, async () => [{ code: 'CLOSED_DAY', relatedIds: [] }, { code: 'OUTSIDE_BUSINESS_HOURS', relatedIds: [] }]);
   const panel = await openCard(/010-0000-0202/, user);
   expect(within(panel).queryByText(/휴무일이에요/)).not.toBeInTheDocument();
-  const [rule] = within(panel).getAllByRole('radio');
+  const [rule] = timeRadios(panel);
   await user.click(rule!);
   expect(await within(panel).findByText('12/9(수)은 휴무일이에요.')).toBeInTheDocument();
   expect(within(panel).getByText(/영업시간.*밖이에요/)).toBeInTheDocument();
@@ -129,6 +183,7 @@ it('결과를 모르면 입력을 잠그고, 카드가 목록에서 빠져도 �
 it('다른 고객이 쓰는 번호(409 PHONE_IN_USE)면 상세를 열어 둔 채 알리고, 넣은 번호가 남아 다시 고쳐 수락할 수 있다', async () => {
   const { accept, user } = setup();
   const panel = await openCard(/고객L/, user);
+  await user.click(blankOf(panel, '전화번호가 비어 있어요').getByRole('radio', { name: '수정' }));
   const phone = within(panel).getByRole('textbox', { name: '전화번호' });
   await user.type(phone, '010-0000-0203');
   accept.mockRejectedValueOnce(new HttpError(409, 'PHONE_IN_USE'));
@@ -180,11 +235,11 @@ describe('고친 시각의 경고(리뷰 #187)', () => {
   const MODEL = '2026-12-08T02:00:00.000Z';
 
   it('시각을 고치면 미리 보기로 그 시각의 경고를 다시 받는다 — 빈 시각이면 겹침이 사라지고, 겹치는 시각이면 뜬다', async () => {
-    const preview = vi.fn<PreviewWarnings>(async ({ startAt }): Promise<BookingWarning[]> =>
+    const preview = vi.fn<CalendarApi['previewWarnings']>(async ({ startAt }) =>
       startAt === MODEL ? [{ code: 'OVERLAP_APPOINTMENT', relatedIds: ['a1'] }] : []);
     const { user } = setup(overlapAtModel(), preview);
     const panel = await openCard(/010-0000-0202/, user);
-    const [rule, model] = within(panel).getAllByRole('radio');
+    const [rule, model] = timeRadios(panel);
     await user.click(rule!);
     await waitFor(() => expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ startAt: '2026-12-09T02:00:00.000Z', staffId: null })));
     await waitFor(() => expect(within(panel).queryByText(/겹쳐요/)).not.toBeInTheDocument());
@@ -193,11 +248,13 @@ describe('고친 시각의 경고(리뷰 #187)', () => {
   });
 
   it('미리 보기를 못 쓰면 경고가 카드에 처음 적힌 시각 기준이라고 밝힌다', async () => {
-    const { user } = setup(overlapAtModel());
+    const { cards, user } = setup(overlapAtModel());
+    vi.spyOn(cards, 'preview').mockRejectedValue(new NetworkError());
     const panel = await openCard(/010-0000-0202/, user);
-    const [rule] = within(panel).getAllByRole('radio');
+    const [rule] = timeRadios(panel);
     await user.click(rule!);
-    expect(within(panel).getByText(/겹쳐요.*카드에 처음 적힌 .*기준이에요/)).toBeInTheDocument();
+    expect(await within(panel).findByText(/겹쳐요.*카드에 처음 적힌 .*기준이에요/)).toBeInTheDocument();
+    expect(acceptButton()).toBeDisabled(); // 미리 보기가 없어도 카드 값으로 빈 칸(이름·메뉴)을 세어 확인받는다
   });
 });
 
@@ -217,6 +274,7 @@ it('수락을 보내는 중에는 "결과를 확인하지 못했어요"를 보�
 it('열어 둔 카드가 새 연락으로 바뀌어 상세를 새로 그리면 "카드가 바뀌었어요"를 알린다', async () => {
   const { cards, user } = setup();
   const panel = await openCard(/고객L/, user);
+  await user.click(blankOf(panel, '전화번호가 비어 있어요').getByRole('radio', { name: '수정' }));
   await user.type(within(panel).getByRole('textbox', { name: '전화번호' }), '010-0000-0203');
   const card = cards.pending().find(({ id }) => id.endsWith('203')) as BookingCard;
   cards.upsert({ ...card, cardVersion: 2, summary: '오후 3시로 바꿀게요' });
@@ -228,7 +286,7 @@ it('열어 둔 카드가 새 연락으로 바뀌어 상세를 새로 그리면 "
 it('번호가 있는 카드는 수락하면 확정 문자를 보낸다고 한 줄로 보인다(ST-M5-5)', async () => {
   const { user } = setup();
   const panel = await openCard(/고객K/, user);
-  expect(within(panel).getByText('수락하면 확정 문자를 보내요.')).toBeInTheDocument();
+  expect(await within(panel).findByText('수락하면 확정 문자를 보내요.')).toBeInTheDocument();
 });
 
 it('예약 카드 [치우기]: 바로 목록에서 빠지고, 3초 안에 [실행 취소]하면 대기로 돌아와 아무것도 보내지 않는다. 3초가 지나면 보낸다(AC-S3-3)', async () => {
