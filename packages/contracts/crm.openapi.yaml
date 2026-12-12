@@ -170,8 +170,8 @@ paths:
         '200':
           description: OK
           content:
-            application/json: {schema: {type: object, required: [items, nextCursor], properties: {items: {type: array, items: {$ref: '#/components/schemas/Customer'}}, nextCursor: {type: [string, 'null']}}}}
-            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [customers, nextCursor], properties: {customers: {type: array, items: {$ref: '#/components/schemas/Customer'}}, nextCursor: {type: [string, 'null']}}}}}]}}
+            application/json: {schema: {type: object, required: [items, nextCursor], properties: {items: {type: array, items: {$ref: '#/components/schemas/CustomerListItem'}}, nextCursor: {type: [string, 'null']}}}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [customers, nextCursor], properties: {customers: {type: array, items: {$ref: '#/components/schemas/CustomerListItem'}}, nextCursor: {type: [string, 'null']}}}}}]}}
         default: {$ref: '#/components/responses/NegotiatedError'}
     post:
       security: [{ownerSession: []}, {appBearer: []}]
@@ -683,6 +683,15 @@ components:
         - {$ref: '#/components/schemas/CustomerFields'}
         - {$ref: '#/components/schemas/RowMeta'}
         - {type: object, required: [name, phone, memo, birthdate, address, neighborhood, active, deactivatedAt, smsOptOut, phoneKind], properties: {active: {type: boolean}, deactivatedAt: {type: [string, 'null'], format: date-time}, smsOptOut: {type: boolean, description: '문자 수신 거부. 바꾸기는 PATCH { smsOptOut }'}, phoneKind: {enum: [mobile, landline, null], description: '서버가 번호로 계산(저장 안 함). landline이면 문자 수신 불가 번호'}}}
+    CustomerListItem:
+      description: 고객 목록 한 줄 = 고객 + 지갑 요약. 목록 쿼리가 함께 읽는다(줄마다 지갑 요청 없음)
+      allOf:
+        - {$ref: '#/components/schemas/Customer'}
+        - type: object
+          required: [prepaidBalance, primaryPass]
+          properties:
+            prepaidBalance: {type: integer, description: '선불 잔액(원). 지움 표시 거래를 뺀 합, 음수 그대로(M6-R14)'}
+            primaryPass: {type: [object, 'null'], required: [name, remainingSessions], properties: {name: {type: string}, remainingSessions: {type: integer}}, description: '보이는 대표 횟수권과 남은 횟수. 없으면 null'}
     AppointmentStatus: {enum: [scheduled, completed, cancelled, no_show, voided]}
     AppointmentInput:
       allOf: [{$ref: '#/components/schemas/AppointmentFields'}, {type: object, required: [customerId, startAt, durationMin]}, {$ref: '#/components/schemas/ConfirmationSwitch'}]
