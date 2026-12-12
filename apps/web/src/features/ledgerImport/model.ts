@@ -49,10 +49,19 @@ export function toEditable(row: LedgerRow): EditableRow {
   };
 }
 
-const cell = (v: string) => (/[",\n\r]/u.test(v) ? `"${v.replace(/"/gu, '""')}"` : v);
+// 칸 안 줄바꿈은 공백으로 — 가져오기의 줄 번호(물리 줄)가 표 순서와 어긋나지 않게(#290 해나 리뷰).
+const cell = (v: string) => {
+  const flat = v.replace(/\s*[\r\n]+\s*/gu, ' ').trim();
+  return /[",]/u.test(flat) ? `"${flat.replace(/"/gu, '""')}"` : flat;
+};
+
+/** 실제로 CSV에 들어가는 줄: 넣기로 둔 줄 중 칸이 다 빈 줄은 뺀다(가져오기가 행으로 세지 않음). 결과의 줄 번호 = 머리글 1 + 이 목록 순서. */
+export function importRows<T extends EditableRow>(rows: readonly T[]): T[] {
+  return rows.filter((r) => r.include && COLUMNS.some(([key]) => cell(r[key]) !== ''));
+}
 
 /** 넣기로 둔 줄 → 고객 장부 CSV(머리글은 가져오기 양식의 칸 이름). */
 export function toImportCsv(rows: readonly EditableRow[]): string {
-  const lines = rows.filter((r) => r.include).map((r) => COLUMNS.map(([key]) => cell(r[key].trim())).join(','));
+  const lines = importRows(rows).map((r) => COLUMNS.map(([key]) => cell(r[key])).join(','));
   return [COLUMNS.map(([, label]) => label).join(','), ...lines].join('\r\n') + '\r\n';
 }

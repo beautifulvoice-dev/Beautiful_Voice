@@ -8,7 +8,7 @@ import { Link } from 'react-router';
 import { useCustomerImportApi } from '@/features/customerImports/api';
 import { issueText, STATUS_TEXT } from '@/features/customerImports/model';
 import { useLedgerImportApi } from '@/features/ledgerImport/api';
-import { COLUMNS, type EditableRow, failedText, photoProblem, TALLY_OPTIONS, toEditable, toImportCsv } from '@/features/ledgerImport/model';
+import { COLUMNS, type EditableRow, failedText, importRows, photoProblem, TALLY_OPTIONS, toEditable, toImportCsv } from '@/features/ledgerImport/model';
 import { HttpError } from '@/lib/http';
 import { type RetryKey, useRetryKey } from '@/lib/retryKey';
 
@@ -73,11 +73,11 @@ export function LedgerImportPage() {
     if (!done.rows.some((r) => r.status === 'error')) setPhotos([]);
   }
 
-  /** 반영 결과의 오류 줄만 표로 되돌린다. 들어간 줄은 다시 보내지 않는다(CSV 줄 번호 = 머리글 1 + 넣은 줄 순서). */
+  /** 반영 결과의 오류 줄만 표로 되돌린다. 들어간 줄은 다시 보내지 않는다(CSV 줄 번호 = 머리글 1 + importRows 순서). */
   function fixErrors() {
     if (!read || !job) return;
     const wrong = new Set(job.rows.filter((r) => r.status === 'error').map((r) => r.line - 2));
-    setRead({ ...read, rows: read.rows.filter((r) => r.include).filter((_, i) => wrong.has(i)) });
+    setRead({ ...read, rows: importRows(read.rows).filter((_, i) => wrong.has(i)) });
     setSelected(0); setJob(undefined);
   }
 
