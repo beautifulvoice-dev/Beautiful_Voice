@@ -232,8 +232,11 @@ export interface BookingWarning {
   code: 'OVERLAP_APPOINTMENT' | 'OVERLAP_BLOCK' | 'OUTSIDE_BUSINESS_HOURS' | 'CLOSED_DAY' | 'PRE_VISIT_ALREADY_SENT'
     /** 관리 완료 되돌리기(상태 API)만: 남은 차감 거래 id / 이미 나간 사후 문자 id (rev.3.1 §5.3). */
     | 'LINKED_DEDUCTION_REMAINS' | 'POST_VISIT_ALREADY_SENT'
-    /** 24시간 되돌리기(status voided)만: 취소한 안 나간 확정·사전 안내 문자 id / 한 통이라도 나갔을 때 만든 취소 문자 카드 id(D-143, 원래 예약 시각에 만료 D-144) */
-    | 'BOOKING_SMS_CANCELLED' | 'CANCEL_SMS_CARD_CREATED';
+    /**
+     * 24시간 되돌리기(status voided)만: 취소한 안 나간 확정·사전 안내 문자 id / 나갔거나 나가는 중이라 그대로 둔 문자 id(취소 문자 카드 전까지)
+     * / 한 통이라도 나갔을 때 만든 취소 문자 카드 id(D-143, 원래 예약 시각에 만료 D-144)
+     */
+    | 'BOOKING_SMS_CANCELLED' | 'BOOKING_SMS_ALREADY_SENT' | 'CANCEL_SMS_CARD_CREATED';
   /** 겹치는 예약·차단 id(같은 매장). 영업시간·휴무는 빈 배열 */
   relatedIds: string[];
 }
