@@ -46,6 +46,9 @@ export type AppointmentChange = Partial<
 /** 관리 불가 시간 넣기(W4) 입력. */
 export type NewBlock = Omit<CalendarBlock, 'id'>;
 
+/** 관리 불가 시간 고치기(#42 PATCH) 입력: 읽은 version + 바뀐 칸만. 대상(담당자)은 이 화면에서 바꾸지 않는다. */
+export type BlockChange = Partial<Pick<CalendarBlock, 'startAt' | 'endAt' | 'memo'>> & { version: number | undefined };
+
 /** 미리 보기 요청: 새 예약 입력, 또는 고치는 예약 id·version + 바꿀 칸(계약 preview-warnings). */
 export type WarningPreview =
   /** 새 예약. 고객은 선택(옵마 11/27 — 새 고객 입력 중·고객 미선택에도 미리 본다). */
@@ -119,6 +122,8 @@ export interface CalendarApi {
   createBlock(input: NewBlock, options?: CalendarWriteOptions): Promise<CalendarBlock>;
   /** 관리 불가 시간 지우기(#42 DELETE ?version, 설계 09 D3). 결과를 돌려준다 — 화면이 저장 중에서 멈추지 않게. */
   removeBlock(id: string, version: number | undefined, options?: CalendarWriteOptions): Promise<SaveResult<null>>;
+  /** 관리 불가 시간 고치기(#42 PATCH, 설계 09 D2). 기존 예약과 겹쳐도 저장한다(R50). 결과를 돌려준다(던지지 않음). */
+  updateBlock(id: string, change: BlockChange, options?: CalendarWriteOptions): Promise<SaveResult<CalendarBlock>>;
 }
 
 /** 캘린더 데이터 → @bv/scheduling 경고 판정 입력. */
@@ -275,6 +280,9 @@ export function createMemoryCalendarApi(
       store.blocks.splice(i, 1);
       return { ok: true, value: null };
     },
+    async updateBlock(id, change) {
+      return updateMemoryBlock(store.blocks, id, change);
+    },
   };
 }
 
@@ -304,4 +312,17 @@ function memoryConfirmation(send: boolean | undefined, phone: string | null | un
   if (send === undefined) return {};
   const reason = !send ? 'turned_off' : !phone ? 'missing_phone' : null;
   return { confirmationSms: { willSend: reason === null, reason, scheduledAt: null } };
+}
+
+/** 가짜 저장소의 차단 고치기 — 서버 update와 같은 순서: 없음 404 → version 409 → 합친 기간 start < end(422). */
+function updateMemoryBlock(blocks: CalendarBlock[], id: string, change: BlockChange): SaveResult<CalendarBlock> {
+  const b = blocks.find((x) => x.id === id);
+  if (!b) return { ok: false, reason: 'NOT_FOUND' };
+  const { version, ...fields } = change;
+  const current = b.version ?? 1;
+  if (version !== undefined && version !== current) return { ok: false, reason: 'VERSION_CONFLICT' };
+  const after = { ...b, ...fields };
+  if (!(Date.parse(after.startAt) < Date.parse(after.endAt))) return { ok: false, reason: 'INVALID_INPUT' };
+  Object.assign(b, fields, { version: current + 1 });
+  return { ok: true, value: { ...b, staffIds: [...b.staffIds] } };
 }
