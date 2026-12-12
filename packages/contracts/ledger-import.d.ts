@@ -13,10 +13,15 @@ export type LedgerField = 'name' | 'phone' | 'prepaidBalance' | 'passName' | 'pa
 
 /**
  * POST /api/ledger-imports/extract — multipart/form-data. Idempotency-Key 필수.
- *   photos: 사진 1~20장(image/jpeg·png, 한 장 10MB 이하)
+ *   photos: 사진 1~20장(image/jpeg·png, 한 장 10MB·합쳐 60MB 이하)
  *   tallyRule: TallyRule
  *   pledge: 'agreed' (없으면 422)
  * 서버는 사진을 저장하지 않는다. 판독 응답을 보낸 뒤 버리고, 기록에는 장 수·줄 수만 남긴다.
+ */
+/**
+ * 표 한 줄 = 고객 장부 CSV 한 줄. 번호가 있는 손님의 횟수권이 여럿이면 같은 이름·번호로 줄을 더 둔다
+ * (가져오기가 같은 번호 줄을 한 고객의 횟수권 여러 개로 묶는다). 더한 줄은 잔액·기록사항이 비어 있다.
+ * 번호가 없으면 첫 횟수권만 칸에 두고 나머지는 memo에 적는다.
  */
 export interface LedgerRow {
   /** 몇 번째 사진에서 읽었는지(0부터). */

@@ -11,7 +11,7 @@ const { NestFactory } = require('@nestjs/core');
 const { DatabaseService } = require('../dist/database.service.js');
 const { LedgerImportController } = require('../dist/ledger-import/ledger-import.controller.js');
 const { HttpLedgerReader, LEDGER_READER, parseReading, ReaderUnavailable } = require('../dist/ledger-import/ledger-reader.js');
-const { toLedgerRow } = require('../dist/ledger-import/ledger-rules.js');
+const { toLedgerRows } = require('../dist/ledger-import/ledger-rules.js');
 const { signCookie } = require('../dist/owner-session.js');
 
 const SECRET = 'ef'.repeat(32);
@@ -86,6 +86,8 @@ test('사진 형식·크기·장 수·없음은 422 PHOTO_INVALID(details.reason
   assert.deepEqual((await extract({ photos: [Buffer.from('GIF89a')], type: 'image/jpeg' })).body.error.details, { reason: 'TYPE', photoIndex: 0 });
   assert.deepEqual((await extract({ photos: [Buffer.alloc(10 * 1024 * 1024 + 1, 0xff)] })).body.error.details, { reason: 'TOO_LARGE' });
   assert.deepEqual((await extract({ photos: Array(21).fill(JPEG) })).body.error.details, { reason: 'TOO_MANY' });
+  const big = Buffer.concat([JPEG, Buffer.alloc(9 * 1024 * 1024, 1)]);
+  assert.deepEqual((await extract({ photos: Array(7).fill(big) })).body.error.details, { reason: 'TOO_LARGE' }, '합계 60MB 넘음');
   const none = await extract({ photos: [] });
   assert.equal(none.status, 422);
   assert.deepEqual(none.body.error.details, { reason: 'NONE' });
@@ -121,6 +123,13 @@ test('모델에 닿지 못하면 503 EXTRACT_UNAVAILABLE, 같은 키로 다시 �
   assert.equal(res.body.error.code, 'EXTRACT_UNAVAILABLE');
   const retry = await extract({ photos: [tagged(1)], key });
   assert.equal(retry.status, 200, '실패는 저장하지 않아 같은 키를 다시 쓸 수 있다');
+});
+
+test('모델 연결이 끊기면 남은 사진은 모델에 보내지 않는다', async () => {
+  reads.length = 0;
+  const res = await extract({ photos: [tagged(0xee), ...Array.from({ length: 11 }, () => tagged(1))] });
+  assert.equal(res.status, 503);
+  assert.ok(reads.length <= 5, `동시에 보낸 것(최대 5장)까지만 — 보낸 장 수 ${reads.length}`);
 });
 
 test('사진은 디스크에 쓰지 않고, 기록에는 장 수·줄 수만 남는다', async (t) => {
@@ -174,15 +183,22 @@ test('모델 답 모양이 다르거나 읽을 수 없다고 하면 그 사진�
   // 안쪽 구조가 틀려도 계산 규칙이 깨지지 않는다(요청 전체가 500이 되지 않게)
   const [odd] = parseReading('{"customers": [{"name": "박노을", "visits": {}, "memos": [null, "x"], "passes": [null], "unsure": "name"}]}');
   assert.deepEqual(odd, { name: '박노을', visits: [], memos: [], passes: [], unsure: [] });
-  assert.equal(toLedgerRow(odd, 0, 'paren_used').name, '박노을');
+  assert.equal(toLedgerRows(odd, 0, 'paren_used')[0].name, '박노을');
 });
 
 test('실제 어댑터: 200 뒤 본문을 받다 끊기면 연결 실패(503 쪽), 본문 JSON이 깨졌으면 그 사진만 실패', async (t) => {
-  const env = { BV_LEDGER_VISION_BASE_URL: 'https://vision.example.test/v1', BV_LEDGER_VISION_API_KEY: 'test-key', BV_LEDGER_VISION_MODEL: 'test-model' };
+  const env = { BV_LEDGER_VISION_BASE_URL: 'https://vision.example.test/v1', BV_LEDGER_VISION_API_KEY: 'test-key', BV_LEDGER_VISION_MODEL: 'test-model',
+    BV_LEDGER_VISION_ZDR_CONFIRMED: 'true' };
   const before = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
   Object.assign(process.env, env);
   t.after(() => { for (const [k, v] of Object.entries(before)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
   const photo = { data: JPEG, mime: 'image/jpeg' };
+  // ZDR 확인 표시가 없으면 키가 있어도 보내지 않는다.
+  process.env.BV_LEDGER_VISION_ZDR_CONFIRMED = 'false';
+  const sent = t.mock.method(globalThis, 'fetch', async () => new Response('{}', { status: 200 }));
+  await assert.rejects(new HttpLedgerReader().read(photo, 'paren_used'), ReaderUnavailable);
+  assert.equal(sent.mock.callCount(), 0);
+  process.env.BV_LEDGER_VISION_ZDR_CONFIRMED = 'true';
   const broken = new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{"choi')); c.error(new Error('reset')); } }), { status: 200 });
   t.mock.method(globalThis, 'fetch', async () => broken);
   await assert.rejects(new HttpLedgerReader().read(photo, 'paren_used'), ReaderUnavailable);

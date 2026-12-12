@@ -30,7 +30,7 @@ const TALLY_HINT: Record<TallyRule, string> = {
 
 export function readPrompt(rule: TallyRule): string {
   return `사진은 피부관리실의 종이 고객 장부 한 장이다. 고객 카드 한 명분일 수도, 여러 손님이 적힌 장부 한 쪽일 수도 있다.
-너는 보이는 글자를 옮겨 적기만 한다. 잔액·남은 횟수를 계산하거나 고치지 않고, 적혀 있지 않은 값을 추정하지 않는다. 사진이 돌아가 있으면 돌려서 읽는다.
+너는 보이는 글자를 옮겨 적기만 한다. 잔액·남은 횟수를 계산하거나 고치지 않고, 적혀 있지 않은 값을 추정하지 않는다. 사진이 돌아가 있으면 돌려서 읽되, box는 돌리기 전 받은 사진 그대로의 방향을 기준으로 적는다.
 
 손님마다 customers에 한 명씩 적는다.
 - box: 그 손님 칸이 사진에서 차지하는 위치(왼쪽 위 x·y, 너비 w, 높이 h, 사진 전체를 1로 본 0~1 비율). 모르면 null.
@@ -70,12 +70,13 @@ export function parseReading(content: string): RawCustomer[] | null {
 
 /**
  * OpenAI 호환 /chat/completions 시각 모델. 키·주소·모델 이름은 환경 변수에서만 읽는다.
- * ASSUMPTION: 공급자의 자료 보관 끄기(ZDR)·학습 제외 확인 전이다(외부 모델 ZDR 항목). 확인되기 전에는 실제 매장 사진에 켜지 않는다.
+ * 공급자의 자료 보관 끄기(ZDR)·학습 제외를 확인했다는 표시(BV_LEDGER_VISION_ZDR_CONFIRMED=true)가 없으면 키가 있어도 보내지 않는다(503).
+ * 키만 넣어서 실제 손님 사진이 밖으로 나가는 일을 막는 스위치다.
  */
 export class HttpLedgerReader implements LedgerReader {
   async read(photo: LedgerPhoto, rule: TallyRule): Promise<RawCustomer[] | null> {
     const base = process.env.BV_LEDGER_VISION_BASE_URL; const key = process.env.BV_LEDGER_VISION_API_KEY; const model = process.env.BV_LEDGER_VISION_MODEL;
-    if (!base || !key || !model) throw new ReaderUnavailable();
+    if (!base || !key || !model || process.env.BV_LEDGER_VISION_ZDR_CONFIRMED !== 'true') throw new ReaderUnavailable();
     let response: Response;
     try {
       response = await fetch(`${base.replace(/\/+$/u, '')}/chat/completions`, {

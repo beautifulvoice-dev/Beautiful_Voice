@@ -1,13 +1,13 @@
 // 고객 창구의 실제 API 구현(#47·#48 서버, 계약 #42). 화면은 CustomerApi만 안다.
 import type { FieldError } from '@bv/customers';
 import type {
-  AppointmentListResponse, Customer as ContractCustomer, CustomerAppointment, CustomerAppointmentListResponse, CustomerNote as ContractNote, Page,
-  SameNameCheckResponse,
+  AppointmentListResponse, Customer as ContractCustomer, CustomerAppointment, CustomerAppointmentListResponse, CustomerListItem as ContractListItem,
+  CustomerNote as ContractNote, Page, SameNameCheckResponse,
 } from '@bv/contracts';
 import { HttpError, isRecord, resourceOf, sessionPath, type Http } from '@/lib/http';
 import { randomKey } from '@/features/settings/useSaveAction';
 import { CustomerConflictError, CustomerPhoneInUseError, CustomerValidationError, NoteContentError, type CustomerApi } from './api';
-import type { Customer, CustomerNote, Visit } from './model';
+import type { Customer, CustomerListItem, CustomerNote, Visit } from './model';
 
 /** list의 기본 한 쪽 크기(서버 최대 100). 목록 화면은 listPage로 쪽마다 더 본다. */
 const PAGE = 100;
@@ -31,6 +31,11 @@ const toVisit = (a: CustomerAppointment): Visit => ({
 });
 
 const toNote = (n: ContractNote): CustomerNote => ({ id: n.id, content: n.content, createdAt: n.createdAt });
+
+// 지갑 요약이 없는 옛 서버(배포 전환 중)면 0·없음으로 읽는다.
+const toListItem = (c: ContractListItem): CustomerListItem => ({
+  ...toCustomer(c), prepaidBalance: c.prepaidBalance ?? 0, primaryPass: c.primaryPass ?? null,
+});
 
 function toCustomerError(err: unknown): unknown {
   if (!(err instanceof HttpError)) return err;
@@ -67,12 +72,12 @@ export function createHttpCustomerApi(http: Http): CustomerApi {
     })));
   const getPage = async (
     query: string, extra: { limit?: number; cursor?: string | null; includeInactive?: string; active?: boolean },
-  ): Promise<{ items: Customer[]; nextCursor: string | null }> => {
-    const page: { items: ContractCustomer[]; nextCursor: string | null } = await http.get(path(), {
+  ): Promise<{ items: CustomerListItem[]; nextCursor: string | null }> => {
+    const page: { items: ContractListItem[]; nextCursor: string | null } = await http.get(path(), {
       envelope: pageOf('customers'),
       query: { q: query.trim(), ...extra, limit: extra.limit ?? PAGE },
     });
-    return { items: page.items.map(toCustomer), nextCursor: page.nextCursor };
+    return { items: page.items.map(toListItem), nextCursor: page.nextCursor };
   };
 
   return {
