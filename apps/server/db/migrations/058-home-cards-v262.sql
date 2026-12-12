@@ -22,14 +22,18 @@ ALTER TABLE crm.action_cards
   ADD CONSTRAINT action_cards_target_appointment_fkey FOREIGN KEY (shop_id, target_appointment_id)
     REFERENCES crm.appointment (shop_id, id),
   ADD CONSTRAINT action_cards_target_pair CHECK ((target_appointment_id IS NULL) = (target_seen_version IS NULL)),
-  ADD CONSTRAINT action_cards_contact_in_list CHECK (contact_id IS NULL OR contact_id = ANY (contact_ids)),
   ADD CONSTRAINT action_cards_contact_ids_shape CHECK (cardinality(contact_ids) <= 200 AND array_position(contact_ids, NULL) IS NULL),
-  ADD CONSTRAINT action_cards_owner_dismiss_only_user CHECK (owner_dismiss_reason IS NULL OR dismiss_reason = 'user');
+  -- 원장 치우기는 치우는 중(3초 되돌리기) → 치움(user)으로 가므로, 이유는 치우는 중에 함께 적는다.
+  ADD CONSTRAINT action_cards_owner_dismiss_only_user
+    CHECK (owner_dismiss_reason IS NULL OR status = 'dismissing' OR dismiss_reason = 'user');
 
 -- 기존 예약·문의 카드의 처음 연락을 목록에 옮긴다. 정의자도 강제 RLS를 받으므로 잠시 끈다(같은 트랜잭션).
 ALTER TABLE crm.action_cards NO FORCE ROW LEVEL SECURITY;
 UPDATE crm.action_cards SET contact_ids = ARRAY[contact_id] WHERE contact_id IS NOT NULL;
 ALTER TABLE crm.action_cards FORCE ROW LEVEL SECURITY;
+-- 옮겨 넣은 뒤에 건다 — 먼저 걸면 처음 연락이 있는 기존 카드가 모두 위반이라 055 DB에서 058이 23514로 멈춘다.
+ALTER TABLE crm.action_cards
+  ADD CONSTRAINT action_cards_contact_in_list CHECK (contact_id IS NULL OR contact_id = ANY (contact_ids));
 CREATE INDEX action_cards_contact_ids ON crm.action_cards USING gin (contact_ids);
 
 -- 목록의 연락은 같은 매장의 받은 연락이어야 한다(배열이라 FK를 걸 수 없어 트리거로 본다). 이미 든 연락은 빠지지 않는다.
@@ -55,8 +59,10 @@ BEGIN
     RETURN NEW;
   END IF;
   PERFORM set_config('app.shop_id', NEW.shop_id::text, true);
+  -- 붙이는 연락을 잠가 말소(erase_inbound_contact의 FOR UPDATE)와 엇갈리지 않게 하고, 이미 말소된 연락은 없는 것으로 센다.
+  PERFORM 1 FROM crm.inbound_contact i WHERE i.shop_id = NEW.shop_id AND i.id = ANY (NEW.contact_ids) ORDER BY i.id FOR SHARE;
   SELECT count(*) INTO missing FROM unnest(NEW.contact_ids) c(id)
-   WHERE NOT EXISTS (SELECT 1 FROM crm.inbound_contact i WHERE i.shop_id = NEW.shop_id AND i.id = c.id);
+   WHERE NOT EXISTS (SELECT 1 FROM crm.inbound_contact i WHERE i.shop_id = NEW.shop_id AND i.id = c.id AND i.erased_at IS NULL);
   PERFORM set_config('app.shop_id', coalesce(previous_shop, ''), true);
   IF missing > 0 THEN
     RAISE EXCEPTION 'card contact not in this shop' USING ERRCODE = '23503', CONSTRAINT = 'action_cards_contact_ids_same_shop';
@@ -125,6 +131,28 @@ ALTER TABLE crm.action_cards ADD CONSTRAINT action_cards_dismiss_reason_check CH
   'user', 'rescheduled', 'status_changed', 'recording_hidden', 'reverted', 'sms_opt_out', 'phone_changed', 'deduction_cancelled',
   'superseded', 'expired'));
 
+-- 4-1) 원장 치우기(대기 → 치우는 중 3초 → 치움(user))를 완료 카드만이 아니라 모든 종류에 연다(023은 완료 카드만).
+--      전이 순서는 023 guard_card_dismissal 트리거가 종류와 상관없이 그대로 지킨다.
+ALTER TABLE crm.action_cards DROP CONSTRAINT action_cards_undo_until_check;
+ALTER TABLE crm.action_cards ADD CONSTRAINT action_cards_undo_until_check
+  CHECK (CASE
+    WHEN status = 'dismissing' THEN undo_until IS NOT NULL
+    WHEN status = 'dismissed' AND dismiss_reason = 'user' THEN true
+    ELSE undo_until IS NULL
+  END);
+-- 1분 틱(bv_system)의 치우기 확정도 모든 종류로. 미뤄 둔 완료 카드 다시 열기는 지금처럼 완료 카드만.
+DROP POLICY system_card_transitions ON crm.action_cards;
+CREATE POLICY system_card_transitions ON crm.action_cards AS RESTRICTIVE FOR UPDATE TO bv_system
+  USING ((kind = 'completion_cycle' AND status = 'dismissed' AND dismiss_reason = 'rescheduled')
+    OR (status = 'dismissing' AND undo_until < clock_timestamp()))
+  WITH CHECK ((status = 'dismissed' AND dismiss_reason = 'user' AND undo_until IS NOT NULL AND resolved_at IS NOT NULL)
+    OR (kind = 'completion_cycle' AND initial_deduction IS NOT NULL AND status = 'pending' AND dismiss_reason IS NULL
+      AND resolved_at IS NULL AND EXISTS (
+        SELECT 1 FROM crm.appointment a
+         WHERE a.shop_id = action_cards.shop_id AND a.id = action_cards.appointment_id
+           AND a.status = 'scheduled' AND a.customer_id = action_cards.customer_id
+           AND a.cycle_seq = action_cards.cycle_seq AND a.version = action_cards.appointment_version)));
+
 -- 5) 색인.
 DROP INDEX crm.action_cards_pending_home;
 CREATE INDEX action_cards_pending_home ON crm.action_cards (shop_id, created_at, id)
@@ -134,7 +162,11 @@ DROP INDEX crm.action_cards_one_pending_by_contact;
 CREATE UNIQUE INDEX action_cards_one_pending_by_contact_action ON crm.action_cards
   (shop_id, contact_id, (coalesce(payload->>'actionKey', '')))
   WHERE contact_id IS NOT NULL AND status = 'pending';
--- 자동 등록된 예약 하나에 손님 묻기 카드는 한 장.
+-- 자동 등록된 예약 하나에 대기 중인 손님 묻기 카드는 한 장. 닫힌 뒤에는 같은 예약에 다시 만들 수 있게
+-- 025의 회차당 한 장(one_per_cycle)에서 손님 묻기를 뺀다.
+DROP INDEX crm.action_cards_one_per_cycle;
+CREATE UNIQUE INDEX action_cards_one_per_cycle ON crm.action_cards (shop_id, kind, appointment_id, cycle_seq)
+  WHERE kind NOT IN ('sms_follow_up', 'customer_link');
 CREATE UNIQUE INDEX action_cards_one_pending_customer_link ON crm.action_cards (shop_id, appointment_id)
   WHERE kind = 'customer_link' AND status = 'pending';
 -- 후속 조치는 이유마다(로그인·2단계) 한 장, 반영 실패는 작업마다 한 장.
@@ -174,8 +206,10 @@ BEGIN
     RAISE EXCEPTION 'erase reason code required' USING ERRCODE = '22023';
   END IF;
   PERFORM set_config('app.shop_id', p_shop::text, true);
+  -- 연락을 먼저 잠근다 — 같은 때 카드에 붙이는 쪽(contact_ids 트리거의 FOR SHARE)이 끝난 뒤에 카드 확인을 본다.
+  PERFORM 1 FROM crm.inbound_contact WHERE shop_id = p_shop AND id = p_contact FOR UPDATE;
   IF EXISTS (SELECT 1 FROM crm.action_cards a
-              WHERE a.shop_id = p_shop AND (a.contact_id = p_contact OR a.contact_ids @> ARRAY[p_contact])) THEN
+              WHERE a.shop_id = p_shop AND a.contact_ids @> ARRAY[p_contact]) THEN
     PERFORM set_config('app.shop_id', coalesce(previous_shop, ''), true);
     RETURN false;
   END IF;

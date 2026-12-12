@@ -93,6 +93,10 @@ test('손님 묻기 카드는 캘린더 예약을 가리키고, 예약 하나에
   await card({ kind: 'customer_link', appointment_id: target, appointment_version: 1 });
   await assert.rejects(card({ kind: 'customer_link', appointment_id: target, appointment_version: 1 }), { code: '23505' });
   await assert.rejects(card({ kind: 'customer_link' }), { code: '23514', constraint: 'action_cards_columns_by_kind' });
+  // 닫힌 뒤에는 같은 예약에 다시 만들 수 있다(회차당 한 장 인덱스에서 손님 묻기를 뺌).
+  await admin.query(`UPDATE crm.action_cards SET status = 'dismissed', dismiss_reason = 'expired', resolved_at = now()
+    WHERE shop_id = $1 AND appointment_id = $2 AND kind = 'customer_link'`, [shop, target]);
+  await card({ kind: 'customer_link', appointment_id: target, appointment_version: 1 });
 });
 
 test('후속 조치·명령 승인 카드는 만료·연락이 없고, 후속 조치는 이유·작업마다 한 장', async () => {
@@ -138,6 +142,10 @@ test('이어진 답 연락도 말소에서 보호된다', async () => {
   await db.withShop(shop, (client) => client.query(
     'UPDATE crm.action_cards SET contact_ids = contact_ids || $2::uuid WHERE id = $1', [created.id, kept]));
   assert.equal(await erase(kept), false);
+  // 이미 말소된 연락은 카드에 붙일 수 없다(근거 원문이 없는 카드가 생기지 않게).
+  await assert.rejects(db.withShop(shop, (client) => client.query(
+    'UPDATE crm.action_cards SET contact_ids = contact_ids || $2::uuid WHERE id = $1', [created.id, reply])),
+  { code: '23503', constraint: 'action_cards_contact_ids_same_shop' });
 });
 
 test('원장이 치운 이유는 원장이 치운 카드에만, 시스템은 대체·만료로 닫는다', async () => {
@@ -148,6 +156,29 @@ test('원장이 치운 이유는 원장이 치운 카드에만, 시스템은 대
   { code: '23514', constraint: 'action_cards_owner_dismiss_only_user' });
   await db.withShop(shop, (client) => client.query(
     `UPDATE crm.action_cards SET status = 'dismissed', dismiss_reason = 'expired', resolved_at = now() WHERE id = $1`, [created.id]));
+});
+
+test('원장이 문의 카드를 치우면 이유를 적고 치우는 중 → 1분 틱이 치움(user)으로 확정한다', async () => {
+  const created = await card({ kind: 'inquiry', contact_id: await contact() });
+  // 3초 되돌리기 기한은 이미 지난 것으로 둔다(테스트가 기다리지 않게).
+  await db.withShop(shop, (client) => client.query(
+    `UPDATE crm.action_cards SET status = 'dismissing', owner_dismiss_reason = 'not_booking',
+       undo_until = clock_timestamp() - interval '1 second' WHERE id = $1`, [created.id]));
+  await admin.query('BEGIN');
+  try {
+    await admin.query('SET LOCAL ROLE bv_system');
+    await admin.query("SELECT set_config('app.shop_id', $1, true)", [shop]);
+    const { rowCount } = await admin.query(`UPDATE crm.action_cards SET status = 'dismissed', dismiss_reason = 'user', resolved_at = undo_until
+      WHERE shop_id = $1 AND id = $2 AND status = 'dismissing' AND undo_until < clock_timestamp()`, [shop, created.id]);
+    assert.equal(rowCount, 1);
+    await admin.query('COMMIT');
+  } catch (error) {
+    await admin.query('ROLLBACK');
+    throw error;
+  }
+  const { rows: [row] } = await admin.query('SELECT status, dismiss_reason, owner_dismiss_reason FROM crm.action_cards WHERE id = $1',
+    [created.id]);
+  assert.deepEqual(row, { status: 'dismissed', dismiss_reason: 'user', owner_dismiss_reason: 'not_booking' });
 });
 
 test('카드 결과는 변경·취소·손님 묻기도 받는다', async () => {
