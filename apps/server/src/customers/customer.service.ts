@@ -1,4 +1,4 @@
-import type { Customer, Page, SameNameCheckResponse } from '@bv/contracts';
+import type { Customer, CustomerListItem, Page, SameNameCheckResponse } from '@bv/contracts';
 import {
   applyPatch, type CustomerPatch as PatchValues, type CustomerValues, nameKey, normalizePhone, phoneKindOf, validateCustomerPatch,
   validateNewCustomer,
@@ -31,11 +31,12 @@ export class CustomerService {
    * 검색어가 없으면 이름순. keyset 커서 — 검색 중이면 순위를 커서에 넣는다("순위|이름").
    * 인덱스 없이 매장 고객을 훑는다 — 1인 매장 규모(수백~수천 명)에서 충분. 커지면 name_key·초성 생성 칸 + pg_trgm(스키마 변경).
    * active=true|false면 그 상태만 돌려준다(숨긴 고객 보기가 쪽마다 비지 않게). 없으면 includeInactive를 따른다.
+   * 줄마다 선불 잔액·대표 횟수권을 같은 쿼리에서 읽는다(디자인 목록 줄, 줄마다 지갑 요청 없음). 고른 쪽(limit+1줄)에만 계산한다.
    */
   async list(
     client: PoolClient, shopId: string,
     query: { q?: string; includeInactive?: string; active?: string; cursor?: string; limit?: string },
-  ): Promise<Page<Customer>> {
+  ): Promise<Page<CustomerListItem>> {
     const limit = parseLimit(query.limit);
     if (query.active !== undefined && query.active !== 'true' && query.active !== 'false') {
       throw new ApiError(400, 'INVALID_ACTIVE', 'active must be true or false');
@@ -57,8 +58,8 @@ export class CustomerService {
     const digits = q.normalize('NFKC').replace(/\D/g, '');
     const exactPhone = full?.ok ? full.phone : null;
     const tailPhone = digits.length >= 4 ? `%${digits}` : null;
-    const { rows } = await client.query<CustomerRow & { rank: number }>(
-      `SELECT * FROM (
+    const { rows } = await client.query<CustomerRow & WalletColumns & { rank: number }>(
+      `SELECT page.*, ${WALLET_COLUMNS} FROM (SELECT * FROM (
          SELECT ${COLUMNS},
            CASE WHEN $3::text IS NULL THEN 0
                 WHEN ${NAME_KEY_SQL} LIKE $3 ESCAPE '\\' THEN 1
@@ -73,14 +74,15 @@ export class CustomerService {
        WHERE rank IS NOT NULL
          AND ($5::text IS NULL OR (rank, name COLLATE "C", id) > ($11::int, $5::text COLLATE "C", $6::uuid))
        ORDER BY rank, name COLLATE "C", id
-       LIMIT $7`,
+       LIMIT $7) page
+       ORDER BY rank, name COLLATE "C", id`,
       [shopId, query.includeInactive === 'true', key, tailPhone, cursor === null ? null : after ? after[2] : cursor.v,
         cursor?.id ?? null, limit + 1, active, initials, exactPhone, after ? Number(after[1]) : 0]);
     const page = toPage(rows, limit, (c) => ({ v: searching ? `${c.rank}|${c.name}` : c.name, id: c.id }));
     // 순위는 정렬·커서에만 쓰고 응답에는 넣지 않는다(toCustomer는 줄을 그대로 펼친다).
-    const items = page.items.map(({ rank, ...row }) => {
+    const items = page.items.map(({ rank, prepaidBalance, primaryPass, ...row }) => {
       void rank;
-      return toCustomer(row);
+      return { ...toCustomer(row), prepaidBalance: Number(prepaidBalance), primaryPass };
     });
     return { items, nextCursor: page.nextCursor };
   }
@@ -290,6 +292,15 @@ export const COLUMNS = `id, version, created_at AS "createdAt", updated_at AS "u
   birthdate::text AS birthdate, address, neighborhood, active, deactivated_at AS "deactivatedAt", sms_opt_out AS "smsOptOut"`;
 
 /** DB 행 → 응답. phoneKind는 저장하지 않고 번호로 계산한다(@bv/customers phoneKindOf — 화면·음성과 같은 규칙). */
+// 목록 줄 지갑 요약(지갑 요약 walletSummary와 같은 기준): 지움 표시 거래는 빼고(D-150) 음수 잔액은 그대로(M6-R14).
+// 대표 횟수권은 보이는 것 중 is_primary 하나(017 유일 인덱스). page = 목록 쿼리의 고른 쪽, $1 = 매장.
+const WALLET_COLUMNS = `(SELECT coalesce(sum(e.signed_delta), 0)::bigint FROM crm.wallet_entry e
+    WHERE e.shop_id = $1 AND e.customer_id = page.id AND e.unit_type = 'amount' AND e.deleted_at IS NULL) AS "prepaidBalance",
+  (SELECT jsonb_build_object('name', p.name, 'remainingSessions', (SELECT coalesce(sum(e.signed_delta), 0) FROM crm.wallet_entry e
+      WHERE e.shop_id = p.shop_id AND e.customer_id = p.customer_id AND e.pass_id = p.id AND e.deleted_at IS NULL))
+    FROM crm.customer_pass p
+    WHERE p.shop_id = $1 AND p.customer_id = page.id AND p.is_primary AND p.is_active) AS "primaryPass"`;
+type WalletColumns = { prepaidBalance: string; primaryPass: CustomerListItem['primaryPass'] };
 type CustomerRow = Omit<Customer, 'phoneKind'>;
 function toCustomer(row: CustomerRow): Customer {
   return { ...row, phoneKind: phoneKindOf(row.phone) };

@@ -82,6 +82,14 @@ export function formatNoteTime(iso: string): string {
   return `${parts.month} ${parts.day}일(${parts.weekday}) ${parts.dayPeriod} ${parts.hour}:${parts.minute}`;
 }
 
+/** 고객 목록 한 줄: 고객 + 지갑 요약(서버 목록 쿼리가 함께 싣는다, 줄마다 지갑 요청 없음). */
+export interface CustomerListItem extends Customer {
+  /** 선불 잔액(원). 음수면 빨간 경고(M6-R14). */
+  prepaidBalance: number;
+  /** 대표 횟수권과 남은 횟수. 없으면 null. */
+  primaryPass: { name: string; remainingSessions: number } | null;
+}
+
 /** 고객 상세. 예약·방문 이력은 따로 읽는다(listVisits) — 이력이 늦거나 실패해도 고객 칸은 보인다. */
 export type CustomerDetail = Customer;
 
