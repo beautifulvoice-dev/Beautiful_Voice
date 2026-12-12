@@ -188,7 +188,9 @@ paths:
                           expiresAt: {type: string, format: date-time}
                           deviceId: {type: string, format: uuid}
                   error: {type: 'null'}
+        '400': {$ref: '#/components/responses/EnvelopeError'} # BAD_REQUEST(깨진 JSON)
         '401': {$ref: '#/components/responses/EnvelopeError'}
+        '413': {$ref: '#/components/responses/EnvelopeError'} # PAYLOAD_TOO_LARGE
         '422': {$ref: '#/components/responses/EnvelopeError'}
         '429': {$ref: '#/components/responses/EnvelopeError'}
         '503': {$ref: '#/components/responses/EnvelopeError'}

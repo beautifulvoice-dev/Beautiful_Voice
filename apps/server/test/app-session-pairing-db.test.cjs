@@ -114,6 +114,19 @@ test('같은 기기(installId)로 다시 연결하면 그 기기의 옛 앱 세�
   assert.equal(rows[0].version, 2);
 });
 
+test('연결 중에 새 코드를 만들어 같은 기기로 또 연결해도 살아 있는 앱 세션은 하나다 — 코드 쓰기·세션·기기가 한 트랜잭션', async () => {
+  const installId = 'install-race-0000001';
+  const first = (await newCode()).code;
+  const results = await Promise.allSettled([pair(first, installId), newCode().then(({ code }) => pair(code, installId))]);
+  const tokens = results.filter((r) => r.status === 'fulfilled').map((r) => r.value.token);
+  assert.ok(tokens.length >= 1);
+  const alive = [];
+  for (const token of tokens) if (await database.resolveOwnerSession(token, 'app')) alive.push(token);
+  assert.equal(alive.length, 1);
+  const { rows: [row] } = await admin.query('SELECT session_id FROM crm.app_device WHERE shop_id = $1 AND install_id = $2', [shops[0], installId]);
+  assert.equal(row.session_id, (await sessionRow(alive[0])).id);
+});
+
 test('매장마다 따로다 — 다른 매장 원장의 코드는 그 매장 세션만 연다', async () => {
   const session = await pair((await newCode(1)).code, 'install-shop-b-00001');
   assert.equal((await database.resolveOwnerSession(session.token, 'app')).shopId, shops[1]);

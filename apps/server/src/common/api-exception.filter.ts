@@ -55,6 +55,8 @@ const ENVELOPE_JSON_INPUTS: typeof NEGOTIATED_JSON_INPUTS = [
   { method: 'PATCH', path: routes(`customers/${ID}/wallet/entries/${ID}`) },
   { method: 'PATCH', path: routes(`customers/${ID}/wallet/passes/${ID}`) },
   { method: 'POST', path: routes(`customers/${ID}/merges`) },
+  // 앱 연결 코드 로그인(auth.openapi.yaml): 깨진 JSON·너무 큰 본문도 {success, data, error}.
+  { method: 'POST', path: routes('auth/app-pairing-codes', 'auth/app-sessions') },
 ];
 
 function matches(inputs: typeof NEGOTIATED_JSON_INPUTS, { method, path }: HttpRequest): boolean {

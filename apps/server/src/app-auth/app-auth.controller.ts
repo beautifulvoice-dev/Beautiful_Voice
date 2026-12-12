@@ -62,22 +62,16 @@ export class AppAuthController {
     const input = parseSessionRequest(body);
     if (!/^[0-9]{8}$/.test(input.code)) throw pairingLimiter.fail(client);
 
-    // 코드 찾기는 정의자 함수(bv_provision)만 한다. 코드는 여기서 비워진다 — 아래가 실패하면 원장이 코드를 새로 만든다.
-    const owner = await this.database.withProvisioner(async (db) => {
-      const { rows: [row] } = await db.query<{ owner_shop_id: string; owner_user_id: string }>(
-        'SELECT owner_shop_id, owner_user_id FROM crm.redeem_app_pairing_code($1)', [hashCode(input.code)]);
-      return row;
-    });
-    if (!owner) throw pairingLimiter.fail(client);
-
+    // 코드를 쓰는 것과 세션·기기 줄을 만드는 것은 한 트랜잭션이다(067) — 뒤가 실패하면 코드도 되살아난다.
+    // 코드를 비운 원장 자리 줄(매장마다 하나)은 커밋까지 잠겨, 새 코드 만들기와 다음 연결은 이 연결이 끝난 뒤에 돈다.
     const token = newSessionToken();
-    const created = await this.database.withShop(owner.owner_shop_id, async (db) => {
+    const created = await this.database.redeemAppPairingCode(hashCode(input.code), async (db, owner) => {
       const { rows: [session] } = await db.query<{ id: string; expires_at: Date }>(`
         INSERT INTO crm.owner_session (shop_id, user_id, surface, token_hash, expires_at)
         VALUES ($1, $2, 'app', $3, clock_timestamp() + make_interval(secs => $4))
-        RETURNING id, expires_at`, [owner.owner_shop_id, owner.owner_user_id, hashSessionToken(token), APP_SESSION_SECONDS]);
+        RETURNING id, expires_at`, [owner.shopId, owner.userId, hashSessionToken(token), APP_SESSION_SECONDS]);
       const { rows: [previous] } = await db.query<{ session_id: string }>(
-        'SELECT session_id FROM crm.app_device WHERE shop_id = $1 AND install_id = $2 FOR UPDATE', [owner.owner_shop_id, input.installId]);
+        'SELECT session_id FROM crm.app_device WHERE shop_id = $1 AND install_id = $2 FOR UPDATE', [owner.shopId, input.installId]);
       const { rows: [device] } = await db.query<{ id: string }>(`
         INSERT INTO crm.app_device (shop_id, session_id, install_id, edition, app_version, version_code, os_release)
         VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -86,15 +80,16 @@ export class AppAuthController {
                version_code = EXCLUDED.version_code, os_release = EXCLUDED.os_release,
                version = crm.app_device.version + 1, updated_at = clock_timestamp()
         RETURNING id`,
-      [owner.owner_shop_id, session!.id, input.installId, input.edition, input.appVersion, input.versionCode, input.osRelease]);
+      [owner.shopId, session!.id, input.installId, input.edition, input.appVersion, input.versionCode, input.osRelease]);
       // ASSUMPTION: 같은 기기 다시 연결의 폐기 이유는 기존 'logout'을 쓴다(설계 35 D7, 새 마이그레이션 없음).
       if (previous) {
         await db.query(`
           UPDATE crm.owner_session SET revoked_at = clock_timestamp(), revoke_reason = 'logout'
-           WHERE shop_id = $1 AND id = $2 AND revoked_at IS NULL`, [owner.owner_shop_id, previous.session_id]);
+           WHERE shop_id = $1 AND id = $2 AND revoked_at IS NULL`, [owner.shopId, previous.session_id]);
       }
       return { deviceId: device!.id, expiresAt: session!.expires_at };
     });
+    if (!created) throw pairingLimiter.fail(client);
     pairingLimiter.succeed(client);
     return {
       success: true,
