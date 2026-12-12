@@ -6,6 +6,7 @@ import { JsonRepresentation } from '../common/json-representation';
 import { ManualSource, ShopSessionGuard, OwnerShopId } from '../common/owner-shop.guard';
 import type { SourceChannel } from '../common/source-channel';
 import { DatabaseService } from '../database.service';
+import { settleBookingSmsOnRevert } from '../sms/booking-revert-sms';
 import { AppointmentM1Service } from './appointment-m1.service';
 
 // 확정 문자 계획(confirmationSms)은 본문에 sendConfirmation을 보낸 저장에만 온다 — 예약 칸이 아니라 옆에 둔다.
@@ -62,9 +63,10 @@ export class AppointmentM1Controller {
     @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
   ): Promise<AppointmentSaved> {
     const changesStatus = body !== null && typeof body === 'object' && Object.hasOwn(body, 'status');
-    // status voided(24시간 되돌리기)는 아직 닫혀 있다(422). 확정 문자 취소(settleSms)와 발송 워커의 예약 상태 확인이
-    // main에 들어올 때 { revert: { settleSms } }를 넘겨 연다(설계 24 §7 J6). 그 전에 열면 되돌린 예약으로 확정 문자가 나간다.
-    return idempotentWrite(this.database, shopId, request, response, 200, (client) =>
-      changesStatus ? this.appointments.setStatus(client, shopId, id, body) : this.appointments.update(client, shopId, id, body));
+    // status voided(24시간 되돌리기)를 연다(설계 24 §7 J6). 안 나간 문자는 settleBookingSmsOnRevert가 같은 트랜잭션에서 취소하고,
+    // 발송 워커는 선점 때 예약이 scheduled가 아니면 보내지 않고 취소한다(sms-dispatch.ts validAppointment).
+    return idempotentWrite(this.database, shopId, request, response, 200, (client) => changesStatus
+      ? this.appointments.setStatus(client, shopId, id, body, { revert: { settleSms: settleBookingSmsOnRevert } })
+      : this.appointments.update(client, shopId, id, body));
   }
 }

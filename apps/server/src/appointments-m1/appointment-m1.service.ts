@@ -123,7 +123,7 @@ export class AppointmentM1Service {
    * 잠금 안에서 version → 이미 voided(NO_CHANGE) → UNDO_BLOCKED(NOT_REVERTIBLE → TARGET_CHANGED → EXPIRED) 순서로 본다.
    * 문자 정리는 revert.settleSms(주드 S05·S06 몫)가 같은 트랜잭션에서 하고 경고를 돌려준다. 열려면 이 함수를 꼭 넘긴다.
    * 안 나간 문자는 취소하고, 확정·사전 안내 중 한 통이라도 나갔으면 취소 문자 카드 한 장(D-143), 만료는 원래 예약 시각(D-144).
-   * PATCH는 settleSms와 발송 워커의 예약 상태 확인이 들어올 때까지 revert를 넘기지 않는다(설계 24 §7 J6).
+   * PATCH 컨트롤러가 settleBookingSmsOnRevert(sms/booking-revert-sms.ts)를 넘겨 연다(설계 24 §7 J6). 다른 호출(AI 등)은 넘기지 않는다.
    */
   async setStatus(
     client: PoolClient, shopId: string, id: string, input: unknown,

@@ -5,7 +5,7 @@
 // - 상태를 한 번이라도 바꿨다면(완료→예정, 취소→예정) 지금 scheduled여도 TARGET_CHANGED
 // - 판정 순서: VERSION_CONFLICT → NO_CHANGE → UNDO_BLOCKED(NOT_REVERTIBLE → TARGET_CHANGED → EXPIRED)
 // - 문자 정리(settleSms)는 같은 트랜잭션: 실패하면 예약도 그대로
-// - voided는 revert 옵션(settleSms)을 넘긴 호출만. 지금 PATCH는 닫혀 있다(422)
+// - voided는 revert 옵션(settleSms)을 넘긴 호출만. PATCH가 여는 길과 실제 문자 정리는 s05-1-booking-revert-sms-db
 // - 되돌리기 목록(GET ?revertible=true): 판정이 같고, 기한 내림차순·커서, 매장 격리
 // - bv_app은 revertible_until을 UPDATE할 수 없다
 require('reflect-metadata');
@@ -233,13 +233,10 @@ test('문자 정리가 실패하면 예약도 scheduled 그대로(한 트랜잭�
   assert.deepEqual(await statusOf(a.id), { status: 'scheduled', version: a.version });
 });
 
-test('voided는 revert 옵션을 넘긴 호출만: 기본 호출과 지금 PATCH는 422 status INVALID_STATUS', async () => {
+test('voided는 revert 옵션을 넘긴 호출만: 기본 호출(AI 등)은 422 status INVALID_STATUS (PATCH는 s05-1-booking-revert-sms-db)', async () => {
   const a = await book();
   await assert.rejects(database.withShop(shopA, (tx) => service.setStatus(tx, shopA, a.id, { version: a.version, status: 'voided' })),
     (error) => error.status === 422 && error.details.fields.some((f) => f.field === 'status' && f.code === 'INVALID_STATUS'));
-  const res = await call('PATCH', `/api/appointments/${a.id}`, { body: { version: a.version, status: 'voided' } });
-  assert.equal(res.status, 422);
-  assert.deepEqual(res.body.error.details.fields, [{ field: 'status', code: 'INVALID_STATUS' }]);
   assert.equal((await statusOf(a.id)).status, 'scheduled');
 });
 
