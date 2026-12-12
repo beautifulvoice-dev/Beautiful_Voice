@@ -4,7 +4,7 @@ import { APP_FILTER } from '@nestjs/core';
 import { CompletionDismissController } from './actions/completion-dismiss.controller';
 import { CompletionReadController } from './actions/completion-read.controller';
 import { CompletionResolveController } from './actions/completion-resolve.controller';
-import { HomeCardAcceptController } from './actions/home-card-accept.controller';
+import { HomeCardAcceptController } from './actions/accept/home-card-accept.controller';
 import { AppointmentM1Controller } from './appointments-m1/appointment-m1.controller';
 import { CustomerAppointmentController } from './appointments-m1/customer-appointment.controller';
 import { CalendarBlockController } from './calendar-blocks/calendar-block.controller';

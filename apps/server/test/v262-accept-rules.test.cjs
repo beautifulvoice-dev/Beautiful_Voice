@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const {
   readAcceptBody, planAcceptance, notCleanReasons, classifyCardAcceptance, phoneAsName,
-} = require('../dist/actions/booking-accept-rules.js');
+} = require('../dist/actions/accept/booking-accept-rules.js');
 
 // S05 예약 등록 카드 수락의 순수 판정(계약 actions.openapi.yaml /accept). 합성 값만 쓴다.
 const MENU = '00000000-0000-4000-8000-00000000000a';

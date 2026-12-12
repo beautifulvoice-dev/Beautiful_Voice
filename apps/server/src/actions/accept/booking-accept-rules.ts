@@ -1,8 +1,8 @@
 import type { AcceptSurface, BlankField, BookingChanges, BookingWarningItem } from '@bv/contracts';
 import { normalizePhone, validateCustomerPatch } from '@bv/customers';
 import { classifyAcceptance, toLocalParts, type AcceptanceOutcome, type CardFields } from '@bv/scheduling/card-acceptance';
-import { ApiError } from '../common/api-error';
-import { UUID } from '../customers/customer.service';
+import { ApiError } from '../../common/api-error';
+import { UUID } from '../../customers/customer.service';
 
 // S05 예약 등록 카드 수락·미리 보기의 순수 판정(계약 actions.openapi.yaml /accept·/preview). DB를 읽지 않는다.
 // 서비스(home-card-accept.service.ts)가 카드·고객을 읽어 넘기고, 여기서 본문 모양 → 깨끗한 카드 → 카드 값에 달린 422를 가른다.

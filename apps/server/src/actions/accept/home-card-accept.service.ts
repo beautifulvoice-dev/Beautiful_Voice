@@ -3,20 +3,20 @@ import type {
 } from '@bv/contracts';
 import { toLocalParts, type CardFields } from '@bv/scheduling/card-acceptance';
 import type { PoolClient } from 'pg';
-import { AppointmentM1Service, slotWarnings, versionConflict } from '../appointments-m1/appointment-m1.service';
-import { ApiError } from '../common/api-error';
-import { recordCardOutcome } from '../common/card-outcome';
-import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
-import { lockShopWrites } from '../common/shop-lock';
-import { isSourceChannel, type SourceChannel } from '../common/source-channel';
-import { CustomerService, invalid, UUID } from '../customers/customer.service';
-import type { DatabaseService } from '../database.service';
-import { planBookingConfirmation } from '../sms/booking-confirmation';
+import { AppointmentM1Service, slotWarnings, versionConflict } from '../../appointments-m1/appointment-m1.service';
+import { ApiError } from '../../common/api-error';
+import { recordCardOutcome } from '../../common/card-outcome';
+import { idempotentWrite, type WriteRequest, type WriteResponse } from '../../common/idempotent-write';
+import { lockShopWrites } from '../../common/shop-lock';
+import { isSourceChannel, type SourceChannel } from '../../common/source-channel';
+import { CustomerService, invalid, UUID } from '../../customers/customer.service';
+import type { DatabaseService } from '../../database.service';
+import { planBookingConfirmation } from '../../sms/booking-confirmation';
 import {
   blanksUnconfirmed, classifyCardAcceptance, notCleanReasons, phoneAsName, planAcceptance, readAcceptBody,
   type AcceptBody, type AcceptCard, type AcceptPlan,
 } from './booking-accept-rules';
-import { DEFAULT_DURATION_MIN, type HomeCardPayload } from './home-cards';
+import { DEFAULT_DURATION_MIN, type HomeCardPayload } from '../home-cards';
 
 /*
  * S05 예약 등록 카드 수락(M5-F2)·미리 보기, 문의 카드 완료(M5-R10). 계약 actions.openapi.yaml /accept·/preview·/reply.
@@ -253,13 +253,6 @@ export async function replyInquiry(
     acceptSurface: surface, elapsedMs: Math.max(0, Date.now() - card.createdAt.getTime()),
   });
   return { status: 'resolved' };
-}
-
-/** /preview가 카드 종류를 보고 완료 카드 미리 보기와 갈라 부른다. 없거나 다른 매장 카드면 null. */
-export async function homeCardKind(client: PoolClient, shopId: string, cardId: string): Promise<string | null> {
-  if (!UUID.test(cardId) || cardId.length !== 36) return null;
-  const { rows: [row] } = await client.query<{ kind: string }>('SELECT kind FROM crm.action_cards WHERE shop_id = $1 AND id = $2', [shopId, cardId]);
-  return row?.kind ?? null;
 }
 
 async function lockCard(client: PoolClient, shopId: string, cardId: string): Promise<LockedCard> {
