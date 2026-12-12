@@ -222,7 +222,9 @@ describe('확정 문자 안내 문구·실제 창구', () => {
     expect(confirmationSmsText({ willSend: false, reason: 'missing_owner_phone', scheduledAt: null }, 'booking'))
       .toBe('설정에 원장 연락 번호가 없어 확정 문자는 안 보내요');
     expect(confirmationSmsText({ willSend: true, reason: null, scheduledAt: '2026-12-11T23:00:00.000Z' }, 'booking'))
-      .toBe('확정 문자는 12/12(토) 08:00에 보내요');
+      .toBe('확정 문자는 밤이라 아침 8시에 보내요');
+    expect(confirmationSmsText({ willSend: true, reason: null, scheduledAt: '2026-12-12T01:10:00.000Z' }, 'change'))
+      .toBe('변경 문자는 12/12(토) 10:10에 보내요');
   });
 
   it('실제 창구는 스위치를 본문에 싣고, 공통 응답 옆의 confirmationSms를 읽는다', async () => {
