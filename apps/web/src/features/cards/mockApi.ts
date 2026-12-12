@@ -133,7 +133,8 @@ export function createMockCards(calendar: () => Pick<CalendarApi, 'createAppoint
     const startAt = changes.startAt ?? card.startAt;
     if (!startAt || (!name && !phone)) throw new HttpError(422, 'VALIDATION_FAILED');
     if (card.timeCheck && !changes.startAt) throw new HttpError(422, 'VALIDATION_FAILED', { fields: [{ field: 'startAt', code: 'REQUIRED' }] });
-    // ASSUMPTION(D-155, 계약 확인 전): 추천으로 넣은 메뉴는 원장이 고른 메뉴가 와야 받는다. 못 맞춘 메뉴는 아래 빈 칸 확인을 따른다.
+    // D-163: 추천으로 넣은 메뉴는 원장이 고른 메뉴가 와야 받는다. 못 맞춘 메뉴는 아래 빈 칸 확인을 따른다(D-164).
+    // ASSUMPTION: 실제 서버가 메뉴 없이 온 수락을 어떤 오류로 막는지는 S05 수락 서버 확인 전.
     if (card.menuCheck && card.menu && !changes.menuId) throw new HttpError(422, 'VALIDATION_FAILED', { fields: [{ field: 'menu', code: 'REQUIRED' }] });
     // 남은 빈 칸은 원장이 칸마다 [비우기]로 확인한 것만 받는다(M5-R17).
     const unconfirmed = remainingBlanks(card, changes).filter((field) => !clearedBlanks.includes(field));
