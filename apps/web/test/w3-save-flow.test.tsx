@@ -92,7 +92,7 @@ describe('W3 저장 흐름(설계 06)', () => {
     expect(within(sheet).queryByText(/겹쳐요/)).not.toBeInTheDocument();
     await save(sheet);
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '예약 넣기' })).not.toBeInTheDocument());
-    expect(await screen.findByText('저장했어요 · 새로 겹치는 예약 1건')).toBeInTheDocument();
+    expect(await screen.findByText(/^저장했어요 · 새로 겹치는 예약 1건/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: '보기' }));
     const detail = await screen.findByRole('dialog', { name: '박지민' });
     expect(within(detail).getByRole('radio', { name: /기존 예약 1/ })).toBeChecked();
@@ -171,7 +171,7 @@ describe('W3 저장 흐름(설계 06)', () => {
     expect(updateAppointment).toHaveBeenCalledOnce();
     expect(updateAppointment).toHaveBeenCalledWith(
       original.id,
-      { version: 2, startAt: '2026-11-16T04:00:00.000Z' },
+      { version: 2, startAt: '2026-11-16T04:00:00.000Z', sendConfirmation: true },
       expect.objectContaining({ idempotencyKey: expect.any(String) }),
     );
   });
