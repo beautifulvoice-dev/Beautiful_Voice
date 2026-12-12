@@ -47,23 +47,49 @@ export function FollowUpInspector({ api, card: latestCard, report }: {
   // 병합 선택 카드: 확인 창(되돌릴 수 없음) → 합치기(정본 M6-R10). 끝나면 카드를 닫고 목록을 다시 받는다.
   const [confirmingMerge, setConfirmingMerge] = useState(false);
   const target = card.conflictingCustomer;
-  async function merge() {
+  // 남는 고객 version은 확인 창을 처음 열 때 한 번만 읽고, 결과가 정해질 때까지(성공·서버 거절) 그대로 쓴다.
+  // 응답을 못 받고 다시 눌러도 같은 본문·같은 키라 서버가 첫 결과를 돌려준다(#291 리뷰 🟡1).
+  const mergeVersion = useRef<number | null>(null);
+  async function openMerge() {
     if (busy.current || !target) return;
+    if (mergeVersion.current !== null) return setConfirmingMerge(true);
     busy.current = true;
     setSending(true);
     notify(undefined);
     try {
-      await api.mergeCustomers(card, retryKey.keyFor(JSON.stringify(['merge', card.id])));
+      mergeVersion.current = await api.mergeTargetVersion(card);
+      setConfirmingMerge(true);
+    } catch {
+      notify({ alert: true, text: '합칠 고객을 불러오지 못했어요. 다시 시도해 주세요.' });
+    } finally {
+      busy.current = false;
+      setSending(false);
+    }
+  }
+  async function merge() {
+    const version = mergeVersion.current;
+    if (busy.current || !target || version === null) return;
+    busy.current = true;
+    setSending(true);
+    notify(undefined);
+    let settled = true;
+    try {
+      await api.mergeCustomers(card, version, retryKey.keyFor(JSON.stringify(['merge', card.id, version])));
       retryKey.settle();
       report({ text: `${target.name} 님으로 합쳤어요. 완료 카드는 ${target.name} 님 이름으로 다시 보여요.` }, true);
     } catch (error) {
-      if (error instanceof HttpError && error.status < 500) retryKey.settle();
+      settled = error instanceof HttpError && error.status < 500;
+      if (settled) retryKey.settle();
       if (error instanceof HttpError && error.code === 'TARGET_CHANGED') {
         report({ alert: true, text: '카드가 생긴 뒤 고객 정보가 바뀌어 합치지 않았어요. 고객 화면에서 확인해 주세요.' }, true);
+      } else if (error instanceof HttpError && error.code === 'INVALID_TRANSITION') {
+        report({ alert: true, text: '이미 처리된 카드예요. 목록을 새로 불러왔어요.' }, true);
       } else if (error instanceof CustomerConflictError || (error instanceof HttpError && error.code === 'VERSION_CONFLICT')) {
         report({ alert: true, text: versionMessage }, true);
-      } else notify({ alert: true, text: '합치지 못했어요. 다시 시도해 주세요.' });
+      } else if (!settled) notify({ alert: true, text: '합친 결과를 확인하지 못했어요. 다시 눌러 주세요.' });
+      else notify({ alert: true, text: '합치지 못했어요. 다시 시도해 주세요.' });
     } finally {
+      if (settled) mergeVersion.current = null;
       busy.current = false;
       setSending(false);
       setConfirmingMerge(false);
@@ -119,7 +145,7 @@ export function FollowUpInspector({ api, card: latestCard, report }: {
             </p>
             {notice && <p role={notice.alert ? 'alert' : 'status'} className="text-sm text-critical-text">{notice.text}</p>}
             {target && (
-              <ActionButton variant="brandSolid" size="large" className="w-full rounded-lg" disabled={sending} onClick={() => setConfirmingMerge(true)}>
+              <ActionButton variant="brandSolid" size="large" className="w-full rounded-lg" disabled={sending} onClick={() => void openMerge()}>
                 {target.name} 님과 합치기
               </ActionButton>
             )}
@@ -131,7 +157,8 @@ export function FollowUpInspector({ api, card: latestCard, report }: {
                     <AlertDialog.Header>
                       <ConfirmTitle disabled={sending}>{target.name}{target.phone && `(${formatPhone(target.phone)})`} 고객과 합칠까요?</ConfirmTitle>
                       <AlertDialog.Description>
-                        {card.customerName} 님의 예약·기록·지갑·문자를 {target.name} 님에게 옮기고, {card.customerName} 님은 숨겨요. 되돌릴 수 없어요.
+                        {card.customerName} 님의 예약·기록·지갑·문자를 {target.name} 님에게 옮기고, {card.customerName} 님은 숨겨요.
+                        {!target.active && ` 숨겨 둔 ${target.name} 님은 다시 보이게 돼요.`} 되돌릴 수 없어요.
                       </AlertDialog.Description>
                     </AlertDialog.Header>
                     <AlertDialog.Footer className="gap-[5px]">

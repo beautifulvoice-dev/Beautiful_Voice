@@ -168,15 +168,18 @@ export function CustomerForm({
   const [mergeTarget, setMergeTarget] = useState<Customer | null>(null);
   const [merging, setMerging] = useState(false);
   const [mergeFailed, setMergeFailed] = useState<string | null>(null);
+  // 확인 창을 열기 전(남을 고객 읽기) 실패. 저장 실패 문구와 섞지 않고 링크 바로 아래에 보인다(#291 리뷰).
+  const [mergeLoadFailed, setMergeLoadFailed] = useState(false);
   const mergeKey = useRetryKey();
   async function openMerge(customerId: string) {
     setMergeFailed(null);
+    setMergeLoadFailed(false);
     try {
       const target = await api.get(customerId);
-      if (!target) return setFailed('rejected');
+      if (!target) return setMergeLoadFailed(true);
       setMergeTarget(target);
     } catch {
-      setFailed('failed');
+      setMergeLoadFailed(true);
     }
   }
   async function merge() {
@@ -251,6 +254,7 @@ export function CustomerForm({
                   이 고객과 합치기
                 </button>
               )}
+              {mergeLoadFailed && <span role="alert" className="basis-full text-sm text-critical-text">합칠 고객을 불러오지 못했어요. 다시 시도해 주세요.</span>}
             </span>
           )}
         >
@@ -344,6 +348,7 @@ export function CustomerForm({
                 </ConfirmTitle>
                 <AlertDialog.Description>
                   {initial.name} 님의 예약·기록·지갑·문자를 {mergeTarget.name} 님에게 옮기고, {initial.name} 님은 숨겨요.
+                  {mergeTarget.active === false && ` 숨겨 둔 ${mergeTarget.name} 님은 다시 보이게 돼요.`}
                   {' '}지금 고친 내용은 저장되지 않아요. 되돌릴 수 없어요.
                 </AlertDialog.Description>
                 {mergeFailed && <p role="alert" className="text-sm text-critical-text">{mergeFailed}</p>}

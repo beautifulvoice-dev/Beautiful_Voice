@@ -59,6 +59,28 @@ describe('고객 수정 — 같은 번호면 그 고객과 합치기(정본 M6-R
     await typePhone('01000000002');
     expect(screen.getByRole('button', { name: '복구하고 보기' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '이 고객과 합치기' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '이 고객과 합치기' }));
+    const dialog = await screen.findByRole('alertdialog', { name: '합성 숨김(010-0000-0002) 고객과 합칠까요?' });
+    expect(dialog).toHaveTextContent('숨겨 둔 합성 숨김 님은 다시 보이게 돼요.');
+  });
+
+  it('보이는 고객과 합칠 때는 "다시 보이게 돼요" 안내가 없다', async () => {
+    renderAt('/customers/c1/edit', createMemoryCustomerApi(seed()));
+    await typePhone('01000000003');
+    await userEvent.click(screen.getByRole('button', { name: '이 고객과 합치기' }));
+    expect(await screen.findByRole('alertdialog')).not.toHaveTextContent('다시 보이게 돼요');
+  });
+
+  it('남을 고객을 불러오지 못하면 저장 실패가 아니라 불러오기 실패로 알린다', async () => {
+    const memory = createMemoryCustomerApi(seed());
+    // 고치는 고객(c1) 읽기는 그대로, 합칠 고객(c3) 읽기만 실패
+    const api: CustomerApi = { ...memory, get: async (id) => { if (id === 'c3') throw new Error('offline'); return memory.get(id); } };
+    renderAt('/customers/c1/edit', api);
+    await typePhone('01000000003');
+    await userEvent.click(screen.getByRole('button', { name: '이 고객과 합치기' }));
+    expect(await screen.findByText('합칠 고객을 불러오지 못했어요. 다시 시도해 주세요.')).toBeInTheDocument();
+    expect(screen.queryByText(/저장하지 못했어요/)).toBeNull();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
   it('그사이 어느 쪽이든 바뀌었으면 합치지 않고 창 안에 알린다', async () => {
