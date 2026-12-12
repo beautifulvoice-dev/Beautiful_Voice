@@ -122,6 +122,29 @@ describe('종이 장부 사진 가져오기', () => {
     expect(screen.queryByRole('table', { name: '읽은 줄' })).not.toBeInTheDocument();
   });
 
+  it('반영 뒤 오류 줄만 표로 되돌려 고치고 다시 넣는다 — 들어간 줄은 다시 보내지 않는다', async () => {
+    const imports = await readPhotos({ extract: async () => extracted });
+    await userEvent.click(await screen.findByRole('button', { name: '고객 장부에 반영' }));
+    await userEvent.click(await screen.findByRole('button', { name: '오류 줄 고치기' }));
+    const table = await screen.findByRole('table', { name: '읽은 줄' });
+    expect(within(table).getAllByRole('row')).toHaveLength(2);
+    expect(screen.getByLabelText('1번째 줄 이름')).toHaveValue('합성손님C');
+    const balance = screen.getByLabelText('1번째 줄 선불잔액');
+    await userEvent.clear(balance);
+    await userEvent.type(balance, '50000');
+    await userEvent.click(screen.getByRole('button', { name: '고객 장부에 반영' }));
+    expect(imports.run).toHaveBeenCalledTimes(2);
+    expect(imports.run.mock.calls[1]![0].content).toBe('이름,전화번호,선불잔액,횟수권명,잔여횟수,기록사항\r\n합성손님C,,50000,윤곽 10회권,3,\r\n');
+    expect(imports.run.mock.calls[1]![1]).not.toBe(imports.run.mock.calls[0]![1]);
+  });
+
+  it('판독 뒤 서약을 끄면 반영 버튼도 꺼진다', async () => {
+    await readPhotos({ extract: async () => extracted });
+    await screen.findByRole('table', { name: '읽은 줄' });
+    await userEvent.click(screen.getByLabelText(/장부 이관 말고는 쓰지 않고/));
+    expect(screen.getByRole('button', { name: '고객 장부에 반영' })).toBeDisabled();
+  });
+
   it('넣기를 끈 줄은 반영하지 않는다', async () => {
     const imports = await readPhotos({ extract: async () => extracted });
     await userEvent.click(await screen.findByLabelText('2번째 줄 넣기'));

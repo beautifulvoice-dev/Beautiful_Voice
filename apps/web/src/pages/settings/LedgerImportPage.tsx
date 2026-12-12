@@ -67,7 +67,18 @@ export function LedgerImportPage() {
     if (!read) return;
     const content = toImportCsv(read.rows);
     const done = await run(importKey, content, (key) => imports.run({ fileName: '종이장부_사진판독.csv', content }, key));
-    if (done) { setJob(done); setPhotos([]); } // 반영이 끝나면 사진을 놓는다(서약)
+    if (!done) return;
+    setJob(done);
+    // 반영이 끝나면 사진을 놓는다(서약). 오류 줄이 남았으면 고쳐서 다시 넣을 때 원본을 봐야 하니 그때까지 둔다.
+    if (!done.rows.some((r) => r.status === 'error')) setPhotos([]);
+  }
+
+  /** 반영 결과의 오류 줄만 표로 되돌린다. 들어간 줄은 다시 보내지 않는다(CSV 줄 번호 = 머리글 1 + 넣은 줄 순서). */
+  function fixErrors() {
+    if (!read || !job) return;
+    const wrong = new Set(job.rows.filter((r) => r.status === 'error').map((r) => r.line - 2));
+    setRead({ ...read, rows: read.rows.filter((r) => r.include).filter((_, i) => wrong.has(i)) });
+    setSelected(0); setJob(undefined);
   }
 
   const edit = (i: number, patch: Partial<EditableRow>) =>
@@ -107,7 +118,7 @@ export function LedgerImportPage() {
             사진 읽기
           </ActionButton>
         </div>
-        <p className="text-sm text-ink-soft">jpg·png로 한 번에 20장, 한 장 10MB까지. 읽기만으로는 고객이 생기지 않아요.</p>
+        <p className="text-sm text-ink-soft">jpg·png로 한 번에 20장, 한 장 10MB·합쳐 60MB까지. 읽기만으로는 고객이 생기지 않아요.</p>
         {problem && <p role="alert" className="text-sm text-critical-text">{problem}</p>}
       </section>
 
@@ -146,7 +157,7 @@ export function LedgerImportPage() {
             {current && urls[current.photoIndex] && <PhotoZoom src={urls[current.photoIndex]!} box={current.box} label={`${current.photoIndex + 1}번 사진 원본`} />}
           </div>
           <div className="flex flex-wrap gap-2">
-            <ActionButton variant="brandSolid" size="large" disabled={included === 0} loading={busy} onClick={() => void apply()}>고객 장부에 반영</ActionButton>
+            <ActionButton variant="brandSolid" size="large" disabled={!pledge || included === 0} loading={busy} onClick={() => void apply()}>고객 장부에 반영</ActionButton>
             <span className="self-center text-sm text-ink-soft">넣기로 둔 {included}줄을 고객 장부 가져오기로 한 번에 넣어요.</span>
           </div>
         </section>
@@ -166,6 +177,9 @@ export function LedgerImportPage() {
               ))}
             </tbody>
           </table>
+          {job.rows.some((r) => r.status === 'error') && (
+            <div><ActionButton variant="neutralWeak" size="medium" onClick={fixErrors}>오류 줄 고치기</ActionButton></div>
+          )}
           <p className="text-sm text-ink-soft">서약대로 휴대폰·컴퓨터에 남은 장부 사진도 지워 주세요.</p>
         </section>
       )}
@@ -194,7 +208,7 @@ function PhotoZoom({ src, box, label }: { src: string; box: EditableRow['box']; 
 function errorText(error: unknown): string {
   if (error instanceof HttpError) {
     if (error.code === 'PLEDGE_REQUIRED') return '사진을 올리기 전에 서약에 표시해 주세요.';
-    if (error.code === 'PHOTO_INVALID') return 'jpg·png 사진을 한 번에 20장, 한 장 10MB까지 올릴 수 있어요.';
+    if (error.code === 'PHOTO_INVALID') return 'jpg·png 사진을 한 번에 20장, 한 장 10MB·합쳐 60MB까지 올릴 수 있어요.';
     if (error.code === 'EXTRACT_UNAVAILABLE') return '지금은 사진을 읽을 수 없어요. 잠시 뒤 다시 눌러 주세요.';
     if (error.code === 'CSV_INVALID') return '표 내용을 고객 장부로 바꾸지 못했어요. 칸을 다시 확인해 주세요.';
     if (error.status < 500) return '요청을 처리하지 못했어요. 다시 시도해 주세요.';

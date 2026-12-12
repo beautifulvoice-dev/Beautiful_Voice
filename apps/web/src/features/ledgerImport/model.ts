@@ -3,6 +3,7 @@ import type { LedgerRow, TallyRule } from '@bv/contracts';
 
 export const MAX_PHOTOS = 20;
 export const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
+export const MAX_TOTAL_BYTES = 60 * 1024 * 1024;
 
 export const TALLY_OPTIONS: readonly { value: TallyRule; label: string; example: string }[] = [
   { value: 'strokes_used', label: '正자 획수 = 쓴 횟수', example: '한 획이 1회, 正 하나가 5회' },
@@ -16,6 +17,7 @@ export function photoProblem(files: readonly File[]): string | null {
   if (files.length > MAX_PHOTOS) return `사진은 한 번에 ${MAX_PHOTOS}장까지 올릴 수 있어요.`;
   if (files.some((f) => f.type !== 'image/jpeg' && f.type !== 'image/png')) return 'jpg·png 사진만 올릴 수 있어요.';
   if (files.some((f) => f.size > MAX_PHOTO_BYTES)) return '한 장에 10MB까지 올릴 수 있어요.';
+  if (files.reduce((sum, f) => sum + f.size, 0) > MAX_TOTAL_BYTES) return '사진은 합쳐 60MB까지 올릴 수 있어요.';
   return null;
 }
 
