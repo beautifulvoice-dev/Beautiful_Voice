@@ -98,6 +98,8 @@ export function CustomerForm({
   const [errors, setErrors] = useState<FieldError[]>([]);
   // 동명이인 후보는 어떤 입력으로 조회했는지와 묶어 둔다 — 그 입력 그대로일 때만 "다른 고객이에요, 저장"이 통한다(#32 리뷰).
   const [sameName, setSameName] = useState<{ candidates: Candidate[]; name: string; phone: string | null } | null>(null);
+  // 경고가 뜨면 그 자리로 포커스를 옮긴다 — 창 아래에 숨어 저장이 안 된 줄 모르지 않게(카본 QA-04). 포커스가 스크롤도 해 준다.
+  const showSameName = useCallback((el: HTMLDivElement | null) => el?.focus(), []);
   const [saving, setSaving] = useState(false);
   useEffect(() => {
     onSavingChange?.(saving);
@@ -249,7 +251,7 @@ export function CustomerForm({
 
       {sameName && (
         // 설계서 §9.3: 같은 이름 고객 = warning(원장이 골라 줘야 한다).
-        <Callout.Root tone="warning" role="alert">
+        <Callout.Root ref={showSameName} tabIndex={-1} tone="warning" role="alert" className="outline-none">
           <Callout.Content>
             <Callout.Title>같은 이름의 고객이 있어요</Callout.Title>
             <Callout.Description>
