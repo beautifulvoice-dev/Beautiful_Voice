@@ -5,7 +5,7 @@ import { ActionButton, Badge, Chip, Field, RadioGroupItemHiddenInput, TextField 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { DateField, TimeField } from '@/components/DateTimeFields';
 import type { BlankField } from '@bv/contracts';
-import { channelText, confirmationSmsText, customerText, expiringText, remainingBlanks, type BookingAcceptRequest, type BookingCard, type BookingPreview, type CardsApi, type HomeCard } from '@/features/cards/api';
+import { channelText, confirmationSmsText, customerText, expiringText, remainingBlanks, type BookingAcceptRequest, type BookingCard, type BookingPreview, type CardsApi, type InquiryCard } from '@/features/cards/api';
 import { shopIso, warningText } from '@/features/calendar/bookingText';
 import { appointmentStartTimes, shopDate, shopTime } from '@/features/calendar/model';
 import { formatPhone } from '@/features/customers/model';
@@ -22,7 +22,7 @@ const needsMenuCheck = (card: BookingCard) => card.menuCheck || (!card.menu && !
 const MENU_CHECK = <Badge.Root tone="warning" variant="weak" size="medium"><Badge.Label>메뉴 확인</Badge.Label></Badge.Root>;
 
 /** 홈 목록의 예약·문의 카드 한 줄. */
-export function HomeCardRow({ card }: { card: HomeCard }) {
+export function HomeCardRow({ card }: { card: BookingCard | InquiryCard }) {
   const status = card.kind === 'inquiry' ? '답장 템플릿 고르기'
     : card.timeCheck ? '날짜를 확인해 주세요'
     : card.warnings.length ? '겹치는 일정이 있어요'

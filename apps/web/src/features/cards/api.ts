@@ -1,15 +1,30 @@
 // 홈의 예약·문의 카드(F01) 화면이 쓰는 모양 — 카드·목록은 S05 계약(@bv/contracts actions) 그대로, 요청·결과는 화면이 쓰는 칸만.
-import type { BlankField, BookingAccepted, BookingAcceptPreview, BookingAcceptPreviewRequest, BookingAcceptRequest as AcceptBody, BookingCard, BookingChanges, CardChannel, CardCustomer, ConfirmationSmsPlan, InquiryCard, PendingActionPage } from '@bv/contracts';
+import type { BlankField, BookingAccepted, BookingAcceptPreview, BookingAcceptPreviewRequest, BookingAcceptRequest as AcceptBody, BookingCard, BookingChanges, CardChannel, CardCustomer, ConfirmationSmsPlan, InquiryCard, Page, PendingActionPage } from '@bv/contracts';
 import { formatPhone } from '@/features/customers/model';
 import type { HttpError } from '@/lib/http';
 
 export type { BookingCard, CardCustomer, InquiryCard } from '@bv/contracts';
 
 /** 홈이 그리는 카드. 계약의 예약 변경·취소 카드(A6)는 아직 그리지 않는다 — 목록에서 건너뛴다(isHomeCard). */
-export type HomeCard = BookingCard | InquiryCard;
+export type HomeCard = BookingCard | InquiryCard | CancelSmsCard;
+
+/**
+ * 취소 문자 카드(D-143·D-144, M7-F13): 카드 수락으로 넣은 예약을 되돌렸는데 손님이 확정·사전 안내 문자를 이미 받았을 때 한 장.
+ * ASSUMPTION(D-143): 계약은 아직 없다(서버 담당이 정한다) — 종류 이름·칸·수락 결과는 웹 가정이고, 정해지면 여기와 어댑터만 맞춘다.
+ */
+export interface CancelSmsCard extends Pick<BookingCard, 'id' | 'status' | 'cardVersion' | 'expiresAt'> {
+  kind: 'booking_revert_sms';
+  customer: Pick<CardCustomer, 'name'>;
+  /** 되돌린 예약. 만료 시각(expiresAt, 계약의 카드 공통 칸)은 이 예약 시각과 같다 — 지나면 알림 없이 만료(D-144). */
+  appointment: { id: string; startAt: string };
+  /** 서버가 만든 발송 문구 그대로 — 웹은 보여 주기만 한다. */
+  smsText: string;
+}
+/** 쌓음(밤이면 scheduledFor에 다음 08:00), 또는 원래 문자가 끝내 나가지 않아 보내지 않음. */
+export type CancelSmsResult = { outcome: 'queued'; scheduledFor: string | null } | { outcome: 'skipped'; reason: 'ORIGINAL_NOT_SENT' };
 
 /** 홈 목록 한 쪽: 완료·보완 카드에 예약·문의 카드가 같은 목록으로 섞여 온다(M5-R1). 순서는 서버가 정한다. */
-export type HomePage = PendingActionPage;
+export type HomePage = Page<PendingActionPage['items'][number] | CancelSmsCard>;
 
 /** 원장이 손댄 칸만 보낸다 — 서버가 카드 값과 비교해 "그대로 / 고쳐서 수락"을 가른다. acceptSurface('web')는 HTTP 어댑터가 붙인다. */
 export type BookingAcceptRequest = Omit<AcceptBody, 'acceptSurface'>;
@@ -29,6 +44,8 @@ export interface CardsApi {
   complete(id: string, cardVersion: number, key: string): Promise<void>;
   /** 예약·문의 카드 [치우기] — 3초 실행 취소가 지난 뒤에만 보낸다(S3-R3). */
   dismiss(id: string, cardVersion: number, key: string): Promise<void>;
+  /** 취소 문자 카드 [수락]. 실제 API에는 아직 없다 — 이 창구가 없으면 홈이 그 카드를 보이지 않는다(없는 주소를 부르지 않는다). */
+  resolveCancelSms?(id: string, cardVersion: number, key: string): Promise<CancelSmsResult>;
 }
 
 const BLANK_FIELDS: BlankField[] = ['customerName', 'customerPhone', 'menu'];
@@ -37,14 +54,14 @@ export const remainingBlanks = (card: BookingCard, changes: BookingChanges): Bla
   !(field === 'menu' ? changes.menuId ?? card.menu : field === 'customerName' ? changes.customerName ?? card.customer.name : changes.customerPhone ?? card.customer.phone));
 
 export const isHomeCard = (item: HomePage['items'][number]): item is HomeCard =>
-  item.kind === 'booking_registration' || item.kind === 'inquiry';
+  item.kind === 'booking_registration' || item.kind === 'inquiry' || item.kind === 'booking_revert_sms';
 
 const CHANNEL_TEXT: Record<string, string> = { sms: '문자', call: '통화', naver: '네이버', naver_talktalk: '네이버 톡톡', kakao: '카카오톡' };
 // ASSUMPTION: 원장 명령으로 생긴 카드(channel null)의 표시 낱말은 정본에 없어 모르는 값과 같은 "기타"로 둔다.
 export const channelText = (channel: CardChannel) => (channel && CHANNEL_TEXT[channel]) ?? '기타';
 
 /** 손님 표시: 이름이 없으면 번호. */
-export const customerText = ({ name, phone }: CardCustomer) => name ?? (phone ? formatPhone(phone) : '이름·번호 없음');
+export const customerText = ({ name, phone }: Pick<CardCustomer, 'name'> & Partial<Pick<CardCustomer, 'phone'>>) => name ?? (phone ? formatPhone(phone) : '이름·번호 없음');
 
 const sentAt = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', hour: 'numeric', minute: '2-digit' });
 // ASSUMPTION: 확정 문자 안내 문구는 정본에 "번호가 없어 문자를 못 보내요"(ST-M5-27)만 있다. 나머지는 웹 초안(PM 확인 전).
