@@ -286,6 +286,55 @@ paths:
             application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [note], properties: {note: {$ref: '#/components/schemas/CustomerNote'}}}}}]}}
         '422': {$ref: '#/components/responses/NegotiatedError'} # VALIDATION_FAILED, fields [{field: content, code: CONTENT_REQUIRED}]
         default: {$ref: '#/components/responses/NegotiatedError'}
+  /api/customers/{customerId}/merges:
+    parameters: [{$ref: '#/components/parameters/CustomerId'}]
+    post:
+      security: [{ownerSession: []}, {appBearer: []}]
+      summary: 번호 합치기 — fromCustomerId 고객의 예약·기록·지갑·횟수권·문자·카드를 이 고객(customerId)으로 옮긴다(정본 M6-R10, 되돌리기 없음)
+      description: |
+        한 트랜잭션: 이 고객이 숨김이면 되살리고, 옮겨 간 고객은 숨긴다. 이 고객에 대표 횟수권이 있으면 옮겨 온 횟수권의 대표 표시를 끈다.
+        지운 지갑 거래도 옮긴다. 고객 칸(이름·번호·동네·생일·수신 거부)은 이 고객 것을 그대로 둔다.
+        옮긴 앞으로 예약의 사전 안내 문자는 이 고객 번호·수신 거부 기준으로 다시 맞춘다. 행동 로그에 customer_merge를 남긴다.
+        두 version이 지금과 다르면 409 VERSION_CONFLICT(아무것도 안 옮김).
+        actionCardId(홈 고르기 카드, merge_customers)를 주면 그 카드가 이 두 고객 것인지 보고, 카드가 생긴 뒤 두 고객 중 하나라도 바뀌었으면
+        카드를 failed(target_changed)로 닫고 409 TARGET_CHANGED. 합치면 카드는 resolved. 원래 완료 카드는 이 고객으로 옮겨져 대기로 남는다.
+        늘 공통 응답 { success, data, error }다.
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [fromCustomerId, fromCustomerVersion, customerVersion]
+              properties:
+                fromCustomerId: {type: string, format: uuid, description: 옮겨 가고 숨겨질 고객}
+                fromCustomerVersion: {type: integer, minimum: 1}
+                customerVersion: {type: integer, minimum: 1}
+                actionCardId: {type: string, format: uuid, description: 합치기를 부른 홈 고르기 카드(있으면)}
+      responses:
+        '200':
+          description: 합침
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data, error]
+                properties:
+                  success: {const: true}
+                  data:
+                    type: object
+                    required: [customer, moved]
+                    properties:
+                      customer: {$ref: '#/components/schemas/Customer'}
+                      moved: {$ref: '#/components/schemas/CustomerMergeMoved'}
+                  error: {type: 'null'}
+        '401': {$ref: '#/components/responses/AppointmentListError'}
+        '404': {$ref: '#/components/responses/AppointmentListError'} # NOT_FOUND — 고객(둘 중 하나)·카드가 이 매장 것이 아님
+        '409': {$ref: '#/components/responses/AppointmentListError'} # VERSION_CONFLICT / TARGET_CHANGED / INVALID_TRANSITION(카드가 대기 아님·다른 고객 카드)
+        '422': {$ref: '#/components/responses/AppointmentListError'} # VALIDATION_FAILED — fromCustomerId·version, SAME_CUSTOMER
+        default: {$ref: '#/components/responses/AppointmentListError'}
   /api/customers/{customerId}/appointments:
     parameters: [{$ref: '#/components/parameters/CustomerId'}]
     get:
@@ -678,6 +727,17 @@ components:
     CustomerPatch:
       allOf: [{$ref: '#/components/schemas/CustomerFields'}, {type: object, required: [version], properties: {version: {type: integer}, active: {type: boolean}, smsOptOut: {type: boolean}}}]
       description: version만 필수, 나머지는 보낸 것만 바뀐다. 여러 칸을 바꿔도 version은 1만 오른다
+    CustomerMergeMoved:
+      type: object
+      description: 옮긴 줄 수
+      required: [appointments, notes, walletEntries, passes, smsMessages, cards]
+      properties:
+        appointments: {type: integer, minimum: 0}
+        notes: {type: integer, minimum: 0}
+        walletEntries: {type: integer, minimum: 0, description: 지운 거래 포함}
+        passes: {type: integer, minimum: 0}
+        smsMessages: {type: integer, minimum: 0}
+        cards: {type: integer, minimum: 0}
     Customer:
       allOf:
         - {$ref: '#/components/schemas/CustomerFields'}
