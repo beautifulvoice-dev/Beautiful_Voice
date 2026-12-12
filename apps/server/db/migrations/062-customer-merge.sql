@@ -25,9 +25,10 @@ END
 $$;
 
 -- 병합 선택(choice) 카드는 대기 중인 것만 회차당 1장 — 합치기가 닫은 카드(failed·resolved)가 같은 회차의 새 고르기 카드를 막지 않게.
+-- 손님 묻기(customer_link)도 058에서 같은 이유로 뺐다(대기 중 한 장은 058의 따로 만든 인덱스가 맡는다). 이 파일이 058 뒤에 돌므로 함께 적는다.
 DROP INDEX crm.action_cards_one_per_cycle;
 CREATE UNIQUE INDEX action_cards_one_per_cycle ON crm.action_cards (shop_id, kind, appointment_id, cycle_seq)
-  WHERE kind NOT IN ('sms_follow_up', 'choice');
+  WHERE kind NOT IN ('sms_follow_up', 'choice', 'customer_link');
 CREATE UNIQUE INDEX action_cards_one_pending_choice_per_cycle ON crm.action_cards (shop_id, appointment_id, cycle_seq)
   WHERE kind = 'choice' AND status = 'pending';
 
