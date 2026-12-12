@@ -211,6 +211,29 @@ paths:
             application/vnd.beautifulvoice.envelope+json: { schema: { allOf: [{ $ref: '#/components/schemas/JsonSuccess' }, { properties: { data: { oneOf: [{ $ref: '#/components/schemas/CompletionPreview' }, { $ref: '#/components/schemas/BookingAcceptPreview' }, { $ref: '#/components/schemas/BookingChangePreview' }, { $ref: '#/components/schemas/BookingCancelPreview' }] } } }] } }
         '409': { $ref: '#/components/responses/CardConflict' }
         default: { $ref: '#/components/responses/NegotiatedError' }
+  /api/actions/{id}/accept/preview:
+    parameters: [{ $ref: '#/components/parameters/ActionId' }]
+    post:
+      operationId: previewBookingAccept
+      summary: 예약 등록 카드 수락 미리 보기 — /preview의 예약 등록 카드 처리와 같은 주소 별칭(v2.6.2 A7 주소)
+      description: |
+        /preview에 예약 등록 카드를 보낸 것과 같습니다(같은 본문·응답·오류 순서). 캘린더·고객 명단은 바뀌지 않고 멱등키가 없습니다.
+        완료 카드는 이 주소에서 미리 볼 수 없어 409 INVALID_TRANSITION(reason WRONG_KIND)이고, 문의 카드도 같습니다.
+        변경·취소 카드는 아직 이 주소에 없습니다(/preview를 씁니다). 오류 코드 이름은 지금 저장소 계약을 따릅니다(PM 질문 #145·#146 대기).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BookingAcceptPreviewRequest' }
+      responses:
+        '200':
+          description: 미리 보기
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BookingAcceptPreview' }
+            application/vnd.beautifulvoice.envelope+json: { schema: { allOf: [{ $ref: '#/components/schemas/JsonSuccess' }, { properties: { data: { $ref: '#/components/schemas/BookingAcceptPreview' } } }] } }
+        '409': { $ref: '#/components/responses/CardConflict' }
+        default: { $ref: '#/components/responses/NegotiatedError' }
   /api/actions/{id}/resolve:
     parameters: [{ $ref: '#/components/parameters/ActionId' }]
     post:

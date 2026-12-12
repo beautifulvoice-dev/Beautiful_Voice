@@ -6,7 +6,7 @@ import type { BookingAcceptResult, CardsApi } from './api';
 
 /** 수락됨이 아닌 본문이면 던진다 — lib/http가 결과 모름(NetworkError)으로 바꿔 홈이 같은 키로 [다시 확인]한다. */
 function accepted(data: unknown) {
-  if (!isRecord(data) || data.outcome !== 'accepted' || typeof data.startAt !== 'string' || !Array.isArray(data.warnings)) {
+  if (!isRecord(data) || data.outcome !== 'accepted' || typeof data.startAt !== 'string' || !Array.isArray(data.warnings) || !isRecord(data.confirmationSms)) {
     throw new Error('공통 응답 data가 수락 결과가 아니다');
   }
   return data;

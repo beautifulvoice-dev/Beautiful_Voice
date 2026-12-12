@@ -16,7 +16,7 @@ const ops = (doc) =>
   );
 
 test('모든 $ref가 풀린다', () => {
-  for (const f of ['crm.openapi.yaml', 'auth.openapi.yaml', 'actions.openapi.yaml', 'wallet.openapi.yaml', 'sms.openapi.yaml', 'imports.openapi.yaml', 'contact-imports.openapi.yaml', 'ops-logs.openapi.yaml']) {
+  for (const f of ['crm.openapi.yaml', 'auth.openapi.yaml', 'actions.openapi.yaml', 'wallet.openapi.yaml', 'sms.openapi.yaml', 'imports.openapi.yaml', 'contact-imports.openapi.yaml', 'ledger-import.openapi.yaml', 'ops-logs.openapi.yaml']) {
     const doc = load(f);
     const refs = [];
     (function walk(o) {
@@ -417,12 +417,13 @@ test('S10 카드 동작: 보류 목록·치우기·실행 취소·다시 열기�
   assert.deepEqual(schemas.UndoBlocked.allOf[1].properties.code.enum, ['UNDO_BLOCKED']);
 });
 
-test('카드 9개 경로는 공통 응답을 함께 적는다 — 목록은 data.actions, 나머지는 본문 그대로 data, 오류는 두 표현', () => {
+test('카드 10개 경로는 공통 응답을 함께 적는다 — 목록은 data.actions, 나머지는 본문 그대로 data, 오류는 두 표현', () => {
   const actions = load('actions.openapi.yaml');
   const { schemas, responses } = actions.components;
   const expected = {
     '/api/actions': ['get', '#/components/schemas/ActionListData'],
     '/api/actions/{id}/preview': ['post', null],
+    '/api/actions/{id}/accept/preview': ['post', '#/components/schemas/BookingAcceptPreview'],
     '/api/actions/{id}/accept': ['post', '#/components/schemas/BookingCardAccepted'],
     '/api/actions/{id}/reply': ['post', '#/components/schemas/InquiryReplied'],
     '/api/actions/{id}/resolve': ['post', null],
@@ -612,6 +613,23 @@ test('연락처 가져오기 계약(A2): 고른 연락처만 받고, 응답에 �
     ['NAME_REQUIRED', 'PHONE_INVALID', 'PHONE_EXISTS', 'PHONE_REPEATED', 'PHONE_MISSING', 'LANDLINE']);
 });
 
+test('종이 장부 판독 계약(W10): 멱등키 필수, 사진 1~20장, 서약, 칸은 고객 장부 CSV와 같다', () => {
+  const doc = load('ledger-import.openapi.yaml');
+  assert.deepEqual(ops(doc).map(({ method, path }) => `${method} ${path}`), ['post /api/ledger-imports/extract']);
+  const extract = doc.paths['/api/ledger-imports/extract'].post;
+  assert.equal(doc.components.parameters.IdempotencyKey.required, true);
+  for (const status of ['400', '401', '403', '422', '503', 'default']) assert.equal(extract.responses[status].$ref, '#/components/responses/Error', status);
+  const { schemas } = doc.components;
+  const photos = schemas.LedgerExtractRequest.properties.photos;
+  assert.deepEqual([photos.minItems, photos.maxItems], [1, 20]);
+  assert.equal(schemas.LedgerExtractRequest.properties.pledge.const, 'agreed');
+  assert.deepEqual(schemas.TallyRule.enum, ['strokes_used', 'paren_remaining', 'paren_used', 'strike_last_remaining']);
+  assert.deepEqual(schemas.LedgerExtractEnvelope.properties.data.required, ['ledgerExtract'], 'data 안은 리소스 이름(R4)');
+  const row = schemas.LedgerRow;
+  assert.deepEqual([...row.required].sort(), Object.keys(row.properties).sort(), '모든 칸을 보낸다');
+  assert.deepEqual(schemas.LedgerField.enum, ['name', 'phone', 'prepaidBalance', 'passName', 'passRemaining', 'memo']);
+});
+
 /** oneOf의 각 갈래가 받는 code 목록. code에 enum이 없으면(공통 Error) 모든 code를 받는다 → null. */
 function codesOf(doc, ref) {
   const schema = resolve(doc, ref);
@@ -761,6 +779,13 @@ test('S05 예약·문의 카드: 같은 대기 목록에 섞이고, 수락·문�
     ['PreviewRequest', 'BookingAcceptPreviewRequest']);
   assert.equal(preview.parameters, undefined);
   assert.equal(preview.responses['409'].$ref, '#/components/responses/CardConflict');
+
+  // v2.6.2 A7 주소 /accept/preview는 예약 등록 카드 미리 보기만 받는 별칭이다(본문·응답·충돌이 /preview의 예약 카드와 같다).
+  const acceptPreview = actions.paths['/api/actions/{id}/accept/preview'].post;
+  assert.equal(acceptPreview.requestBody.content['application/json'].schema.$ref, '#/components/schemas/BookingAcceptPreviewRequest');
+  assert.equal(acceptPreview.responses['200'].content['application/json'].schema.$ref, '#/components/schemas/BookingAcceptPreview');
+  assert.equal(acceptPreview.parameters, undefined);
+  assert.equal(acceptPreview.responses['409'].$ref, '#/components/responses/CardConflict');
 });
 
 test('S05 수락 본문은 하나의 object라 빈 칸 확인(clearedBlanks)과 누른 곳(acceptSurface)을 실제 검증기로도 보낼 수 있다 (#229 리뷰)', () => {

@@ -60,21 +60,21 @@ describe('수락', () => {
       cards.accept(cardId(202), { cardVersion: 1, changes: {} }, 'k3'),
       cards.accept(cardId(202), { cardVersion: 1, changes: {} }, 'k4'),
     ]);
-    expect(first).toEqual({ status: 'rejected', reason: new HttpError(422, 'TIME_CHECK_REQUIRED') });
+    expect(first).toEqual({ status: 'rejected', reason: new HttpError(422, 'VALIDATION_FAILED', { fields: [{ field: 'startAt', code: 'REQUIRED' }] }) });
     expect(second).toEqual({ status: 'rejected', reason: new HttpError(409, 'INVALID_TRANSITION') });
     expect(await code(cards.accept(cardId(202), { cardVersion: 1, changes: { startAt: '2026-12-09T02:00:00.000Z' } }, 'k5'))).toBe('ok');
   });
 
   it('실패한 키는 보관하지 않아 고쳐서 같은 키로 다시 보낼 수 있다', async () => {
     const { cards } = setup();
-    expect(await code(cards.accept(cardId(202), { cardVersion: 1, changes: {} }, 'k1'))).toBe('422 TIME_CHECK_REQUIRED');
+    expect(await code(cards.accept(cardId(202), { cardVersion: 1, changes: {} }, 'k1'))).toBe('422 VALIDATION_FAILED');
     expect(await code(cards.accept(cardId(202), { cardVersion: 1, changes: { startAt: '2026-12-09T02:00:00.000Z' } }, 'k1'))).toBe('ok');
   });
 
   it('버전이 다르면 409, 필수 칸이 비면 422, 시간 확인 카드는 고른 시각이 없으면 422', async () => {
     const { cards } = setup();
     expect(await code(cards.accept(cardId(201), { cardVersion: 2, changes: {} }, 'k1'))).toBe('409 VERSION_CONFLICT');
-    expect(await code(cards.accept(cardId(202), { cardVersion: 1, changes: {} }, 'k2'))).toBe('422 TIME_CHECK_REQUIRED');
+    expect(await code(cards.accept(cardId(202), { cardVersion: 1, changes: {} }, 'k2'))).toBe('422 VALIDATION_FAILED');
     expect(await code(cards.accept(cardId(202), { cardVersion: 1, changes: { startAt: '2026-12-09T02:00:00.000Z' } }, 'k3'))).toBe('ok');
     const empty: BookingCard = { ...(seedHomeCards(TODAY)[0] as BookingCard), id: 'x1', customer: { id: null, name: null, phone: null, hidden: false } };
     cards.upsert(empty);
