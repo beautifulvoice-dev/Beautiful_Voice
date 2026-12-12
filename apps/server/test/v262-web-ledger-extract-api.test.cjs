@@ -10,7 +10,8 @@ const { Logger, Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const { DatabaseService } = require('../dist/database.service.js');
 const { LedgerImportController } = require('../dist/ledger-import/ledger-import.controller.js');
-const { LEDGER_READER, parseReading, ReaderUnavailable } = require('../dist/ledger-import/ledger-reader.js');
+const { HttpLedgerReader, LEDGER_READER, parseReading, ReaderUnavailable } = require('../dist/ledger-import/ledger-reader.js');
+const { toLedgerRow } = require('../dist/ledger-import/ledger-rules.js');
 const { signCookie } = require('../dist/owner-session.js');
 
 const SECRET = 'ef'.repeat(32);
@@ -168,5 +169,25 @@ test('모델 답 모양이 다르거나 읽을 수 없다고 하면 그 사진�
   assert.equal(parseReading('not json'), null);
   assert.equal(parseReading('{"readable": false, "customers": []}'), null);
   assert.equal(parseReading('{"customers": {}}'), null);
-  assert.deepEqual(parseReading('```json\n{"readable": true, "customers": [{"name": "박노을"}, 3]}\n```'), [{ name: '박노을' }]);
+  assert.deepEqual(parseReading('```json\n{"readable": true, "customers": [{"name": "박노을"}, 3]}\n```'),
+    [{ name: '박노을', visits: [], memos: [], passes: [], unsure: [] }]);
+  // 안쪽 구조가 틀려도 계산 규칙이 깨지지 않는다(요청 전체가 500이 되지 않게)
+  const [odd] = parseReading('{"customers": [{"name": "박노을", "visits": {}, "memos": [null, "x"], "passes": [null], "unsure": "name"}]}');
+  assert.deepEqual(odd, { name: '박노을', visits: [], memos: [], passes: [], unsure: [] });
+  assert.equal(toLedgerRow(odd, 0, 'paren_used').name, '박노을');
+});
+
+test('실제 어댑터: 200 뒤 본문을 받다 끊기면 연결 실패(503 쪽), 본문 JSON이 깨졌으면 그 사진만 실패', async (t) => {
+  const env = { BV_LEDGER_VISION_BASE_URL: 'https://vision.example.test/v1', BV_LEDGER_VISION_API_KEY: 'test-key', BV_LEDGER_VISION_MODEL: 'test-model' };
+  const before = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, env);
+  t.after(() => { for (const [k, v] of Object.entries(before)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+  const photo = { data: JPEG, mime: 'image/jpeg' };
+  const broken = new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{"choi')); c.error(new Error('reset')); } }), { status: 200 });
+  t.mock.method(globalThis, 'fetch', async () => broken);
+  await assert.rejects(new HttpLedgerReader().read(photo, 'paren_used'), ReaderUnavailable);
+  t.mock.method(globalThis, 'fetch', async () => new Response('not json', { status: 200 }));
+  assert.equal(await new HttpLedgerReader().read(photo, 'paren_used'), null);
+  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({ choices: [{ message: { content: '{"customers": [{"name": "박노을"}]}' } }] }), { status: 200 }));
+  assert.equal((await new HttpLedgerReader().read(photo, 'paren_used'))[0].name, '박노을');
 });
