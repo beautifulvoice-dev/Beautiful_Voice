@@ -101,7 +101,9 @@ export function createHttp(fetcher: Fetcher = (input, init) => fetch(input, init
     const headers: Record<string, string> = {
       Accept: options.envelope ? `${ENVELOPE_MEDIA_TYPE}, application/json;q=0.9` : 'application/json',
     };
-    if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+    // 사진 올리기(multipart)는 브라우저가 경계(boundary)와 함께 Content-Type을 붙인다.
+    const form = options.body instanceof FormData;
+    if (options.body !== undefined && !form) headers['Content-Type'] = 'application/json';
     if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey;
     let response: Response;
     try {
@@ -109,7 +111,7 @@ export function createHttp(fetcher: Fetcher = (input, init) => fetch(input, init
         method,
         headers,
         credentials: 'same-origin',
-        body: options.body === undefined ? undefined : JSON.stringify(options.body),
+        body: options.body === undefined ? undefined : form ? (options.body as FormData) : JSON.stringify(options.body),
         signal: options.signal,
       });
     } catch (err) {
