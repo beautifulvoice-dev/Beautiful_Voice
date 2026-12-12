@@ -152,3 +152,10 @@ test('default templates are valid, use only the four 91.1 variables, and fit in 
     else assert.equal(renderSmsTemplate(slot, body, visit).ok, true, slot);
   }
 });
+
+test('변경 확정 문구는 매장 이름·고객 이름·예약 날짜·시간 셋만 쓴다 (2.6.2 웹 명세 2.7)', () => {
+  assert.equal(validateSmsTemplate('confirm_change', '[{매장 이름}] {고객 이름}님, {예약 날짜·시간}').ok, true);
+  const menu = validateSmsTemplate('confirm_change', '{고객 이름}님 {메뉴}');
+  assert.equal(menu.ok, false);
+  assert.equal(menu.error.code, 'DISALLOWED_VARIABLE');
+});
