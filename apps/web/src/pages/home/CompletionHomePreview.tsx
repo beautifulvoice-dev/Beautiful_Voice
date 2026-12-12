@@ -124,6 +124,8 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
   const cards = state.status === 'ok'
     ? state.data.items.filter((item): item is ActionCard | HomeCard => !hidden.includes(item.id) && (isHomeCard(item) ? !!cardsApi
       : item.kind === 'completion_cycle' || item.kind === 'sms_follow_up' || item.kind === 'choice')) : [];
+  // 그리지 못한 카드(웹이 모르는 종류)는 장수만 알린다 — 안 보인 채 만료되지 않게(v2.6.2 AC-WEB-1, DEC-025).
+  const unshown = state.status === 'ok' ? state.data.items.filter(({ id }) => !hidden.includes(id)).length - cards.length : 0;
   const card = cards.find(({ id }) => id === selected);
   // 열어 둔 카드가 다른 기기에서 처리돼 새 목록에서 빠졌다 — 상세가 말없이 사라지지 않게 안내한다(입력값은 버린다).
   const gone = selected !== undefined && state.status === 'ok' && !card;
@@ -283,6 +285,12 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
   }, [state, isLoading, reload]);
   return (
     <div className="px-4 py-6 md:px-6">
+      {unshown > 0 && (
+        <p role="status" className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line px-4 py-2 text-sm">
+          표시하지 못한 카드 {unshown}장이 있어요. 화면을 새로 고쳐 주세요.
+          <ActionButton variant="neutralWeak" size="small" onClick={() => window.location.reload()}>새로 고침</ActionButton>
+        </p>
+      )}
       <UnreadContactsBanner api={contacts} />
       <RecentBookingsBanner api={recent} refresh={accepted} />
       {/* 웹 시트 12px 곡률, 안쪽은 1px 선으로만 나눈다(디자인 가이드 §3.2). */}

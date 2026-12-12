@@ -62,6 +62,10 @@ export function confirmationSmsText({ willSend, reason, scheduledAt }: Confirmat
   return scheduledAt ? `확정 문자는 ${sentAt.format(new Date(scheduledAt))}에 보내요.` : '확정 문자를 보내요.';
 }
 
+/** 곧 만료 표식(v2.6.2 AC-WEB-13, DEC-026): 만료까지 2시간이 안 남은 카드에만. 아니면 null. */
+export const expiringText = (expiresAt: string, now = Date.now()) =>
+  Date.parse(expiresAt) - now < 2 * 60 * 60 * 1000 ? `곧 사라져요 · ${sentAt.format(new Date(expiresAt))}까지` : null;
+
 /** 수락 422(카드는 그대로) → 원장에게 보일 안내. VALIDATION_FAILED는 details.fields[{ field, code }](api-rules R5). */
 export function acceptRejectText({ code, details }: HttpError): string {
   if (code === 'BLANKS_UNCONFIRMED') return '비어 있는 칸을 다시 확인해 주세요.';
