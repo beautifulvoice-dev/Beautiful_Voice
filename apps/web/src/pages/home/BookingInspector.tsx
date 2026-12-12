@@ -5,7 +5,7 @@ import { ActionButton, Badge, Chip, Field, RadioGroupItemHiddenInput, TextField 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { DateField, TimeField } from '@/components/DateTimeFields';
 import type { BlankField } from '@bv/contracts';
-import { channelText, confirmationSmsText, customerText, remainingBlanks, type BookingAcceptRequest, type BookingCard, type BookingPreview, type CardsApi, type HomeCard } from '@/features/cards/api';
+import { channelText, confirmationSmsText, customerText, expiringText, remainingBlanks, type BookingAcceptRequest, type BookingCard, type BookingPreview, type CardsApi, type HomeCard } from '@/features/cards/api';
 import { shopIso, warningText } from '@/features/calendar/bookingText';
 import { appointmentStartTimes, shopDate, shopTime } from '@/features/calendar/model';
 import { formatPhone } from '@/features/customers/model';
@@ -27,6 +27,7 @@ export function HomeCardRow({ card }: { card: HomeCard }) {
     : card.timeCheck ? '날짜를 확인해 주세요'
     : card.warnings.length ? '겹치는 일정이 있어요'
     : card.menu?.name ?? card.menuText ?? '메뉴 비어 있음';
+  const expiring = expiringText(card.expiresAt);
   return (
     <>
       <span className="flex flex-wrap items-center gap-x-2 text-sm">
@@ -41,6 +42,7 @@ export function HomeCardRow({ card }: { card: HomeCard }) {
           <Badge.Root tone="warning" variant="weak" size="medium"><Badge.Label>시간 확인</Badge.Label></Badge.Root>
         )}
         {card.kind === 'booking_registration' && needsMenuCheck(card) && MENU_CHECK}
+        {expiring && <Badge.Root tone="critical" variant="weak" size="medium"><Badge.Label>{expiring}</Badge.Label></Badge.Root>}
       </span>
       <span className="mt-1 block text-sm text-ink-soft">{channelText(card.channel)} · {card.kind === 'inquiry' ? card.summary : status}</span>
     </>
