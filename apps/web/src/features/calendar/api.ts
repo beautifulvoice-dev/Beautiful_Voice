@@ -1,7 +1,7 @@
 // 캘린더 화면이 데이터를 가져오고 쓰는 창구. 화면은 이 인터페이스만 알고, 예약 API(BEA-176)·설정 API(#45)가 생기면 구현만 바꾼다.
 // 경고 판정은 서버와 같은 @bv/scheduling 규칙(appointmentWarnings·changeStatus)을 쓴다 — 웹·음성 같은 규칙(절대 규칙 4).
 // rev.3.1: 웹 수동 저장은 겹침·차단·영업시간 밖·휴무를 거부하지 않고 경고(warnings)와 함께 저장한다(설계 12 §5-1).
-import type { BookingWarning } from '@bv/contracts';
+import type { BookingWarning, ConfirmationSmsPlan } from '@bv/contracts';
 import { changeStatus } from '@bv/scheduling/appointment-status';
 import type { ActiveBlock, ShopHours } from '@bv/scheduling/booking';
 import { appointmentWarnings, occupancyOf, type OccupyingAppointment } from '@bv/scheduling/warnings';
@@ -31,6 +31,8 @@ export interface NewAppointment {
   memo: string | null;
   /** 실제 API는 메뉴를 id로 저장한다(계약 #42). 가짜 저장소는 이름만 쓴다. */
   menuId?: string | null;
+  /** 확정 문자 스위치(M7-F2, D-34). 생략하면 서버는 문자를 만들지 않는다. */
+  sendConfirmation?: boolean;
 }
 
 /**
@@ -39,10 +41,13 @@ export interface NewAppointment {
  */
 export type AppointmentChange = Partial<
   Pick<CalendarAppointment, 'customerId' | 'customerName' | 'customerPhone' | 'menuId' | 'menuName' | 'staffId' | 'startAt' | 'durationMin' | 'cleanupMin' | 'memo'>
-> & { version: number };
+> & { version: number; /** 시작 시각을 옮길 때 변경 확정 문자 스위치(D-79). */ sendConfirmation?: boolean };
 
 /** 관리 불가 시간 넣기(W4) 입력. */
 export type NewBlock = Omit<CalendarBlock, 'id'>;
+
+/** 관리 불가 시간 고치기(#42 PATCH) 입력: 읽은 version + 바뀐 칸만. 대상(담당자)은 이 화면에서 바꾸지 않는다. */
+export type BlockChange = Partial<Pick<CalendarBlock, 'startAt' | 'endAt' | 'memo'>> & { version: number | undefined };
 
 /** 미리 보기 요청: 새 예약 입력, 또는 고치는 예약 id·version + 바꿀 칸(계약 preview-warnings). */
 export type WarningPreview =
@@ -51,7 +56,11 @@ export type WarningPreview =
   | ({ appointmentId: string; version: number } & Partial<Pick<NewAppointment, 'staffId' | 'startAt' | 'durationMin' | 'cleanupMin'>>);
 
 /** 저장된 예약 + 그 저장 시점의 경고(rev.3.1 — 없으면 []). */
-export type SavedAppointment = CalendarAppointment & { warnings: BookingWarning[] };
+export type SavedAppointment = CalendarAppointment & {
+  warnings: BookingWarning[];
+  /** 스위치를 보낸 저장에만: 확정(변경) 문자를 잡았는지와 안 보내는 이유. */
+  confirmationSms?: ConfirmationSmsPlan;
+};
 
 /**
  * 저장이 안 된 이유. 계약의 상태·동시 수정·담당자 필수 오류 + 응답을 못 받음(NETWORK).
@@ -113,6 +122,8 @@ export interface CalendarApi {
   createBlock(input: NewBlock, options?: CalendarWriteOptions): Promise<CalendarBlock>;
   /** 관리 불가 시간 지우기(#42 DELETE ?version, 설계 09 D3). 결과를 돌려준다 — 화면이 저장 중에서 멈추지 않게. */
   removeBlock(id: string, version: number | undefined, options?: CalendarWriteOptions): Promise<SaveResult<null>>;
+  /** 관리 불가 시간 고치기(#42 PATCH, 설계 09 D2). 기존 예약과 겹쳐도 저장한다(R50). 결과를 돌려준다(던지지 않음). */
+  updateBlock(id: string, change: BlockChange, options?: CalendarWriteOptions): Promise<SaveResult<CalendarBlock>>;
 }
 
 /** 캘린더 데이터 → @bv/scheduling 경고 판정 입력. */
@@ -219,12 +230,12 @@ export function createMemoryCalendarApi(
       const { moved, timing } = editScope(a, after);
       return timing && OCCUPYING.has(a.status) ? judge(after, a.id, !moved) : [];
     },
-    async createAppointment(input) {
+    async createAppointment({ sendConfirmation, ...input }) {
       if (staffMissing(input.staffId)) return reject('STAFF_REQUIRED');
       const warnings = judge(input);
       const created: CalendarAppointment = { id: `n${next++}`, ...input, status: 'scheduled' };
       store.appointments.push(created);
-      return { ok: true, value: { ...created, warnings } };
+      return { ok: true, value: { ...created, warnings, ...memoryConfirmation(sendConfirmation, input.customerPhone) } };
     },
     async appointment(id) {
       const a = store.appointments.find((x) => x.id === id);
@@ -234,14 +245,17 @@ export function createMemoryCalendarApi(
       const a = store.appointments.find((x) => x.id === id);
       if (!a) return reject('NOT_FOUND');
       if ((a.version ?? 1) !== change.version) return reject('VERSION_CONFLICT');
-      const { version, ...fields } = change;
+      const { version, sendConfirmation, ...fields } = change;
       const after = { ...a, ...fields };
       const { moved, timing } = editScope(a, after);
       // 설계 12 D3: 담당자 필수는 시간·담당자 변경에만 — 기존 미지정 예약의 메모 수정은 된다.
       if (timing && staffMissing(after.staffId)) return reject('STAFF_REQUIRED');
       const warnings = timing && OCCUPYING.has(after.status) ? judge(after, a.id, !moved) : [];
+      // 변경 확정 문자는 예정 예약의 시작 시각이 바뀔 때만(D-79). 시술 시간만 늘리면 없다.
+      const startMoved = Date.parse(after.startAt) !== Date.parse(a.startAt) && a.status === 'scheduled';
       Object.assign(a, fields, { version: version + 1 });
-      return { ok: true, value: { ...a, warnings } };
+      const sms = startMoved ? memoryConfirmation(sendConfirmation, a.customerPhone) : {};
+      return { ok: true, value: { ...a, warnings, ...sms } };
     },
     async setStatus(id, to) {
       const a = store.appointments.find((x) => x.id === id);
@@ -266,6 +280,9 @@ export function createMemoryCalendarApi(
       store.blocks.splice(i, 1);
       return { ok: true, value: null };
     },
+    async updateBlock(id, change) {
+      return updateMemoryBlock(store.blocks, id, change);
+    },
   };
 }
 
@@ -288,4 +305,24 @@ export function useCalendarApi(): CalendarApi {
 /** 테스트는 Provider로 캘린더를 주입한다. */
 export function useHasCalendarApiProvider(): boolean {
   return useContext(CalendarApiContext) !== null;
+}
+
+/** 가짜 저장소의 확정 문자 결과: 스위치를 안 보내면 없음, 끄면 turned_off, 번호가 없으면 missing_phone(D-114). */
+function memoryConfirmation(send: boolean | undefined, phone: string | null | undefined): { confirmationSms?: ConfirmationSmsPlan } {
+  if (send === undefined) return {};
+  const reason = !send ? 'turned_off' : !phone ? 'missing_phone' : null;
+  return { confirmationSms: { willSend: reason === null, reason, scheduledAt: null } };
+}
+
+/** 가짜 저장소의 차단 고치기 — 서버 update와 같은 순서: 없음 404 → version 409 → 합친 기간 start < end(422). */
+function updateMemoryBlock(blocks: CalendarBlock[], id: string, change: BlockChange): SaveResult<CalendarBlock> {
+  const b = blocks.find((x) => x.id === id);
+  if (!b) return { ok: false, reason: 'NOT_FOUND' };
+  const { version, ...fields } = change;
+  const current = b.version ?? 1;
+  if (version !== undefined && version !== current) return { ok: false, reason: 'VERSION_CONFLICT' };
+  const after = { ...b, ...fields };
+  if (!(Date.parse(after.startAt) < Date.parse(after.endAt))) return { ok: false, reason: 'INVALID_INPUT' };
+  Object.assign(b, fields, { version: current + 1 });
+  return { ok: true, value: { ...b, staffIds: [...b.staffIds] } };
 }

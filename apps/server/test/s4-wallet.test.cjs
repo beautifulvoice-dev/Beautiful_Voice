@@ -29,9 +29,10 @@ before(async () => {
 after(async () => {
   await db.onModuleDestroy();
   try {
-    for (const table of ['wallet_entry', 'customer_pass', 'appointment_m1', 'staff', 'menu', 'customer', 'shop_settings']) {
+    for (const table of ['wallet_entry', 'customer_pass', 'appointment', 'staff', 'menu', 'customer']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
+    await admin.query('DELETE FROM crm.event_log WHERE shop_id IN ($1, $2)', [shopA, shopB]);
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
   } finally {
     await admin.end();
@@ -50,7 +51,7 @@ let appointmentDay = 0;
 async function appointmentFor(customerId) {
   const id = randomUUID();
   appointmentDay += 1;
-  await admin.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, staff_id, start_at, duration_min, created_source)
+  await admin.query(`INSERT INTO crm.appointment (id, shop_id, customer_id, staff_id, start_at, duration_min, created_source)
     VALUES ($1, $2, $3, $4, now() + make_interval(days => $5), 60, 'web_manual')`, [id, shopA, customerId, staffA, appointmentDay]);
   return id;
 }

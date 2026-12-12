@@ -1,6 +1,6 @@
 import {
   applyEntryEdit, deductCancelDeadline, normalizePassName, signedDeltaFor, validateDeductCancel, validateEntryPatch, validateManualEntry,
-  validatePassIssue, type EntryLabel, type UnitType,
+  validatePassIssue, validatePassPatch, type EntryLabel, type UnitType,
 } from '@bv/wallet';
 import type { DeductCancelWarning } from '@bv/contracts';
 import { Injectable } from '@nestjs/common';
@@ -195,7 +195,7 @@ export class WalletService {
     if (!Number.isInteger(deduction.cycleSeq) || deduction.cycleSeq < 1) throw invalid([{ field: 'cycleSeq', code: 'INVALID_VALUE' }]);
     await lockShopWrites(client, shopId);
     const { rows: [appointment] } = await client.query<{ customer_id: string }>(
-      'SELECT customer_id FROM crm.appointment_m1 WHERE shop_id = $1 AND id = $2 FOR UPDATE', [shopId, deduction.appointmentId]);
+      'SELECT customer_id FROM crm.appointment WHERE shop_id = $1 AND id = $2 FOR UPDATE', [shopId, deduction.appointmentId]);
     if (!appointment || appointment.customer_id !== deduction.customerId) {
       throw invalid([{ field: 'appointmentId', code: 'NOT_FOUND' }]);
     }
@@ -250,7 +250,7 @@ export class WalletService {
    * 잘못 넣은 거래 고치기·지움 표시(D-138, M6-R16). 원장 세션 컨트롤러만 부른다 — 에이전트 도구·AI 경로에는 열지 않는다
    * (절대 규칙 3: AI는 기존 지갑 거래를 고치거나 지우지 못한다. conventions 테스트가 호출자를 고정한다).
    * 판정 순서: 404(경로의 고객에게 없는 거래·지운 거래) → 422 본문 → 409 버전 → 422 고칠 수 없는 거래·못 바꾸는 종류.
-   * 바뀐 값이 없으면 저장하지 않는다(version 그대로, 경고 없음). 변경 전후는 wallet_entry_revision에, 행동 기록에는 참조만 남긴다.
+   * 바뀐 값이 없으면 저장하지 않는다(version 그대로, 경고 없음). 변경 전후는 event_log wallet_revision 줄(영구)에, 행동 기록에는 참조만 남긴다.
    * 완료 카드 차감이면 같은 트랜잭션에서 그 회차의 안 나간 사후 문자를 취소하고 결과를 warnings로 돌려준다(D-151).
    * 메모만 고친 수정은 이력만 남긴다 — 차감취소를 막지 않고 사후 문자도 건드리지 않는다(D-156).
    */
@@ -288,9 +288,12 @@ export class WalletService {
       [shopId, entryId, ...change.values]);
     const saved = rows[0]!;
     const { rows: [revision] } = await client.query<{ value_changed: boolean }>(
-      `INSERT INTO crm.wallet_entry_revision (shop_id, entry_id, seq, kind, before_json, after_json, actor_id)
-       SELECT $1::uuid, $2::uuid, coalesce(max(seq), 0) + 1, $3::text, $4::jsonb, $5::jsonb, $6::uuid
-         FROM crm.wallet_entry_revision WHERE shop_id = $1::uuid AND entry_id = $2::uuid
+      // 고친 내역은 공통 기록에 영구 보관한다(053). 순서(seq)는 거래마다 1부터, 같은 순서는 고유 인덱스가 막는다.
+      `INSERT INTO crm.event_log (shop_id, trace_id, event_type, result_code, actor, target_kind, target_id, expires_at, detail)
+       SELECT $1::uuid, gen_random_uuid(), 'wallet_revision', $3::text, 'owner', 'wallet_entry', $2::uuid, NULL,
+              jsonb_build_object('seq', coalesce(max((detail->>'seq')::integer), 0) + 1, 'before', $4::jsonb, 'after', $5::jsonb,
+                                 'actor_id', $6::uuid)
+         FROM crm.event_log WHERE shop_id = $1::uuid AND event_type = 'wallet_revision' AND target_id = $2::uuid
        RETURNING value_changed`,
       [shopId, entryId, voided ? 'void' : 'edit', revisionValues(current), { ...revisionValues(saved), ...(voided ? { voided: true } : {}) }, actor.userId]);
     // 완료 카드 차감이면 그 카드의 trace에 잇는다(카드가 예약·회차를 가리킨다). 손으로 넣은 거래는 거래 id가 trace다.
@@ -307,6 +310,57 @@ export class WalletService {
     const warnings = valueChanged && saved.label === 'deduct' && saved.appointment_id !== null
       ? await cancelPostVisitForCycle(client, shopId, saved.appointment_id, saved.cycle_seq!, event.eventType) : [];
     return { ...this.patched(saved, await this.balance(client, shopId, customerId, itemOf(saved)), current.edited || valueChanged), warnings };
+  }
+
+  /**
+   * 대표 횟수권 바꾸기·횟수권 지우기(rev.3.1 §4.3.1·§4.3.2, M6-R14·ST-M6-28). 원장 세션 컨트롤러만 부른다(conventions 테스트가 고정).
+   * 판정 순서: 404(경로의 고객에게 없는·이미 지운 횟수권) → 422 본문 → 409 버전 → 409 PASS_IN_USE(지우기: 남은 거래가 있음).
+   * 대표 고르기: 같은 고객의 지금 대표를 같은 저장에서 내린다(고객당 대표 최대 1개, 017 유일 인덱스). 이미 대표면 저장하지 않는다.
+   * 지우기: 행을 지우지 않고 숨긴다(is_active = false) — 지움 표시한 거래가 이 횟수권을 가리키고 있어도 이력이 남는다.
+   *   지움 표시하지 않은 거래가 하나라도 있으면(다 써서 0회여도) 막는다. 지갑 거래는 고치거나 지우지 않는다.
+   *   지운 것이 대표였으면 남은 횟수권 중 먼저 발급된 것을 대표로 올린다(완료 차감·문자 {횟수권 이름}이 대표를 쓴다).
+   */
+  async patchPass(
+    client: PoolClient, shopId: string, actor: { channel: SourceChannel }, customerId: string, passId: string, input: unknown,
+  ): Promise<CustomerPassRecord> {
+    if (!UUID.test(customerId) || !UUID.test(passId)) throw notFound('횟수권을 찾을 수 없습니다.');
+    const parsed = validatePassPatch(input);
+    if (!parsed.ok) throw invalid(parsed.errors);
+    await lockShopWrites(client, shopId);
+    const { rows: [current] } = await client.query<{ id: string; is_primary: boolean; version: number }>(
+      `SELECT id, is_primary, version FROM crm.customer_pass
+        WHERE shop_id = $1 AND customer_id = $2 AND id = $3 AND is_active FOR UPDATE`, [shopId, customerId, passId]);
+    if (!current) throw notFound('횟수권을 찾을 수 없습니다.');
+    if (current.version !== parsed.value.version) throw versionConflict(current.version);
+
+    const ref = { kind: 'customer' as const, id: customerId };
+    if ('isPrimary' in parsed.value) {
+      if (current.is_primary) return (await findPass(client, shopId, current.id))!;
+      await client.query(
+        'UPDATE crm.customer_pass SET is_primary = false WHERE shop_id = $1 AND customer_id = $2 AND is_primary AND is_active',
+        [shopId, customerId]);
+      await client.query('UPDATE crm.customer_pass SET is_primary = true WHERE shop_id = $1 AND id = $2', [shopId, current.id]);
+      // 횟수권은 행동 기록의 대상 종류에 없어 고객을 대상으로, 횟수권 id를 trace로 남긴다(이름·번호는 넣지 않는다).
+      await recordFlowEvent(client, shopId, current.id, { eventType: 'wallet.pass_primary_set', resultCode: 'set' },
+        { actor: 'owner', channel: actor.channel, target: ref });
+      return (await findPass(client, shopId, current.id))!;
+    }
+
+    const { rowCount: live } = await client.query(
+      'SELECT 1 FROM crm.wallet_entry WHERE shop_id = $1 AND customer_id = $2 AND pass_id = $3 AND deleted_at IS NULL LIMIT 1',
+      [shopId, customerId, current.id]);
+    if (live) throw new ApiError(409, 'PASS_IN_USE', '거래가 남은 횟수권은 지울 수 없어요.');
+    await client.query('UPDATE crm.customer_pass SET is_active = false, is_primary = false WHERE shop_id = $1 AND id = $2',
+      [shopId, current.id]);
+    if (current.is_primary) {
+      await client.query(
+        `UPDATE crm.customer_pass SET is_primary = true WHERE shop_id = $1 AND id = (
+           SELECT id FROM crm.customer_pass WHERE shop_id = $1 AND customer_id = $2 AND is_active ORDER BY created_at, id LIMIT 1)`,
+        [shopId, customerId]);
+    }
+    await recordFlowEvent(client, shopId, current.id, { eventType: 'wallet.pass_hidden', resultCode: 'hidden' },
+      { actor: 'owner', channel: actor.channel, target: ref });
+    return (await findPass(client, shopId, current.id))!;
   }
 
   /** 값을 고친 적이 있는 차감은 차감취소가 막힌다(cancellableUntil = null). */
@@ -343,7 +397,8 @@ export class WalletService {
     const passId = entry.item.unitType === 'sessions' ? entry.item.passId : null;
     if (passId !== null) {
       const { rowCount } = await client.query(
-        'SELECT 1 FROM crm.customer_pass WHERE shop_id = $1 AND customer_id = $2 AND id = $3 FOR UPDATE',
+        // 지운(숨긴) 횟수권에는 새 거래를 남기지 않는다 — 화면에 없는 횟수권의 잔액이 생긴다.
+        'SELECT 1 FROM crm.customer_pass WHERE shop_id = $1 AND customer_id = $2 AND id = $3 AND is_active FOR UPDATE',
         [shopId, entry.customerId, passId]);
       if (!rowCount) throw invalid([{ field: 'passId', code: 'NOT_FOUND' }]);
     }
@@ -389,7 +444,7 @@ function itemOf(row: EntryRow): WalletItem {
   return row.unit_type === 'sessions' ? { unitType: 'sessions', passId: row.pass_id! } : { unitType: 'amount' };
 }
 
-/** 변경 전후로 남기는 값(039 wallet_entry_revision). */
+/** 변경 전후로 남기는 값(053 event_log wallet_revision의 detail). */
 function revisionValues(row: EntryRow) {
   return { label: row.label, signedDelta: row.signed_delta, memo: row.memo, version: row.version };
 }

@@ -50,8 +50,12 @@ const NEGOTIATED_JSON_INPUTS: readonly { method: string; path: RegExp }[] = [
   { method: 'PUT', path: routes(`customers/${ID}/(?:active|sms-opt-out)`, 'settings/(?:business-hours|shop-info|appointment-rules)') },
 ];
 
-// Accept와 상관없이 늘 공통 응답인 JSON 본문 쓰기 경로: 지갑 거래 고치기·지움(wallet.openapi.yaml).
-const ENVELOPE_JSON_INPUTS: typeof NEGOTIATED_JSON_INPUTS = [{ method: 'PATCH', path: routes(`customers/${ID}/wallet/entries/${ID}`) }];
+// Accept와 상관없이 늘 공통 응답인 JSON 본문 쓰기 경로: 지갑 거래 고치기·지움, 횟수권 대표·지우기(wallet.openapi.yaml).
+const ENVELOPE_JSON_INPUTS: typeof NEGOTIATED_JSON_INPUTS = [
+  { method: 'PATCH', path: routes(`customers/${ID}/wallet/entries/${ID}`) },
+  { method: 'PATCH', path: routes(`customers/${ID}/wallet/passes/${ID}`) },
+  { method: 'POST', path: routes(`customers/${ID}/merges`) },
+];
 
 function matches(inputs: typeof NEGOTIATED_JSON_INPUTS, { method, path }: HttpRequest): boolean {
   return inputs.some((input) => input.method === method && input.path.test(path));

@@ -25,16 +25,16 @@ before(async () => {
   await admin.connect();
   await database.onModuleInit();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'S6 shop'), ($2, 'S6 other shop')", shops);
-  await admin.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = ANY($1::uuid[])", [shops]);
+  await admin.query("UPDATE crm.shop SET owner_contact_phone = '01000000000' WHERE id = ANY($1::uuid[])", [shops]);
   await admin.query("INSERT INTO crm.menu (id, shop_id, name, default_price) VALUES ($1, $2, 'Synthetic menu', 30000)", [menu, shop]);
-  await admin.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'post_amount', '{오늘 차감 금액} / {지갑 잔액}')", [shop]);
+  await admin.query("UPDATE crm.shop SET sms_templates = jsonb_set(sms_templates, '{post_amount,body}', to_jsonb('{오늘 차감 금액} / {지갑 잔액}'::text)) WHERE id = $1", [shop]);
 });
 
 after(async () => {
   try {
     await database.onModuleDestroy();
-    const tables = ['sms_messages', 'action_logs', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment_m1',
-      'customer', 'menu', 'sms_templates', 'shop_settings', 'idempotency_key'];
+    const tables = ['sms_messages', 'event_log', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment',
+      'customer', 'menu', 'idempotency_key'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
   } finally {
@@ -53,7 +53,7 @@ async function fixture(phone = null, quantity = 30000) {
   const customerId = await customer(phone);
   const appointmentId = randomUUID();
   const cardId = randomUUID();
-  await admin.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
+  await admin.query(`INSERT INTO crm.appointment (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
     VALUES ($1, $2, $3, $4, now() - interval '56 min', 60, 'web_manual')`, [appointmentId, shop, customerId, menu]);
   await admin.query(`INSERT INTO crm.action_cards (id, shop_id, customer_id, appointment_id, appointment_version, available_at, initial_deduction)
     VALUES ($1, $2, $3, $4, 1, now(), $5)`, [cardId, shop, customerId, appointmentId, { instrument: 'prepaid', quantity }]);
@@ -74,8 +74,8 @@ async function state({ cardId, appointmentId }) {
   const { rows: [row] } = await admin.query(`SELECT a.status AS appointment, c.status AS card,
     (SELECT count(*)::integer FROM crm.wallet_entry w WHERE w.appointment_id = a.id AND w.label = 'deduct') AS debit,
     (SELECT count(*)::integer FROM crm.sms_messages s WHERE s.action_card_id = c.id) AS sms,
-    (SELECT count(*)::integer FROM crm.action_logs l WHERE l.trace_id = c.id AND l.event_type = 'completion_approval') AS logs
-    FROM crm.appointment_m1 a, crm.action_cards c WHERE a.id = $1 AND c.id = $2`, [appointmentId, cardId]);
+    (SELECT count(*)::integer FROM crm.event_log l WHERE l.trace_id = c.id AND l.event_type = 'completion_approval') AS logs
+    FROM crm.appointment a, crm.action_cards c WHERE a.id = $1 AND c.id = $2`, [appointmentId, cardId]);
   return row;
 }
 
@@ -92,15 +92,15 @@ test('승인·지갑·아웃박스가 한 번만 커밋되고 동시 요청은 �
 });
 
 test('M7-R14: 원장 연락 번호가 없으면 완료·차감은 진행하고 사후 문자는 만들지 않는다', async (t) => {
-  await admin.query('UPDATE crm.shop_settings SET owner_contact_phone = NULL WHERE shop_id = $1', [shop]);
-  t.after(() => admin.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = $1", [shop]));
+  await admin.query('UPDATE crm.shop SET owner_contact_phone = NULL WHERE id = $1', [shop]);
+  t.after(() => admin.query("UPDATE crm.shop SET owner_contact_phone = '01000000000' WHERE id = $1", [shop]));
   const card = await fixture('01000000024');
   const { result } = await approve(card);
   assert.equal(result.outcome, 'resolved');
   assert.deepEqual([result.message.status, result.message.reason], ['skipped', 'missing_owner_phone']);
   assert.deepEqual(await state(card), { appointment: 'completed', card: 'resolved', debit: 1, sms: 0, logs: 1 });
   const { rows: [log] } = await admin.query(
-    "SELECT result_code, reason_code FROM crm.action_logs WHERE trace_id = $1 AND event_type = 'post_visit_queue'", [card.cardId]);
+    "SELECT result_code, reason_code FROM crm.event_log WHERE trace_id = $1 AND event_type = 'post_visit_queue'", [card.cardId]);
   assert.deepEqual(log, { result_code: 'skipped', reason_code: 'missing_owner_phone' }, '건너뛴 이유가 기록에 남는다');
   // 손님 번호도 비면 연락처 채우기 카드(D-121)는 그대로 생긴다.
   const both = await approve(await fixture());
@@ -173,7 +173,7 @@ test('원장이 고른 횟수권은 잔여보다 많이 차감해 음수로 기�
     VALUES ($1, $2, $3, 'Synthetic pass', $4, 'Synthetic menu')`, [passId, shop, card.customerId, menu]);
   await admin.query(`INSERT INTO crm.wallet_entry (shop_id, customer_id, pass_id, unit_type, label, signed_delta)
     VALUES ($1, $2, $3, 'sessions', 'payment', 3)`, [shop, card.customerId, passId]);
-  await admin.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'post_session', '{횟수권 이름} / {남은 횟수}')", [shop]);
+  await admin.query("UPDATE crm.shop SET sms_templates = jsonb_set(sms_templates, '{post_session,body}', to_jsonb('{횟수권 이름} / {남은 횟수}'::text)) WHERE id = $1", [shop]);
 
   const { result } = await approve(card, { walletOverride: { instrument: 'pass', passId, sessions: 4 } });
   assert.deepEqual([result.outcome, result.deduction.instrument, result.deduction.remainingSessions, result.message.status],
@@ -216,7 +216,7 @@ test('교차 매장과 구버전은 쓰기를 막고, 예약 변경은 200 faile
   for (const extra of [{ cardVersion: 2 }, { customerVersion: 2 }]) {
     await assert.rejects(approve(card, extra), { status: 409, code: 'VERSION_CONFLICT' });
   }
-  await admin.query("UPDATE crm.appointment_m1 SET start_at = start_at + interval '1 us' WHERE id = $1", [card.appointmentId]);
+  await admin.query("UPDATE crm.appointment SET start_at = start_at + interval '1 us' WHERE id = $1", [card.appointmentId]);
   const key = randomUUID();
   const first = await approve(card, {}, key);
   assert.deepEqual(first.result, { outcome: 'failed', reason: 'TARGET_CHANGED', cardStatus: 'failed', cardVersion: 2 });
@@ -288,7 +288,7 @@ test('운영 도구만 자기 조회 범위에서 승인과 사후 문자 큐의
   assert.deepEqual(events.map((event) => event.event_type), ['completion_approval', 'post_visit_queue']);
   assert.equal(events[1].causation_id, events[0].event_id);
   const { rows } = await admin.query(`
-    SELECT result_code FROM crm.action_logs WHERE shop_id = $1 AND trace_id = $2 AND event_type = 'ops.log_query'`,
+    SELECT result_code FROM crm.event_log WHERE shop_id = $1 AND trace_id = $2 AND event_type = 'ops.log_query'`,
   [shop, card.cardId]);
   assert.deepEqual(rows, [{ result_code: 'found' }]);
 });

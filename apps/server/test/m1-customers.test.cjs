@@ -31,9 +31,9 @@ let base;
 before(async () => {
   Object.assign(process.env, env);
   await admin.connect();
-  // 매장을 만들면 트리거가 shop_settings 행을 만든다(#43 010).
+  // 매장을 만들면 설정은 crm.shop의 칸이다(045).
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic A'), ($2, 'Synthetic B')", [shopA, shopB]);
-  await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
+  await admin.query('INSERT INTO crm.shop_member (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
   class TestModule {}
   Module({ controllers: [CustomerController], providers: [DatabaseService, CustomerService, CustomerNoteService, CustomerSmsSync] })(TestModule);
   app = await NestFactory.create(TestModule, { logger: false });
@@ -45,7 +45,7 @@ before(async () => {
 after(async () => {
   await app?.close();
   try {
-    for (const table of ['idempotency_key', 'customer_notes', 'customer', 'shop_settings', 'user_membership']) {
+    for (const table of ['idempotency_key', 'customer_notes', 'customer', 'shop_member']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
@@ -125,15 +125,16 @@ test('이름이 같은 고객도 여러 명 둘 수 있고, 동명이인 확인�
   assert.deepEqual((await call('POST', `${C}/same-name-check`, { body: { name: '없는 이름' }, key: null })).body, { needsReview: false, candidates: [] });
 });
 
-test('검색: 이름은 띄어쓰기·대소문자 무시 부분 일치, 전화는 숫자 3자리 이상, 비활성은 기본 제외', async () => {
+test('검색: 이름은 띄어쓰기·대소문자 무시 부분 일치, 전화는 뒷자리 4자리 이상(M6-R11), 비활성은 기본 제외', async () => {
   const kim = await add({ name: '검색 김민지', phone: '01055550123' });
   const lee = await add({ name: 'Search Lee', phone: '0212345678' });
   const pct = await add({ name: '검색 100%할인' });
   const names = async (q, extra = '') => (await call('GET', `${C}?q=${encodeURIComponent(q)}&limit=100${extra}`)).body.items.map((c) => c.id);
   assert.deepEqual(await names('김 민지'), [kim.id]);
   assert.deepEqual(await names('searchlee'), [lee.id]);
-  assert.deepEqual(await names('5550'), [kim.id]);
-  assert.deepEqual(await names('010-5555'), [kim.id], '하이픈이 섞여도 숫자로');
+  assert.deepEqual(await names('0123'), [kim.id]);
+  assert.deepEqual(await names('5-0123'), [kim.id], '하이픈이 섞여도 숫자로');
+  assert.deepEqual(await names('5550'), [], '가운데 숫자는 찾지 않는다');
   assert.deepEqual(await names('55'), [], '2자리 숫자는 전화로 찾지 않는다');
   assert.deepEqual(await names('%할인'), [pct.id], '%는 글자로(아무 글자가 아님)');
   assert.deepEqual(await names('검색%'), [], '%가 와일드카드면 "검색…" 둘이 다 걸린다');

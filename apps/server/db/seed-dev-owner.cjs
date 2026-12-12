@@ -19,20 +19,17 @@ async function seed() {
       [SHOP_ID, SHOP_NAME],
     );
     await client.query(
-      `INSERT INTO crm.user_membership (shop_id, user_id, kakao_user_id)
+      `INSERT INTO crm.shop_member (shop_id, user_id, kakao_user_id)
        VALUES ($1, gen_random_uuid(), $2) ON CONFLICT (shop_id) DO NOTHING`,
       [SHOP_ID, BV_DEV_KAKAO_USER_ID],
     );
     const { rowCount } = await client.query(
-      'SELECT 1 FROM crm.user_membership WHERE shop_id = $1 AND kakao_user_id = $2',
+      'SELECT 1 FROM crm.shop_member WHERE shop_id = $1 AND kakao_user_id = $2',
       [SHOP_ID, BV_DEV_KAKAO_USER_ID],
     );
     if (rowCount !== 1) throw new Error('The demo shop already has a different owner.');
 
-    await client.query(
-      'INSERT INTO crm.shop_settings (shop_id) VALUES ($1) ON CONFLICT (shop_id) DO NOTHING',
-      [SHOP_ID],
-    );
+    // 매장 설정은 crm.shop의 칸이라(045) 따로 만들 줄이 없다.
     await client.query('COMMIT');
     console.log('Dev demo shop and owner are ready.');
   } catch (error) {

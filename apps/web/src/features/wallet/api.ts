@@ -1,7 +1,9 @@
 // 고객 지갑 창구(S4 서버 #94, wallet.openapi.yaml). 화면은 이 인터페이스만 안다.
 // 매장은 로그인 세션으로 정해진다(ADR-0009 A단계) — 주소·본문에 매장 ID가 없다.
-import type { CustomerPass, DeductCancelled, PassInput, WalletEntryInput, WalletEntryPatch, WalletEntryPatched, WalletEntryRecorded } from '@bv/contracts';
-import { applyEntryEdit, validateEntryPatch } from '@bv/wallet';
+import type {
+  CustomerPass, CustomerPassPatch, DeductCancelled, PassInput, WalletEntryInput, WalletEntryPatch, WalletEntryPatched, WalletEntryRecorded,
+} from '@bv/contracts';
+import { applyEntryEdit, validateEntryPatch, validatePassPatch } from '@bv/wallet';
 import { createContext, useContext, useMemo } from 'react';
 import { FAKE_API } from '@/lib/apiMode';
 import { http, HttpError, NetworkError } from '@/lib/http';
@@ -26,10 +28,16 @@ export interface WalletApi {
   cancelDeduct(entry: { id: string; version: number }, options: WalletWriteOptions): Promise<DeductCancelled>;
   /** 거래 고치기·지움 표시(D-138). version은 그 거래의 것. 지운 거래는 내역과 잔액에서 빠진다. */
   patchEntry(customerId: string, entryId: string, patch: WalletEntryPatch, options: WalletWriteOptions): Promise<WalletEntryPatched>;
+  /**
+   * 대표 횟수권 바꾸기 {version, isPrimary: true} · 횟수권 지우기 {version, active: false}. version은 그 횟수권의 것.
+   * 지우기는 지움 표시하지 않은 거래가 남았으면 409 PASS_IN_USE. 다른 횟수권의 대표·version도 바뀌니 저장 뒤 요약을 다시 읽는다.
+   */
+  patchPass(customerId: string, passId: string, patch: CustomerPassPatch, options: WalletWriteOptions): Promise<PassSummary>;
 }
 
 /** 저장 실패 → 화면 문구. 필드 NOT_FOUND는 고르던 항목이 사라진 것이라 요약을 다시 불러온다(설계 13 §5). */
-export function toWalletProblem(err: unknown): WalletProblem {
+/** target: 404일 때 무엇을 못 찾았는지(조사 포함) — 거래 줄은 '거래를', 횟수권 바꾸기는 '횟수권을'. */
+export function toWalletProblem(err: unknown, target: '거래를' | '횟수권을' = '거래를'): WalletProblem {
   if (err instanceof NetworkError || (err instanceof HttpError && err.status >= 500)) {
     return { message: '저장 결과를 확인하지 못했어요. 같은 내용으로 다시 시도해 주세요.', resultUnknown: true };
   }
@@ -41,7 +49,9 @@ export function toWalletProblem(err: unknown): WalletProblem {
   if (err instanceof HttpError && err.code === 'DEDUCT_NOT_CANCELLABLE') {
     return { message: '완료 카드로 한 차감만 취소할 수 있어요. 최신 내역을 다시 불러왔으니 확인해 주세요.', reload: true };
   }
-  if (err instanceof HttpError && err.status === 404) return { message: '거래를 찾지 못했어요. 다시 불러왔으니 확인해 주세요.', reload: true };
+  // 횟수권 지우기: 다 써서 0회여도 거래가 남아 있으면 지울 수 없다(ST-M6-28). 그사이 거래가 생긴 것일 수 있어 다시 읽는다.
+  if (err instanceof HttpError && err.code === 'PASS_IN_USE') return { message: '거래가 남은 횟수권은 지울 수 없어요.', reload: true };
+  if (err instanceof HttpError && err.status === 404) return { message: `${target} 찾지 못했어요. 다시 불러왔으니 확인해 주세요.`, reload: true };
   if (err instanceof HttpError && err.status === 409) {
     return { message: '그사이 다른 곳에서 지갑이 바뀌었어요. 최신 내용을 다시 불러왔으니 확인해 주세요.', reload: true };
   }
@@ -64,7 +74,8 @@ export function toWalletProblem(err: unknown): WalletProblem {
 type StoredEntry = Omit<WalletEntry, 'cancellableUntil'> & { customerId: string };
 
 export interface MemoryWalletSeed {
-  passes: (Omit<PassSummary, 'remainingSessions'> & { customerId: string })[];
+  /** active: false = 지운(숨긴) 횟수권. 생략하면 보인다. */
+  passes: (Omit<PassSummary, 'remainingSessions'> & { customerId: string; active?: boolean })[];
   /** appointmentId가 있는 deduct는 완료 카드 차감으로 보고 24시간 동안 취소할 수 있다. */
   entries: (Omit<StoredEntry, 'id' | 'appointmentId' | 'cycleSeq' | 'reversesEntryId' | 'version' | 'updatedAt'> & { appointmentId?: string })[];
 }
@@ -75,7 +86,7 @@ const isValue = (v: number) => Number.isInteger(v) && v >= 1 && v <= 2_147_483_6
 
 /** 서버 전 가짜 저장소. 잔액은 서버처럼 거래 합계로 계산하고, 음수도 그대로 둔다. 실패는 서버와 같은 HttpError로 낸다. */
 export function createMemoryWalletApi(seed: MemoryWalletSeed = seedWallet()): WalletApi {
-  const passes = seed.passes.map((p) => ({ ...p }));
+  const passes = seed.passes.map((p) => ({ ...p, active: p.active ?? true }));
   let n = 0;
   const entries: StoredEntry[] = seed.entries.map((e) => ({
     ...e, id: `w${++n}`, appointmentId: e.appointmentId ?? null, cycleSeq: e.appointmentId ? 1 : null, reversesEntryId: null, version: 1, updatedAt: e.createdAt,
@@ -106,7 +117,7 @@ export function createMemoryWalletApi(seed: MemoryWalletSeed = seedWallet()): Wa
   return {
     async summary(customerId) {
       // 서버와 같은 순서: 대표 먼저, 그다음 발급순.
-      const mine = passes.filter((p) => p.customerId === customerId).sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary));
+      const mine = passes.filter((p) => p.customerId === customerId && p.active).sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary));
       const shown = mine.map((p): PassSummary => ({
         id: p.id, name: p.name, menuId: p.menuId, menuName: p.menuName, isPrimary: p.isPrimary, version: p.version, remainingSessions: sum(customerId, p.id),
       }));
@@ -124,7 +135,7 @@ export function createMemoryWalletApi(seed: MemoryWalletSeed = seedWallet()): Wa
       return once(idempotencyKey, () => {
         if (!isValue(input.value)) throw invalid('value', 'INVALID_VALUE');
         const passId = input.unitType === 'sessions' ? input.passId ?? null : null;
-        if (input.unitType === 'sessions' && !passes.some((p) => p.id === passId && p.customerId === input.customerId)) throw invalid('passId', 'NOT_FOUND');
+        if (input.unitType === 'sessions' && !passes.some((p) => p.id === passId && p.customerId === input.customerId && p.active)) throw invalid('passId', 'NOT_FOUND');
         const signedDelta = input.label === 'deduct' ? -input.value : input.value;
         const row = add({ customerId: input.customerId, unitType: input.unitType, passId, label: input.label, signedDelta, memo: input.memo ?? null });
         const after = sum(input.customerId, passId);
@@ -135,12 +146,14 @@ export function createMemoryWalletApi(seed: MemoryWalletSeed = seedWallet()): Wa
       return once(idempotencyKey, () => {
         if (!input.name.trim()) throw invalid('name', 'REQUIRED');
         if (!isValue(input.sessions)) throw invalid('sessions', 'INVALID_VALUE');
-        if (input.isPrimary) for (const p of passes) if (p.customerId === input.customerId) p.isPrimary = false;
+        if (input.isPrimary) for (const p of passes) if (p.customerId === input.customerId && p.isPrimary) Object.assign(p, { isPrimary: false, version: p.version + 1 });
         // ASSUMPTION: 가짜 모드는 메뉴 이름을 모른다(설정 가짜와 따로 산다) — 발급 당시 메뉴 이름은 비워 둔다.
-        const pass = { id: `p-mem-${++n}`, customerId: input.customerId, name: input.name.trim(), menuId: input.menuId, menuName: null, isPrimary: input.isPrimary === true, version: 1 };
+        const pass = { id: `p-mem-${++n}`, customerId: input.customerId, name: input.name.trim(), menuId: input.menuId, menuName: null, isPrimary: input.isPrimary === true, version: 1, active: true };
         passes.push(pass);
         add({ customerId: input.customerId, unitType: 'sessions', passId: pass.id, label: 'payment', signedDelta: input.sessions, memo: null });
-        return { ...pass, remainingSessions: sum(input.customerId, pass.id) };
+        const { active, ...shown } = pass;
+        void active;
+        return { ...shown, remainingSessions: sum(input.customerId, pass.id) };
       });
     },
     cancelDeduct(entry, { idempotencyKey }) {
@@ -187,6 +200,35 @@ export function createMemoryWalletApi(seed: MemoryWalletSeed = seedWallet()): Wa
         }
         // 서버처럼: 금액·횟수·종류를 고쳤거나 지운 거래만 마감이 사라진다.
         return { walletEntry: view(row), balanceAfter: sum(customerId, row.passId), warnings: [] };
+      });
+    },
+    patchPass(customerId, passId, patch, { idempotencyKey }) {
+      // 서버와 같은 순서: 404 → 422 → 409 버전 → 409 PASS_IN_USE.
+      return once(idempotencyKey, () => {
+        const pass = passes.find((p) => p.id === passId && p.customerId === customerId && p.active);
+        if (!pass) throw new HttpError(404, 'NOT_FOUND', {});
+        const checked = validatePassPatch(patch);
+        if (!checked.ok) throw new HttpError(422, 'VALIDATION_FAILED', { fields: checked.errors });
+        if (pass.version !== patch.version) throw new HttpError(409, 'VERSION_CONFLICT', { currentVersion: pass.version });
+        const bump = (p: typeof pass, values: Partial<typeof pass>) => Object.assign(p, values, { version: p.version + 1 });
+        const mine = passes.filter((p) => p.customerId === customerId && p.active && p.id !== pass.id);
+        if ('isPrimary' in checked.value) {
+          if (!pass.isPrimary) {
+            for (const p of mine) if (p.isPrimary) bump(p, { isPrimary: false });
+            bump(pass, { isPrimary: true });
+          }
+        } else {
+          // 지운 거래는 가짜 저장소에서 빠지므로, 남은 줄이 있으면 지움 표시하지 않은 거래가 있는 것이다.
+          if (entries.some((e) => e.passId === pass.id)) throw new HttpError(409, 'PASS_IN_USE', {});
+          const wasPrimary = pass.isPrimary;
+          bump(pass, { active: false, isPrimary: false });
+          // 서버처럼 남은 것 중 먼저 발급된 것(가짜는 목록 순서)을 대표로.
+          if (wasPrimary && mine[0]) bump(mine[0], { isPrimary: true });
+        }
+        const { customerId: _owner, active, ...shown } = pass;
+        void _owner;
+        void active;
+        return { ...shown, remainingSessions: sum(customerId, pass.id) };
       });
     },
   };

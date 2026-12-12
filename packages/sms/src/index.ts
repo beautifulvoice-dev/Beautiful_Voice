@@ -1,4 +1,4 @@
-export type SmsTemplateSlot = 'pre_visit' | 'post_session' | 'post_amount' | 'post_general';
+export type SmsTemplateSlot = 'pre_visit' | 'post_session' | 'post_amount' | 'post_general' | 'confirm_booking';
 
 export const VARIABLE_KEYS = {
   '고객 이름': 'customerName',
@@ -29,6 +29,7 @@ export const ALLOWED: Readonly<Record<SmsTemplateSlot, readonly VariableKey[]>> 
   post_session: [...COMMON, ...BALANCES, 'deductedSessions'],
   post_amount: [...COMMON, ...BALANCES, 'deductedAmount'],
   post_general: COMMON,
+  confirm_booking: COMMON,
 };
 
 const SMS_MAX_BYTES = 90;
@@ -73,6 +74,8 @@ export const DEFAULT_SMS_TEMPLATES: Readonly<Record<SmsTemplateSlot, string>> = 
   post_session: VISIT_THANKS,
   post_amount: VISIT_THANKS,
   post_general: VISIT_THANKS,
+  // 등록 확정 문자(M7-F1, S5-R1). 매장 양식 칸은 아직 없다(M7-F10) — 서버가 이 기본 문구로 보낸다.
+  confirm_booking: '[{매장 이름}] {고객 이름}님, {예약 날짜·시간} 예약되었습니다. 감사합니다.',
 };
 
 /** Use the same renderer for a preview and for rendering immediately before queueing. */

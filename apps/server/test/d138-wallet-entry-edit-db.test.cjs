@@ -1,5 +1,5 @@
 // D-138 지갑 거래 고치기·지움 표시(M6-R16) — 실제 PostgreSQL + Nest 앱. 합성 데이터만(절대 규칙 8).
-// 금액·메모·같은 부호 종류만 고친다. 지움은 행을 남기고 잔액·목록에서 뺀다. 변경 전후는 wallet_entry_revision에 남는다.
+// 금액·메모·같은 부호 종류만 고친다. 지움은 행을 남기고 잔액·목록에서 뺀다. 변경 전후는 event_log wallet_revision 줄(영구)에 남는다(053).
 require('reflect-metadata');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
@@ -47,10 +47,10 @@ before(async () => {
   await database.onModuleInit();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'D138 shop'), ($2, 'D138 other shop')", shops);
   // 원장 연락 번호가 비면 사후 문자를 만들지 않는다(M7-R14).
-  await admin.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = ANY($1::uuid[])", [shops]);
+  await admin.query("UPDATE crm.shop SET owner_contact_phone = '01000000000' WHERE id = ANY($1::uuid[])", [shops]);
   await admin.query("INSERT INTO crm.menu (id, shop_id, name, default_price) VALUES ($1, $2, 'Synthetic menu', 30000)", [menu, shop]);
-  await admin.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'post_amount', '{오늘 차감 금액} / {지갑 잔액}')", [shop]);
-  await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shop, owner, otherShop, otherOwner]);
+  await admin.query("UPDATE crm.shop SET sms_templates = jsonb_set(sms_templates, '{post_amount,body}', to_jsonb('{오늘 차감 금액} / {지갑 잔액}'::text)) WHERE id = $1", [shop]);
+  await admin.query('INSERT INTO crm.shop_member (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shop, owner, otherShop, otherOwner]);
   class TestModule {}
   Module({ controllers: [WalletController], providers: [DatabaseService, WalletService] })(TestModule);
   app = await NestFactory.create(TestModule, { logger: false });
@@ -63,8 +63,8 @@ after(async () => {
   try {
     await app?.close();
     await database.onModuleDestroy();
-    const tables = ['sms_messages', 'action_logs', 'action_cards', 'wallet_entry_revision', 'wallet_entry', 'customer_pass', 'appointment_m1',
-      'customer', 'menu', 'sms_templates', 'shop_settings', 'idempotency_key', 'user_membership'];
+    const tables = ['sms_messages', 'event_log', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment',
+      'customer', 'menu', 'idempotency_key', 'shop_member'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
   } finally {
@@ -91,9 +91,11 @@ const failure = (res, error = res.body.error ?? res.body) => [res.status, error.
 const inShop = (run) => database.withShop(shop, run);
 const manual = (customerId, label, value) => inShop((tx) => wallet.recordManual(tx, shop, { customerId, unitType: 'amount', label, value }));
 const revisions = async (entryId) => (await admin.query(
-  'SELECT seq, kind, before_json AS before, after_json AS after, actor_id FROM crm.wallet_entry_revision WHERE entry_id = $1 ORDER BY seq', [entryId])).rows;
+  `SELECT (detail->>'seq')::integer AS seq, result_code AS kind, detail->'before' AS before, detail->'after' AS after,
+          (detail->>'actor_id')::uuid AS actor_id FROM crm.event_log
+    WHERE event_type = 'wallet_revision' AND target_id = $1 ORDER BY 1`, [entryId])).rows;
 const logs = async (traceId) => (await admin.query(`SELECT event_type, result_code, actor, channel, target_kind, target_id, before_ref, after_ref
-  FROM crm.action_logs WHERE trace_id = $1 AND event_type LIKE 'wallet.%' ORDER BY recorded_at, id`, [traceId])).rows;
+  FROM crm.event_log WHERE trace_id = $1 AND event_type LIKE 'wallet.%' ORDER BY recorded_at, id`, [traceId])).rows;
 
 let customerCount = 0;
 async function customer() {
@@ -112,7 +114,7 @@ const approve = (cardId, cardVersion = 1) => resolver.resolve(database, shop, ca
 /** 선불 50,000원 고객의 완료 카드를 승인한 차감(30,000원)과 대기 사후 문자. */
 async function completionDeduct() {
   const [customerId, appointmentId, cardId] = [await customer(), randomUUID(), randomUUID()];
-  await admin.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
+  await admin.query(`INSERT INTO crm.appointment (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
     VALUES ($1, $2, $3, $4, now() - interval '56 min', 60, 'web_manual')`, [appointmentId, shop, customerId, menu]);
   await manual(customerId, 'payment', 50000);
   await admin.query(`INSERT INTO crm.action_cards (id, shop_id, customer_id, appointment_id, appointment_version, available_at, initial_deduction)
@@ -230,8 +232,10 @@ test('AI 실행기 역할은 거래를 고치지도, 변경 내역을 쓰지도 
   for (const sql of [
     "UPDATE crm.wallet_entry SET memo = 'x' WHERE id = $1",
     'UPDATE crm.wallet_entry SET deleted_at = now() WHERE id = $1',
-    "INSERT INTO crm.wallet_entry_revision (shop_id, entry_id, seq, kind, before_json, after_json, actor_id) SELECT shop_id, id, 1, 'edit', '{}', '{}', id FROM crm.wallet_entry WHERE id = $1",
-    'SELECT 1 FROM crm.wallet_entry_revision WHERE entry_id = $1',
+    `INSERT INTO crm.event_log (shop_id, trace_id, event_type, result_code, actor, target_kind, target_id, expires_at, detail)
+     SELECT shop_id, gen_random_uuid(), 'wallet_revision', 'edit', 'owner', 'wallet_entry', id, NULL,
+            jsonb_build_object('seq', 1, 'before', '{}'::jsonb, 'after', '{}'::jsonb, 'actor_id', id) FROM crm.wallet_entry WHERE id = $1`,
+    "SELECT 1 FROM crm.event_log WHERE event_type = 'wallet_revision' AND target_id = $1",
   ]) {
     await admin.query('BEGIN');
     try {
@@ -244,4 +248,40 @@ test('AI 실행기 역할은 거래를 고치지도, 변경 내역을 쓰지도 
   }
   // 앱 역할도 고객·단위는 못 바꾼다(지우고 새로).
   await assert.rejects(inShop((tx) => tx.query("UPDATE crm.wallet_entry SET unit_type = 'sessions' WHERE id = $1", [entry.id])), { code: '42501' });
+});
+
+test('053: 지갑 고친 내역은 같은 매장의 거래만 가리킨다 — 다른 매장 거래·없는 id는 23503 (옛 복합 FK 대신)', async () => {
+  const customerId = await customer();
+  const entry = await manual(customerId, 'payment', 1000);
+  const revision = (shopId, targetId) => database.withShop(shopId, (tx) => tx.query(
+    `INSERT INTO crm.event_log (shop_id, trace_id, event_type, result_code, actor, target_kind, target_id, expires_at, detail)
+     VALUES ($1, gen_random_uuid(), 'wallet_revision', 'edit', 'owner', 'wallet_entry', $2::uuid, NULL,
+             jsonb_build_object('seq', 1, 'before', '{}'::jsonb, 'after', '{}'::jsonb, 'actor_id', $2::text))`, [shopId, targetId]));
+  await assert.rejects(revision(otherShop, entry.id), { code: '23503' }, '다른 매장 거래');
+  await assert.rejects(revision(shop, randomUUID()), { code: '23503' }, '없는 거래');
+});
+
+test('053: 지갑 내역 권한 경계 — 발송기는 값(detail)을 못 읽고 영구 줄을 못 지우며, 앱·운영은 고치거나 지울 수 없다', async () => {
+  const customerId = await customer();
+  const entry = await manual(customerId, 'payment', 1000);
+  await patch(customerId, entry.id, { version: 1, value: 2000 });
+  const asRole = async (role, sql, params) => {
+    await admin.query('BEGIN');
+    try {
+      await admin.query(`SET LOCAL ROLE ${role}`);
+      await admin.query("SELECT set_config('app.shop_id', $1, true)", [shop]);
+      return await admin.query(sql, params);
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+  };
+  const where = "FROM crm.event_log WHERE event_type = 'wallet_revision' AND target_id = $1";
+  assert.equal((await asRole('bv_system', `SELECT value_changed ${where}`, [entry.id])).rows[0].value_changed, true);
+  await assert.rejects(asRole('bv_system', `SELECT detail ${where}`, [entry.id]), { code: '42501' });
+  const deleted = await asRole('bv_system', `DELETE ${where}`, [entry.id]).catch((error) => error);
+  assert.ok(deleted.code === '42501' || deleted.rowCount === 0, '발송기는 영구 줄을 지우지 못한다');
+  for (const role of ['bv_app', 'bv_ops']) {
+    await assert.rejects(asRole(role, `UPDATE crm.event_log SET result_code = 'void' WHERE event_type = 'wallet_revision' AND target_id = $1`, [entry.id]), { code: '42501' }, role);
+    await assert.rejects(asRole(role, `DELETE ${where}`, [entry.id]), { code: '42501' }, role);
+  }
 });

@@ -35,7 +35,7 @@ export async function promoteCompletionCards(client: PoolClient, shopId: string,
   const { rows: candidates } = await client.query<Candidate>(`
     SELECT a.id, a.customer_id AS "customerId", a.menu_id AS "menuId", a.start_at AS "startAt",
       a.duration_min AS "durationMin", a.version, a.cycle_seq AS "cycleSeq"
-    FROM crm.appointment_m1 a
+    FROM crm.appointment a
     WHERE a.shop_id = $1 AND a.status = 'scheduled' AND a.customer_id IS NOT NULL
       AND a.start_at + make_interval(mins => greatest(0, a.duration_min - 5)) <= $2
       AND a.start_at + make_interval(mins => a.duration_min) >= $2::timestamptz - interval '2 days'

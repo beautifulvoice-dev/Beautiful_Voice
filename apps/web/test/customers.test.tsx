@@ -1,5 +1,5 @@
 // C-03 수용 기준: 모바일 화면에서 등록 → 검색 → 수정. 데이터는 합성(절대 규칙 8).
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { CalendarApiProvider, createMemoryCalendarApi } from '@/features/calendar/api';
 import { seedCalendar } from '@/features/calendar/mockData';
 import userEvent from '@testing-library/user-event';
@@ -8,9 +8,11 @@ import { RouterProvider } from 'react-router/dom';
 import { describe, expect, it } from 'vitest';
 import { SessionLoaderProvider } from '@/features/auth/session';
 import { createMemoryCustomerApi, CustomerApiProvider, CustomerConflictError, type CustomerApi } from '@/features/customers/api';
+import { createMemoryWalletApi, WalletApiProvider, type WalletApi } from '@/features/wallet/api';
 import { HttpError, NetworkError } from '@/lib/http';
-import { formatBirthdate, shopToday, visitHistory, type Visit } from '@/features/customers/model';
+import { formatBirthdate, hangulInitials, shopToday, visitsOf, type Visit } from '@/features/customers/model';
 import { routes } from '@/routes';
+import { SEARCH_DELAY_MS } from '@/pages/customers/CustomersPage';
 import { setTestWidth } from './setup';
 
 function renderAt(path: string, api: CustomerApi = createMemoryCustomerApi()) {
@@ -25,21 +27,39 @@ function renderAt(path: string, api: CustomerApi = createMemoryCustomerApi()) {
   return router;
 }
 
-/** 목록 줄 글자 — 장식(이름 첫 글자 동그라미, aria-hidden)은 뺀다. */
+/** 목록 줄 글자(이름·번호) — 장식(aria-hidden)과 오른쪽 지갑 요약은 뺀다(지갑 요약은 따로 본다). */
 const visibleText = (el: Element) =>
-  [...el.childNodes].filter((n) => !(n instanceof Element && n.getAttribute('aria-hidden') === 'true')).map((n) => n.textContent).join('');
+  [...el.childNodes].filter((n) => !(n instanceof Element && (n.getAttribute('aria-hidden') === 'true' || n.getAttribute('aria-label') === '지갑 요약')))
+    .map((n) => n.textContent).join('');
 const names = () => within(screen.getByRole('list', { name: '고객 목록' })).getAllByRole('link').map(visibleText);
 
 const search = async (text: string) => {
   await screen.findByRole('list', { name: '고객 목록' });
   await userEvent.type(screen.getByRole('searchbox', { name: '고객 검색' }), text);
+  await settle();
+};
+/** 검색창은 입력이 멈추고 SEARCH_DELAY_MS 뒤에 찾는다(QA-01) — 그만큼 기다리고 응답을 받는다. */
+const settle = async () => {
+  await act(() => new Promise((r) => setTimeout(r, SEARCH_DELAY_MS + 20)));
+  await waitFor(() => expect(screen.queryByText('찾는 중…')).not.toBeInTheDocument());
 };
 
 describe('고객 목록·검색', () => {
+
+  it('줄 오른쪽에 대표 횟수권 남은 횟수와 선불 잔액, 마이너스 잔액은 빨간 글자, 지갑이 비면 비운다(디자인 목록 줄)', async () => {
+    renderAt('/customers');
+    await screen.findByRole('list', { name: '고객 목록' });
+    const row = (text: string) => screen.getAllByRole('link').find((l) => l.textContent?.includes(text))!;
+    expect(within(row('010-0000-0001')).getByLabelText('지갑 요약')).toHaveTextContent('윤곽관리 10회권 6회320,000원');
+    expect(within(row('010-0000-0003')).getByText('-30,000원')).toHaveClass('text-critical-text');
+    expect(within(row('010-0000-0003')).getByTitle('등관리 3회권')).toHaveTextContent('등관리 3회권 -1회');
+    expect(within(row('010-0000-0002')).queryByLabelText('지갑 요약')).toBeNull();
+    expect(within(row('박지민')).queryByLabelText('지갑 요약')).toBeNull();
+  });
   it('고객 수와, 같은 이름이면 "동명 n"을 보인다(W5 디자인)', async () => {
     renderAt('/customers');
     await screen.findByRole('list', { name: '고객 목록' });
-    expect(screen.getByText('활성 고객 4명')).toBeInTheDocument();
+    expect(screen.getByText('고객 4명')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '고객' }).previousElementSibling).toHaveTextContent('내 매장'); // 폰 제목 위 매장 이름
     expect(screen.getAllByText('동명 2')).toHaveLength(2); // 김하늘 두 명
   });
@@ -87,6 +107,119 @@ describe('고객 목록·검색', () => {
   });
 });
 
+describe('검색창 — 한글 조합·기다렸다 찾기·목록 유지 (QA-01, 정본 M6-R11)', () => {
+  const box = () => screen.getByRole('searchbox', { name: '고객 검색' });
+  const spied = () => {
+    const api = createMemoryCustomerApi();
+    const calls: string[] = [];
+    const real = api.listPage.bind(api);
+    api.listPage = (q, o) => { calls.push(q); return real(q, o); };
+    return { api, calls };
+  };
+
+  it('빠르게 치면 멈춘 뒤 마지막 검색어로 한 번만 찾는다', async () => {
+    const { api, calls } = spied();
+    renderAt('/customers', api);
+    await screen.findByRole('list', { name: '고객 목록' });
+    calls.length = 0;
+    await userEvent.type(box(), '이서윤');
+    expect(calls).toEqual([]);
+    await settle();
+    expect(calls).toEqual(['이서윤']);
+    expect(names()).toEqual(['이서윤010-0000-0003']);
+  });
+
+  it('마지막 글자가 조합 중인 채로 멈춰도 찾고, 입력 칸 글자는 그대로다 (#267 리뷰 — 맥 크롬·안드로이드 한글 자판)', async () => {
+    const { api, calls } = spied();
+    renderAt('/customers', api);
+    await screen.findByRole('list', { name: '고객 목록' });
+    calls.length = 0;
+    fireEvent.compositionStart(box());
+    fireEvent.change(box(), { target: { value: '이서' } });
+    await settle();
+    expect(calls).toEqual(['이서']);
+    expect(box()).toHaveValue('이서');
+    fireEvent.change(box(), { target: { value: '이서윤' } });
+    fireEvent.compositionEnd(box());
+    await settle();
+    expect(calls).toEqual(['이서', '이서윤']);
+    expect(box()).toHaveValue('이서윤');
+  });
+
+  it('다시 찾는 동안 앞 목록을 그대로 두고 "찾는 중…"만 보인다', async () => {
+    const api = createMemoryCustomerApi();
+    const real = api.listPage.bind(api);
+    let release: () => void = () => {};
+    api.listPage = (q, o) => (q === '' ? real(q, o) : new Promise((done) => { release = () => done(real(q, o)); }));
+    renderAt('/customers', api);
+    await screen.findByRole('list', { name: '고객 목록' });
+    const before = names();
+    await userEvent.type(box(), '이서');
+    await act(() => new Promise((r) => setTimeout(r, SEARCH_DELAY_MS + 20)));
+    expect(await screen.findByText('찾는 중…')).toBeInTheDocument();
+    expect(names()).toEqual(before);
+    expect(screen.queryByText('불러오는 중…')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '더 보기' })).not.toBeInTheDocument();
+    await act(async () => release());
+    await waitFor(() => expect(names()).toEqual(['이서윤010-0000-0003']));
+  });
+
+  it('동네로 찾은 고객은 줄에 동네를 덧붙이고, 초성으로도 찾는다', async () => {
+    renderAt('/customers');
+    await search('가상구');
+    expect(names()).toEqual(['이서윤010-0000-0003· 합성시 가상구']);
+    await userEvent.clear(box());
+    await search('ㅇㅅㅇ');
+    expect(names()).toEqual(['이서윤010-0000-0003']);
+  });
+
+  it('초성 줄: 완성형만 초성으로, 띄어쓰기는 지운다', () => {
+    expect(hangulInitials('감 경민')).toBe('ㄱㄱㅁ');
+    expect(hangulInitials('Lee 2')).toBe('lee2');
+  });
+});
+
+describe('고객 목록 줄 지갑 요약 — 상세 지갑과 맞추기 (#279 리뷰)', () => {
+  const renderWith = (path: string, customers: CustomerApi, wallet: WalletApi) => {
+    const router = createMemoryRouter(routes, { initialEntries: [path] });
+    render(
+      <SessionLoaderProvider value={async () => ({ shopId: 'shop-1' })}>
+        <CustomerApiProvider value={customers}>
+          <WalletApiProvider value={wallet}>
+            <RouterProvider router={router} />
+          </WalletApiProvider>
+        </CustomerApiProvider>
+      </SessionLoaderProvider>,
+    );
+  };
+  const rowOf = (phone: string) => within(screen.getByRole('list', { name: '고객 목록' })).getAllByRole('link').find((l) => l.textContent?.includes(phone))!;
+
+  it('지갑 칸이 요약을 다시 읽으면(열기·저장 뒤 — 저장하면 지갑 칸이 요약을 다시 읽는다) 그 값으로 목록 줄을 바꾼다, 목록은 다시 부르지 않는다', async () => {
+    setTestWidth(1280);
+    const customers = createMemoryCustomerApi({
+      customers: [{ id: 'c1', name: '합성가', phone: '01000000001', memo: null, prepaidBalance: 1000, primaryPass: null }], visits: {},
+    });
+    let listed = 0;
+    const counted: CustomerApi = { ...customers, listPage: (q, o) => (listed++, customers.listPage(q, o)) };
+    const wallet = createMemoryWalletApi();
+    renderWith('/customers/c1', counted, wallet);
+    // 지갑 가짜 데이터 c1: 선불 320,000원, 대표 윤곽관리 10회권 6회
+    await waitFor(() => expect(within(rowOf('010-0000-0001')).getByLabelText('지갑 요약')).toHaveTextContent('윤곽관리 10회권 6회320,000원'));
+    expect(listed).toBe(1);
+  });
+
+  it('긴 횟수권 이름은 말줄임으로 자르고 요약 칸은 목록 너비의 절반까지만 쓴다', async () => {
+    const long = '아주 긴 이름의 합성 전신 관리 프리미엄 스무 회 이용권';
+    renderAt('/customers', createMemoryCustomerApi({
+      customers: [{ id: 'a', name: '합성가', phone: '01000000011', memo: null, primaryPass: { name: long, remainingSessions: 20 } }], visits: {},
+    }));
+    const summary = within(await screen.findByRole('list', { name: '고객 목록' })).getByLabelText('지갑 요약');
+    expect(summary).toHaveClass('max-w-[50%]', 'min-w-0');
+    expect(within(summary).getByText(long)).toHaveClass('truncate');
+    expect(within(summary).getByTitle(long)).toHaveTextContent('20회');
+  });
+});
+
 describe('고객 목록 더 보기', () => {
   const many = (n: number, active = true) =>
     Array.from({ length: n }, (_, i) => ({
@@ -97,11 +230,11 @@ describe('고객 목록 더 보기', () => {
   it('처음 50명과 "50명+"를 보이고, 더 보기로 이어 붙이며 다 읽으면 버튼과 "+"가 사라진다', async () => {
     renderAt('/customers', createMemoryCustomerApi({ customers: many(70), visits: {} }));
     await waitFor(() => expect(names()).toHaveLength(50));
-    expect(screen.getByText('활성 고객 50명+')).toBeInTheDocument();
+    expect(screen.getByText('고객 50명+')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: '더 보기' }));
     await waitFor(() => expect(names()).toHaveLength(70));
     expect(names()[50]).toBe('합성050연락처 미등록');
-    expect(screen.getByText('활성 고객 70명')).toBeInTheDocument();
+    expect(screen.getByText('고객 70명')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '더 보기' })).not.toBeInTheDocument();
   });
 
@@ -130,15 +263,15 @@ describe('고객 목록 더 보기', () => {
     expect(screen.getByText('찾은 고객 10명')).toBeInTheDocument();
   });
 
-  it('비활성 보기는 서버 거르기로 비활성 고객만 쪽마다 받는다', async () => {
+  it('숨긴 고객 보기는 서버 거르기로 숨긴 고객만 쪽마다 받는다', async () => {
     const real = createMemoryCustomerApi({ customers: [...many(60), ...many(3, false).map((c, i) => ({ ...c, id: `x${i}`, name: `비활성${i}` }))], visits: {} });
     const asked: (boolean | undefined)[] = [];
     const api: CustomerApi = { ...real, listPage: (q, o) => (asked.push(o?.active), real.listPage(q, o)) };
     renderAt('/customers', api);
     await waitFor(() => expect(names()).toHaveLength(50));
-    await userEvent.click(screen.getByRole('radio', { name: '비활성' }));
+    await userEvent.click(screen.getByRole('radio', { name: '숨긴 고객' }));
     await waitFor(() => expect(names()).toEqual(['비활성0연락처 미등록', '비활성1연락처 미등록', '비활성2연락처 미등록']));
-    expect(screen.getByText('비활성 고객 3명')).toBeInTheDocument();
+    expect(screen.getByText('숨긴 고객 3명')).toBeInTheDocument();
     expect(asked).toEqual([true, false]);
   });
 });
@@ -372,26 +505,80 @@ describe('고객 상세: 정보·예약·방문 이력 (명세 3 2A-2.4)', () =>
     expect(screen.queryByRole('tablist')).toBeNull();
   });
 
-  it('폰에서는 정보·기록·예약·지갑·문자 탭으로 나뉘고 예약 탭부터 보인다(W6 디자인, rev.3.1 기록 사항)', async () => {
+  it('폰에서는 지갑·기록 탭이 먼저 보이고 기록 사항이 지갑 바로 아래다(정본 M6-R12·ST-M6-21)', async () => {
     setTestWidth(390);
     renderAt('/customers/c1');
     const tabs = await screen.findByRole('tablist');
-    expect(within(tabs).getAllByRole('tab').map((t) => t.textContent)).toEqual(['정보', '기록', '예약', '지갑', '문자']);
-    expect(within(tabs).getByRole('tab', { name: '예약' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByRole('list', { name: '다가오는 예약' })).toBeInTheDocument();
-    await userEvent.click(within(tabs).getByRole('tab', { name: '기록' }));
-    expect(await screen.findByRole('region', { name: '기록 사항' })).toHaveTextContent('민감성 피부');
+    expect(within(tabs).getAllByRole('tab').map((t) => t.textContent)).toEqual(['지갑·기록', '예약', '정보', '문자']);
+    expect(within(tabs).getByRole('tab', { name: '지갑·기록' })).toHaveAttribute('aria-selected', 'true');
+    const wallet = await screen.findByRole('region', { name: '지갑' });
+    const notes = await screen.findByRole('region', { name: '기록 사항' });
+    expect(notes).toHaveTextContent('민감성 피부');
+    expect(wallet.compareDocumentPosition(notes) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await userEvent.click(within(tabs).getByRole('tab', { name: '예약' }));
+    expect(await screen.findByRole('list', { name: '다가오는 예약' })).toBeInTheDocument();
   });
 
-  it('이력을 아직 받아 올 수 없으면(실제 API) "없어요"가 아니라 준비 중으로 보인다(#72 리뷰)', async () => {
+  it('지난 방문에는 그 예약의 차감을, 차감취소된 것은 따로, 메뉴 없는 예약은 "메뉴 없음"으로 보인다(M6-R13·M6-R30)', async () => {
+    setTestWidth(1280);
+    renderAt('/customers/a', createMemoryCustomerApi({
+      customers: [{ id: 'a', name: '합성가', phone: null, memo: null }],
+      visits: { a: [
+        { id: 'v1', startsAt: '2026-11-18T02:00:00Z', menu: '합성 관리', status: 'completed', deductions: [
+          { entryId: 'e1', unitType: 'amount', passName: null, amount: 50000, cancelled: false },
+          { entryId: 'e2', unitType: 'sessions', passName: '합성 10회권', amount: 1, cancelled: false },
+        ] },
+        { id: 'v2', startsAt: '2026-11-14T02:00:00Z', menu: '합성 관리', status: 'completed', deductions: [
+          { entryId: 'e3', unitType: 'sessions', passName: '합성 5회권', amount: 1, cancelled: true },
+        ] },
+        { id: 'v3', startsAt: '2026-11-11T02:00:00Z', menu: null, status: 'cancelled' },
+      ] },
+    }));
+    const past = within(await screen.findByRole('list', { name: '지난 방문' })).getAllByRole('listitem');
+    expect(past[0]).toHaveTextContent('선불 50,000원 · 합성 10회권 1회 차감');
+    expect(past[0]).not.toHaveTextContent('차감취소');
+    expect(past[1]).toHaveTextContent('합성 5회권 1회 차감취소');
+    expect(past[1]).toHaveTextContent('· 완료');
+    expect(past[2]).toHaveTextContent('메뉴 없음');
+    expect(past[2]).not.toHaveTextContent('차감');
+    expect(screen.getByText('다가오는 예약이 없어요')).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: '예약' })).toHaveTextContent('다가오는 0 · 지난 3');
+  });
+
+  it('예정·지난 목록은 따로 읽어, 한쪽이 실패해도 다른 쪽은 보이고 실패한 쪽만 다시 불러온다("없어요"로 보이지 않음)', async () => {
+    setTestWidth(1280);
     const memory = createMemoryCustomerApi();
-    const api: CustomerApi = { ...memory, get: async (id) => {
-      const c = await memory.get(id);
-      return c && { ...c, visits: null };
+    let failPast = true;
+    const asked: string[] = [];
+    const api: CustomerApi = { ...memory, listVisits: (id, scope, o) => {
+      asked.push(scope);
+      return scope === 'past' && failPast ? Promise.reject(new NetworkError()) : memory.listVisits(id, scope, o);
     } };
     renderAt('/customers/c1', api);
-    expect(await screen.findByRole('region', { name: '예약' })).toHaveTextContent('예약·방문 이력은 준비 중이에요');
-    expect(screen.queryByText('예약·방문 이력이 없어요')).not.toBeInTheDocument();
+    expect(within(await screen.findByRole('list', { name: '다가오는 예약' })).getAllByRole('listitem')).toHaveLength(1);
+    const region = screen.getByRole('region', { name: '예약' });
+    await within(region).findByText(/지난 방문을 불러오지 못했어요/);
+    expect(region).not.toHaveTextContent('예약·방문 이력이 없어요');
+    expect(region).not.toHaveTextContent('지난 방문이 없어요');
+    expect(region).toHaveTextContent('다가오는 1 · 지난 –');
+    failPast = false;
+    await userEvent.click(within(region).getByRole('button', { name: '다시 불러오기' }));
+    expect(within(await screen.findByRole('list', { name: '지난 방문' })).getAllByRole('listitem')).toHaveLength(4);
+    expect(asked.filter((s) => s === 'upcoming')).toHaveLength(1);
+  });
+
+  it('지난 방문이 많으면 더 보기로 이어 붙인다', async () => {
+    setTestWidth(1280);
+    const visits = Array.from({ length: 25 }, (_, i) => ({
+      id: `p${i}`, startsAt: new Date(Date.UTC(2026, 9, 1 + i, 2)).toISOString(), menu: '합성 관리', status: 'completed' as const,
+    }));
+    renderAt('/customers/a', createMemoryCustomerApi({ customers: [{ id: 'a', name: '합성가', phone: null, memo: null }], visits: { a: visits } }));
+    const list = await screen.findByRole('list', { name: '지난 방문' });
+    expect(within(list).getAllByRole('listitem')).toHaveLength(20);
+    expect(screen.getByRole('region', { name: '예약' })).toHaveTextContent('지난 20+');
+    await userEvent.click(within(screen.getByRole('region', { name: '예약' })).getByRole('button', { name: '더 보기' }));
+    await waitFor(() => expect(within(screen.getByRole('list', { name: '지난 방문' })).getAllByRole('listitem')).toHaveLength(25));
+    expect(screen.getByRole('region', { name: '예약' })).toHaveTextContent('지난 25');
   });
 
   it('없는 고객은 안내를 보여 준다', async () => {
@@ -399,21 +586,23 @@ describe('고객 상세: 정보·예약·방문 이력 (명세 3 2A-2.4)', () =>
     expect(await screen.findByText('없는 고객이에요')).toBeInTheDocument();
   });
 
-  it('지난 예약도 저절로 완료되지 않고, 되돌린 예약(무효)은 이력에 없다', () => {
+  it('서버 when과 같이 나눈다: 지난 예약도 저절로 완료되지 않고(지난 목록에 예정 그대로), 되돌린 예약(무효)은 없다', () => {
     const v = (id: string, startsAt: string, status: Visit['status']): Visit => ({ id, startsAt, menu: '', status });
-    const history = visitHistory([
+    const all = [
       v('past', '2026-11-18T02:00:00Z', 'scheduled'),
-      v('undone', '2026-11-19T02:00:00Z', 'voided'),
+      v('undone', '2026-11-17T02:00:00Z', 'voided'),
       v('next', '2026-11-20T02:00:00Z', 'scheduled'),
-    ]);
-    expect(history.map((h) => [h.id, h.status])).toEqual([
-      ['next', 'scheduled'],
-      ['past', 'scheduled'],
-    ]);
+      v('later', '2026-11-25T02:00:00Z', 'scheduled'),
+      // ASSUMPTION(서버 #269와 같음): 앞으로 시각의 취소 예약은 두 목록 어디에도 없다 — PR 질문 후보.
+      v('cancelledAhead', '2026-11-22T02:00:00Z', 'cancelled'),
+    ];
+    const now = Date.parse('2026-11-19T00:00:00Z');
+    expect(visitsOf(all, 'upcoming', now).map((h) => h.id)).toEqual(['next', 'later']);
+    expect(visitsOf(all, 'past', now).map((h) => [h.id, h.status, h.deductions])).toEqual([['past', 'scheduled', []]]);
   });
 });
 
-describe('비활성 고객 (BEA-173, 결정 R30·S4)', () => {
+describe('숨긴 고객 (BEA-173, 정본 M6-R9·ST-M6-17)', () => {
   const seed = () => ({
     customers: [
       { id: 'a', name: '합성가', phone: '01000000011', memo: null },
@@ -422,41 +611,96 @@ describe('비활성 고객 (BEA-173, 결정 R30·S4)', () => {
     visits: {},
   });
 
-  it('W5: 기본은 활성 고객만, 비활성 칩을 누르면 비활성 고객만', async () => {
+  it('W5: 기본은 보이는 고객만, 숨긴 고객 칩을 누르면 숨긴 고객만', async () => {
     renderAt('/customers', createMemoryCustomerApi(seed()));
     await waitFor(() => expect(names()).toHaveLength(1));
     expect(names()[0]).toContain('합성가');
-    expect(screen.getByText('활성 고객 1명')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('radio', { name: '비활성' }));
+    expect(screen.getByText('고객 1명')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('radio', { name: '숨긴 고객' }));
     await waitFor(() => expect(names()[0]).toContain('합성나'));
     expect(names()).toHaveLength(1);
   });
 
-  it('W6: ⋯ → 비활성으로 바꾸기는 확인을 묻고, 바꾸면 배지 + 예약 넣기 꺼짐, 다시 활성으로 되돌린다', async () => {
+  it('W6: ⋯ → 숨기기는 확인을 묻고, 숨기면 배지 숨김 + 예약 넣기 꺼짐, 되살리기로 되돌린다', async () => {
     setTestWidth(1280);
     renderAt('/customers/a', createMemoryCustomerApi(seed()));
     await screen.findByRole('heading', { level: 1, name: '합성가' });
     expect(screen.getByRole('button', { name: '예약 넣기' })).toBeEnabled();
     await userEvent.click(screen.getByRole('button', { name: '더보기' }));
-    await userEvent.click(await screen.findByRole('button', { name: '비활성으로 바꾸기' }));
+    await userEvent.click(await screen.findByRole('button', { name: '숨기기' }));
     const confirm = await screen.findByRole('alertdialog');
-    expect(confirm).toHaveTextContent('비활성으로 바꿔도 예약과 지갑 기록은 그대로 남아요. 예약도 취소되지 않아요.');
-    await userEvent.click(within(confirm).getByRole('button', { name: '비활성으로 바꾸기' }));
-    expect(await within(await screen.findByTestId('customer-pane')).findByText('비활성')).toBeInTheDocument();
+    expect(confirm).toHaveTextContent('숨겨도 예약과 지갑 기록은 그대로 남아요. 예약도 취소되지 않아요.');
+    await userEvent.click(within(confirm).getByRole('button', { name: '숨기기' }));
+    expect(await within(await screen.findByTestId('customer-pane')).findByText('숨김')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '예약 넣기' })).toBeDisabled();
     await userEvent.click(screen.getByRole('button', { name: '더보기' }));
-    await userEvent.click(await screen.findByRole('button', { name: '다시 활성으로' }));
-    await waitFor(() => expect(within(screen.getByTestId('customer-pane')).queryByText('비활성')).not.toBeInTheDocument());
+    await userEvent.click(await screen.findByRole('button', { name: '되살리기' }));
+    await waitFor(() => expect(within(screen.getByTestId('customer-pane')).queryByText('숨김')).not.toBeInTheDocument());
     expect(screen.getByRole('button', { name: '예약 넣기' })).toBeEnabled();
   });
 });
 
-describe('비활성 바꾸기 — 응답 유실·충돌 (#81 리뷰)', () => {
+describe('숨기기 확인 창의 예정 예약 경고 (정본 M6-R9·ST-M6-18)', () => {
+  const hour = 3_600_000;
+  const at = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
+  const seed = (visits: Visit[]) => ({
+    customers: [{ id: 'a', name: '합성가', phone: '01000000011', memo: null }],
+    visits: { a: visits },
+  });
+  const openConfirm = async (api: CustomerApi) => {
+    setTestWidth(1280);
+    renderAt('/customers/a', api);
+    await screen.findByRole('heading', { level: 1, name: '합성가' });
+    await userEvent.click(screen.getByRole('button', { name: '더보기' }));
+    await userEvent.click(await screen.findByRole('button', { name: '숨기기' }));
+    return screen.findByRole('alertdialog');
+  };
+
+  it('앞으로의 예정 예약만 세어 "예정 예약 N건이 남아 있습니다"를 보이고, 숨겨도 예약은 그대로다', async () => {
+    const api = createMemoryCustomerApi(seed([
+      { id: 'v1', startsAt: at(24 * hour), menu: '합성 관리', status: 'scheduled' },
+      { id: 'v2', startsAt: at(48 * hour), menu: '합성 관리', status: 'scheduled' },
+      { id: 'v3', startsAt: at(-24 * hour), menu: '합성 관리', status: 'scheduled' },
+      { id: 'v4', startsAt: at(72 * hour), menu: '합성 관리', status: 'cancelled' },
+    ]));
+    const confirm = await openConfirm(api);
+    expect(await within(confirm).findByText('예정 예약 2건이 남아 있습니다')).toBeInTheDocument();
+    expect(confirm).toHaveTextContent('예약도 취소되지 않아요.');
+    await userEvent.click(within(confirm).getByRole('button', { name: '숨기기' }));
+    expect(await within(await screen.findByTestId('customer-pane')).findByText('숨김')).toBeInTheDocument();
+    expect(await api.countUpcoming('a')).toEqual({ count: 2, more: false });
+  });
+
+  it('예정 예약이 없으면 경고 줄이 없다', async () => {
+    const confirm = await openConfirm(createMemoryCustomerApi(seed([
+      { id: 'v1', startsAt: at(-2 * hour), menu: '합성 관리', status: 'completed' },
+    ])));
+    await waitFor(() => expect(within(confirm).queryByText(/확인하는 중/)).not.toBeInTheDocument());
+    expect(within(confirm).queryByText(/예정 예약/)).not.toBeInTheDocument();
+  });
+
+  it('100건을 넘으면 "N건 넘게", 못 읽으면 안내만 하고 숨기기는 된다', async () => {
+    const many = createMemoryCustomerApi(seed([]));
+    many.countUpcoming = async () => ({ count: 100, more: true });
+    const confirm = await openConfirm(many);
+    expect(await within(confirm).findByText('예정 예약 100건 넘게 남아 있습니다')).toBeInTheDocument();
+    cleanup();
+
+    const broken = createMemoryCustomerApi(seed([]));
+    broken.countUpcoming = async () => { throw new Error('연결 실패'); };
+    const confirm2 = await openConfirm(broken);
+    expect(await within(confirm2).findByText('예정 예약 수를 확인하지 못했어요.')).toBeInTheDocument();
+    await userEvent.click(within(confirm2).getByRole('button', { name: '숨기기' }));
+    expect(await within(await screen.findByTestId('customer-pane')).findByText('숨김')).toBeInTheDocument();
+  });
+});
+
+describe('숨기기 — 응답 유실·충돌 (#81 리뷰)', () => {
   const seed = () => ({ customers: [{ id: 'a', name: '합성가', phone: null, memo: null, version: 1 }], visits: {} });
   const deactivate = async () => {
     await userEvent.click(screen.getByRole('button', { name: '더보기' }));
-    await userEvent.click(await screen.findByRole('button', { name: '비활성으로 바꾸기' }));
-    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '비활성으로 바꾸기' }));
+    await userEvent.click(await screen.findByRole('button', { name: '숨기기' }));
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '숨기기' }));
   };
 
   it.each([
@@ -483,14 +727,14 @@ describe('비활성 바꾸기 — 응답 유실·충돌 (#81 리뷰)', () => {
     await screen.findByRole('heading', { level: 1, name: '합성가' });
     await deactivate();
     expect(await screen.findByRole('alert')).toHaveTextContent('바꾸지 못했어요');
-    await userEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '비활성으로 바꾸기' }));
-    expect(await within(await screen.findByTestId('customer-pane')).findByText('비활성')).toBeInTheDocument();
+    await userEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '숨기기' }));
+    expect(await within(await screen.findByTestId('customer-pane')).findByText('숨김')).toBeInTheDocument();
     expect(keys).toHaveLength(2);
     expect(keys[0]).toBeTruthy();
     expect(keys[1]).toBe(keys[0]);
   });
 
-  it('다시 활성으로 바꾸는 동안 더보기 메뉴를 열 수 없다', async () => {
+  it('되살리는 동안 더보기 메뉴를 열 수 없다', async () => {
     setTestWidth(1280);
     const real = createMemoryCustomerApi(seed());
     await real.setActive('a', false);
@@ -509,10 +753,10 @@ describe('비활성 바꾸기 — 응답 유실·충돌 (#81 리뷰)', () => {
     };
 
     renderAt('/customers/a', api);
-    await within(await screen.findByTestId('customer-pane')).findByText('비활성');
+    await within(await screen.findByTestId('customer-pane')).findByText('숨김');
     const menu = screen.getByRole('button', { name: '더보기' });
     await userEvent.click(menu);
-    await userEvent.click(await screen.findByRole('button', { name: '다시 활성으로' }));
+    await userEvent.click(await screen.findByRole('button', { name: '되살리기' }));
     expect(menu).toBeDisabled();
     await userEvent.click(menu);
     expect(menu).toHaveAttribute('aria-expanded', 'false');
@@ -523,7 +767,7 @@ describe('비활성 바꾸기 — 응답 유실·충돌 (#81 리뷰)', () => {
     expect(screen.getByRole('button', { name: '더보기' })).toBeEnabled();
   });
 
-  it('version 충돌이면 최신 고객을 다시 읽어 보여 주고 알린다(다른 기기에서 이미 비활성으로 바꾼 경우)', async () => {
+  it('version 충돌이면 최신 고객을 다시 읽어 보여 주고 알린다(다른 기기에서 이미 숨긴 경우)', async () => {
     setTestWidth(1280);
     const real = createMemoryCustomerApi(seed());
     const api: CustomerApi = {
@@ -537,7 +781,7 @@ describe('비활성 바꾸기 — 응답 유실·충돌 (#81 리뷰)', () => {
     await screen.findByRole('heading', { level: 1, name: '합성가' });
     await deactivate();
     expect(await screen.findByRole('alert')).toHaveTextContent('다른 곳에서 이 고객이 바뀌어 최신 상태를 다시 불러왔어요');
-    expect(await within(await screen.findByTestId('customer-pane')).findByText('비활성')).toBeInTheDocument();
+    expect(await within(await screen.findByTestId('customer-pane')).findByText('숨김')).toBeInTheDocument();
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 });

@@ -1,7 +1,7 @@
 // 고객 화면(C-03)이 쓰는 데이터 모양과 표시 규칙.
 // 고객 필드는 @bv/customers와 같다: 이름(필수)·전화·메모·생년월일·거주지(BEA-172, 명세 1 §2.3).
 // rev.3.1: 거주지는 neighborhood(화면 이름 "거주지"), 특이사항은 누적 기록으로 — memo·address는 단계적 폐기(설계 D10).
-import type { CustomerValues } from '@bv/customers';
+import { nameKey, type CustomerValues } from '@bv/customers';
 
 export interface Customer extends CustomerValues {
   id: string;
@@ -21,12 +21,31 @@ export interface Customer extends CustomerValues {
  */
 export type VisitStatus = 'scheduled' | 'completed' | 'cancelled' | 'no_show' | 'voided';
 
+/**
+ * 방문 기록의 차감 한 건(M6-R13, 서버 GET …/appointments?when=past의 deductions). amount는 양수(원 또는 회).
+ * cancelled = 24시간 되돌리기로 차감취소됨 — 지갑만 복구하고 방문 기록은 남는다(M6-R30).
+ */
+export interface VisitDeduction {
+  entryId: string;
+  unitType: 'amount' | 'sessions';
+  /** 횟수권 이름. 선불금이면 null. */
+  passName: string | null;
+  amount: number;
+  cancelled: boolean;
+}
+
 export interface Visit {
   id: string;
   startsAt: string;
-  menu: string;
+  /** 메뉴 없는 예약이면 null. */
+  menu: string | null;
   status: VisitStatus;
+  /** 지난 방문의 차감(가짜 저장소 씨앗에서는 빼도 된다 — 없음 = []). */
+  deductions?: VisitDeduction[];
 }
+
+/** 고객 상세 예약 칸의 두 목록(서버 when): 예정(시작이 지금 이후인 예정) · 지난(시작이 지금 이전, 무효 제외). */
+export type VisitScope = 'upcoming' | 'past';
 
 export const VISIT_STATUS_TEXT: Record<Exclude<VisitStatus, 'voided'>, string> = {
   scheduled: '예정',
@@ -36,13 +55,15 @@ export const VISIT_STATUS_TEXT: Record<Exclude<VisitStatus, 'voided'>, string> =
 };
 
 /**
- * 고객 상세에 보일 예약·방문 이력. 최근 것부터.
- * 무효(voided)는 방문 이력과 점유에서 빠진다(명세 1 §3.3 되돌리기).
+ * 서버(GET …/appointments?when)와 같은 나누기 — 가짜 저장소가 쓴다.
+ * upcoming: 예정이고 시작이 지금 이후, 가까운 순. past: 시작이 지금 이전(무효 제외), 최근 순.
  */
-export function visitHistory(visits: readonly Visit[]): (Visit & { status: Exclude<VisitStatus, 'voided'> })[] {
-  return visits
-    .filter((v): v is Visit & { status: Exclude<VisitStatus, 'voided'> } => v.status !== 'voided')
-    .sort((a, b) => b.startsAt.localeCompare(a.startsAt));
+export function visitsOf(visits: readonly Visit[], scope: VisitScope, now: number = Date.now()): Visit[] {
+  const at = (v: Visit) => Date.parse(v.startsAt);
+  const shown = scope === 'upcoming'
+    ? visits.filter((v) => v.status === 'scheduled' && at(v) > now).sort((a, b) => at(a) - at(b))
+    : visits.filter((v) => v.status !== 'voided' && at(v) <= now).sort((a, b) => at(b) - at(a));
+  return shown.map((v) => (scope === 'past' ? { ...v, deductions: v.deductions ?? [] } : v));
 }
 
 /** 누적 기록 한 줄(rev.3.1 §4.1). 쓰기만 — 고치거나 지우지 않는다. */
@@ -61,10 +82,16 @@ export function formatNoteTime(iso: string): string {
   return `${parts.month} ${parts.day}일(${parts.weekday}) ${parts.dayPeriod} ${parts.hour}:${parts.minute}`;
 }
 
-export interface CustomerDetail extends Customer {
-  /** null = 이력을 아직 받아 올 수 없음(실제 API에 고객별 이력 창구가 없다, #42). 빈 배열(이력 없음)과 구분한다. */
-  visits: Visit[] | null;
+/** 고객 목록 한 줄: 고객 + 지갑 요약(서버 목록 쿼리가 함께 싣는다, 줄마다 지갑 요청 없음). */
+export interface CustomerListItem extends Customer {
+  /** 선불 잔액(원). 음수면 빨간 경고(M6-R14). */
+  prepaidBalance: number;
+  /** 대표 횟수권과 남은 횟수. 없으면 null. */
+  primaryPass: { name: string; remainingSessions: number } | null;
 }
+
+/** 고객 상세. 예약·방문 이력은 따로 읽는다(listVisits) — 이력이 늦거나 실패해도 고객 칸은 보인다. */
+export type CustomerDetail = Customer;
 
 // 표시는 매장 시간대 기준(절대 규칙 7). 2A는 서울 고정(#19 결정).
 const seoulDateTime = new Intl.DateTimeFormat('ko-KR', {
@@ -93,3 +120,21 @@ export function formatBirthdate(ymd: string): string {
 const seoulYmd = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' });
 /** 매장 날짜 기준 오늘 "YYYY-MM-DD"(절대 규칙 7, 서울 고정). 생년월일 달력의 끝 날짜로 쓴다. */
 export const shopToday = (now: Date = new Date()) => seoulYmd.format(now);
+
+const INITIALS = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
+/** 이름의 초성 줄(서버 055 crm.hangul_initials와 같은 규칙): 완성형 음절은 초성 자모로, 띄어쓰기는 지우고, 나머지는 소문자. */
+export function hangulInitials(text: string): string {
+  return [...text.toLowerCase().replace(/\s/gu, '')]
+    .map((ch) => {
+      const code = ch.codePointAt(0)! - 0xac00;
+      return code >= 0 && code <= 0xd7a3 - 0xac00 ? INITIALS[Math.floor(code / 588)] : ch;
+    })
+    .join('');
+}
+
+/** 검색어로 찾은 고객이 이름은 안 맞고 동네로만 맞았는가 — 목록 줄에 동네를 덧붙여 왜 나왔는지 보인다(설계 D6). */
+export function foundByNeighborhood(customer: { name: string; neighborhood?: string | null }, query: string): boolean {
+  const q = nameKey(query);
+  if (!q || !customer.neighborhood || nameKey(customer.name).includes(q)) return false;
+  return nameKey(customer.neighborhood).includes(q);
+}

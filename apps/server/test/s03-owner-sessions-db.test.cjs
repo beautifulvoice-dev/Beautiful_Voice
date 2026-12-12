@@ -20,13 +20,13 @@ before(async () => {
   await admin.connect();
   await database.onModuleInit();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'S03 shop'), ($2, 'S03 other shop')", shops);
-  await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $3), ($2, $4)', [...shops, ...owners]);
+  await admin.query('INSERT INTO crm.shop_member (shop_id, user_id) VALUES ($1, $3), ($2, $4)', [...shops, ...owners]);
 });
 
 after(async () => {
   try {
     await database.onModuleDestroy();
-    for (const table of ['owner_session', 'sms_templates', 'shop_settings', 'user_membership']) {
+    for (const table of ['owner_session', 'shop_member']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
@@ -131,10 +131,10 @@ test('원장이 더는 그 매장 소속이 아니면 살아 있는 세션도 nu
   const leaving = { userId: randomUUID(), shopId: randomUUID() };
   shops.push(leaving.shopId);
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'S03 leaving shop')", [leaving.shopId]);
-  await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2)', [leaving.shopId, leaving.userId]);
+  await admin.query('INSERT INTO crm.shop_member (shop_id, user_id) VALUES ($1, $2)', [leaving.shopId, leaving.userId]);
   const { token } = await database.createOwnerSession(leaving, 'app');
   assert.equal((await database.resolveOwnerSession(token, 'app')).userId, leaving.userId);
-  await admin.query('UPDATE crm.user_membership SET user_id = $2 WHERE shop_id = $1', [leaving.shopId, randomUUID()]);
+  await admin.query('UPDATE crm.shop_member SET user_id = $2 WHERE shop_id = $1', [leaving.shopId, randomUUID()]);
   assert.equal(await database.resolveOwnerSession(token, 'app'), null);
 });
 

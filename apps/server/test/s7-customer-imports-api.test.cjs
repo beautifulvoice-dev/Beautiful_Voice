@@ -38,7 +38,7 @@ before(async () => {
   }
   await admin.connect();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic CA'), ($2, 'Synthetic CB')", [shopA, shopB]);
-  await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
+  await admin.query('INSERT INTO crm.shop_member (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
   class TestModule {}
   Module({ controllers: [CustomerImportController], providers: [DatabaseService, CustomerImportService, WalletService] })(TestModule);
   app = await NestFactory.create(TestModule, { logger: false });
@@ -51,7 +51,7 @@ before(async () => {
 after(async () => {
   await app?.close();
   try {
-    for (const table of ['idempotency_key', 'customer_imports', 'wallet_entry', 'customer_pass', 'customer_notes', 'customer', 'shop_settings', 'user_membership']) {
+    for (const table of ['idempotency_key', 'batch_job', 'wallet_entry', 'customer_pass', 'customer_notes', 'customer', 'shop_member']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
@@ -95,7 +95,7 @@ test('미리 보기는 저장하지 않고, 가져오기와 같은 건수를 보
   const seen = await preview(content);
   assert.equal(seen.status, 200);
   assert.equal(await count('customer'), before, '미리 보기는 아무것도 만들지 않는다');
-  assert.equal(await count('customer_imports'), 0);
+  assert.equal(await count('batch_job'), 0);
   assert.deepEqual(seen.body.rows.map((r) => r.status), ['created', 'merged', 'created', 'error']);
   assert.equal(seen.body.rows[0].name, '미리하늘', '화면 표시용 이름');
 
@@ -135,7 +135,7 @@ test('가져오기: 고객·기록·선불·횟수권이 csv로 생기고, 0은 
     { unit_type: 'sessions', pass: '리프팅', label: 'opening_balance', signed_delta: -1 },
   ]);
 
-  const { rows: [job] } = await admin.query('SELECT file_name, totals, report, created_by FROM crm.customer_imports WHERE shop_id = $1 AND id = $2', [shopA, res.body.id]);
+  const { rows: [job] } = await admin.query("SELECT file_name, totals, result AS report, created_by FROM crm.batch_job WHERE shop_id = $1 AND id = $2 AND kind = 'customer_import'", [shopA, res.body.id]);
   assert.equal(job.created_by, userA);
   assert.deepEqual(job.totals, res.body.totals);
   assert.equal(JSON.stringify(job.report).includes('가져'), false, '저장한 리포트에는 이름이 없다(설계 D10)');
