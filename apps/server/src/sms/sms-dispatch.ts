@@ -117,6 +117,11 @@ async function claimDueSms(client: PoolClient, shopId: string, now: Date, testRe
         WHEN 'pre_visit_auto' THEN a.status = 'scheduled' AND a.start_at = m.appointment_start_at
         -- J2: 등록 확정 문자도 예약이 그대로 예정일 때만(되돌리기·취소·시각 변경이면 보내지 않는다).
         WHEN 'booking_confirmed' THEN a.status = 'scheduled' AND a.start_at = m.appointment_start_at
+          -- 등록 문자가 나가기 전에 시각을 옮겼다 되돌렸으면(A→B→A) 그 뒤 변경 문자가 손님 몫이다 — 두 통 보내지 않는다(#277 리뷰).
+          -- 마지막 이동에서 끈 변경 문자는 앱 서버가 취소하므로 세지 않는다. 그때는 등록 문자 한 통만 나간다.
+          AND NOT EXISTS (SELECT 1 FROM crm.sms_messages ch
+            WHERE ch.shop_id = m.shop_id AND ch.appointment_id = m.appointment_id AND ch.kind = 'booking_changed'
+              AND ch.created_at > m.created_at AND ch.status NOT IN ('cancelled', 'skipped_last_minute'))
         -- 변경 확정 문자도 같다: 그 뒤 다시 옮겼으면 옛 시각 문자는 보내지 않는다(새 시각 문자가 따로 있다).
         WHEN 'booking_changed' THEN a.status = 'scheduled' AND a.start_at = m.appointment_start_at
         -- F02-a·D-151: 그 회차 차감을 취소했거나 고쳤거나 지웠으면 보내지 않는다. 발송 중 정리 뒤 통신사 거절로 대기에 돌아온 문자도 다음 선점에서 여기 걸린다.

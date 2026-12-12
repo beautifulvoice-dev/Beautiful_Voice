@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { after, test } = require('node:test');
 const { Pool } = require('pg');
-const { planBookingChange, planBookingConfirmation } = require('../dist/sms/booking-confirmation.js');
+const { cancelPendingBookingChanges, planBookingChange, planBookingConfirmation } = require('../dist/sms/booking-confirmation.js');
 const { dispatchSmsForShop } = require('../dist/sms/sms-dispatch.js');
 
 // J2 등록 확정 문자(M7-F1, S5-R4·R7, M7-R4·R5, 부록 91.1). 합성 매장·손님·번호만 쓴다. 시각은 서울(+09:00).
@@ -231,3 +231,27 @@ test('변경 확정 문자(D-79·M7-R10): 같은 판에 두 번 불러도 한 �
   const { rows: events } = await pool.query(`SELECT result_code FROM crm.event_log WHERE shop_id = $1 AND event_type = 'booking_change_confirmation'`, [f.shopId]);
   assert.deepEqual(events.map((e) => e.result_code), ['queued', 'queued']);
 });
+
+test('등록 문자가 밤이라 미뤄진 사이 A→B→A로 옮기면 손님에게는 마지막 변경 문자 한 통만 간다. 마지막에 끄면 등록 문자 한 통 (#277 해나 리뷰)', async (t) => {
+  for (const lastOn of [true, false]) {
+    const f = await fixture(t, { startAt: new Date(Date.now() + 3 * 24 * 3_600_000) });
+    const daytime = kst(new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' }) + 'T12:00:00');
+    await f.plan({ send: true, now: daytime });
+    const change = (send) => as('bv_app', f.shopId, async (client) => {
+      await cancelPendingBookingChanges(client, f.shopId, f.appointmentId);
+      return planBookingChange(client, f.shopId, f.appointmentId, { send, now: daytime });
+    });
+    const move = (sql) => pool.query(`UPDATE crm.appointment SET start_at = start_at ${sql}, version = version + 1 WHERE id = $1`, [f.appointmentId]);
+    await move("+ interval '1 hour'");
+    await change(true);
+    await move("- interval '1 hour'");
+    await change(lastOn);
+    await pool.query("UPDATE crm.sms_messages SET scheduled_at = $2::timestamptz - interval '1 minute' WHERE shop_id = $1 AND status = 'scheduled'", [f.shopId, daytime]);
+    const sent = [];
+    await dispatchSmsForShop(systemDb, f.shopId, async (m) => { sent.push(m); return { status: 'sent', providerId: `synthetic-${m.id}` }; },
+      { clock: () => daytime, testRecipient: phone });
+    assert.equal(sent.length, 1, lastOn ? '변경 문자 한 통' : '등록 문자 한 통');
+    assert.match(sent[0].body, lastOn ? /변경되었습니다/u : /예약되었습니다/u);
+  }
+});
+
