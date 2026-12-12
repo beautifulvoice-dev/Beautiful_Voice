@@ -1,7 +1,7 @@
 // 지갑 창구의 실제 API 구현(서버 #94, wallet.openapi.yaml). 매장은 세션 쿠키로 정해진다(sessionPath).
 import type {
-  CustomerPass, CustomerWalletEntries, CustomerWalletRead, CustomerWalletSummary, DeductCancelled, DeductCancelWarning, WalletEntryPatched, WalletEntryRecorded,
-  WalletReadResponse,
+  CustomerPass, CustomerPassPatched, CustomerWalletEntries, CustomerWalletRead, CustomerWalletSummary, DeductCancelled, DeductCancelWarning, WalletEntryPatched,
+  WalletEntryRecorded, WalletReadResponse,
 } from '@bv/contracts';
 import { envelopeField, sessionPath, type Http } from '@/lib/http';
 import type { WalletApi } from './api';
@@ -38,6 +38,12 @@ export function createHttpWalletApi(http: Http): WalletApi {
       const { data } = await http.send<WalletReadResponse<WalletEntryPatched>>(
         'PATCH', sessionPath('customers', customerId, 'wallet', 'entries', entryId), { body: patch, idempotencyKey });
       return data;
+    },
+    async patchPass(customerId, passId, patch, { idempotencyKey }) {
+      // 고객 아래 지갑 주소라 늘 공통 응답이다(data.pass).
+      const { data } = await http.send<WalletReadResponse<CustomerPassPatched>>(
+        'PATCH', sessionPath('customers', customerId, 'wallet', 'passes', passId), { body: patch, idempotencyKey });
+      return data.pass;
     },
   };
 }
