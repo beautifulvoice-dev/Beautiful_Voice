@@ -159,8 +159,12 @@ function boxOf(value: unknown): LedgerRow['box'] {
   return box && ratio(box.x) && ratio(box.y) && ratio(box.w) && ratio(box.h) ? { x: box.x, y: box.y, w: box.w, h: box.h } : null;
 }
 
-/** 읽은 손님 한 명 → 표 한 줄. 횟수권이 여럿이면 첫 횟수권만 칸에 두고 나머지는 기록사항에 적어 노랗게. */
-export function toLedgerRow(customer: RawCustomer, photoIndex: number, rule: TallyRule): LedgerRow {
+/**
+ * 읽은 손님 한 명 → 표 줄. 횟수권마다 한 줄이 원칙: 번호가 있으면 둘째 횟수권부터 같은 이름·번호의 줄을 더 둔다
+ * (고객 장부 가져오기가 같은 번호 줄을 한 고객의 횟수권 여러 개로 묶는다). 번호가 없으면 가져오기가 묶지 못하므로
+ * 첫 횟수권만 칸에 두고 나머지는 기록사항에 적어 노랗게 한다.
+ */
+export function toLedgerRows(customer: RawCustomer, photoIndex: number, rule: TallyRule): LedgerRow[] {
   const unsure = new Set<LedgerField>((customer.unsure ?? []).filter((f): f is LedgerField => FIELDS.includes(f as LedgerField)));
   const rawPhone = text(customer.phone);
   const phone = rawPhone === null ? null : normalizePhone(rawPhone);
@@ -171,20 +175,34 @@ export function toLedgerRow(customer: RawCustomer, photoIndex: number, rule: Tal
   const passes = (customer.passes ?? []).map((p) => ({ name: text(p.name), remaining: passRemaining(p, rule), sure: p.sure !== false }))
     .filter((p) => p.remaining !== 0);
   const [pass, ...others] = passes;
-  if (pass && (!pass.name || !pass.sure)) unsure.add('passName');
-  if (pass && (pass.remaining === null || !pass.sure)) unsure.add('passRemaining');
-  if (others.length) unsure.add('passName');
+  const passUnsure = (p: typeof pass, into: Set<LedgerField>) => {
+    if (p && (!p.name || !p.sure)) into.add('passName');
+    if (p && (p.remaining === null || !p.sure)) into.add('passRemaining');
+  };
+  passUnsure(pass, unsure);
+  const split = phone?.ok === true; // 번호가 맞아야 가져오기가 줄을 한 고객으로 묶는다
+  if (others.length && !split) unsure.add('passName');
   const memo = [text(customer.note), historyText(customer),
-    ...others.map((p) => `다른 횟수권: ${p.name ?? '이름 모름'} ${p.remaining ?? '?'}회`)].filter(Boolean).join(' / ');
-  return {
+    ...(split ? [] : others.map((p) => `다른 횟수권: ${p.name ?? '이름 모름'} ${p.remaining ?? '?'}회`))].filter(Boolean).join(' / ');
+  const base = {
     photoIndex,
     box: boxOf(customer.box),
     name: text(customer.name),
     phone: phone === null ? null : phone.ok ? phone.phone : rawPhone,
+  };
+  const first: LedgerRow = {
+    ...base,
     prepaidBalance: balance.value,
     passName: pass?.name ?? null,
     passRemaining: pass?.remaining ?? null,
     memo: memo || null,
     unsure: FIELDS.filter((f) => unsure.has(f)),
   };
+  if (!split) return [first];
+  // 더한 줄은 횟수권 칸만 — 잔액·기록사항은 첫 줄에만 둬서 두 번 들어가지 않게 한다.
+  return [first, ...others.map((p): LedgerRow => {
+    const own = new Set<LedgerField>([...unsure].filter((f) => f === 'name'));
+    passUnsure(p, own);
+    return { ...base, prepaidBalance: null, passName: p.name, passRemaining: p.remaining, memo: null, unsure: FIELDS.filter((f) => own.has(f)) };
+  })];
 }
