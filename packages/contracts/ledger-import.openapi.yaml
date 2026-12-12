@@ -1,0 +1,142 @@
+openapi: 3.1.0
+info:
+  title: Beautiful Voice 종이 장부 사진 판독 API (v2.6.2 웹 W10)
+  version: 0.1.0
+  description: |
+    방문 팀이 원장과 함께 종이 장부 사진을 읽어 표로 받는다. 판독만으로는 고객이 생기지 않는다 —
+    웹이 고친 표를 고객 장부 가져오기(imports.openapi.yaml)와 같은 CSV 줄로 바꿔 그 길로 한 번 넣는다.
+    매장은 로그인 세션으로 정한다(ADR-0009). 처음부터 공통 응답만 쓰는 경로다(api-rules R4).
+
+    처리 규칙
+    - 서약(pledge=agreed)이 없으면 사진을 읽지 않고 422 PLEDGE_REQUIRED.
+    - AI는 사진의 글자를 옮겨 적기만 한다. 선불 잔액과 남은 횟수는 서버 코드가 tallyRule과 장부 계산 규칙으로 정한다.
+    - 사진은 디스크·DB에 저장하지 않는다. 판독 응답을 보낸 뒤 버리고, 기록에는 장 수·줄 수만 남긴다.
+    - 읽지 못한 사진은 failedPhotos에 번호(0부터)로 알리고, 읽은 사진의 줄은 그대로 준다.
+    - 판독 모델에 닿지 못하면 503 EXTRACT_UNAVAILABLE(같은 키로 다시 보낼 수 있다).
+    - 같은 Idempotency-Key·같은 사진·같은 칸이면 처음 결과를 돌려주고 `Idempotent-Replayed: true`를 붙인다.
+security:
+  - SessionCookie: []
+  - AppBearer: []
+paths:
+  /api/ledger-imports/extract:
+    post:
+      operationId: extractLedger
+      summary: 종이 장부 사진을 읽어 표로 돌려주기(저장하지 않음)
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: { $ref: '#/components/schemas/LedgerExtractRequest' }
+            encoding:
+              photos: { contentType: 'image/jpeg, image/png' }
+      responses:
+        '200':
+          description: 판독 결과(읽은 줄이 0개여도 200)
+          headers: { Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LedgerExtractEnvelope' }
+        '400': { $ref: '#/components/responses/Error' } # INVALID_IDEMPOTENCY_KEY
+        '401': { $ref: '#/components/responses/Error' } # UNAUTHENTICATED
+        '403': { $ref: '#/components/responses/Error' } # 동의 전
+        '422': { $ref: '#/components/responses/Error' } # PLEDGE_REQUIRED · PHOTO_INVALID(details.reason) · VALIDATION_FAILED(tallyRule) · IDEMPOTENCY_KEY_REUSED
+        '503': { $ref: '#/components/responses/Error' } # EXTRACT_UNAVAILABLE
+        default: { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    SessionCookie: { type: apiKey, in: cookie, name: bv_session }
+    AppBearer: { type: http, scheme: bearer }
+  parameters:
+    IdempotencyKey: { in: header, name: Idempotency-Key, required: true, schema: { type: string, minLength: 1, maxLength: 255 } }
+  headers:
+    IdempotentReplayed:
+      description: 같은 키·같은 요청의 재전송이라 처음 결과를 돌려줌
+      schema: { type: string, enum: ['true'] }
+  responses:
+    Error:
+      description: '공통 실패 응답. message·details에 개인정보를 넣지 않는다'
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [success, data, error]
+            properties:
+              success: { const: false }
+              data: { type: 'null' }
+              error: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Error:
+      type: object
+      required: [code, message, details]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        details:
+          type: object
+          additionalProperties: true
+          description: PHOTO_INVALID면 reason(TOO_MANY · NONE · TYPE · TOO_LARGE) — 사진 번호 말고 사진 내용은 없다
+    TallyRule:
+      type: string
+      description: |
+        횟수 표기 읽는 법. strokes_used = 正자 획수가 쓴 횟수 / paren_remaining = 괄호 숫자가 남은 횟수 /
+        paren_used = 괄호 숫자가 쓴 횟수 / strike_last_remaining = 줄 안 그은 마지막 숫자가 남은 횟수
+      enum: [strokes_used, paren_remaining, paren_used, strike_last_remaining]
+    LedgerExtractRequest:
+      type: object
+      required: [photos, tallyRule, pledge]
+      properties:
+        photos:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items: { type: string, format: binary, maxLength: 10485760, description: 'image/jpeg 또는 image/png, 한 장 10MB 이하' }
+        tallyRule: { $ref: '#/components/schemas/TallyRule' }
+        pledge: { type: string, const: agreed, description: '"장부 이관 말고는 쓰지 않고, 반영이 끝나면 사진을 지운다" 서약에 표시함' }
+    LedgerExtractEnvelope:
+      type: object
+      required: [success, data, error]
+      properties:
+        success: { const: true }
+        data:
+          type: object
+          required: [ledgerExtract]
+          properties:
+            ledgerExtract: { $ref: '#/components/schemas/LedgerExtract' }
+        error: { type: 'null' }
+    LedgerExtract:
+      type: object
+      additionalProperties: false
+      required: [rows, failedPhotos]
+      properties:
+        rows: { type: array, items: { $ref: '#/components/schemas/LedgerRow' } }
+        failedPhotos: { type: array, items: { type: integer, minimum: 0 }, description: '읽지 못한 사진 번호(0부터)' }
+    LedgerField:
+      type: string
+      enum: [name, phone, prepaidBalance, passName, passRemaining, memo]
+    LedgerRow:
+      type: object
+      additionalProperties: false
+      required: [photoIndex, box, name, phone, prepaidBalance, passName, passRemaining, memo, unsure]
+      description: 칸은 고객 장부 CSV와 같다(이름·전화번호·선불잔액·횟수권명·잔여횟수·기록사항)
+      properties:
+        photoIndex: { type: integer, minimum: 0 }
+        box:
+          description: 사진 안의 위치(0~1 비율). 모르면 null
+          oneOf:
+            - { type: 'null' }
+            - type: object
+              additionalProperties: false
+              required: [x, y, w, h]
+              properties:
+                x: { type: number, minimum: 0, maximum: 1 }
+                y: { type: number, minimum: 0, maximum: 1 }
+                w: { type: number, minimum: 0, maximum: 1 }
+                h: { type: number, minimum: 0, maximum: 1 }
+        name: { type: [string, 'null'] }
+        phone: { type: [string, 'null'], description: '국내 번호로 정규화되면 숫자만, 아니면 읽은 그대로(unsure에 phone)' }
+        prepaidBalance: { type: [integer, 'null'], minimum: 0 }
+        passName: { type: [string, 'null'] }
+        passRemaining: { type: [integer, 'null'], minimum: 0 }
+        memo: { type: [string, 'null'] }
+        unsure: { type: array, items: { $ref: '#/components/schemas/LedgerField' }, description: '읽기 어려웠던 칸(화면이 노랗게)' }
