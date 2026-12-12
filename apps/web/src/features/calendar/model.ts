@@ -215,6 +215,45 @@ export function hourRange(segments: readonly Segment[], base: [number, number] =
   return [from, to];
 }
 
+/**
+ * 같은 담당자 열 안에서 시간이 겹치는 예약을 나란히 그릴 자리(QA-08·10): 예약 id → 몇째 칸(col) / 몇 칸으로 나눌지(cols).
+ * 시술 + 정리를 한 덩어리로 본다. 끝과 시작이 맞닿은 것은 겹침이 아니다. 차단은 나누지 않는다(예약 아래 층).
+ */
+export function overlapColumns(segments: readonly Segment[]): Map<string, { col: number; cols: number }> {
+  const spans = new Map<string, { lane: string | null; from: number; to: number }>();
+  for (const s of segments) {
+    if (s.kind === 'block') continue;
+    const p = spans.get(s.sourceId);
+    spans.set(s.sourceId, p
+      ? { ...p, from: Math.min(p.from, s.fromMin), to: Math.max(p.to, s.toMin) }
+      : { lane: s.staffId, from: s.fromMin, to: s.toMin });
+  }
+  const out = new Map<string, { col: number; cols: number }>();
+  const lanes = new Set([...spans.values()].map((s) => s.lane));
+  for (const lane of lanes) {
+    const items = [...spans].filter(([, s]) => s.lane === lane).sort(([, a], [, b]) => a.from - b.from || b.to - a.to);
+    // 서로 이어 겹치는 덩어리(cluster)마다 빈 칸을 앞에서부터 채우고, 덩어리가 끝나면 그 덩어리의 칸 수를 적는다.
+    let colEnds: number[] = [];
+    let cluster: string[] = [];
+    let clusterEnd = -Infinity;
+    const close = () => cluster.forEach((id) => (out.get(id)!.cols = colEnds.length));
+    for (const [id, s] of items) {
+      if (s.from >= clusterEnd) {
+        close();
+        [colEnds, cluster] = [[], []];
+      }
+      let col = colEnds.findIndex((end) => end <= s.from);
+      if (col < 0) col = colEnds.push(s.to) - 1;
+      else colEnds[col] = s.to;
+      out.set(id, { col, cols: 0 });
+      cluster.push(id);
+      clusterEnd = Math.max(clusterEnd, s.to);
+    }
+    close();
+  }
+  return out;
+}
+
 /** 'HH:MM' (매장 시각). */
 export function shopTime(iso: string | number): string {
   const ms = typeof iso === 'number' ? iso : Date.parse(iso);

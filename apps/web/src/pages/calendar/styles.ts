@@ -22,8 +22,9 @@ export const STATUS_CLASS: Partial<Record<AppointmentStatus, string>> = {
   no_show: 'bg-cal-noshow text-cal-noshow-text',
 };
 
-/** 겹침 배지와 함께 쓰는 옅은 붉은 음영. 카드 안쪽에만 적용한다. */
-export const OVERLAP_CLASS = 'bg-paper shadow-[inset_0_0_10px_color-mix(in_srgb,var(--cal-overlap)_20%,transparent)]';
+/** 겹침 배지와 함께 쓰는 옅은 붉은 바탕 + 또렷한 1px 붉은 테두리(QA-10). 흐린 안쪽 그림자는 어수선해 바꿨다. */
+export const OVERLAP_CLASS =
+  'bg-[color-mix(in_srgb,var(--cal-overlap)_6%,var(--paper))] shadow-[inset_0_0_0_1px_var(--cal-overlap)]';
 
 /** 상태 배지 톤(설계서 §7·§9.3: positive = 됐다 → 완료, critical = 노쇼). 캡처의 회색과 다르면 설계서를 따른다(11/21 옵마). 칸 바탕의 옅은 완료 색은 캡처대로. */
 export const STATUS_TONE: Partial<Record<AppointmentStatus, 'positive' | 'critical'>> = {
