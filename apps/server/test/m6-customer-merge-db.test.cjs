@@ -62,6 +62,15 @@ async function history(shopId, customerId) {
     VALUES ($1, $2, $3, $4, 1, now(), $5)`, [cardId, shopId, customerId, appointment.id, { instrument: 'prepaid', quantity: 50000 }]);
   await admin.query(`INSERT INTO crm.sms_messages (shop_id, customer_id, appointment_id, action_card_id, operation_key, rendered_body, scheduled_at)
     VALUES ($1, $2, $3, $4, $5, 'Synthetic SMS', now())`, [shopId, customerId, appointment.id, cardId, `merge-${randomUUID()}`]);
+  // 예전 회차(되돌린 완료)의 승인 사후 문자 — 이미 취소된 행도 옮겨져야 한다(보호 트리거는 취소하는 순간만 본다).
+  const oldCardId = randomUUID();
+  await admin.query(`INSERT INTO crm.action_cards (id, shop_id, customer_id, appointment_id, appointment_version, cycle_seq, available_at, initial_deduction,
+      status, resolved_at)
+    VALUES ($1, $2, $3, $4, 1, 2, now(), $5, 'resolved', now())`, [oldCardId, shopId, customerId, appointment.id, { instrument: 'prepaid', quantity: 50000 }]);
+  await admin.query(`INSERT INTO crm.sms_messages (shop_id, customer_id, appointment_id, action_card_id, operation_key, rendered_body, scheduled_at,
+      status, cancel_reason)
+    VALUES ($1, $2, $3, $4, $5, 'Synthetic SMS', now(), 'cancelled', 'appointment_reverted')`,
+  [shopId, customerId, appointment.id, oldCardId, `merge-${randomUUID()}`]);
   return { appointmentId: appointment.id, passId };
 }
 
@@ -81,9 +90,9 @@ test('합치기는 표 6개를 한 번에 옮기고, 숨긴 남는 고객을 되
   const result = await merge(shopA, from, to);
 
   assert.equal(result.result, 'merged');
-  assert.deepEqual(result.moved, { appointments: 1, notes: 1, walletEntries: 4, passes: 1, smsMessages: 1, cards: 1 });
+  assert.deepEqual(result.moved, { appointments: 1, notes: 1, walletEntries: 4, passes: 1, smsMessages: 2, cards: 2 });
   assert.deepEqual(await counts(from.id), { sms_messages: 0, action_cards: 0, wallet_entry: 0, customer_pass: 0, customer_notes: 0, appointment: 0 });
-  assert.deepEqual(await counts(to.id), { sms_messages: 1, action_cards: 1, wallet_entry: 4, customer_pass: 2, customer_notes: 1, appointment: 1 });
+  assert.deepEqual(await counts(to.id), { sms_messages: 2, action_cards: 2, wallet_entry: 4, customer_pass: 2, customer_notes: 1, appointment: 1 });
   // 지운 거래(톰스톤)도 옮겨 와 지운 채로 남는다 — 잔액은 지운 것 빼고 그대로.
   const { rows: [balance] } = await admin.query(
     "SELECT sum(signed_delta) FILTER (WHERE unit_type = 'amount' AND deleted_at IS NULL)::int AS amount, count(*) FILTER (WHERE deleted_at IS NOT NULL)::int AS deleted FROM crm.wallet_entry WHERE customer_id = $1", [to.id]);
@@ -110,9 +119,25 @@ test('합치기를 부른 고르기 카드도 옮겨지고, 부딪힌 고객은 
        source_action_card_id, follow_up_reason, conflicting_customer_id)
      VALUES ($1, $2, $3, 1, 1, 'choice', now(), $4, 'merge_customers', $5) RETURNING id`, [shopA, from.id, appointmentId, source.id, to.id]);
   const result = await merge(shopA, from, to);
-  assert.equal(result.moved.cards, 2);
+  assert.equal(result.moved.cards, 3);
   const { rows: [card] } = await admin.query('SELECT customer_id, conflicting_customer_id FROM crm.action_cards WHERE id = $1', [choice.id]);
   assert.deepEqual(card, { customer_id: to.id, conflicting_customer_id: from.id });
+});
+
+test('닫힌 고르기 카드는 같은 회차의 새 고르기 카드를 막지 않고, 대기 중인 것은 회차당 1장이다', async () => {
+  const from = await customer(shopA);
+  const other = await customer(shopA, { phone: '01000007009' });
+  const { appointmentId } = await history(shopA, from.id);
+  const { rows: [source] } = await admin.query("SELECT id FROM crm.action_cards WHERE customer_id = $1 AND kind = 'completion_cycle'", [from.id]);
+  const choice = (status) => admin.query(
+    `INSERT INTO crm.action_cards (shop_id, customer_id, appointment_id, appointment_version, cycle_seq, kind, available_at,
+       source_action_card_id, follow_up_reason, conflicting_customer_id, status, resolved_at, failure_reason)
+     VALUES ($1, $2, $3, 1, 1, 'choice', now(), $4, 'merge_customers', $5, $6,
+       CASE WHEN $6 = 'pending' THEN NULL ELSE now() END, CASE WHEN $6 = 'failed' THEN 'target_changed' END)`,
+    [shopA, from.id, appointmentId, source.id, other.id, status]);
+  await choice('failed');
+  await choice('pending');
+  await assert.rejects(choice('pending'), { code: '23505' });
 });
 
 test('남는 고객에 대표 횟수권이 없으면 옮겨 온 대표가 그대로 대표다', async () => {
@@ -128,8 +153,10 @@ test('어느 쪽이든 version이 다르면 아무것도 옮기지 않는다', a
   const from = await customer(shopA);
   const to = await customer(shopA, { phone: '01000007003' });
   await history(shopA, from.id);
-  assert.deepEqual(await merge(shopA, from, to, from.version, to.version + 1), { result: 'version_conflict' });
-  assert.deepEqual(await merge(shopA, from, to, from.version + 1, to.version), { result: 'version_conflict' });
+  const current = { fromCustomerVersion: from.version, customerVersion: to.version };
+  assert.deepEqual(await merge(shopA, from, to, from.version, to.version + 1), { result: 'version_conflict', currentVersions: current });
+  assert.deepEqual(await merge(shopA, from, to, from.version + 1, to.version), { result: 'version_conflict', currentVersions: current });
+  assert.equal((await merge(shopA, from, to, null, to.version)).result, 'version_conflict', 'version이 비어 있으면 통과시키지 않는다');
   assert.equal((await counts(from.id)).appointment, 1);
   assert.equal((await state(from.id)).active, true);
 });
@@ -143,12 +170,12 @@ test('같은 고객·다른 매장 고객은 거부하고, 매장 설정과 다�
   await assert.rejects(merge(shopB, mine, theirs, mine.version, theirs.version, shopA), { code: '42501' });
 });
 
-// 예약은 예약 수정에서 손님을 바꿀 수 있어 원래 열려 있다. 나머지 다섯 표는 이 함수로만 옮긴다.
-test('앱 역할은 기록·지갑·횟수권·문자·카드의 고객 ID를 직접 바꾸지 못한다', async () => {
+// 예약은 예약 수정, 문자는 사전 안내 다시 맞추기(upsert)가 고객 ID를 써서 원래 열려 있다. 나머지 네 표는 이 함수로만 옮긴다.
+test('앱 역할은 기록·지갑·횟수권·카드의 고객 ID를 직접 바꾸지 못한다', async () => {
   const from = await customer(shopA);
   const to = await customer(shopA);
   await history(shopA, from.id);
-  for (const table of TABLES.slice(0, 5)) {
+  for (const table of TABLES.slice(1, 5)) {
     await assert.rejects(database.withShop(shopA, (tx) => tx.query(`UPDATE crm.${table} SET customer_id = $1 WHERE customer_id = $2`, [to.id, from.id])),
       { code: '42501' }, table);
   }
