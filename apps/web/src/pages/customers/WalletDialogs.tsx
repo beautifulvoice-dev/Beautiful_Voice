@@ -9,7 +9,9 @@ import { createPortal } from 'react-dom';
 import { UnsavedChangesDialog } from '@/components/UnsavedChangesDialog';
 import { useSettingsApi } from '@/features/settings/api';
 import { toWalletProblem, useWalletApi } from '@/features/wallet/api';
-import { editLabels, entryLine, formatValue, itemKey, LABEL_TEXT, type WalletEntry, type WalletItem, type WalletSummary } from '@/features/wallet/model';
+import {
+  editLabels, entryLine, formatValue, itemKey, LABEL_TEXT, type PassSummary, type WalletEntry, type WalletItem, type WalletSummary,
+} from '@/features/wallet/model';
 import type { RetryKey } from '@/lib/retryKey';
 import { useEditorNavigation } from '@/lib/useEditorNavigation';
 import { useIsPhone } from '@/lib/useLayout';
@@ -27,7 +29,7 @@ const parseValue = (raw: string) => {
  * retryKey는 창 밖(WalletPanel)에서 받는다 — 결과를 모르는 채로 창을 닫았다 다시 열어 같은 내용을 보내도
  * 같은 키가 가야 서버가 두 번 기록하지 않는다(#126 리뷰). 결과를 모르면 요약도 다시 읽어 실제 잔액을 보인다.
  */
-function useWalletSave(onReload: () => void, retryKey: RetryKey) {
+function useWalletSave(onReload: () => void, retryKey: RetryKey, target?: '횟수권을') {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   // 서버가 "다시 읽어야 한다"고 거절했다(이미 취소·24시간 지남·없음·버전 충돌). 창의 값이 낡아 같은 요청은 계속 실패한다.
@@ -40,7 +42,7 @@ function useWalletSave(onReload: () => void, retryKey: RetryKey) {
       retryKey.settle();
       return true;
     } catch (err) {
-      const problem = toWalletProblem(err);
+      const problem = toWalletProblem(err, target);
       if (!problem.resultUnknown) retryKey.settle();
       if (problem.reload || problem.resultUnknown) onReload();
       if (problem.reload) setStale(true);
@@ -282,6 +284,66 @@ export function VoidEntryDialog({ title, ...props }: PatchProps & { title: strin
       <p className="text-base text-ink">이 거래를 지울까요?</p>
       <p className="text-base text-ink">{entryLine(props.entry)}</p>
       <p className="text-sm text-ink-soft">내역에서 사라지고 {title} 잔액에서 빠져요. 지운 거래는 되살릴 수 없으니, 잘못 지웠으면 새로 기록해 주세요.</p>
+      {save.message && <p role="alert" className="text-sm text-critical-text">{save.message}</p>}
+    </Dialog>
+  );
+}
+
+type PassProps = {
+  customerId: string; pass: PassSummary; retryKey: RetryKey; onClose: () => void; onReload: () => void; onSaved: () => void;
+};
+
+/** 대표 횟수권 바꾸기·지우기 공통 저장: 횟수권의 version을 함께 보낸다. 다른 횟수권도 바뀌니 저장 뒤 요약을 다시 읽는다(onSaved). */
+function usePatchPass({ customerId, pass, retryKey, onReload, onSaved }: PassProps) {
+  const api = useWalletApi();
+  const save = useWalletSave(onReload, retryKey, '횟수권을');
+  const send = async (patch: { version: number; isPrimary: true } | { version: number; active: false }) => {
+    const ok = await save.run({ id: pass.id, ...patch }, (idempotencyKey) => api.patchPass(customerId, pass.id, patch, { idempotencyKey }));
+    return ok ? onSaved : undefined;
+  };
+  return { save, send };
+}
+
+/** 대표 횟수권 바꾸기(rev.3.1 §4.3.1): 고객당 대표는 하나. 완료 카드는 메뉴가 맞는 횟수권이 없을 때 대표 횟수권에서 차감한다(§5). */
+export function PrimaryPassDialog(props: PassProps) {
+  const { save, send } = usePatchPass(props);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!save.stale) return send({ version: props.pass.version, isPrimary: true });
+  }
+
+  return (
+    <Dialog id="wallet-pass-primary" title="대표 횟수권 바꾸기" submit="대표로 정하기" saving={save.saving} dirty={false} submitDisabled={save.stale}
+      onClose={props.onClose} onSubmit={submit}>
+      <p className="text-base text-ink">이 횟수권을 대표로 정할까요?</p>
+      <p className="text-base text-ink">{props.pass.name} · 남은 {formatValue('sessions', props.pass.remainingSessions)}</p>
+      <p className="text-sm text-ink-soft">지금 대표 횟수권은 대표에서 빠져요. 완료 카드는 메뉴가 맞는 횟수권이 없으면 대표 횟수권에서 차감해요.</p>
+      {save.message && <p role="alert" className="text-sm text-critical-text">{save.message}</p>}
+    </Dialog>
+  );
+}
+
+/**
+ * 횟수권 지우기(rev.3.1 §4.3.2, ST-M6-28): 남은 거래가 없는 횟수권만. 서버는 행을 숨김으로 남긴다(지움 표시한 거래 이력 보존).
+ * 거래가 남았으면(다 써서 0회여도) 서버가 막고, 이 창도 내역이 빈 횟수권에서만 연다.
+ */
+export function HidePassDialog(props: PassProps) {
+  const { save, send } = usePatchPass(props);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!save.stale) return send({ version: props.pass.version, active: false });
+  }
+
+  return (
+    <Dialog id="wallet-pass-hide" title="횟수권 지우기" submit="지우기" danger saving={save.saving} dirty={false} submitDisabled={save.stale}
+      onClose={props.onClose} onSubmit={submit}>
+      <p className="text-base text-ink">이 횟수권을 지울까요?</p>
+      <p className="text-base text-ink">{props.pass.name}</p>
+      <p className="text-sm text-ink-soft">
+        지갑에서 사라지고 되살릴 수 없어요.{props.pass.isPrimary && ' 대표 횟수권이라, 남은 횟수권 중 먼저 추가한 것이 대표가 돼요.'}
+      </p>
       {save.message && <p role="alert" className="text-sm text-critical-text">{save.message}</p>}
     </Dialog>
   );

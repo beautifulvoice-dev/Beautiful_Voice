@@ -153,6 +153,16 @@ describe('고객 실제 어댑터', () => {
     expect(sent.map((s) => s.url)).toEqual(['/api/customers?q=%ED%95%A9%EC%84%B1&limit=100']);
   });
 
+  it('목록 줄의 지갑 요약을 그대로 읽고, 요약이 없는 옛 응답이면 0·없음으로 읽는다', async () => {
+    const { fetcher } = fakeFetch(json(200, {
+      items: [row({ prepaidBalance: -3000, primaryPass: { name: '합성 10회권', remainingSessions: 4 } }), row({ id: 'c-2' })], nextCursor: null,
+    }));
+    const page = await createHttpCustomerApi(createHttp(fetcher)).listPage('');
+    expect(page.items.map((c) => [c.id, c.prepaidBalance, c.primaryPass])).toEqual([
+      ['c-1', -3000, { name: '합성 10회권', remainingSessions: 4 }], ['c-2', 0, null],
+    ]);
+  });
+
   it('한 쪽 읽기는 active·cursor·limit을 보내고 다음 커서를 돌려준다', async () => {
     const { fetcher, sent } = fakeFetch(
       json(200, { items: [row({ active: false })], nextCursor: 'n2' }),
