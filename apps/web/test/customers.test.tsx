@@ -8,8 +8,9 @@ import { RouterProvider } from 'react-router/dom';
 import { describe, expect, it } from 'vitest';
 import { SessionLoaderProvider } from '@/features/auth/session';
 import { createMemoryCustomerApi, CustomerApiProvider, CustomerConflictError, type CustomerApi } from '@/features/customers/api';
+import { createMemoryWalletApi, WalletApiProvider, type WalletApi } from '@/features/wallet/api';
 import { HttpError, NetworkError } from '@/lib/http';
-import { formatBirthdate, hangulInitials, shopToday, visitHistory, type Visit } from '@/features/customers/model';
+import { formatBirthdate, hangulInitials, shopToday, visitsOf, type Visit } from '@/features/customers/model';
 import { routes } from '@/routes';
 import { SEARCH_DELAY_MS } from '@/pages/customers/CustomersPage';
 import { setTestWidth } from './setup';
@@ -26,9 +27,10 @@ function renderAt(path: string, api: CustomerApi = createMemoryCustomerApi()) {
   return router;
 }
 
-/** 목록 줄 글자 — 장식(이름 첫 글자 동그라미, aria-hidden)은 뺀다. */
+/** 목록 줄 글자(이름·번호) — 장식(aria-hidden)과 오른쪽 지갑 요약은 뺀다(지갑 요약은 따로 본다). */
 const visibleText = (el: Element) =>
-  [...el.childNodes].filter((n) => !(n instanceof Element && n.getAttribute('aria-hidden') === 'true')).map((n) => n.textContent).join('');
+  [...el.childNodes].filter((n) => !(n instanceof Element && (n.getAttribute('aria-hidden') === 'true' || n.getAttribute('aria-label') === '지갑 요약')))
+    .map((n) => n.textContent).join('');
 const names = () => within(screen.getByRole('list', { name: '고객 목록' })).getAllByRole('link').map(visibleText);
 
 const search = async (text: string) => {
@@ -43,6 +45,17 @@ const settle = async () => {
 };
 
 describe('고객 목록·검색', () => {
+
+  it('줄 오른쪽에 대표 횟수권 남은 횟수와 선불 잔액, 마이너스 잔액은 빨간 글자, 지갑이 비면 비운다(디자인 목록 줄)', async () => {
+    renderAt('/customers');
+    await screen.findByRole('list', { name: '고객 목록' });
+    const row = (text: string) => screen.getAllByRole('link').find((l) => l.textContent?.includes(text))!;
+    expect(within(row('010-0000-0001')).getByLabelText('지갑 요약')).toHaveTextContent('윤곽관리 10회권 6회320,000원');
+    expect(within(row('010-0000-0003')).getByText('-30,000원')).toHaveClass('text-critical-text');
+    expect(within(row('010-0000-0003')).getByTitle('등관리 3회권')).toHaveTextContent('등관리 3회권 -1회');
+    expect(within(row('010-0000-0002')).queryByLabelText('지갑 요약')).toBeNull();
+    expect(within(row('박지민')).queryByLabelText('지갑 요약')).toBeNull();
+  });
   it('고객 수와, 같은 이름이면 "동명 n"을 보인다(W5 디자인)', async () => {
     renderAt('/customers');
     await screen.findByRole('list', { name: '고객 목록' });
@@ -163,6 +176,47 @@ describe('검색창 — 한글 조합·기다렸다 찾기·목록 유지 (QA-01
   it('초성 줄: 완성형만 초성으로, 띄어쓰기는 지운다', () => {
     expect(hangulInitials('감 경민')).toBe('ㄱㄱㅁ');
     expect(hangulInitials('Lee 2')).toBe('lee2');
+  });
+});
+
+describe('고객 목록 줄 지갑 요약 — 상세 지갑과 맞추기 (#279 리뷰)', () => {
+  const renderWith = (path: string, customers: CustomerApi, wallet: WalletApi) => {
+    const router = createMemoryRouter(routes, { initialEntries: [path] });
+    render(
+      <SessionLoaderProvider value={async () => ({ shopId: 'shop-1' })}>
+        <CustomerApiProvider value={customers}>
+          <WalletApiProvider value={wallet}>
+            <RouterProvider router={router} />
+          </WalletApiProvider>
+        </CustomerApiProvider>
+      </SessionLoaderProvider>,
+    );
+  };
+  const rowOf = (phone: string) => within(screen.getByRole('list', { name: '고객 목록' })).getAllByRole('link').find((l) => l.textContent?.includes(phone))!;
+
+  it('지갑 칸이 요약을 다시 읽으면(열기·저장 뒤 — 저장하면 지갑 칸이 요약을 다시 읽는다) 그 값으로 목록 줄을 바꾼다, 목록은 다시 부르지 않는다', async () => {
+    setTestWidth(1280);
+    const customers = createMemoryCustomerApi({
+      customers: [{ id: 'c1', name: '합성가', phone: '01000000001', memo: null, prepaidBalance: 1000, primaryPass: null }], visits: {},
+    });
+    let listed = 0;
+    const counted: CustomerApi = { ...customers, listPage: (q, o) => (listed++, customers.listPage(q, o)) };
+    const wallet = createMemoryWalletApi();
+    renderWith('/customers/c1', counted, wallet);
+    // 지갑 가짜 데이터 c1: 선불 320,000원, 대표 윤곽관리 10회권 6회
+    await waitFor(() => expect(within(rowOf('010-0000-0001')).getByLabelText('지갑 요약')).toHaveTextContent('윤곽관리 10회권 6회320,000원'));
+    expect(listed).toBe(1);
+  });
+
+  it('긴 횟수권 이름은 말줄임으로 자르고 요약 칸은 목록 너비의 절반까지만 쓴다', async () => {
+    const long = '아주 긴 이름의 합성 전신 관리 프리미엄 스무 회 이용권';
+    renderAt('/customers', createMemoryCustomerApi({
+      customers: [{ id: 'a', name: '합성가', phone: '01000000011', memo: null, primaryPass: { name: long, remainingSessions: 20 } }], visits: {},
+    }));
+    const summary = within(await screen.findByRole('list', { name: '고객 목록' })).getByLabelText('지갑 요약');
+    expect(summary).toHaveClass('max-w-[50%]', 'min-w-0');
+    expect(within(summary).getByText(long)).toHaveClass('truncate');
+    expect(within(summary).getByTitle(long)).toHaveTextContent('20회');
   });
 });
 
@@ -465,15 +519,66 @@ describe('고객 상세: 정보·예약·방문 이력 (명세 3 2A-2.4)', () =>
     expect(await screen.findByRole('list', { name: '다가오는 예약' })).toBeInTheDocument();
   });
 
-  it('이력을 아직 받아 올 수 없으면(실제 API) "없어요"가 아니라 준비 중으로 보인다(#72 리뷰)', async () => {
+  it('지난 방문에는 그 예약의 차감을, 차감취소된 것은 따로, 메뉴 없는 예약은 "메뉴 없음"으로 보인다(M6-R13·M6-R30)', async () => {
+    setTestWidth(1280);
+    renderAt('/customers/a', createMemoryCustomerApi({
+      customers: [{ id: 'a', name: '합성가', phone: null, memo: null }],
+      visits: { a: [
+        { id: 'v1', startsAt: '2026-11-18T02:00:00Z', menu: '합성 관리', status: 'completed', deductions: [
+          { entryId: 'e1', unitType: 'amount', passName: null, amount: 50000, cancelled: false },
+          { entryId: 'e2', unitType: 'sessions', passName: '합성 10회권', amount: 1, cancelled: false },
+        ] },
+        { id: 'v2', startsAt: '2026-11-14T02:00:00Z', menu: '합성 관리', status: 'completed', deductions: [
+          { entryId: 'e3', unitType: 'sessions', passName: '합성 5회권', amount: 1, cancelled: true },
+        ] },
+        { id: 'v3', startsAt: '2026-11-11T02:00:00Z', menu: null, status: 'cancelled' },
+      ] },
+    }));
+    const past = within(await screen.findByRole('list', { name: '지난 방문' })).getAllByRole('listitem');
+    expect(past[0]).toHaveTextContent('선불 50,000원 · 합성 10회권 1회 차감');
+    expect(past[0]).not.toHaveTextContent('차감취소');
+    expect(past[1]).toHaveTextContent('합성 5회권 1회 차감취소');
+    expect(past[1]).toHaveTextContent('· 완료');
+    expect(past[2]).toHaveTextContent('메뉴 없음');
+    expect(past[2]).not.toHaveTextContent('차감');
+    expect(screen.getByText('다가오는 예약이 없어요')).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: '예약' })).toHaveTextContent('다가오는 0 · 지난 3');
+  });
+
+  it('예정·지난 목록은 따로 읽어, 한쪽이 실패해도 다른 쪽은 보이고 실패한 쪽만 다시 불러온다("없어요"로 보이지 않음)', async () => {
+    setTestWidth(1280);
     const memory = createMemoryCustomerApi();
-    const api: CustomerApi = { ...memory, get: async (id) => {
-      const c = await memory.get(id);
-      return c && { ...c, visits: null };
+    let failPast = true;
+    const asked: string[] = [];
+    const api: CustomerApi = { ...memory, listVisits: (id, scope, o) => {
+      asked.push(scope);
+      return scope === 'past' && failPast ? Promise.reject(new NetworkError()) : memory.listVisits(id, scope, o);
     } };
     renderAt('/customers/c1', api);
-    expect(await screen.findByRole('region', { name: '예약' })).toHaveTextContent('예약·방문 이력은 준비 중이에요');
-    expect(screen.queryByText('예약·방문 이력이 없어요')).not.toBeInTheDocument();
+    expect(within(await screen.findByRole('list', { name: '다가오는 예약' })).getAllByRole('listitem')).toHaveLength(1);
+    const region = screen.getByRole('region', { name: '예약' });
+    await within(region).findByText(/지난 방문을 불러오지 못했어요/);
+    expect(region).not.toHaveTextContent('예약·방문 이력이 없어요');
+    expect(region).not.toHaveTextContent('지난 방문이 없어요');
+    expect(region).toHaveTextContent('다가오는 1 · 지난 –');
+    failPast = false;
+    await userEvent.click(within(region).getByRole('button', { name: '다시 불러오기' }));
+    expect(within(await screen.findByRole('list', { name: '지난 방문' })).getAllByRole('listitem')).toHaveLength(4);
+    expect(asked.filter((s) => s === 'upcoming')).toHaveLength(1);
+  });
+
+  it('지난 방문이 많으면 더 보기로 이어 붙인다', async () => {
+    setTestWidth(1280);
+    const visits = Array.from({ length: 25 }, (_, i) => ({
+      id: `p${i}`, startsAt: new Date(Date.UTC(2026, 9, 1 + i, 2)).toISOString(), menu: '합성 관리', status: 'completed' as const,
+    }));
+    renderAt('/customers/a', createMemoryCustomerApi({ customers: [{ id: 'a', name: '합성가', phone: null, memo: null }], visits: { a: visits } }));
+    const list = await screen.findByRole('list', { name: '지난 방문' });
+    expect(within(list).getAllByRole('listitem')).toHaveLength(20);
+    expect(screen.getByRole('region', { name: '예약' })).toHaveTextContent('지난 20+');
+    await userEvent.click(within(screen.getByRole('region', { name: '예약' })).getByRole('button', { name: '더 보기' }));
+    await waitFor(() => expect(within(screen.getByRole('list', { name: '지난 방문' })).getAllByRole('listitem')).toHaveLength(25));
+    expect(screen.getByRole('region', { name: '예약' })).toHaveTextContent('지난 25');
   });
 
   it('없는 고객은 안내를 보여 준다', async () => {
@@ -481,17 +586,19 @@ describe('고객 상세: 정보·예약·방문 이력 (명세 3 2A-2.4)', () =>
     expect(await screen.findByText('없는 고객이에요')).toBeInTheDocument();
   });
 
-  it('지난 예약도 저절로 완료되지 않고, 되돌린 예약(무효)은 이력에 없다', () => {
+  it('서버 when과 같이 나눈다: 지난 예약도 저절로 완료되지 않고(지난 목록에 예정 그대로), 되돌린 예약(무효)은 없다', () => {
     const v = (id: string, startsAt: string, status: Visit['status']): Visit => ({ id, startsAt, menu: '', status });
-    const history = visitHistory([
+    const all = [
       v('past', '2026-11-18T02:00:00Z', 'scheduled'),
-      v('undone', '2026-11-19T02:00:00Z', 'voided'),
+      v('undone', '2026-11-17T02:00:00Z', 'voided'),
       v('next', '2026-11-20T02:00:00Z', 'scheduled'),
-    ]);
-    expect(history.map((h) => [h.id, h.status])).toEqual([
-      ['next', 'scheduled'],
-      ['past', 'scheduled'],
-    ]);
+      v('later', '2026-11-25T02:00:00Z', 'scheduled'),
+      // ASSUMPTION(서버 #269와 같음): 앞으로 시각의 취소 예약은 두 목록 어디에도 없다 — PR 질문 후보.
+      v('cancelledAhead', '2026-11-22T02:00:00Z', 'cancelled'),
+    ];
+    const now = Date.parse('2026-11-19T00:00:00Z');
+    expect(visitsOf(all, 'upcoming', now).map((h) => h.id)).toEqual(['next', 'later']);
+    expect(visitsOf(all, 'past', now).map((h) => [h.id, h.status, h.deductions])).toEqual([['past', 'scheduled', []]]);
   });
 });
 
