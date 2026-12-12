@@ -16,6 +16,11 @@ export interface ActionsApi {
   dismiss(id: string, cardVersion: number, key: string): Promise<void>;
   phone(card: CompletionAction): Promise<string | null>;
   wallet(customerId: string): Promise<CustomerWalletSummary>;
+  /**
+   * 병합 선택 카드로 번호 합치기(정본 M6-R10) — 카드 고객을 부딪힌 고객(conflictingCustomer)으로 옮긴다. 되돌릴 수 없다.
+   * 카드가 생긴 뒤 고객이 바뀌었으면 서버가 카드를 닫고 HttpError(409, TARGET_CHANGED).
+   */
+  mergeCustomers(card: FollowUpAction, key: string): Promise<void>;
 }
 
 export const deductionText = ({ instrument, quantity }: CompletionPlan) =>

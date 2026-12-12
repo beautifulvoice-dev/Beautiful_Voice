@@ -1,12 +1,12 @@
 // F3 고객 등록·수정 창 rev.3.1(BEA-227 ⑤, 설계 2026-11-29 F3·F4): 같은 번호 안내·복구, 등록 특이사항 = 첫 기록, 거주지 = neighborhood.
 // 합성 데이터만.
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
 import { describe, expect, it } from 'vitest';
 import { SessionLoaderProvider } from '@/features/auth/session';
-import { createMemoryCustomerApi, CustomerApiProvider, type CustomerApi } from '@/features/customers/api';
+import { createMemoryCustomerApi, CustomerApiProvider, CustomerConflictError, type CustomerApi } from '@/features/customers/api';
 import { routes } from '@/routes';
 
 function renderAt(path: string, api: CustomerApi) {
@@ -25,8 +25,60 @@ const seed = () => ({
   customers: [
     { id: 'c1', name: '합성 하나', phone: '01000000001', memo: null, neighborhood: '합성동', version: 1, active: true },
     { id: 'c2', name: '합성 숨김', phone: '01000000002', memo: null, version: 1, active: false },
+    { id: 'c3', name: '합성 셋', phone: '01000000003', memo: null, version: 1, active: true },
   ],
-  visits: {},
+  visits: { c1: [{ id: 'v1', startsAt: '2026-11-20T02:00:00Z', menu: '합성 관리', status: 'completed' as const }] },
+});
+
+async function typePhone(phone: string) {
+  const input = await screen.findByLabelText('전화번호');
+  await userEvent.clear(input);
+  await userEvent.type(input, phone);
+  await userEvent.click(screen.getByRole('button', { name: '저장' }));
+  await screen.findByText('이미 등록된 번호예요.');
+}
+
+describe('고객 수정 — 같은 번호면 그 고객과 합치기(정본 M6-R10·ST-M6-19)', () => {
+  it('[이 고객과 합치기] → 되돌릴 수 없다는 확인 → 합치면 남는 고객 화면으로, 고치던 고객은 숨김', async () => {
+    const api = createMemoryCustomerApi(seed());
+    const router = renderAt('/customers/c1/edit', api);
+    await typePhone('01000000003');
+    await userEvent.click(screen.getByRole('button', { name: '이 고객과 합치기' }));
+    const dialog = await screen.findByRole('alertdialog', { name: '합성 셋(010-0000-0003) 고객과 합칠까요?' });
+    expect(dialog).toHaveTextContent('합성 하나 님의 예약·기록·지갑·문자를 합성 셋 님에게 옮기고, 합성 하나 님은 숨겨요.');
+    expect(dialog).toHaveTextContent('되돌릴 수 없어요.');
+    await userEvent.click(within(dialog).getByRole('button', { name: '합치기' }));
+    expect(await screen.findByRole('heading', { level: 1, name: '합성 셋' })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe('/customers/c3');
+    expect((await api.get('c1'))?.active).toBe(false);
+    expect((await api.get('c3'))?.visits?.map((v) => v.id)).toEqual(['v1']);
+  });
+
+  it('숨긴 고객 번호여도 합칠 수 있다(합치면 되살아난다) — [복구하고 보기]와 함께 보인다', async () => {
+    renderAt('/customers/c1/edit', createMemoryCustomerApi(seed()));
+    await typePhone('01000000002');
+    expect(screen.getByRole('button', { name: '복구하고 보기' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '이 고객과 합치기' })).toBeInTheDocument();
+  });
+
+  it('그사이 어느 쪽이든 바뀌었으면 합치지 않고 창 안에 알린다', async () => {
+    const memory = createMemoryCustomerApi(seed());
+    const api: CustomerApi = { ...memory, merge: async () => { throw new CustomerConflictError(); } };
+    renderAt('/customers/c1/edit', api);
+    await typePhone('01000000003');
+    await userEvent.click(screen.getByRole('button', { name: '이 고객과 합치기' }));
+    const dialog = await screen.findByRole('alertdialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: '합치기' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('그사이 고객 정보가 바뀌었어요. 화면을 새로 불러온 뒤 다시 시도해 주세요.');
+    expect((await memory.get('c1'))?.active).toBe(true);
+  });
+
+  it('새 고객 등록에서는 합칠 고객이 없어 [이 고객과 합치기]가 없다', async () => {
+    renderAt('/customers/new', createMemoryCustomerApi(seed()));
+    await userEvent.type(await screen.findByLabelText('이름 (필수)'), '합성 새 손님');
+    await typePhone('01000000003');
+    expect(screen.queryByRole('button', { name: '이 고객과 합치기' })).toBeNull();
+  });
 });
 
 describe('고객 등록 — 같은 번호(409 PHONE_IN_USE)', () => {

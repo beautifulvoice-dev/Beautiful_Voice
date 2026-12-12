@@ -1,5 +1,6 @@
 // 고객 화면이 데이터를 가져오는 창구. 화면은 이 인터페이스만 알고, 실제 API(C-07·F-07)가 생기면 구현만 바꾼다.
 // 검증·동명이인 판정은 서버와 같은 C-02 로직(@bv/customers)을 쓴다 — 웹·음성 같은 규칙(절대 규칙 4).
+import type { CustomerMergeMoved, CustomerMergeRequest } from '@bv/contracts';
 import {
   applyPatch,
   nameKey,
@@ -98,6 +99,11 @@ export interface CustomerApi {
    * 숨기기 확인 창의 "예정 예약 N건이 남아 있습니다"에 쓴다. 한 쪽(100건)만 세고, 더 있으면 more.
    */
   countUpcoming(customerId: string): Promise<{ count: number; more: boolean }>;
+  /**
+   * 번호 합치기(POST …/{customerId}/merges, 정본 M6-R10). fromCustomerId 고객의 예약·기록·지갑·문자를 customerId 고객으로 옮기고
+   * from은 숨긴다. 되돌릴 수 없다. 두 version이 지금과 다르면 CustomerConflictError.
+   */
+  merge(customerId: string, request: CustomerMergeRequest, options?: CustomerWriteOptions): Promise<{ customer: Customer; moved: CustomerMergeMoved }>;
   /** 누적 기록, 최신순(서버 #105). nextCursor가 있으면 더 보기. */
   listNotes(customerId: string, cursor?: string | null): Promise<{ items: CustomerNote[]; nextCursor: string | null }>;
   /** 기록 한 줄 추가. 비었으면 NoteContentError. */
@@ -202,6 +208,18 @@ export function createMemoryCustomerApi(seed: MemorySeed = seedCustomers()): Cus
       if (r.value.phone !== undefined && r.value.phone !== c.phone) refuseTakenPhone(r.value.phone, id);
       Object.assign(c, applyPatch(c, r.value));
       return out(c);
+    },
+    async merge(customerId, request) {
+      const [to, from] = [find(customerId), find(request.fromCustomerId)];
+      if (!to || !from || to === from) throw new Error('CUSTOMER_NOT_FOUND');
+      const moved = { appointments: (seed.visits[from.id] ?? []).length, notes: (notes[from.id] ?? []).length, walletEntries: 0, passes: 0, smsMessages: 0, cards: 0 };
+      seed.visits[to.id] = [...(seed.visits[to.id] ?? []), ...(seed.visits[from.id] ?? [])];
+      notes[to.id] = [...(notes[to.id] ?? []), ...(notes[from.id] ?? [])];
+      delete seed.visits[from.id];
+      delete notes[from.id];
+      from.active = false;
+      to.active = true;
+      return { customer: out(to), moved };
     },
     async setActive(id, active) {
       const c = find(id);

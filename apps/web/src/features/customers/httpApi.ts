@@ -1,6 +1,6 @@
 // 고객 창구의 실제 API 구현(#47·#48 서버, 계약 #42). 화면은 CustomerApi만 안다.
 import type { FieldError } from '@bv/customers';
-import type { AppointmentListResponse, Customer as ContractCustomer, CustomerNote as ContractNote, Page, SameNameCheckResponse } from '@bv/contracts';
+import type { AppointmentListResponse, Customer as ContractCustomer, CustomerMergeResponse, CustomerNote as ContractNote, Page, SameNameCheckResponse } from '@bv/contracts';
 import { HttpError, isRecord, resourceOf, sessionPath, type Http } from '@/lib/http';
 import { randomKey } from '@/features/settings/useSaveAction';
 import { CustomerConflictError, CustomerPhoneInUseError, CustomerValidationError, NoteContentError, type CustomerApi } from './api';
@@ -117,6 +117,13 @@ export function createHttpCustomerApi(http: Http): CustomerApi {
       // 예약 목록처럼 늘 공통 응답이라 envelope을 고르지 않는다(calendar/httpApi와 같음).
       const { data } = await http.get<AppointmentListResponse>(path(customerId, 'appointments'), { query: { when: 'upcoming', limit: PAGE } });
       return { count: data.appointments.length, more: data.nextCursor !== null };
+    },
+    async merge(customerId, request, options) {
+      // 늘 공통 응답이다(예약 목록처럼). 실패는 lib/http가 error.code로 던지고 mapped가 VERSION_CONFLICT를 CustomerConflictError로 바꾼다.
+      const { data } = await mapped(http.send<CustomerMergeResponse>('POST', path(customerId, 'merges'), {
+        body: request, idempotencyKey: options?.idempotencyKey ?? randomKey(),
+      }));
+      return { customer: toCustomer(data.customer), moved: data.moved };
     },
     async listNotes(customerId, cursor) {
       const page = await http.get<Page<ContractNote>>(path(customerId, 'notes'), { envelope: pageOf('notes'), query: { limit: 20, cursor: cursor ?? null } });

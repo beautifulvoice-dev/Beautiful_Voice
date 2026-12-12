@@ -186,6 +186,22 @@ describe('고객 실제 어댑터', () => {
     ]);
   });
 
+  it('합치기는 남는 고객 아래 merges에 두 version·카드와 키를 보내고, 버전 충돌은 CustomerConflictError다(M6-R10)', async () => {
+    const { fetcher, sent } = fakeFetch(
+      json(200, { success: true, data: { customer: row({ id: 'c-9' }), moved: { appointments: 2, notes: 1, walletEntries: 0, passes: 0, smsMessages: 0, cards: 1 } }, error: null }),
+      json(409, { success: false, data: null, error: { code: 'VERSION_CONFLICT', message: '서버 문구', details: {} } }),
+    );
+    const api = createHttpCustomerApi(createHttp(fetcher));
+    const body = { fromCustomerId: 'c-1', fromCustomerVersion: 3, customerVersion: 5, actionCardId: 'card-1' };
+    const merged = await api.merge('c-9', body, { idempotencyKey: 'k-1' });
+    expect([merged.customer.id, merged.moved.appointments]).toEqual(['c-9', 2]);
+    await expect(api.merge('c-9', body, { idempotencyKey: 'k-2' })).rejects.toBeInstanceOf(CustomerConflictError);
+    expect(sent.map((s) => [s.method, s.url, s.body, s.headers['Idempotency-Key']])).toEqual([
+      ['POST', '/api/customers/c-9/merges', body, 'k-1'],
+      ['POST', '/api/customers/c-9/merges', body, 'k-2'],
+    ]);
+  });
+
   it('활성 바꾸기는 고객 PATCH에 version·active와 키를 보내고, 버전 충돌은 CustomerConflictError다(BEA-173, api-rules R2)', async () => {
     const { fetcher, sent } = fakeFetch(
       json(200, row({ version: 4, active: false })),

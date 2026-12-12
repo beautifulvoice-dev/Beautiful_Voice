@@ -54,5 +54,15 @@ export function createHttpActionsApi(http: Http): ActionsApi {
       return (await customers.get(card.customerId))?.phone ?? null;
     },
     wallet: wallets.summary,
+    async mergeCustomers(card, key) {
+      const targetId = card.conflictingCustomer?.id;
+      if (!targetId) throw new HttpError(409, 'INVALID_TRANSITION');
+      // 남는 고객의 지금 version을 읽어 보낸다. 카드가 생긴 뒤 바뀌었는지는 서버가 카드 시각으로 따로 본다(TARGET_CHANGED).
+      const target = await customers.get(targetId);
+      if (!target?.version) throw new HttpError(404, 'NOT_FOUND');
+      await customers.merge(targetId, {
+        fromCustomerId: card.customerId, fromCustomerVersion: card.customerVersion, customerVersion: target.version, actionCardId: card.id,
+      }, { idempotencyKey: key });
+    },
   };
 }

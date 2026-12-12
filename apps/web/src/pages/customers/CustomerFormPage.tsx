@@ -2,12 +2,14 @@
 // 같은 이름 고객이 있으면 저장 전에 "같은 이름의 고객이 있어요"로 확인을 받는다. 자동으로 합치지 않는다(CUS-2).
 // 디자인(W5 "+ 고객: 시트"): 등록은 고객 목록 위 시트(CustomersPage)에서 이 폼을 쓰고, 수정("정보 고치기")은 이 화면.
 // rev.3.1(BEA-227 ⑤, 설계 F3·F4): 같은 매장 같은 번호는 409 → 전화번호 칸 아래 안내 + [그 고객 보기]/[복구하고 보기].
+// 수정 화면에서는 [이 고객과 합치기]도 — 확인 창(되돌릴 수 없음) 뒤 POST merges, 남는 고객 화면으로(정본 M6-R10, 설계 D3 A).
 // 등록 창 "특이사항"은 첫 기록(firstNote), 수정 창에는 없다(기록은 상세에서 쌓는다). "거주지"는 neighborhood로 저장(D1·D10).
 import { validateNewCustomer, type CustomerErrorCode, type CustomerField, type FieldError } from '@bv/customers';
 import type { Candidate } from '@bv/customers/duplicates';
-import { ActionButton, Callout, ResponsiveDialog } from '@seed-design/react';
+import { ActionButton, AlertDialog, Callout, ResponsiveDialog } from '@seed-design/react';
 import { useCallback, useEffect, useId, useState, type ReactNode, type SyntheticEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
+import { ConfirmTitle } from '@/components/ConfirmTitle';
 import { DateField } from '@/components/DateTimeFields';
 import { EmptyState, ErrorState } from '@/components/states/DataState';
 import { CustomerConflictError, CustomerPhoneInUseError, CustomerValidationError, useCustomerApi } from '@/features/customers/api';
@@ -162,6 +164,40 @@ export function CustomerForm({
     }
   }
 
+  // 번호 합치기(수정 화면만). 확인 창을 열 때 남는 고객을 읽어 이름·번호·version을 보인다.
+  const [mergeTarget, setMergeTarget] = useState<Customer | null>(null);
+  const [merging, setMerging] = useState(false);
+  const [mergeFailed, setMergeFailed] = useState<string | null>(null);
+  const mergeKey = useRetryKey();
+  async function openMerge(customerId: string) {
+    setMergeFailed(null);
+    try {
+      const target = await api.get(customerId);
+      if (!target) return setFailed('rejected');
+      setMergeTarget(target);
+    } catch {
+      setFailed('failed');
+    }
+  }
+  async function merge() {
+    if (!initial || !mergeTarget) return;
+    setMerging(true);
+    setMergeFailed(null);
+    // 실제 API 고객은 늘 version이 있다. 메모리(가짜) 고객만 없을 수 있어 1로 둔다 — 메모리 merge는 version을 보지 않는다.
+    const request = { fromCustomerId: initial.id, fromCustomerVersion: initial.version ?? 1, customerVersion: mergeTarget.version ?? 1 };
+    try {
+      await api.merge(mergeTarget.id, request, { idempotencyKey: mergeKey.keyFor(JSON.stringify([mergeTarget.id, request])) });
+      mergeKey.settle();
+      navigate(`/customers/${mergeTarget.id}`, { replace: true });
+    } catch (err) {
+      if (!(err instanceof NetworkError)) mergeKey.settle();
+      setMergeFailed(err instanceof CustomerConflictError ? '그사이 고객 정보가 바뀌었어요. 화면을 새로 불러온 뒤 다시 시도해 주세요.'
+        : err instanceof NetworkError ? '합친 결과를 확인하지 못했어요. 다시 시도해 주세요.' : '합치지 못했어요. 다시 시도해 주세요.');
+    } finally {
+      setMerging(false);
+    }
+  }
+
   /** 숨김 고객 번호였을 때: 그 고객을 복구하고 상세로 간다. 이미 활성이면(다른 기기) 그대로 간다. */
   async function restoreAndOpen(customerId: string) {
     setSaving(true);
@@ -200,15 +236,22 @@ export function CustomerForm({
           label="전화번호"
           error={phoneTaken ? '이미 등록된 번호예요.' : errorText('phone')}
           extra={phoneTaken?.customerId && (
-            phoneTaken.active === false ? (
-              <button type="button" className="self-start text-sm font-semibold text-brand-text underline" onClick={() => restoreAndOpen(phoneTaken.customerId!)}>
-                복구하고 보기
-              </button>
-            ) : (
-              <Link to={`/customers/${phoneTaken.customerId}`} className="self-start text-sm font-semibold text-brand-text underline">
-                그 고객 보기
-              </Link>
-            )
+            <span className="flex flex-wrap gap-x-4 gap-y-1">
+              {phoneTaken.active === false ? (
+                <button type="button" className="text-sm font-semibold text-brand-text underline" onClick={() => restoreAndOpen(phoneTaken.customerId!)}>
+                  복구하고 보기
+                </button>
+              ) : (
+                <Link to={`/customers/${phoneTaken.customerId}`} className="text-sm font-semibold text-brand-text underline">
+                  그 고객 보기
+                </Link>
+              )}
+              {initial && (
+                <button type="button" className="text-sm font-semibold text-brand-text underline" onClick={() => openMerge(phoneTaken.customerId!)}>
+                  이 고객과 합치기
+                </button>
+              )}
+            </span>
           )}
         >
           {(p) => (
@@ -290,6 +333,33 @@ export function CustomerForm({
         </p>
       )}
 
+      {initial && mergeTarget && (
+        <AlertDialog.Root open onOpenChange={(open) => { if (!open && !merging) setMergeTarget(null); }}>
+          <AlertDialog.Backdrop />
+          <AlertDialog.Positioner>
+            <AlertDialog.Content>
+              <AlertDialog.Header>
+                <ConfirmTitle disabled={merging}>
+                  {mergeTarget.name}{mergeTarget.phone && `(${formatPhone(mergeTarget.phone)})`} 고객과 합칠까요?
+                </ConfirmTitle>
+                <AlertDialog.Description>
+                  {initial.name} 님의 예약·기록·지갑·문자를 {mergeTarget.name} 님에게 옮기고, {initial.name} 님은 숨겨요.
+                  {' '}지금 고친 내용은 저장되지 않아요. 되돌릴 수 없어요.
+                </AlertDialog.Description>
+                {mergeFailed && <p role="alert" className="text-sm text-critical-text">{mergeFailed}</p>}
+              </AlertDialog.Header>
+              <AlertDialog.Footer className="gap-[5px]">
+                <AlertDialog.Action asChild>
+                  <ActionButton variant="neutralWeak" size="large" flexGrow={1} disabled={merging}>그만두기</ActionButton>
+                </AlertDialog.Action>
+                <ActionButton variant="neutralSolid" size="large" flexGrow={1} loading={merging} onClick={() => void merge()}>
+                  합치기
+                </ActionButton>
+              </AlertDialog.Footer>
+            </AlertDialog.Content>
+          </AlertDialog.Positioner>
+        </AlertDialog.Root>
+      )}
     </form>
   );
   if (inDialog) {
