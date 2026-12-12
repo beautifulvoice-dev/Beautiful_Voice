@@ -41,6 +41,8 @@ function useEntries(): Entry[] {
     { title: '문자 양식', to: '/settings/templates' },
     // S7 장부 이관(rev.3.1 §9). 시안 문구: "고객 장부 가져오기 (CSV) · 기존 고객·선불금·티켓 일괄 등록".
     { title: '고객 장부 가져오기 (CSV)', to: '/settings/customer-import', detail: '기존 고객·선불금·횟수권 일괄 등록' },
+    // v2.6.2 W10 종이 장부 사진 판독. 설정 목록 정리는 W14가 한다 — 화면에 닿게 한 줄만.
+    { title: '종이 장부 가져오기 (사진)', to: '/settings/ledger-import', detail: '기존 종이 장부 사진을 읽어 표로 고친 뒤 반영' },
     // ASSUMPTION: 그 밖의 항목은 자리만(AI 반영 방식 M5·마이크 Phase 1 연동·내 정보) — 이번 범위 밖, 다음 스프린트.
     ...['AI 반영 방식', '마이크', '내 정보'].map((title) => ({ title })),
   ];
