@@ -9,10 +9,10 @@ import { Badge } from '@seed-design/react';
 import type { MouseEvent } from 'react';
 import {
   dayStart,
-  hourRange,
   hoursBase,
   isClosedDay,
   isShown,
+  offGridAppointments,
   outsideHours,
   overlapColumns,
   hasOverlap,
@@ -81,7 +81,8 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
   const hourPx = phone ? 64 : 48;
   const px = (min: number) => (min * hourPx) / 60;
   const byDay = days.map((d) => segmentsForDay(d, data));
-  const [h0, h1] = hourRange(byDay.flat(), hoursBase(days, data.businessHours));
+  // 격자는 영업시간 ±1시간으로 고정한다. 그 밖으로 걸친 예약은 날 칸 위·아래 줄로 보인다(QA-05 A안, 옵마 12/13).
+  const [h0, h1] = hoursBase(days, data.businessHours);
   const top = h0 * 60;
   const height = px((h1 - h0) * 60);
   const unassigned = byDay.some((segs) => segs.some((s) => s.staffId === UNASSIGNED_LANE));
@@ -168,7 +169,30 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
           if (s.kind === 'cleanup' && careIds.has(s.sourceId)) return null;
           return renderSegment(s, s.kind === 'care' ? cleanupById.get(s.sourceId) : undefined, columnsByDay[i]!.get(s.sourceId));
         })}
+        {offGridStrip(d, 'before', offGrid[i]!.before)}
+        {offGridStrip(d, 'after', offGrid[i]!.after)}
       </section>
+    );
+  };
+
+  const offGrid = byDay.map((segs) => offGridAppointments(segs, [h0, h1]));
+  // 영업시간 외 예약 줄: 격자 맨 위(이른 예약)·맨 아래(늦은 예약)에 겹쳐 둔다 — 보통 영업시간 ±1시간의 회색 칸 자리다. 누르면 예약 상세.
+  const offGridStrip = (d: string, side: 'before' | 'after', ids: readonly string[]) => {
+    const items = ids.map((id) => appt.get(id)!).sort((a, b) => a.startAt.localeCompare(b.startAt));
+    if (!items.length) return null;
+    return (
+      <div role="group" aria-label={`${Number(d.slice(8, 10))}일 영업시간 ${side === 'before' ? '전' : '후'} 예약 ${items.length}건`}
+        data-kind="off-grid" className={cn('absolute inset-x-0 z-[4] flex max-h-full flex-col gap-px overflow-y-auto bg-surface/90 p-0.5 text-[13px] shadow-sm',
+          side === 'before' ? 'top-0' : 'bottom-0')}>
+        <span className="px-1 font-semibold text-ink-soft">{side === 'before' ? '▲' : '▼'} 영업시간 외 예약 {items.length}건</span>
+        {items.map((a) => (
+          <button key={a.id} type="button" onClick={() => onOpen(a)}
+            className="flex min-w-0 gap-1 rounded px-1 py-0.5 text-left hover:bg-neutral-weak">
+            <span className="shrink-0 tabular-nums">{shopTime(Date.parse(a.startAt))}</span>
+            <b className="truncate font-bold text-ink">{a.customerName}</b>
+          </button>
+        ))}
+      </div>
     );
   };
 

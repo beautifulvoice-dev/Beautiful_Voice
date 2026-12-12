@@ -12,7 +12,7 @@ import { createMemoryCustomerApi, CustomerApiProvider, type CustomerApi } from '
 import {
   appointmentTimeText,
   forStaff,
-  hourRange,
+  offGridAppointments,
   overlapColumns,
   hoursBase,
   isClosedDay,
@@ -112,9 +112,15 @@ describe('캘린더 배치 규칙', () => {
     expect(segs.map((s) => [s.sourceId, s.staffId])).toEqual([['all', null], ['two', 's1'], ['two', 's2']]);
   });
 
-  it('세로 범위는 기본 9~21시, 밖의 조각이 있으면 넓힌다', () => {
-    expect(hourRange([])).toEqual([9, 21]);
-    expect(hourRange([{ kind: 'care', sourceId: 'a', fromMin: 8 * 60 + 30, toMin: 22 * 60 + 10, staffId: null }])).toEqual([8, 23]);
+  it('격자(9~21시) 밖으로 걸친 예약을 위·아래로 나눈다 — 시술 + 정리 한 덩어리, 차단은 빼고(QA-05)', () => {
+    const seg = (sourceId: string, kind: 'care' | 'cleanup' | 'block', fromMin: number, toMin: number) => ({ kind, sourceId, fromMin, toMin, staffId: null });
+    expect(offGridAppointments([], [9, 21])).toEqual({ before: [], after: [] });
+    expect(offGridAppointments([
+      seg('early', 'care', 8 * 60 + 30, 9 * 60 + 30),
+      seg('late', 'care', 20 * 60, 20 * 60 + 50), seg('late', 'cleanup', 20 * 60 + 50, 21 * 60 + 10),
+      seg('inside', 'care', 10 * 60, 11 * 60),
+      seg('block', 'block', 6 * 60, 23 * 60),
+    ], [9, 21])).toEqual({ before: ['early'], after: ['late'] });
   });
 });
 
@@ -270,6 +276,27 @@ describe('캘린더 화면', () => {
     const sunday = screen.getByRole('region', { name: '11월 22일' });
     expect(sunday).toHaveClass('bg-cal-closed');
     expect(sunday.querySelector('[data-kind="closed"]')).toHaveTextContent('정기 휴무');
+  });
+
+  it('영업시간 밖 예약 한 건 때문에 주 전체 격자가 늘어나지 않고, 날 칸 위·아래 "영업시간 외 예약" 줄에서 열린다(QA-05 A안)', async () => {
+    renderAt(
+      '/calendar?date=2026-11-18',
+      createMemoryCalendarApi({
+        staff: [{ id: 's1', name: '원장' }],
+        appointments: [
+          appt({ id: 'early', customerName: '새벽손님', startAt: '2026-11-17T21:00:00Z' }), // 11/18 06:00
+          appt({ id: 'late', customerName: '밤손님', startAt: '2026-11-18T14:00:00Z' }), // 11/18 23:00
+        ],
+        blocks: [],
+      }),
+    );
+    const wed = await screen.findByRole('region', { name: '11월 18일' });
+    expect(wed.style.height).toBe('576px'); // 9~21시 그대로
+    const before = within(wed).getByRole('group', { name: '18일 영업시간 전 예약 1건' });
+    expect(before).toHaveTextContent('영업시간 외 예약 1건');
+    expect(within(wed).getByRole('group', { name: '18일 영업시간 후 예약 1건' })).toHaveTextContent('23:00밤손님');
+    await userEvent.click(within(before).getByRole('button', { name: /새벽손님/ }));
+    expect(await screen.findByRole('dialog')).toHaveTextContent('새벽손님');
   });
 
   it('담당자가 1명이면 칩이 없다', async () => {

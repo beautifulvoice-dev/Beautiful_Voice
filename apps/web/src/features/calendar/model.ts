@@ -205,14 +205,25 @@ export function segmentsForDay(date: string, data: Pick<CalendarData, 'appointme
   return out;
 }
 
-/** 주간 보기의 세로 범위(분). 기본 9~21시, 그 밖 조각이 있으면 시간 단위로 넓힌다. */
-export function hourRange(segments: readonly Segment[], base: [number, number] = [9, 21]): [number, number] {
-  let [from, to] = base;
+/**
+ * 주간 격자 밖으로 나가는 예약(QA-05, ASSUMPTION: 옵마 결정 12/13 A안). 격자는 영업시간 범위(hoursBase)로 고정하고,
+ * 그 위·아래로 걸친 예약은 날마다 "영업시간 외 예약" 줄로 따로 보인다 — 한 건 때문에 주 전체가 늘어나지 않게.
+ * 예약 하나를 시술 + 정리 한 덩어리로 본다. 격자 안에 걸친 부분은 격자에도 그대로 그린다.
+ */
+export function offGridAppointments(segments: readonly Segment[], [fromHour, toHour]: [number, number]): { before: string[]; after: string[] } {
+  const span = new Map<string, [number, number]>();
   for (const s of segments) {
-    from = Math.min(from, Math.floor(s.fromMin / 60));
-    to = Math.max(to, Math.ceil(s.toMin / 60));
+    if (s.kind === 'block') continue;
+    const [f, t] = span.get(s.sourceId) ?? [s.fromMin, s.toMin];
+    span.set(s.sourceId, [Math.min(f, s.fromMin), Math.max(t, s.toMin)]);
   }
-  return [from, to];
+  const before: string[] = [];
+  const after: string[] = [];
+  for (const [id, [f, t]] of span) {
+    if (f < fromHour * 60) before.push(id);
+    if (t > toHour * 60) after.push(id);
+  }
+  return { before, after };
 }
 
 /**
