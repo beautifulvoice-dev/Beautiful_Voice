@@ -1,7 +1,7 @@
 import type {
   Appointment, AppointmentListResponse, AppointmentSaved, AppointmentStatus, AppointmentStatusPatch, BookingWarning,
-  CustomerAppointment, CustomerAppointmentListResponse, RevertibleAppointment, RevertibleAppointmentListResponse, UndoBlockedDetails,
-  VisitDeduction,
+  ConfirmationSmsPlan, CustomerAppointment, CustomerAppointmentListResponse, RevertibleAppointment, RevertibleAppointmentListResponse,
+  UndoBlockedDetails, VisitDeduction,
 } from '@bv/contracts';
 import { changeStatus, OCCUPYING } from '@bv/scheduling/appointment-status';
 import type { Closure, Interval, ShopHours } from '@bv/scheduling/booking';
@@ -14,6 +14,7 @@ import { readCalendarRange } from '../common/calendar-range';
 import { decodeTimestampCursor, parseLimit, toPage, type CursorPosition } from '../common/pagination';
 import { lockShopWrites } from '../common/shop-lock';
 import type { SourceChannel } from '../common/source-channel';
+import { planBookingConfirmation } from '../sms/booking-confirmation';
 import { cancelPreVisit } from '../sms/cancel-pre-visit';
 import { syncPreVisit } from '../sms/pre-visit-sync';
 import { dismissPendingCompletion, lockPendingCompletion, revertCompletedCycle } from '../completion/appointment-card';
@@ -160,12 +161,15 @@ export class AppointmentM1Service {
   /**
    * source는 서버가 정한 출처(M12-R8, 설계 22 D8). 만든 뒤에는 바꾸지 않는다(D3).
    * revertible: 카드 수락·바로 반영 경로만 켠다 — 등록 때 DB 시각 + 24시간을 되돌리기 기한으로 남긴다(D-118, 설계 24 D4).
+   * 본문에 sendConfirmation이 있으면(손 입력, M7-F2·D-34) 같은 트랜잭션에서 등록 확정 문자를 잡거나 건너뛴 이유를 남긴다.
+   * 사전 안내를 먼저 맞춰야 "사전 안내가 30분 안에 나감"(M7-R4)을 본다. 카드 수락 경로는 본문 없이 엔진을 직접 부른다.
+   * ASSUMPTION: 본문에 sendConfirmation이 없으면 확정 문자를 만들지 않는다 — 스위치를 모르는 옛 화면·앱이 갑자기 문자를 보내지 않게.
    */
   async create(
     client: PoolClient, shopId: string, input: unknown, source: SourceChannel, aiAppliedAt: Date | null = null,
     options: { revertible?: boolean } = {},
   ): Promise<AppointmentSaved> {
-    const { values } = readInput(input, 'create');
+    const { values, sendConfirmation } = readInput(input, 'create');
     // 업무 조회 전에 매장 쓰기 잠금 — 차단 등록과 순서를 맞춘다(Q3). 이후 조회는 먼저 커밋된 예약·차단을 본다.
     await lockShopWrites(client, shopId);
     const { next, warnings } = await planCreate(client, shopId, values);
@@ -180,7 +184,9 @@ export class AppointmentM1Service {
       [shopId, next.customerId, next.menuId, next.staffId, next.start, next.durationMin, next.cleanupMin, next.memo, source,
         options.revertible === true]);
     await syncPreVisit(client, shopId, row!.id, aiAppliedAt);
-    return saved(await this.find(client, shopId, row!.id), warnings);
+    const confirmationSms = sendConfirmation === null ? undefined
+      : await planBookingConfirmation(client, shopId, row!.id, { send: sendConfirmation, aiAppliedAt });
+    return saved(await this.find(client, shopId, row!.id), warnings, confirmationSms);
   }
 
   /** 일반 수정은 보낸 필드만 바꾼다. 상태 변경은 setStatus에서 처리한다. */
@@ -368,7 +374,9 @@ const ISO = /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d{1,3}
 // 겹침·차단·영업시간·휴무 판정에 고객은 쓰지 않는다. 보내면 등록과 같이 형식·소속을 검사한다.
 type InputMode = 'create' | 'preview-new' | 'patch' | 'preview-edit';
 
-function readInput(input: unknown, mode: InputMode): { values: Partial<Fields>; version: number | null; appointmentId: string | null } {
+function readInput(input: unknown, mode: InputMode): {
+  values: Partial<Fields>; version: number | null; appointmentId: string | null; sendConfirmation: boolean | null;
+} {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) throw invalid([{ field: '', code: 'INVALID_SHAPE' }]);
   const body = input as Record<string, unknown>;
   const errors: FieldError[] = [];
@@ -376,7 +384,9 @@ function readInput(input: unknown, mode: InputMode): { values: Partial<Fields>; 
   const create = mode === 'create' || mode === 'preview-new';
   const given = (k: string) => body[k] !== undefined;
   const need = (k: string) => { if (create) errors.push({ field: k, code: 'REQUIRED' }); };
-  const extra = mode === 'patch' ? ['version'] : mode === 'preview-edit' ? ['version', 'appointmentId'] : [];
+  // sendConfirmation: 원장의 확정 문자 스위치(D-34 등록, D-79 시간 옮기기). 저장에만 받고 미리 보기에는 없다.
+  const extra = mode === 'patch' ? ['version', 'sendConfirmation'] : mode === 'create' ? ['sendConfirmation']
+    : mode === 'preview-edit' ? ['version', 'appointmentId'] : [];
   // 상태(status) 등 모르는 칸은 조용히 무시하지 않고 거부한다 — 바뀐 줄 알고 넘어가지 않게.
   for (const k of Object.keys(body)) if (!BODY_FIELDS.includes(k) && !extra.includes(k)) errors.push({ field: k, code: 'UNKNOWN_FIELD' });
 
@@ -423,8 +433,13 @@ function readInput(input: unknown, mode: InputMode): { values: Partial<Fields>; 
     if (typeof v === 'string' && UUID.test(v)) appointmentId = v.toLowerCase();
     else errors.push({ field: 'appointmentId', code: 'INVALID_ID' });
   }
+  let sendConfirmation: boolean | null = null;
+  if (given('sendConfirmation') && extra.includes('sendConfirmation')) {
+    if (typeof body.sendConfirmation === 'boolean') sendConfirmation = body.sendConfirmation;
+    else errors.push({ field: 'sendConfirmation', code: 'INVALID_TYPE' });
+  }
   if (errors.length > 0) throw invalid(errors);
-  return { values, version, appointmentId };
+  return { values, version, appointmentId, sendConfirmation };
 }
 
 export function parseInstant(value: unknown): Date | null {
@@ -583,8 +598,8 @@ function toAppointment(r: ViewRow, blockedBy: string[] = [], overlappingAppointm
   };
 }
 
-function saved(appointment: Appointment, warnings: BookingWarning[]): AppointmentSaved {
-  return { ...appointment, warnings };
+function saved(appointment: Appointment, warnings: BookingWarning[], confirmationSms?: ConfirmationSmsPlan): AppointmentSaved {
+  return confirmationSms ? { ...appointment, warnings, confirmationSms } : { ...appointment, warnings };
 }
 
 export function invalid(fields: FieldError[]): ApiError<'VALIDATION_FAILED'> {
