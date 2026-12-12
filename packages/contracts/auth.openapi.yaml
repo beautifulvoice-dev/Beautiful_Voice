@@ -107,6 +107,91 @@ paths:
                   revokedAll: {type: boolean}
         '403': {$ref: '#/components/responses/Error'}
         '503': {$ref: '#/components/responses/Error'}
+  /api/auth/app-pairing-codes:
+    post:
+      summary: Make a one-time app pairing code for the signed-in owner (web only, design 35)
+      description: |
+        Web cookie only, from the web origin (403 INVALID_ORIGIN). An app Bearer request gets 403 FORBIDDEN.
+        Eight digits, valid 10 minutes, used once. Each owner has at most one live code: a new code replaces the old one.
+        Consent is not required (D-131: consent happens in the app after pairing).
+        Idempotency-Key is not replayed: the code is never stored as plain text, so a retry simply makes a new code.
+        Success and failure are always {success, data, error}.
+      security: [{ownerSession: []}]
+      responses:
+        '201':
+          description: Code made. Show it as two groups of four digits.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data, error]
+                properties:
+                  success: {const: true}
+                  data:
+                    type: object
+                    required: [appPairingCode]
+                    properties:
+                      appPairingCode:
+                        type: object
+                        required: [code, expiresAt]
+                        properties:
+                          code: {type: string, pattern: '^[0-9]{8}$'}
+                          expiresAt: {type: string, format: date-time}
+                  error: {type: 'null'}
+        '401': {$ref: '#/components/responses/EnvelopeError'}
+        '403': {$ref: '#/components/responses/EnvelopeError'}
+        '503': {$ref: '#/components/responses/EnvelopeError'}
+  /api/auth/app-sessions:
+    post:
+      summary: Exchange a pairing code for an app session token (before login, no Bearer, design 35)
+      description: |
+        Uses the code once and opens an app session (D-134: extended to 90 days after the last use, no token refresh D-141).
+        Pairing again with the same installId in the same shop revokes that device's previous app session (D-140). Other devices and the web stay signed in.
+        A wrong, expired or used code is 401 PAIRING_INVALID (not told apart). Five failures from one client address within 15 minutes lock it: 429 PAIRING_LOCKED.
+        Idempotency-Key is not replayed: the token is never stored as plain text. If the response is lost, make a new code on the web.
+        The shop name comes from GET /api/shop with the new token.
+        Success and failure are always {success, data, error}.
+      security: [{}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, installId, edition, appVersion, versionCode]
+              properties:
+                code: {type: string, description: Eight digits from the web settings screen}
+                installId: {type: string, pattern: '^[A-Za-z0-9_-]{16,64}$', description: Random value made at install. Not a hardware id. A reinstall is a new device.}
+                edition: {enum: [full, play, mini]}
+                appVersion: {type: string, pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'}
+                versionCode: {type: integer, minimum: 1, maximum: 2147483647}
+                osRelease: {type: [string, 'null'], minLength: 1, maxLength: 40}
+      responses:
+        '201':
+          description: App session opened
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data, error]
+                properties:
+                  success: {const: true}
+                  data:
+                    type: object
+                    required: [appSession]
+                    properties:
+                      appSession:
+                        type: object
+                        required: [token, expiresAt, deviceId]
+                        properties:
+                          token: {type: string, pattern: '^[A-Za-z0-9_-]{43}$', description: 'Send as Authorization: Bearer. Only the app keeps it; the server stores its hash.'}
+                          expiresAt: {type: string, format: date-time}
+                          deviceId: {type: string, format: uuid}
+                  error: {type: 'null'}
+        '401': {$ref: '#/components/responses/EnvelopeError'}
+        '422': {$ref: '#/components/responses/EnvelopeError'}
+        '429': {$ref: '#/components/responses/EnvelopeError'}
+        '503': {$ref: '#/components/responses/EnvelopeError'}
   /api/shop:
     get:
       summary: Read the signed-in owner's shop (session address; the shop comes from the session, not the path)
@@ -138,6 +223,17 @@ components:
       description: Request could not be completed
       content:
         application/json: {schema: {$ref: '#/components/schemas/Error'}}
+    EnvelopeError:
+      description: Always {success:false, data:null, error}
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [success, data, error]
+            properties:
+              success: {const: false}
+              data: {type: 'null'}
+              error: {$ref: '#/components/schemas/Error'}
     NegotiatedError:
       description: 'Accept가 application/vnd.beautifulvoice.envelope+json이면 {success:false, data:null, error}, 아니면 {code, message, details}'
       content:
