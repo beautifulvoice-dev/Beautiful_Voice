@@ -139,6 +139,7 @@ test('version이 지금과 다르면 409 VERSION_CONFLICT, 아무것도 옮기�
   const done = await appointment(shopA, from.id);
   const res = await post(to.id, { fromCustomerId: from.id, fromCustomerVersion: from.version + 1, customerVersion: to.version });
   assert.deepEqual(failure(res), [409, false, null, 'VERSION_CONFLICT']);
+  assert.deepEqual(res.body.error.details, { fromCustomerVersion: from.version, customerVersion: to.version });
   assert.equal(await owner('appointment', done), from.id);
 });
 
@@ -151,6 +152,15 @@ test('홈 고르기 카드로 합치면 카드는 해결되고, 원래 완료 �
   assert.equal(res.body.data.moved.cards, 2);
   assert.deepEqual(await card(choiceId), { customer_id: to.id, status: 'resolved', failure_reason: null });
   assert.deepEqual(await card(sourceId), { customer_id: to.id, status: 'pending', failure_reason: null });
+});
+
+test('고객 화면에서(카드 없이) 합쳐도 두 고객 사이의 대기 중 고르기 카드는 해결된다', async () => {
+  const from = await customer(shopA);
+  const to = await customer(shopA, { phone: '01000008010' });
+  const { choiceId } = await choiceCard(shopA, from.id, to.id);
+  const res = await post(to.id, { fromCustomerId: from.id, fromCustomerVersion: from.version, customerVersion: to.version });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await card(choiceId), { customer_id: to.id, status: 'resolved', failure_reason: null });
 });
 
 test('카드가 생긴 뒤 고객이 바뀌었으면 카드를 failed(target_changed)로 닫고 409 TARGET_CHANGED', async () => {
