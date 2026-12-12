@@ -51,7 +51,11 @@ BEGIN
   GET DIAGNOSTICS n_appointments = ROW_COUNT;
   UPDATE crm.customer_notes SET customer_id = to_id WHERE shop_id = target_shop AND customer_id = from_id;
   GET DIAGNOSTICS n_notes = ROW_COUNT;
-  UPDATE crm.action_cards SET customer_id = to_id WHERE shop_id = target_shop AND customer_id = from_id;
+  -- 합치기를 부른 고르기 카드(choice)는 남는 고객과 부딪혔다고 적혀 있다. 옮기면 자기 자신과 부딪힌 카드가 되므로
+  -- 부딪힌 쪽을 옮겨 간 고객으로 바꿔 적는다("이 번호가 그 고객과 겹쳤다"는 기록은 그대로).
+  UPDATE crm.action_cards SET customer_id = to_id,
+         conflicting_customer_id = CASE WHEN conflicting_customer_id = to_id THEN from_id ELSE conflicting_customer_id END
+   WHERE shop_id = target_shop AND customer_id = from_id;
   GET DIAGNOSTICS n_cards = ROW_COUNT;
   UPDATE crm.sms_messages SET customer_id = to_id WHERE shop_id = target_shop AND customer_id = from_id;
   GET DIAGNOSTICS n_sms = ROW_COUNT;

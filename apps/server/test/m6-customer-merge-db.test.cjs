@@ -100,6 +100,21 @@ test('합치기는 표 6개를 한 번에 옮기고, 숨긴 남는 고객을 되
   assert.deepEqual([gone.active, gone.hidden], [false, true]);
 });
 
+test('합치기를 부른 고르기 카드도 옮겨지고, 부딪힌 고객은 옮겨 간 쪽으로 바뀌어 적힌다', async () => {
+  const from = await customer(shopA);
+  const to = await customer(shopA, { phone: '01000007005' });
+  const { appointmentId } = await history(shopA, from.id);
+  const { rows: [source] } = await admin.query("SELECT id FROM crm.action_cards WHERE customer_id = $1 AND kind = 'completion_cycle'", [from.id]);
+  const { rows: [choice] } = await admin.query(
+    `INSERT INTO crm.action_cards (shop_id, customer_id, appointment_id, appointment_version, cycle_seq, kind, available_at,
+       source_action_card_id, follow_up_reason, conflicting_customer_id)
+     VALUES ($1, $2, $3, 1, 1, 'choice', now(), $4, 'merge_customers', $5) RETURNING id`, [shopA, from.id, appointmentId, source.id, to.id]);
+  const result = await merge(shopA, from, to);
+  assert.equal(result.moved.cards, 2);
+  const { rows: [card] } = await admin.query('SELECT customer_id, conflicting_customer_id FROM crm.action_cards WHERE id = $1', [choice.id]);
+  assert.deepEqual(card, { customer_id: to.id, conflicting_customer_id: from.id });
+});
+
 test('남는 고객에 대표 횟수권이 없으면 옮겨 온 대표가 그대로 대표다', async () => {
   const from = await customer(shopA);
   const to = await customer(shopA, { phone: '01000007002' });
