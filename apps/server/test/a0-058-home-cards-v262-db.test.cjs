@@ -26,7 +26,7 @@ before(async () => {
 after(async () => {
   try {
     await db.onModuleDestroy();
-    for (const table of ['event_log', 'card_outcomes', 'action_cards', 'inbound_contact', 'appointment', 'customer']) {
+    for (const table of ['event_log', 'action_cards', 'inbound_contact', 'appointment', 'customer']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
@@ -181,10 +181,13 @@ test('원장이 문의 카드를 치우면 이유를 적고 치우는 중 → 1�
   assert.deepEqual(row, { status: 'dismissed', dismiss_reason: 'user', owner_dismiss_reason: 'not_booking' });
 });
 
-test('카드 결과는 변경·취소·손님 묻기도 받는다', async () => {
-  await admin.query("INSERT INTO crm.card_outcomes (shop_id, card_id, outcome, card_kind, actor) VALUES ($1, $2, 'dismissed', 'booking_change', 'owner')",
-    [shop, randomUUID()]);
-  await assert.rejects(
-    admin.query("INSERT INTO crm.card_outcomes (shop_id, card_id, outcome, card_kind, actor) VALUES ($1, $2, 'dismissed', 'follow_up', 'owner')",
-      [shop, randomUUID()]), { code: '23514' });
+test('카드 결과는 변경·취소·손님 묻기도 받고(066 카드 줄), 후속 조치에는 붙지 않는다', async () => {
+  const change = await card({ kind: 'booking_change', contact_id: await contact() });
+  await admin.query(`UPDATE crm.action_cards SET outcome = 'dismissed', outcome_actor = 'owner', outcome_channel = 'sms',
+    outcome_decided_at = now() WHERE id = $1`, [change.id]);
+  const { rows: [view] } = await admin.query('SELECT card_kind, outcome FROM crm.card_outcomes WHERE card_id = $1', [change.id]);
+  assert.deepEqual(view, { card_kind: 'booking_change', outcome: 'dismissed' });
+  const followUp = await card({ kind: 'follow_up', expires_at: null, payload: payload({ reason: 'naver_apply_failed', jobId: randomUUID() }) });
+  await assert.rejects(admin.query(`UPDATE crm.action_cards SET outcome = 'dismissed', outcome_actor = 'owner',
+    outcome_decided_at = now() WHERE id = $1`, [followUp.id]), { code: '23514', constraint: 'action_cards_outcome_kind' });
 });

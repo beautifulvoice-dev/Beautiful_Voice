@@ -21,7 +21,7 @@ before(async () => {
 after(async () => {
   try {
     await database.onModuleDestroy();
-    for (const table of ['card_outcomes', 'event_log']) {
+    for (const table of ['event_log', 'action_cards', 'inbound_contact']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
@@ -35,17 +35,32 @@ const customer = { kind: 'customer', customerId: randomUUID() };
 const menuA = randomUUID();
 const menuB = randomUUID();
 const v1 = { customer, date: '2026-12-10', time: '14:00', durationMin: 60, menuId: menuA };
-const accepted = (input) => ({
-  outcome: 'accepted', cardId: randomUUID(), cardKind: 'booking', actor: 'owner', contactId: randomUUID(), channel: 'sms',
-  seenVersion: 1, initial: v1, seen: v1, final: v1, finalRef: { kind: 'appointment', id: randomUUID(), version: 1 },
-  acceptSurface: 'web', ...input,
-});
+// 결과는 카드 줄에 남으므로(066) 카드가 먼저 있어야 한다. withContact면 받은 연락에서 생긴 카드.
+const newCard = async ({ withContact = false, kind = 'booking_registration', shopId = shop } = {}) => {
+  let contactId = null;
+  if (withContact) {
+    contactId = (await admin.query(`INSERT INTO crm.inbound_contact (shop_id, client_contact_id, channel, occurred_at, raw_text)
+      VALUES ($1, $2, 'sms', now(), '합성 문의') RETURNING id`, [shopId, randomUUID()])).rows[0].id;
+  }
+  const { rows: [row] } = await admin.query(`INSERT INTO crm.action_cards (shop_id, kind, available_at, contact_id, expires_at, payload)
+    VALUES ($1, $2, now(), $3, now() + interval '1 day', $4) RETURNING id`,
+  [shopId, kind, contactId, { summary: '합성 카드', receivedAt: new Date().toISOString() }]);
+  return { cardId: row.id, contactId };
+};
+const accepted = async (input) => {
+  const { cardId, contactId } = await newCard({ withContact: true });
+  return {
+    outcome: 'accepted', cardId, cardKind: 'booking', actor: 'owner', contactId, channel: 'sms',
+    seenVersion: 1, initial: v1, seen: v1, final: v1, finalRef: { kind: 'appointment', id: randomUUID(), version: 1 },
+    acceptSurface: 'web', ...input,
+  };
+};
 const outcomeRow = (cardId) => admin.query('SELECT * FROM crm.card_outcomes WHERE shop_id = $1 AND card_id = $2', [shop, cardId])
   .then((r) => r.rows[0]);
 
 test('1판 14시 → 2판 15시, 2판을 보고 15시로 수락: 본 판 기준 그대로, 처음 제안 기준 시각 고침 — 값 넷이 남고 처음 제안은 안 덮인다 (ST-M12-5·25)', async () => {
   const v2 = { ...v1, time: '15:00' };
-  const input = accepted({ seenVersion: 2, seen: v2, final: v2, acceptSurface: 'notification', elapsedMs: 42000 });
+  const input = await accepted({ seenVersion: 2, seen: v2, final: v2, acceptSurface: 'notification', elapsedMs: 42000 });
   const result = await database.withShop(shop, (tx) => recordCardOutcome(tx, shop, input));
   assert.deepEqual(result, { outcome: 'accepted_as_is', editedFields: [] });
 
@@ -73,9 +88,9 @@ test('1판 14시 → 2판 15시, 2판을 보고 15시로 수락: 본 판 기준 
 });
 
 test('값이 있던 메뉴를 바꿔 수락하면 고쳐서 수락, 빈 메뉴를 채우면 그대로 (AC-M12-11·12)', async () => {
-  const edited = accepted({ final: { ...v1, menuId: menuB } });
+  const edited = await accepted({ final: { ...v1, menuId: menuB } });
   const emptyMenu = { ...v1, menuId: null };
-  const filled = accepted({ initial: emptyMenu, seen: emptyMenu, final: v1 });
+  const filled = await accepted({ initial: emptyMenu, seen: emptyMenu, final: v1 });
   await database.withShop(shop, async (tx) => {
     assert.deepEqual(await recordCardOutcome(tx, shop, edited), { outcome: 'accepted_edited', editedFields: ['menu'] });
     assert.deepEqual(await recordCardOutcome(tx, shop, filled), { outcome: 'accepted_as_is', editedFields: [] });
@@ -84,7 +99,7 @@ test('값이 있던 메뉴를 바꿔 수락하면 고쳐서 수락, 빈 메뉴�
 });
 
 test('치움·만료·대체는 값 없이 결과만 남는다. 원장 명령 카드는 받은 연락 없이 카드 ID가 trace다', async () => {
-  const cardId = randomUUID();
+  const { cardId } = await newCard({ kind: 'inquiry' });
   await database.withShop(shop, (tx) => recordCardOutcome(tx, shop, { outcome: 'expired', cardId, cardKind: 'inquiry', actor: 'system' }));
   const row = await outcomeRow(cardId);
   assert.equal(row.outcome, 'expired');
@@ -96,42 +111,44 @@ test('치움·만료·대체는 값 없이 결과만 남는다. 원장 명령 �
 });
 
 test('3초 실행 취소한 치움은 결과에서 지워지고, 다른 결과는 지울 수 없다 (ST-M12-8·11)', async () => {
-  const dismissed = randomUUID();
-  const expired = randomUUID();
+  const { cardId: dismissed } = await newCard();
+  const { cardId: expired } = await newCard();
   await database.withShop(shop, async (tx) => {
     await recordCardOutcome(tx, shop, { outcome: 'dismissed', cardId: dismissed, cardKind: 'booking', actor: 'owner' });
     await recordCardOutcome(tx, shop, { outcome: 'expired', cardId: expired, cardKind: 'booking', actor: 'system' });
   });
   assert.equal(await database.withShop(shop, (tx) => undoCardDismissal(tx, shop, dismissed)), true);
   assert.equal(await outcomeRow(dismissed), undefined);
-  // 앱 역할은 치움 아닌 결과를 지우지 못한다(RESTRICTIVE 정책) — 직접 지워도 0줄.
-  const { rowCount } = await database.withShop(shop, (tx) => tx.query(
-    'DELETE FROM crm.card_outcomes WHERE shop_id = $1 AND card_id = $2', [shop, expired]));
-  assert.equal(rowCount, 0);
+  // 치움 아닌 결과는 지우지 못한다 — 직접 비워도 DB가 막는다(066 action_cards_outcome_final).
+  await assert.rejects(database.withShop(shop, (tx) => tx.query(
+    'UPDATE crm.action_cards SET outcome = NULL, outcome_actor = NULL, outcome_decided_at = NULL WHERE shop_id = $1 AND id = $2',
+    [shop, expired])), { code: '23514', constraint: 'action_cards_outcome_final' });
+  assert.equal(await database.withShop(shop, (tx) => undoCardDismissal(tx, shop, expired)), false);
   assert.equal((await outcomeRow(expired)).outcome, 'expired');
 });
 
 test('1분 지난 치움은 실행 취소로도 지워지지 않는다 — 치움 숫자를 DB가 지킨다', async () => {
-  const old = randomUUID();
-  await database.withShop(shop, (tx) =>
-    recordCardOutcome(tx, shop, { outcome: 'dismissed', cardId: old, cardKind: 'booking', actor: 'owner' }));
-  await admin.query("UPDATE crm.card_outcomes SET decided_at = clock_timestamp() - interval '2 minutes' WHERE shop_id = $1 AND card_id = $2", [shop, old]);
+  const { cardId: old } = await newCard();
+  await admin.query(`UPDATE crm.action_cards SET outcome = 'dismissed', outcome_actor = 'owner',
+    outcome_decided_at = clock_timestamp() - interval '2 minutes' WHERE shop_id = $1 AND id = $2`, [shop, old]);
   assert.equal(await database.withShop(shop, (tx) => undoCardDismissal(tx, shop, old)), false);
   assert.equal((await outcomeRow(old)).outcome, 'dismissed');
 });
 
 test('결과는 카드마다 하나이고 고칠 수 없다', async () => {
-  const input = accepted();
+  const input = await accepted();
   await database.withShop(shop, (tx) => recordCardOutcome(tx, shop, input));
   await assert.rejects(database.withShop(shop, (tx) => recordCardOutcome(tx, shop, { ...input, outcome: 'dismissed' })),
-    { code: '23505' });
+    { code: '23514', constraint: 'action_cards_outcome_final' });
   await assert.rejects(database.withShop(shop, (tx) => tx.query(
-    "UPDATE crm.card_outcomes SET outcome = 'accepted_edited' WHERE shop_id = $1 AND card_id = $2", [shop, input.cardId])),
-  { code: '42501' });
+    "UPDATE crm.action_cards SET outcome = 'accepted_edited' WHERE shop_id = $1 AND id = $2", [shop, input.cardId])),
+  { code: '23514', constraint: 'action_cards_outcome_final' });
+  await assert.rejects(database.withShop(shop, (tx) => tx.query('UPDATE crm.card_outcomes SET outcome = NULL')), { code: '42501' },
+    '호환 뷰는 읽기 전용');
 });
 
 test('버전 충돌로 롤백된 수락은 결과가 남지 않는다 (ST-M12-10)', async () => {
-  const input = accepted();
+  const input = await accepted();
   await assert.rejects(database.withShop(shop, async (tx) => {
     await recordCardOutcome(tx, shop, input);
     throw Object.assign(new Error('synthetic version conflict'), { status: 409 });
@@ -140,11 +157,12 @@ test('버전 충돌로 롤백된 수락은 결과가 남지 않는다 (ST-M12-10
 });
 
 test('비교 칸에 이름·번호·모르는 칸은 DB가 거절한다 (ST-M12-18)', async () => {
-  const insert = (fields) => admin.query(`
-    INSERT INTO crm.card_outcomes (shop_id, card_id, outcome, card_kind, actor, seen_version, initial_fields, seen_fields,
-      final_fields, edited_fields, edited_fields_vs_initial, final_ref)
-    VALUES ($1, $2, 'accepted_as_is', 'booking', 'owner', 1, $3, $3, $3, '{}', '{}', $4)`,
-  [shop, randomUUID(), JSON.stringify(fields), { kind: 'appointment', id: randomUUID() }]);
+  const insert = async (fields) => admin.query(`
+    UPDATE crm.action_cards SET outcome = 'accepted_as_is', outcome_actor = 'owner', outcome_decided_at = now(),
+      outcome_seen_version = 1, outcome_initial_fields = $3, outcome_seen_fields = $3, outcome_final_fields = $3,
+      outcome_edited_fields = '{}', outcome_edited_vs_initial = '{}', outcome_final_ref = $4
+    WHERE shop_id = $1 AND id = $2`,
+  [shop, (await newCard()).cardId, JSON.stringify(fields), { kind: 'appointment', id: randomUUID() }]);
   const bad = [
     { ...v1, name: 'Synthetic Name' },
     { ...v1, customer: { ...customer, name: 'Synthetic Name' } },
@@ -161,29 +179,28 @@ test('비교 칸에 이름·번호·모르는 칸은 DB가 거절한다 (ST-M12-
 });
 
 test('수락만 값 넷을 갖고, 그대로/고쳐서와 고친 칸이 어긋나면 거절한다', async () => {
-  const base = [shop, randomUUID()];
-  await assert.rejects(admin.query(
-    "INSERT INTO crm.card_outcomes (shop_id, card_id, outcome, card_kind, actor) VALUES ($1, $2, 'accepted_as_is', 'booking', 'owner')", base),
+  const set = async (sql, params = [], card = {}) => admin.query(
+    `UPDATE crm.action_cards SET ${sql} WHERE shop_id = $1 AND id = $2`, [shop, (await newCard(card)).cardId, ...params]);
+  await assert.rejects(set("outcome = 'accepted_as_is', outcome_actor = 'owner', outcome_decided_at = now()"), { code: '23514' });
+  await assert.rejects(set("outcome = 'dismissed', outcome_actor = 'owner', outcome_decided_at = now(), outcome_seen_version = 1"),
+    { code: '23514' });
+  await assert.rejects(set(`outcome = 'accepted_as_is', outcome_actor = 'owner', outcome_decided_at = now(), outcome_seen_version = 1,
+      outcome_initial_fields = $3, outcome_seen_fields = $3, outcome_final_fields = $3, outcome_edited_fields = '{menu}',
+      outcome_edited_vs_initial = '{}', outcome_final_ref = $4`, [JSON.stringify(v1), { kind: 'appointment', id: randomUUID() }]),
   { code: '23514' });
-  await assert.rejects(admin.query(
-    "INSERT INTO crm.card_outcomes (shop_id, card_id, outcome, card_kind, actor, seen_version) VALUES ($1, $2, 'dismissed', 'booking', 'owner', 1)", base),
-  { code: '23514' });
-  await assert.rejects(admin.query(`
-    INSERT INTO crm.card_outcomes (shop_id, card_id, outcome, card_kind, actor, seen_version, initial_fields, seen_fields,
-      final_fields, edited_fields, edited_fields_vs_initial, final_ref)
-    VALUES ($1, $2, 'accepted_as_is', 'booking', 'owner', 1, $3, $3, $3, '{menu}', '{}', $4)`,
-  [...base, JSON.stringify(v1), { kind: 'appointment', id: randomUUID() }]), { code: '23514' });
-  await assert.rejects(admin.query(
-    "INSERT INTO crm.card_outcomes (shop_id, card_id, outcome, card_kind, actor, contact_id) VALUES ($1, $2, 'expired', 'booking', 'system', $3)",
-    [...base, randomUUID()]), { code: '23514' }, '받은 연락 카드는 채널이 있어야 한다');
+  await assert.rejects(set("outcome = 'expired', outcome_actor = 'system', outcome_decided_at = now()", [], { withContact: true }),
+    { code: '23514' }, '받은 연락 카드는 채널이 있어야 한다');
+  await assert.rejects(set("outcome = 'expired', outcome_actor = 'system', outcome_decided_at = now()", [],
+    { kind: 'follow_up' }).catch((e) => { throw e; }), { code: '23514' }, '후속 조치 카드는 결과를 갖지 않는다');
 });
 
 test('다른 매장의 결과는 보이지 않고, 다른 매장 이름으로 남길 수 없다', async () => {
-  const input = accepted();
+  const input = await accepted();
   await database.withShop(shop, (tx) => recordCardOutcome(tx, shop, input));
   const { rows } = await database.withShop(otherShop, (tx) => tx.query('SELECT card_id FROM crm.card_outcomes WHERE card_id = $1', [input.cardId]));
   assert.equal(rows.length, 0);
-  await assert.rejects(database.withShop(shop, (tx) => recordCardOutcome(tx, otherShop, accepted())));
+  const foreign = await accepted();
+  await assert.rejects(database.withShop(shop, (tx) => recordCardOutcome(tx, otherShop, foreign)));
 });
 
 test('수락 위치는 웹·앱·폰 알림 셋 중 하나이고, 수락 사건에만 붙는다 (D-135)', async () => {
