@@ -139,10 +139,10 @@ describe('종이 장부 사진 가져오기', () => {
 });
 
 describe('판독 HTTP 어댑터', () => {
-  it('multipart로 사진·읽는 법·서약을 보내고 Idempotency-Key를 붙이며, 공통 응답을 푼다', async () => {
+  it('multipart로 사진·읽는 법·서약을 보내고 Idempotency-Key를 붙이며, application/json 공통 응답을 푼다', async () => {
     const fetcher = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async () => new Response(
       JSON.stringify({ success: true, data: { ledgerExtract: extracted }, error: null }),
-      { status: 200, headers: { 'Content-Type': 'application/vnd.beautifulvoice.envelope+json' } },
+      { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8' } }, // 서버가 실제로 보내는 형식
     ));
     const result = await createHttpLedgerImportApi(createHttp(fetcher)).extract({ photos, tallyRule: 'strokes_used' }, 'key-1');
     expect(result).toEqual(extracted);
@@ -155,5 +155,18 @@ describe('판독 HTTP 어댑터', () => {
     expect(body.getAll('photos')).toHaveLength(3);
     expect(body.get('tallyRule')).toBe('strokes_used');
     expect(body.get('pledge')).toBe('agreed');
+  });
+});
+
+describe('판독 중 사진 바꾸기', () => {
+  it('판독을 기다리는 동안 사진 고르기·읽는 법이 꺼져 이전 결과가 새 사진과 섞이지 않는다', async () => {
+    let finish!: (r: LedgerExtractResponse) => void;
+    await readPhotos({ extract: () => new Promise((resolve) => { finish = resolve; }) });
+    expect(screen.getByRole('button', { name: '사진 고르기' })).toBeDisabled();
+    expect(screen.getByLabelText('장부 사진')).toBeDisabled();
+    expect(screen.getByLabelText(/괄호 숫자 = 남은 횟수/)).toBeDisabled();
+    finish(extracted);
+    expect(await screen.findByRole('table', { name: '읽은 줄' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '사진 고르기' })).toBeEnabled();
   });
 });

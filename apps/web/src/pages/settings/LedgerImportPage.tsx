@@ -88,7 +88,7 @@ export function LedgerImportPage() {
           <input type="checkbox" checked={pledge} onChange={(e) => setPledge(e.target.checked)} className="mt-1" />
           장부 이관 말고는 쓰지 않고, 반영이 끝나면 사진을 지울게요.
         </label>
-        <fieldset className="flex flex-col gap-1 text-sm text-ink" disabled={!pledge}>
+        <fieldset className="flex flex-col gap-1 text-sm text-ink" disabled={!pledge || busy}>
           <legend className="mb-1 font-medium">횟수 표기 읽는 법(앞 몇 장을 보고 골라 주세요)</legend>
           {TALLY_OPTIONS.map((o) => (
             <label key={o.value} className="flex gap-2">
@@ -98,8 +98,9 @@ export function LedgerImportPage() {
           ))}
         </fieldset>
         <div className="flex flex-wrap items-center gap-2">
-          <ActionButton variant="neutralWeak" size="medium" disabled={!pledge} onClick={() => input.current?.click()}>사진 고르기</ActionButton>
-          <input ref={input} type="file" multiple accept="image/jpeg,image/png" aria-label="장부 사진" className="sr-only" disabled={!pledge}
+          {/* 판독 중에는 사진·읽는 법을 바꾸지 못한다(늦게 온 이전 결과가 새 사진과 섞이지 않게) */}
+          <ActionButton variant="neutralWeak" size="medium" disabled={!pledge || busy} onClick={() => input.current?.click()}>사진 고르기</ActionButton>
+          <input ref={input} type="file" multiple accept="image/jpeg,image/png" aria-label="장부 사진" className="sr-only" disabled={!pledge || busy}
             onChange={(e) => { choose([...(e.target.files ?? [])]); e.target.value = ''; }} />
           {photos.length > 0 && <span className="text-sm text-ink-soft">사진 {photos.length}장</span>}
           <ActionButton variant="brandSolid" size="medium" disabled={!pledge || !rule || photos.length === 0} loading={busy && !read} onClick={() => void extract()}>

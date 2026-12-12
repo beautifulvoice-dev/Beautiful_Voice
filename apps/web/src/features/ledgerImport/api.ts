@@ -3,7 +3,7 @@
 import type { LedgerExtractResponse, TallyRule } from '@bv/contracts';
 import { createContext, useContext, useMemo } from 'react';
 import { FAKE_API } from '@/lib/apiMode';
-import { http, resourceOf, sessionPath, type Http } from '@/lib/http';
+import { http, isRecord, NetworkError, sessionPath, type Http } from '@/lib/http';
 
 export interface LedgerExtractInput {
   photos: readonly File[];
@@ -15,16 +15,19 @@ export interface LedgerImportApi {
   extract(input: LedgerExtractInput, idempotencyKey: string): Promise<LedgerExtractResponse>;
 }
 
-const ledgerExtractData = resourceOf('ledgerExtract');
-
 export function createHttpLedgerImportApi(client: Http): LedgerImportApi {
   return {
-    extract({ photos, tallyRule }, idempotencyKey) {
+    async extract({ photos, tallyRule }, idempotencyKey) {
       const body = new FormData();
       for (const photo of photos) body.append('photos', photo);
       body.append('tallyRule', tallyRule);
       body.append('pledge', 'agreed'); // 화면은 서약에 표시해야 사진을 고를 수 있다
-      return client.send<LedgerExtractResponse>('POST', sessionPath('ledger-imports', 'extract'), { envelope: ledgerExtractData, body, idempotencyKey });
+      // 이 경로는 Accept와 상관없이 늘 공통 응답({success, data: {ledgerExtract}})을 application/json으로 준다 → 여기서 푼다.
+      const payload = await client.send<unknown>('POST', sessionPath('ledger-imports', 'extract'), { body, idempotencyKey });
+      const data = isRecord(payload) && isRecord(payload.data) ? payload.data.ledgerExtract : undefined;
+      // 모양이 다르면 결과 모름(같은 키로 다시 보내면 서버가 처음 결과를 재생한다)
+      if (!isRecord(data) || !Array.isArray(data.rows) || !Array.isArray(data.failedPhotos)) throw new NetworkError();
+      return data as unknown as LedgerExtractResponse;
     },
   };
 }
