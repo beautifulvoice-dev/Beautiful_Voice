@@ -215,16 +215,16 @@ test('되살리기는 영업시간·휴무로 거부하지 않는다(Q2) — 일
   assert.equal(res.body.status, 'scheduled');
 });
 
-test('상태 오류: 오래된 version 409, 같은 상태 409 NO_CHANGE, voided 행 409 INVALID_TRANSITION, voided·모르는 칸 422, 404', async () => {
+test('상태 오류: 오래된 version 409, 같은 상태 409 NO_CHANGE, voided 행 409 INVALID_TRANSITION, 손 입력 voided 409 NOT_REVERTIBLE, 모르는 칸 422, 404', async () => {
   const id = await insert({ start: '2027-01-20T01:00:00Z' });
   const stale = await setStatus(id, { version: 9, status: 'cancelled' });
   assert.equal(stale.status, 409);
   assert.deepEqual([stale.body.code, stale.body.details], ['VERSION_CONFLICT', { currentVersion: 1 }]);
   const same = await setStatus(id, { version: 1, status: 'scheduled' });
   assert.deepEqual([same.status, same.body.code], [409, 'NO_CHANGE']);
+  // voided는 24시간 되돌리기 전용 — 등록 기한이 없는 손 입력 예약은 대상 아님(설계 24 §5-5).
   const toVoid = await setStatus(id, { version: 1, status: 'voided' });
-  assert.equal(toVoid.status, 422);
-  assert.deepEqual(toVoid.body.details.fields, [{ field: 'status', code: 'INVALID_STATUS' }]);
+  assert.deepEqual([toVoid.status, toVoid.body.code, toVoid.body.details], [409, 'UNDO_BLOCKED', { reason: 'NOT_REVERTIBLE' }]);
   const malformed = await setStatus(id, { version: 0, status: null });
   assert.equal(malformed.status, 422);
   assert.deepEqual(malformed.body.details.fields, [{ field: 'version', code: 'INVALID_VERSION' }, { field: 'status', code: 'INVALID_STATUS' }]);

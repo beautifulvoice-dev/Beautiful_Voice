@@ -58,7 +58,7 @@ after(async () => {
   await app?.close();
   await database.onModuleDestroy();
   try {
-    for (const table of ['idempotency_key', 'event_log', 'action_logs', 'action_cards', 'sms_messages', 'appointment', 'staff', 'customer', 'shop_member']) {
+    for (const table of ['idempotency_key', 'event_log', 'action_cards', 'sms_messages', 'appointment', 'staff', 'customer', 'shop_member']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
@@ -99,6 +99,21 @@ async function sms(appointment, { kind = 'booking_confirmed', status = 'schedule
     claimed ? new Date() : null]);
   return row.id;
 }
+/** 발송 워커 역할(bv_system) — 마이그레이션 연결에서 역할만 바꾼다(j2-booking-confirmation-db와 같음). */
+const systemDb = {
+  async withSystem(run) {
+    await admin.query('BEGIN');
+    try {
+      await admin.query('SET LOCAL ROLE bv_system');
+      const result = await run(admin);
+      await admin.query('COMMIT');
+      return result;
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
+    }
+  },
+};
 const smsRow = async (id) => (await admin.query('SELECT status, cancel_reason, version FROM crm.sms_messages WHERE id = $1', [id])).rows[0];
 const smsCount = async (appointmentId) => Number((await admin.query(
   'SELECT count(*) FROM crm.sms_messages WHERE appointment_id = $1', [appointmentId])).rows[0].count);
@@ -166,7 +181,7 @@ test('발송 워커: 되돌린 뒤 대기로 돌아온 확정 문자(재시도 �
   assert.equal((await patchVoided(a.id, a.version)).status, 200);
   // 통신사가 받지 않아(not_accepted) 대기로 돌아오고 차례가 왔다(합성).
   await admin.query("UPDATE crm.sms_messages SET status = 'scheduled', scheduled_at = now() - interval '1 minute' WHERE id = $1", [confirmation]);
-  await dispatchSmsForShop(database, shopA, async () => assert.fail('되돌린 예약으로는 보내지 않는다'), { testRecipient: PHONE });
+  await dispatchSmsForShop(systemDb, shopA, async () => assert.fail('되돌린 예약으로는 보내지 않는다'), { testRecipient: PHONE });
   assert.equal((await smsRow(confirmation)).status, 'cancelled');
 });
 
