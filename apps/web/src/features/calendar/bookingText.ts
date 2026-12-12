@@ -133,6 +133,8 @@ export function confirmationSmsText(plan: ConfirmationSmsPlan | undefined, kind:
   const name = kind === 'booking' ? '확정 문자' : '변경 문자';
   if (plan.willSend) {
     if (!plan.scheduledAt) return `${name}를 보내요`;
+    // 밤(21:00~08:00)이라 미룬 문자는 발송함·카드와 같은 말로(2.6.2 웹 명세 AC-WEB-24·51). 그 밖의 늦춤은 날짜·시각.
+    if (shopTime(plan.scheduledAt) === '08:00') return `${name}는 밤이라 아침 8시에 보내요`;
     return `${name}는 ${shortDate(shopDate(Date.parse(plan.scheduledAt)))} ${shopTime(plan.scheduledAt)}에 보내요`;
   }
   const why = plan.reason ? CONFIRMATION_SKIP[plan.reason] : undefined;
