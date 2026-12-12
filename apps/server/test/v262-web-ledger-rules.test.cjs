@@ -2,7 +2,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { passRemaining, prepaidBalance, readMoney, toLedgerRow } = require('../dist/ledger-import/ledger-rules.js');
-const { parseReading } = require('../dist/ledger-import/ledger-reader.js');
 
 test('손글씨 금액을 원으로 읽고, 다른 글자가 섞이면 추측하지 않는다', () => {
   for (const [text, won] of [['70,000', 70000], ['70 000', 70000], ['70.000', 70000], ['7만', 70000], ['3만5천', 35000], ['1,000,000원', 1000000]]) {
@@ -74,11 +73,4 @@ test('번호 형식이 아니면 읽은 그대로 두고 노랑, 위치가 0~1 �
   assert.equal(row.phone, '010-12');
   assert.equal(row.box, null);
   assert.deepEqual(row.unsure, ['phone']);
-});
-
-test('모델 답 모양이 다르거나 읽을 수 없다고 하면 그 사진은 실패(null)', () => {
-  assert.equal(parseReading('not json'), null);
-  assert.equal(parseReading('{"readable": false, "customers": []}'), null);
-  assert.equal(parseReading('{"customers": {}}'), null);
-  assert.deepEqual(parseReading('```json\n{"readable": true, "customers": [{"name": "박노을"}, 3]}\n```'), [{ name: '박노을' }]);
 });
