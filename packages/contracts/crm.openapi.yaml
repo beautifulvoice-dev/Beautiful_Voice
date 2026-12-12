@@ -463,11 +463,11 @@ paths:
       description: |
         상태 변경은 version과 status만 보낸다. 일반 수정 필드와 섞으면 422다. 기존 예약 경고·상태 전이 규칙을 각각 적용한다.
         되돌리기(status voided): 카드 수락 등으로 등록된 예약을 등록 뒤 24시간 안에 없던 일로 만든다(D-118·M6-R25). 서버가 매장 쓰기 잠금 안에서 판정하고,
-        안 나간 확정·사전 안내 문자는 취소하고(BOOKING_SMS_CANCELLED), 확정·사전 안내 중 한 통이라도 나갔으면 취소 문자 카드 한 장을 만든다(CANCEL_SMS_CARD_CREATED, D-143).
+        안 나간 확정·사전 안내 문자는 같은 트랜잭션에서 취소하고(BOOKING_SMS_CANCELLED), 확정·사전 안내 중 한 통이라도 나갔으면 취소 문자 카드 한 장을 만든다(CANCEL_SMS_CARD_CREATED, D-143).
         그 카드는 원래 예약 시각이 지나면 알림 없이 만료된다(D-144). 수락 때 등록·복구된 고객은 그대로 둔다(D-142).
+        취소 문자 카드가 들어오기 전에는 나갔거나 나가는 중인 문자를 BOOKING_SMS_ALREADY_SENT로만 알리고 새 문자는 보내지 않는다.
         잠금 안 판정 순서: 409 VERSION_CONFLICT → 409 NO_CHANGE(이미 voided) → 409 UNDO_BLOCKED(details.reason NOT_REVERTIBLE → TARGET_CHANGED → EXPIRED).
-        문자 경고(BOOKING_SMS_CANCELLED·CANCEL_SMS_CARD_CREATED)는 확정 문자 정리 단계가 채운다. 그 단계가 들어올 때 PATCH를 연다.
-        voided는 이 PATCH에서만 받는다. 서버가 확정 문자 취소·발송 워커 확인을 갖추기 전에는 422 VALIDATION_FAILED(status INVALID_STATUS)다.
+        voided는 이 PATCH에서만 받는다.
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody:
         required: true
@@ -839,12 +839,12 @@ components:
       description: '순서는 예약 겹침 → 차단 겹침 → 영업시간 밖/휴무. 영업시간·휴무는 시술 구간 기준(ASSUMPTION: 정리 시간 제외, M1 유지)'
       properties:
         code:
-          enum: [OVERLAP_APPOINTMENT, OVERLAP_BLOCK, OUTSIDE_BUSINESS_HOURS, CLOSED_DAY, PRE_VISIT_ALREADY_SENT, LINKED_DEDUCTION_REMAINS, POST_VISIT_ALREADY_SENT, BOOKING_SMS_CANCELLED, CANCEL_SMS_CARD_CREATED]
+          enum: [OVERLAP_APPOINTMENT, OVERLAP_BLOCK, OUTSIDE_BUSINESS_HOURS, CLOSED_DAY, PRE_VISIT_ALREADY_SENT, LINKED_DEDUCTION_REMAINS, POST_VISIT_ALREADY_SENT, BOOKING_SMS_CANCELLED, BOOKING_SMS_ALREADY_SENT, CANCEL_SMS_CARD_CREATED]
           description: |
             LINKED_DEDUCTION_REMAINS·POST_VISIT_ALREADY_SENT는 상태 API에서 관리 완료를 되돌릴 때만(rev.3.1 §5.3). LINKED_DEDUCTION_REMAINS는 남은 차감 거래 id, POST_VISIT_ALREADY_SENT는 이미 나갔거나 나가는 중인 사후 문자 id.
-            뒤 둘은 되돌리기(status voided)에서만. BOOKING_SMS_CANCELLED는 취소한 안 나간 확정·사전 안내 문자 id,
+            뒤 셋은 되돌리기(status voided)에서만. BOOKING_SMS_CANCELLED는 취소한 안 나간 확정·사전 안내 문자 id,
+            BOOKING_SMS_ALREADY_SENT는 이미 나갔거나 나가는 중이라 그대로 둔 확정·사전 안내 문자 id(취소 문자 카드가 생기기 전까지),
             CANCEL_SMS_CARD_CREATED는 확정·사전 안내 중 한 통이라도 나갔을 때 만든 취소 문자 카드 id(D-143, 원래 예약 시각에 만료 D-144).
-            되돌리기 경고는 모두 확정 문자 정리 단계(PATCH를 여는 PR)가 채운다
         relatedIds: {type: array, items: {type: string, format: uuid}, description: '겹치는 예약 id 또는 차단 id(같은 매장). 영업시간·휴무는 빈 배열'}
     AppointmentPreviewRequest:
       description: 'appointmentId가 없으면 새 예약(startAt·durationMin 필수, customerId는 선택), 있으면 기존 예약 수정(version 필수, 나머지는 바꿀 필드만)'

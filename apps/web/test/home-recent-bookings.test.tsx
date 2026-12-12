@@ -202,13 +202,15 @@ describe('실제 API(fetch 흉내)', () => {
   });
 
   it('되돌리기: PATCH { version, status: voided }와 Idempotency-Key를 보내고, 경고 안내를 보인 뒤 목록을 다시 읽는다', async () => {
-    const warnings = [{ code: 'BOOKING_SMS_CANCELLED', relatedIds: ['sms-1'] }, { code: 'CANCEL_SMS_CARD_CREATED', relatedIds: ['card-1'] }];
+    const warnings = [{ code: 'BOOKING_SMS_CANCELLED', relatedIds: ['sms-1'] }, { code: 'BOOKING_SMS_ALREADY_SENT', relatedIds: ['sms-2'] },
+      { code: 'CANCEL_SMS_CARD_CREATED', relatedIds: ['card-1'] }];
     const { api, sent, patches } = server([rows(B), rows()], [ok({ appointment: { ...B, status: 'voided', version: 2 }, warnings })]);
     renderPage(api);
     await confirmRevert(/고객B 님 예약 되돌리기/);
     const status = await screen.findByRole('status');
     expect(status).toHaveTextContent('보내기 전이던 안내 문자도 취소했어요.');
     expect(status).toHaveTextContent('취소 문자를 보낼지 홈 카드에서 골라 주세요.');
+    expect(status).toHaveTextContent('손님은 안내 문자를 이미 받았어요. 필요하면 직접 알려 주세요.');
     const [patch] = patches();
     expect(patch).toMatchObject({ url: `/api/appointments/${B!.id}`, body: { version: 1, status: 'voided' } });
     expect(patch!.headers['Idempotency-Key']).toMatch(/^[0-9a-f-]{36}$/);

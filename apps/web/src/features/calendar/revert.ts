@@ -23,6 +23,8 @@ export interface RevertApi {
 /** 되돌리기 응답 경고 → 안내 한 줄(설계 24 §5-5). */
 export const REVERT_WARNING_TEXT: Partial<Record<BookingWarning['code'], string>> = {
   BOOKING_SMS_CANCELLED: '보내기 전이던 안내 문자도 취소했어요.',
+  // 취소 문자 카드가 생기기 전까지: 나간 문자는 그대로 두고 새 문자는 보내지 않는다.
+  BOOKING_SMS_ALREADY_SENT: '손님은 안내 문자를 이미 받았어요. 필요하면 직접 알려 주세요.',
   // 확정·사전 안내 중 한 통이라도 나갔으면 카드 한 장(D-143).
   CANCEL_SMS_CARD_CREATED: '손님은 안내 문자를 이미 받았어요. 취소 문자를 보낼지 홈 카드에서 골라 주세요.',
 };
