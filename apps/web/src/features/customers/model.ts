@@ -21,12 +21,31 @@ export interface Customer extends CustomerValues {
  */
 export type VisitStatus = 'scheduled' | 'completed' | 'cancelled' | 'no_show' | 'voided';
 
+/**
+ * 방문 기록의 차감 한 건(M6-R13, 서버 GET …/appointments?when=past의 deductions). amount는 양수(원 또는 회).
+ * cancelled = 24시간 되돌리기로 차감취소됨 — 지갑만 복구하고 방문 기록은 남는다(M6-R30).
+ */
+export interface VisitDeduction {
+  entryId: string;
+  unitType: 'amount' | 'sessions';
+  /** 횟수권 이름. 선불금이면 null. */
+  passName: string | null;
+  amount: number;
+  cancelled: boolean;
+}
+
 export interface Visit {
   id: string;
   startsAt: string;
-  menu: string;
+  /** 메뉴 없는 예약이면 null. */
+  menu: string | null;
   status: VisitStatus;
+  /** 지난 방문의 차감(가짜 저장소 씨앗에서는 빼도 된다 — 없음 = []). */
+  deductions?: VisitDeduction[];
 }
+
+/** 고객 상세 예약 칸의 두 목록(서버 when): 예정(시작이 지금 이후인 예정) · 지난(시작이 지금 이전, 무효 제외). */
+export type VisitScope = 'upcoming' | 'past';
 
 export const VISIT_STATUS_TEXT: Record<Exclude<VisitStatus, 'voided'>, string> = {
   scheduled: '예정',
@@ -36,13 +55,15 @@ export const VISIT_STATUS_TEXT: Record<Exclude<VisitStatus, 'voided'>, string> =
 };
 
 /**
- * 고객 상세에 보일 예약·방문 이력. 최근 것부터.
- * 무효(voided)는 방문 이력과 점유에서 빠진다(명세 1 §3.3 되돌리기).
+ * 서버(GET …/appointments?when)와 같은 나누기 — 가짜 저장소가 쓴다.
+ * upcoming: 예정이고 시작이 지금 이후, 가까운 순. past: 시작이 지금 이전(무효 제외), 최근 순.
  */
-export function visitHistory(visits: readonly Visit[]): (Visit & { status: Exclude<VisitStatus, 'voided'> })[] {
-  return visits
-    .filter((v): v is Visit & { status: Exclude<VisitStatus, 'voided'> } => v.status !== 'voided')
-    .sort((a, b) => b.startsAt.localeCompare(a.startsAt));
+export function visitsOf(visits: readonly Visit[], scope: VisitScope, now: number = Date.now()): Visit[] {
+  const at = (v: Visit) => Date.parse(v.startsAt);
+  const shown = scope === 'upcoming'
+    ? visits.filter((v) => v.status === 'scheduled' && at(v) > now).sort((a, b) => at(a) - at(b))
+    : visits.filter((v) => v.status !== 'voided' && at(v) <= now).sort((a, b) => at(b) - at(a));
+  return shown.map((v) => (scope === 'past' ? { ...v, deductions: v.deductions ?? [] } : v));
 }
 
 /** 누적 기록 한 줄(rev.3.1 §4.1). 쓰기만 — 고치거나 지우지 않는다. */
@@ -69,10 +90,8 @@ export interface CustomerListItem extends Customer {
   primaryPass: { name: string; remainingSessions: number } | null;
 }
 
-export interface CustomerDetail extends Customer {
-  /** null = 이력을 아직 받아 올 수 없음(실제 API에 고객별 이력 창구가 없다, #42). 빈 배열(이력 없음)과 구분한다. */
-  visits: Visit[] | null;
-}
+/** 고객 상세. 예약·방문 이력은 따로 읽는다(listVisits) — 이력이 늦거나 실패해도 고객 칸은 보인다. */
+export type CustomerDetail = Customer;
 
 // 표시는 매장 시간대 기준(절대 규칙 7). 2A는 서울 고정(#19 결정).
 const seoulDateTime = new Intl.DateTimeFormat('ko-KR', {
