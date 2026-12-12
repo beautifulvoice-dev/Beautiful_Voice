@@ -193,6 +193,23 @@ test('겹치는 시각도 경고와 함께 저장하고, 폰 알림 수락은 �
   assert.equal((await accept(clean, { acceptSurface: 'notification', changes: { menuId: menu } })).result.outcome, 'accepted');
 });
 
+test('알림에서 메뉴 빈 카드에 긴 메뉴를 고르면 그 길이로 겹침을 본다 — 겹치면 409 CARD_NOT_CLEAN이고 아무것도 쓰지 않는다 (#273 리뷰)', async () => {
+  const startAt = nextStart(); // 14:00이라고 보면
+  hour += 2; // 뒤 테스트의 카드가 이 장면의 예약과 겹치지 않게 한 칸 더 띄운다
+  const other = new Date(Date.parse(startAt) + 80 * 60_000).toISOString(); // 15:20
+  await admin.query(`INSERT INTO crm.appointment (shop_id, customer_id, start_at, duration_min, created_source)
+    VALUES ($1, $2, $3, 60, 'web_manual')`, [shop, known, other]);
+  const id = await create(booking({ startAt, menuId: null }));
+  const appointments = await count('appointment');
+  // 메뉴 없이 보면 60분(14:00~15:00)이라 겹치지 않지만, 고른 메뉴는 90분 + 정리 10분(~15:40)이라 15:20 예약과 겹친다.
+  await rejects(accept(id, { acceptSurface: 'notification', changes: { menuId: menu } }), 409, 'CARD_NOT_CLEAN', { reasons: ['WARNINGS'] });
+  assert.equal(await count('appointment'), appointments);
+  assert.deepEqual(await cardState(id), { status: 'pending', version: 1 });
+  // 앱에서 열어 수락하면 경고와 함께 저장된다(웹·앱 수동 저장은 경고와 함께 저장).
+  const { result } = await accept(id, { changes: { menuId: menu, sendConfirmation: false } });
+  assert.deepEqual(result.warnings.map((w) => w.code), ['OVERLAP_APPOINTMENT']);
+});
+
 test('미리 보기는 수락과 같은 판정을 보이지만 고객·예약·문자·카드를 바꾸지 않는다', async () => {
   const id = await create(booking({ menuId: null }));
   const before = [await count('customer'), await count('appointment'), await count('sms_messages'), await count('event_log')];
