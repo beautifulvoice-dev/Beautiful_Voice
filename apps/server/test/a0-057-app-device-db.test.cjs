@@ -74,6 +74,28 @@ test('앱 서버는 기기를 연결하고 생존 신호·채팅+ 상태·진단
   });
 });
 
+test('진단 칸에는 영문 코드·숫자만 — 손님 글·번호·배열은 DB가 거절한다', async () => {
+  await database.withShop(shop, async (client) => {
+    const device = await addDevice(client, shop);
+    const save = (column, value) => client.query('SAVEPOINT s').then(() => client.query(
+      `UPDATE crm.app_device SET ${column} = $2 WHERE id = $1`, [device.id, value]))
+      .then(() => client.query('RELEASE SAVEPOINT s'), async (error) => { await client.query('ROLLBACK TO SAVEPOINT s'); throw error; });
+    await save('heartbeat', { appVersion: '2.6.2', lastNotificationAt: '2026-12-12T01:02:03.000Z', smsInbox: { lastError: null, received24h: 4 } });
+    for (const bad of [{ lastError: '합성 손님 문의 본문' }, { note: '01055556666' }, { list: [1, 2] }, { '이름': 1 }]) {
+      await assert.rejects(save('heartbeat', bad), { code: '23514' });
+    }
+    await assert.rejects(save('capture_daily', { '2026-12-12': { 'capture.sms:dropped': { seen: 1, body: '합성 본문' } } }), { code: '23514' });
+  });
+});
+
+test('앱 연결 코드 기한은 10분을 넘게 적지 못한다', async () => {
+  await assert.rejects(setCode('LONGCODE', 60 * 24 * 7), { code: '42501' });
+  await setCode('SHORTCDE', 10);
+  await setCode('CLEARED1', 10);
+  await database.withShop(shop, (client) => client.query(
+    'UPDATE crm.shop_member SET pairing_code_hash = NULL, pairing_expires_at = NULL WHERE shop_id = $1', [shop]));
+});
+
 test('같은 매장에서 같은 설치 id는 한 기기, 다른 매장의 세션으로는 연결하지 못한다', async () => {
   const id = installId();
   await database.withShop(shop, (client) => addDevice(client, shop, { installId: id }));

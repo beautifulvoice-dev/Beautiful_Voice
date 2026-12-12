@@ -5,6 +5,36 @@
 --   - 메뉴 별칭: menu.aliases 칸. 한 매장 안에서 별칭 하나는 메뉴 하나에만 붙는다(트리거).
 
 -- 1) 앱 기기.
+-- 진단 칸(heartbeat·capture_daily)은 운영자(bv_ops)가 모든 매장 것을 읽는다. 손님 글·이름이 실려 오지 않게 모양을 DB가 본다:
+-- 키는 영문 코드, 값은 숫자·참거짓·null·짧은 영문 코드 글(9자리 넘는 숫자 줄은 번호로 보고 거절)·같은 모양의 객체(3단까지). 배열은 받지 않는다.
+CREATE FUNCTION crm.is_app_diagnostics(j jsonb, depth integer DEFAULT 1) RETURNS boolean
+LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog AS $$
+DECLARE
+  k text;
+  v jsonb;
+BEGIN
+  IF jsonb_typeof(j) IS DISTINCT FROM 'object' OR depth > 3 THEN
+    RETURN false;
+  END IF;
+  FOR k, v IN SELECT key, value FROM jsonb_each(j) LOOP
+    IF k !~ '^[A-Za-z0-9_.:-]{1,80}$' THEN
+      RETURN false;
+    END IF;
+    CASE jsonb_typeof(v)
+      WHEN 'object' THEN
+        IF NOT crm.is_app_diagnostics(v, depth + 1) THEN RETURN false; END IF;
+      WHEN 'string' THEN
+        IF (v #>> '{}') !~ '^[A-Za-z0-9_.:+-]{0,64}$' OR (v #>> '{}') ~ '[0-9]{9,}' THEN RETURN false; END IF;
+      WHEN 'array' THEN
+        RETURN false;
+      ELSE
+        NULL;
+    END CASE;
+  END LOOP;
+  RETURN true;
+END
+$$;
+
 CREATE TABLE crm.app_device (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   shop_id uuid NOT NULL REFERENCES crm.shop (id),
@@ -20,13 +50,14 @@ CREATE TABLE crm.app_device (
   -- 마지막 생존 신호. 앱은 15분마다 보낸다. 비어 있으면 아직 한 번도 안 받았다.
   heartbeat_at timestamptz,
   -- 마지막 생존 신호의 값(권한·켜짐 여부·대기 건수·마지막 수집 시각 등). 숫자·참거짓·시각·코드만 — 손님 글·이름·번호는 넣지 않는다.
-  heartbeat jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(heartbeat) = 'object'),
+  heartbeat jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (octet_length(heartbeat::text) <= 8192 AND crm.is_app_diagnostics(heartbeat)),
   -- 채팅+ 저장소 상태와 차선책(채팅+ 끄기 안내) 상태. 수집 상태 화면과 원격 스위치가 칸으로 읽는다.
   rcs_store_state text NOT NULL DEFAULT 'unknown' CHECK (rcs_store_state IN ('unknown', 'readable', 'locked', 'absent')),
   rcs_fallback_state text NOT NULL DEFAULT 'none'
     CHECK (rcs_fallback_state IN ('none', 'guide_shown', 'sms_pending', 'sms_confirmed', 'unverified')),
   -- 수집 진단: {"YYYY-MM-DD": {"분류:사유": {"seen":n,"dropped":n,"sent":n}}}. 매장 시간대 날짜, 서버가 14일만 남긴다.
-  capture_daily jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(capture_daily) = 'object'),
+  capture_daily jsonb NOT NULL DEFAULT '{}'::jsonb
+    CHECK (octet_length(capture_daily::text) <= 65536 AND crm.is_app_diagnostics(capture_daily)),
   version integer NOT NULL DEFAULT 1 CHECK (version >= 1),
   updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   UNIQUE (shop_id, install_id),
@@ -59,6 +90,10 @@ ALTER TABLE crm.shop_member
 -- 앱 서버(원장 세션)는 코드를 쓰기만 한다. 해시는 읽지 못한다 — 살아 있는 코드가 있는지만 본다.
 GRANT UPDATE (pairing_code_hash, pairing_expires_at) ON crm.shop_member TO bv_app;
 GRANT SELECT (pairing_expires_at) ON crm.shop_member TO bv_app;
+-- 코드는 만든 뒤 10분만 산다. 앱 서버가 더 긴 기한을 적지 못하게 DB가 막는다(전역 유일 8자리 코드가 오래 노출되지 않게).
+CREATE POLICY app_pairing_expiry_cap ON crm.shop_member AS RESTRICTIVE FOR UPDATE TO bv_app
+  USING (true)
+  WITH CHECK (pairing_expires_at IS NULL OR pairing_expires_at <= clock_timestamp() + interval '10 minutes');
 
 -- 정의자 함수만 코드 해시로 원장 자리 한 줄을 찾는다(052 redeem_invite_lookup과 같은 방식).
 CREATE POLICY redeem_pairing_lookup ON crm.shop_member TO CURRENT_USER
