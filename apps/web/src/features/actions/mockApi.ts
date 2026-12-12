@@ -75,6 +75,13 @@ export function createMockActions(homeCards: () => HomeCard[] = () => []): Actio
     list: async () => ({ items: [...homeCards(), ...[...pending.values(), ...pendingFollowUps.values()].sort((a, b) => b.priorityRank - a.priorityRank
       || a.appointmentStartAt.localeCompare(b.appointmentStartAt) || a.id.localeCompare(b.id))], nextCursor: null }),
     preview,
+    async mergeTargetVersion(card) {
+      if (!card.conflictingCustomer) throw new HttpError(404, 'NOT_FOUND');
+      return 1;
+    },
+    async mergeCustomers(card) {
+      if (!pendingFollowUps.delete(card.id)) throw new HttpError(409, 'INVALID_TRANSITION');
+    },
     async fillIn(cardId, request, key) {
       const replay = replays.get(key);
       if (replay) return replay;
