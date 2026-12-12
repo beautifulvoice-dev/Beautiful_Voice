@@ -1,5 +1,6 @@
 import type {
-  CustomerPass, CustomerWalletEntries, CustomerWalletRead, DeductCancelled, WalletEntryPatched, WalletEntryRecorded, WalletReadResponse,
+  CustomerPass, CustomerPassPatched, CustomerWalletEntries, CustomerWalletRead, DeductCancelled, WalletEntryPatched, WalletEntryRecorded,
+  WalletReadResponse,
 } from '@bv/contracts';
 import { Body, Catch, Controller, Get, Header, Param, Patch, Post, Query, Req, Res, UseFilters, UseGuards } from '@nestjs/common';
 import { ApiExceptionFilter, type ErrorContext } from '../common/api-exception.filter';
@@ -70,6 +71,25 @@ export class WalletController {
         await this.wallet.patchEntry(client, shopId, { userId, channel }, customerId, entryId, body);
       void _inPath;
       return { walletEntry, balanceAfter, warnings };
+    });
+    return { success: true, data, error: null };
+  }
+
+  // 대표 횟수권 바꾸기 {version, isPrimary: true} · 횟수권 지우기(숨김) {version, active: false}. 늘 공통 응답.
+  // 경로의 고객에게 없는·이미 지운 횟수권은 404, 지움 표시하지 않은 거래가 남았으면 409 PASS_IN_USE.
+  @Patch('customers/:customerId/wallet/passes/:passId')
+  @UseFilters(WalletReadExceptionFilter)
+  async patchPass(
+    @Req() session: OwnerSessionRequest, @Param('customerId') customerId: string, @Param('passId') passId: string,
+    @Body() body: unknown, @ManualSource() channel: SourceChannel,
+    @Req() request: WriteRequest, @Res({ passthrough: true }) response: WriteResponse,
+  ): Promise<WalletReadResponse<CustomerPassPatched>> {
+    const { shopId } = session.ownerSession;
+    const data = await idempotentWrite(this.database, shopId, request, response, 200, async (client): Promise<CustomerPassPatched> => {
+      // 고객은 경로에 있어 응답에서 뺀다(지갑 요약의 횟수권과 같은 모양).
+      const { customerId: _inPath, ...pass } = toPass(await this.wallet.patchPass(client, shopId, { channel }, customerId, passId, body));
+      void _inPath;
+      return { pass };
     });
     return { success: true, data, error: null };
   }

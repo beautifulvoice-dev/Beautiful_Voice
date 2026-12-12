@@ -83,6 +83,36 @@ paths:
         '409': {$ref: '#/components/responses/WalletReadError'} # VERSION_CONFLICT(details.currentVersion)
         '422': {$ref: '#/components/responses/WalletReadError'} # VALIDATION_FAILED(fields[].code NOT_ALLOWED = 못 바꾸는 종류·고칠 수 없는 거래) · IDEMPOTENCY_KEY_REUSED
         default: {$ref: '#/components/responses/WalletReadError'}
+  /api/customers/{customerId}/wallet/passes/{passId}:
+    parameters: [{$ref: '#/components/parameters/CustomerId'}, {$ref: '#/components/parameters/PassId'}]
+    patch:
+      summary: 대표 횟수권 바꾸기 또는 횟수권 지우기(숨김) — 원장이 웹에서만. 응답은 늘 {success, data, error}
+      description: |
+        대표 {version, isPrimary: true}: 같은 고객의 지금 대표를 같은 저장에서 내린다(고객당 대표 최대 1개). 이미 대표면 version을 올리지 않고 200.
+        지우기 {version, active: false}: 행은 남기고 숨긴다(지갑 요약·완료 차감 후보에서 빠진다). 지움 표시하지 않은 거래가 하나라도 있으면
+        (다 써서 0회여도) 409 PASS_IN_USE(rev.3.1 §4.3.2, ST-M6-28). 지갑 거래는 고치거나 지우지 않는다.
+        지운 것이 대표였으면 남은 횟수권 중 먼저 발급된 것이 대표가 된다. 숨긴 횟수권에는 새 거래를 기록할 수 없다(422 passId NOT_FOUND).
+        대표 내리기(isPrimary false)·되살리기(active true)·두 칸을 함께 보내기는 422.
+        판정 순서: 404(경로의 고객에게 없는·이미 지운 횟수권·UUID 아님) → 422 → 409 VERSION_CONFLICT → 409 PASS_IN_USE.
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CustomerPassPatch'}}}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data, error]
+                properties:
+                  success: {const: true}
+                  data: {type: object, required: [pass], properties: {pass: {$ref: '#/components/schemas/PassSummary'}}}
+                  error: {type: 'null'}
+        '400': {$ref: '#/components/responses/WalletReadError'} # INVALID_IDEMPOTENCY_KEY
+        '404': {$ref: '#/components/responses/WalletReadError'} # NOT_FOUND
+        '409': {$ref: '#/components/responses/WalletReadError'} # VERSION_CONFLICT(details.currentVersion) · PASS_IN_USE
+        '422': {$ref: '#/components/responses/WalletReadError'} # VALIDATION_FAILED · IDEMPOTENCY_KEY_REUSED
+        default: {$ref: '#/components/responses/WalletReadError'}
   /api/wallet-entries:
     post:
       summary: 결제·차감 기록. 응답에 적용 직후 잔액(선불) 또는 잔여 횟수(횟수권)
@@ -140,10 +170,11 @@ components:
   parameters:
     CustomerId: {in: path, name: customerId, required: true, schema: {type: string, format: uuid}}
     EntryId: {in: path, name: entryId, required: true, schema: {type: string, format: uuid}}
+    PassId: {in: path, name: passId, required: true, schema: {type: string, format: uuid}}
     IdempotencyKey: {in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 1, maxLength: 255}}
   responses:
     WalletReadError:
-      description: 고객 하위 지갑 주소(조회·거래 고치기)의 실패 — 늘 공통 응답
+      description: 고객 하위 지갑 주소(조회·거래 고치기·횟수권 바꾸기)의 실패 — 늘 공통 응답
       content:
         application/json:
           schema:
@@ -294,6 +325,20 @@ components:
           properties:
             version: {type: integer, minimum: 1}
             voided: {const: true}
+    CustomerPassPatch:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [version, isPrimary]
+          properties:
+            version: {type: integer, minimum: 1, description: '횟수권의 version. 다르면 409 VERSION_CONFLICT'}
+            isPrimary: {const: true}
+        - type: object
+          additionalProperties: false
+          required: [version, active]
+          properties:
+            version: {type: integer, minimum: 1}
+            active: {const: false}
     WalletEntryPatched:
       type: object
       required: [walletEntry, balanceAfter, warnings]

@@ -191,6 +191,29 @@ export function applyEntryEdit(
   return { ok: true, value: { label, signedDelta, memo, changed: label !== entry.label || signedDelta !== entry.signedDelta || memo !== entry.memo } };
 }
 
+/**
+ * 횟수권 바꾸기 요청(PATCH …/wallet/passes/{passId} 본문). 한 번에 하나만:
+ * 대표로 고르기 {version, isPrimary: true} 또는 지우기(숨김) {version, active: false}.
+ * 대표 내리기(false)·되살리기(true)는 받지 않는다 — 대표는 다른 횟수권을 골라 바꾸고, 지운 횟수권은 화면에서 되살리지 않는다.
+ */
+export type PassPatch = { version: number; isPrimary: true } | { version: number; active: false };
+
+export function validatePassPatch(input: unknown): ValidationResult<PassPatch> {
+  if (!isObject(input)) return { ok: false, errors: [{ field: "", code: "INVALID_SHAPE" }] };
+  const errors = unknownFields(input, new Set(["version", "isPrimary", "active"]));
+  if (input.version === undefined) errors.push({ field: "version", code: "REQUIRED" });
+  else if (!isValue(input.version)) errors.push({ field: "version", code: "INVALID_VALUE" });
+  const hasPrimary = input.isPrimary !== undefined;
+  const hasActive = input.active !== undefined;
+  if (!hasPrimary && !hasActive) errors.push({ field: "isPrimary", code: "REQUIRED" });
+  if (hasPrimary && hasActive) errors.push({ field: "active", code: "MUST_BE_EMPTY" });
+  if (hasPrimary && input.isPrimary !== true) errors.push({ field: "isPrimary", code: "INVALID_VALUE" });
+  if (hasActive && input.active !== false) errors.push({ field: "active", code: "INVALID_VALUE" });
+  if (errors.length > 0) return { ok: false, errors };
+  const version = input.version as number;
+  return { ok: true, value: hasPrimary ? { version, isPrimary: true } : { version, active: false } };
+}
+
 /** 앞뒤 공백 제거·NFC. 빈 값이면 null. */
 export function normalizePassName(raw: string): string | null {
   const name = raw.normalize("NFC").trim().replace(/\s+/gu, " ");
