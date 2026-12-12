@@ -24,6 +24,8 @@ import { CustomerNoteService } from './customers/customer-notes.service';
 import { CustomerService } from './customers/customer.service';
 import { CustomerSmsSync } from './customers/customer-sms-sync';
 import { DatabaseService } from './database.service';
+import { LedgerImportController } from './ledger-import/ledger-import.controller';
+import { HttpLedgerReader, LEDGER_READER } from './ledger-import/ledger-reader';
 import { OwnerAuthController } from './owner-auth.controller';
 import { CatalogController } from './settings/catalog.controller';
 import { CatalogService } from './settings/catalog.service';
@@ -44,10 +46,11 @@ class HealthController {
 }
 
 @Module({
-  controllers: [HealthController, ActionTraceController, OwnerAuthController, SettingsController, CatalogController, CustomerController, CustomerMergeController, AppointmentM1Controller, CustomerAppointmentController, CalendarBlockController, WalletController, CompletionReadController, CompletionResolveController, CompletionDismissController, HomeCardAcceptController, SmsTemplateController, CustomerImportController, ContactImportController],
+  controllers: [HealthController, ActionTraceController, OwnerAuthController, SettingsController, CatalogController, CustomerController, CustomerMergeController, AppointmentM1Controller, CustomerAppointmentController, CalendarBlockController, WalletController, CompletionReadController, CompletionResolveController, CompletionDismissController, HomeCardAcceptController, SmsTemplateController, CustomerImportController, ContactImportController, LedgerImportController],
   providers: [
     DatabaseService, SettingsService, CatalogService, CustomerService, CustomerNoteService, CustomerSmsSync, CustomerMergeService, AppointmentM1Service, CalendarBlockService, WalletService, SmsTemplateService, CustomerImportService, ContactImportService,
     CompletionPromotionScheduler, SmsDispatchScheduler,
+    { provide: LEDGER_READER, useClass: HttpLedgerReader },
     { provide: APP_FILTER, useClass: ApiExceptionFilter },
   ],
 })
