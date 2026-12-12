@@ -8,7 +8,9 @@ import type { SourceChannel } from '../common/source-channel';
 import { DatabaseService } from '../database.service';
 import { AppointmentM1Service } from './appointment-m1.service';
 
-const savedData = ({ warnings, ...appointment }: AppointmentSaved) => ({ appointment, warnings });
+// 확정 문자 계획(confirmationSms)은 본문에 sendConfirmation을 보낸 저장에만 온다 — 예약 칸이 아니라 옆에 둔다.
+const savedData = ({ warnings, confirmationSms, ...appointment }: AppointmentSaved) =>
+  (confirmationSms ? { appointment, warnings, confirmationSms } : { appointment, warnings });
 
 // 계약 #42 예약 등록·상세·변경(상태 변경 포함). 매장은 세션으로 정한다(ADR-0009).
 // Accept가 공통 미디어 타입이면 { success, data, error }로 감싼다. 아니면 지금 모양 그대로(목록은 #161대로 늘 공통 응답).

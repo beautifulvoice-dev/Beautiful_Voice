@@ -8,6 +8,7 @@ import { RouterProvider } from 'react-router/dom';
 import { describe, expect, it } from 'vitest';
 import { SessionLoaderProvider } from '@/features/auth/session';
 import { createMemoryCustomerApi, CustomerApiProvider, CustomerConflictError, type CustomerApi } from '@/features/customers/api';
+import { createMemoryWalletApi, WalletApiProvider, type WalletApi } from '@/features/wallet/api';
 import { HttpError, NetworkError } from '@/lib/http';
 import { formatBirthdate, hangulInitials, shopToday, visitsOf, type Visit } from '@/features/customers/model';
 import { routes } from '@/routes';
@@ -26,9 +27,10 @@ function renderAt(path: string, api: CustomerApi = createMemoryCustomerApi()) {
   return router;
 }
 
-/** 목록 줄 글자 — 장식(이름 첫 글자 동그라미, aria-hidden)은 뺀다. */
+/** 목록 줄 글자(이름·번호) — 장식(aria-hidden)과 오른쪽 지갑 요약은 뺀다(지갑 요약은 따로 본다). */
 const visibleText = (el: Element) =>
-  [...el.childNodes].filter((n) => !(n instanceof Element && n.getAttribute('aria-hidden') === 'true')).map((n) => n.textContent).join('');
+  [...el.childNodes].filter((n) => !(n instanceof Element && (n.getAttribute('aria-hidden') === 'true' || n.getAttribute('aria-label') === '지갑 요약')))
+    .map((n) => n.textContent).join('');
 const names = () => within(screen.getByRole('list', { name: '고객 목록' })).getAllByRole('link').map(visibleText);
 
 const search = async (text: string) => {
@@ -43,6 +45,17 @@ const settle = async () => {
 };
 
 describe('고객 목록·검색', () => {
+
+  it('줄 오른쪽에 대표 횟수권 남은 횟수와 선불 잔액, 마이너스 잔액은 빨간 글자, 지갑이 비면 비운다(디자인 목록 줄)', async () => {
+    renderAt('/customers');
+    await screen.findByRole('list', { name: '고객 목록' });
+    const row = (text: string) => screen.getAllByRole('link').find((l) => l.textContent?.includes(text))!;
+    expect(within(row('010-0000-0001')).getByLabelText('지갑 요약')).toHaveTextContent('윤곽관리 10회권 6회320,000원');
+    expect(within(row('010-0000-0003')).getByText('-30,000원')).toHaveClass('text-critical-text');
+    expect(within(row('010-0000-0003')).getByTitle('등관리 3회권')).toHaveTextContent('등관리 3회권 -1회');
+    expect(within(row('010-0000-0002')).queryByLabelText('지갑 요약')).toBeNull();
+    expect(within(row('박지민')).queryByLabelText('지갑 요약')).toBeNull();
+  });
   it('고객 수와, 같은 이름이면 "동명 n"을 보인다(W5 디자인)', async () => {
     renderAt('/customers');
     await screen.findByRole('list', { name: '고객 목록' });
@@ -163,6 +176,47 @@ describe('검색창 — 한글 조합·기다렸다 찾기·목록 유지 (QA-01
   it('초성 줄: 완성형만 초성으로, 띄어쓰기는 지운다', () => {
     expect(hangulInitials('감 경민')).toBe('ㄱㄱㅁ');
     expect(hangulInitials('Lee 2')).toBe('lee2');
+  });
+});
+
+describe('고객 목록 줄 지갑 요약 — 상세 지갑과 맞추기 (#279 리뷰)', () => {
+  const renderWith = (path: string, customers: CustomerApi, wallet: WalletApi) => {
+    const router = createMemoryRouter(routes, { initialEntries: [path] });
+    render(
+      <SessionLoaderProvider value={async () => ({ shopId: 'shop-1' })}>
+        <CustomerApiProvider value={customers}>
+          <WalletApiProvider value={wallet}>
+            <RouterProvider router={router} />
+          </WalletApiProvider>
+        </CustomerApiProvider>
+      </SessionLoaderProvider>,
+    );
+  };
+  const rowOf = (phone: string) => within(screen.getByRole('list', { name: '고객 목록' })).getAllByRole('link').find((l) => l.textContent?.includes(phone))!;
+
+  it('지갑 칸이 요약을 다시 읽으면(열기·저장 뒤 — 저장하면 지갑 칸이 요약을 다시 읽는다) 그 값으로 목록 줄을 바꾼다, 목록은 다시 부르지 않는다', async () => {
+    setTestWidth(1280);
+    const customers = createMemoryCustomerApi({
+      customers: [{ id: 'c1', name: '합성가', phone: '01000000001', memo: null, prepaidBalance: 1000, primaryPass: null }], visits: {},
+    });
+    let listed = 0;
+    const counted: CustomerApi = { ...customers, listPage: (q, o) => (listed++, customers.listPage(q, o)) };
+    const wallet = createMemoryWalletApi();
+    renderWith('/customers/c1', counted, wallet);
+    // 지갑 가짜 데이터 c1: 선불 320,000원, 대표 윤곽관리 10회권 6회
+    await waitFor(() => expect(within(rowOf('010-0000-0001')).getByLabelText('지갑 요약')).toHaveTextContent('윤곽관리 10회권 6회320,000원'));
+    expect(listed).toBe(1);
+  });
+
+  it('긴 횟수권 이름은 말줄임으로 자르고 요약 칸은 목록 너비의 절반까지만 쓴다', async () => {
+    const long = '아주 긴 이름의 합성 전신 관리 프리미엄 스무 회 이용권';
+    renderAt('/customers', createMemoryCustomerApi({
+      customers: [{ id: 'a', name: '합성가', phone: '01000000011', memo: null, primaryPass: { name: long, remainingSessions: 20 } }], visits: {},
+    }));
+    const summary = within(await screen.findByRole('list', { name: '고객 목록' })).getByLabelText('지갑 요약');
+    expect(summary).toHaveClass('max-w-[50%]', 'min-w-0');
+    expect(within(summary).getByText(long)).toHaveClass('truncate');
+    expect(within(summary).getByTitle(long)).toHaveTextContent('20회');
   });
 });
 

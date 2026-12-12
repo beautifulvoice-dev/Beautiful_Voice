@@ -62,7 +62,10 @@ export type FlowEvent =
   | { eventType: 'naver.job_result'; resultCode: 'done' | 'failed' | 'stopped' }
   // D-138 지갑 거래 고치기·지움. 대상·전후 참조는 wallet_entry(값은 event_log wallet_revision 줄의 detail에 있다, 053).
   | { eventType: 'wallet.entry_edited'; resultCode: 'edited' }
-  | { eventType: 'wallet.entry_voided'; resultCode: 'voided' };
+  | { eventType: 'wallet.entry_voided'; resultCode: 'voided' }
+  // 대표 횟수권 바꾸기·횟수권 지우기(숨김). trace = 횟수권 id, 대상 = 고객(횟수권은 대상 종류에 없다).
+  | { eventType: 'wallet.pass_primary_set'; resultCode: 'set' }
+  | { eventType: 'wallet.pass_hidden'; resultCode: 'hidden' };
 
 export type Actor = 'owner' | 'system' | 'agent' | 'operator';
 export type TargetKind = 'contact' | 'action_card' | 'appointment' | 'customer' | 'customer_note'
