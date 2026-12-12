@@ -47,16 +47,25 @@ JSON 객체 하나만 출력한다:
 {"readable": true, "customers": [{"box": null, "name": "", "phone": "", "visits": [{"line": 1, "session": "", "date": "", "menu": "", "amount": "", "payment": "", "struck": false}], "memos": [{"fromLine": 1, "toLine": 1, "text": "", "circled": false, "struck": false, "sure": true}], "passes": [{"name": "", "total": null, "mark": null, "sure": true}], "note": "", "unsure": []}]}`;
 }
 
-/** 모델 답 → 손님 목록. 모양이 다르면 null(그 사진은 읽지 못함). */
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const objects = (value: unknown) => (Array.isArray(value) ? value.filter(isObject) : []);
+
+/**
+ * 모델 답 → 손님 목록. 모양이 다르면 null(그 사진은 읽지 못함). JSON 형식만 지정하고 안쪽 구조는 강제되지 않으니,
+ * 목록 칸은 객체 배열로 맞춰 계산 규칙이 잘못된 모양(visits: {}, passes: [null] 등)으로 깨지지 않게 한다.
+ */
 export function parseReading(content: string): RawCustomer[] | null {
   const json = /\{[\s\S]*\}/u.exec(content.replace(/```(?:json)?/gu, ''));
+  let parsed: unknown;
   try {
-    const parsed = json ? (JSON.parse(json[0]) as { readable?: unknown; customers?: unknown }) : null;
-    if (!parsed || parsed.readable === false || !Array.isArray(parsed.customers)) return null;
-    return parsed.customers.filter((c): c is RawCustomer => typeof c === 'object' && c !== null);
+    parsed = json ? JSON.parse(json[0]) : null;
   } catch {
     return null;
   }
+  if (!isObject(parsed) || parsed.readable === false || !Array.isArray(parsed.customers)) return null;
+  return parsed.customers.filter(isObject).map((c) => ({
+    ...c, visits: objects(c.visits), memos: objects(c.memos), passes: objects(c.passes), unsure: Array.isArray(c.unsure) ? c.unsure : [],
+  }) as unknown as RawCustomer);
 }
 
 /**
@@ -87,7 +96,18 @@ export class HttpLedgerReader implements LedgerReader {
     // 인증·주소·한도·서버 오류는 연결 실패, 그 밖의 4xx(사진을 받지 못함 등)는 그 사진만 실패로 본다.
     if (response.status >= 500 || [401, 403, 404, 408, 429].includes(response.status)) throw new ReaderUnavailable();
     if (!response.ok) return null;
-    const body = (await response.json().catch(() => null)) as { choices?: { message?: { content?: unknown } }[] } | null;
+    let text: string;
+    try {
+      text = await response.text();
+    } catch {
+      throw new ReaderUnavailable(); // 200 뒤 본문을 받다 끊김·시간 초과 = 연결 실패(503, 재생에 저장하지 않음)
+    }
+    let body: { choices?: { message?: { content?: unknown } }[] } | null;
+    try {
+      body = JSON.parse(text) as typeof body;
+    } catch {
+      return null;
+    }
     const content = body?.choices?.[0]?.message?.content;
     return typeof content === 'string' ? parseReading(content) : null;
   }
