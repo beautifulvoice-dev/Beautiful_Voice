@@ -432,12 +432,15 @@ describe('등록 시트 주소 (#79 리뷰)', () => {
 });
 
 describe('고객 상세: 정보·예약·방문 이력 (명세 3 2A-2.4)', () => {
+  // 방문 한 줄 안에 차감 목록(li)이 또 있어서, 바로 아래 줄만 센다.
+  const visitRows = async (name: string) => [...(await screen.findByRole('list', { name })).querySelectorAll(':scope > li')] as HTMLElement[];
+
   it('다가오는 예약과 지난 방문을 나눠, 원장이 표시한 상태 그대로 보인다. 웹은 시트 안 한 줄 — 지갑 → 기록 사항 → 예약 → 정보, 문자 칸 없음(D-1)', async () => {
     setTestWidth(1280);
     renderAt('/customers/c1');
     const upcoming = within(await screen.findByRole('list', { name: '다가오는 예약' })).getAllByRole('listitem');
     expect(upcoming).toHaveLength(1);
-    const past = within(screen.getByRole('list', { name: '지난 방문' })).getAllByRole('listitem');
+    const past = await visitRows('지난 방문');
     // 디자인 D-2: 오른쪽 배지 없이 시각 옆 글자, 노쇼 행은 연한 빨강 표면
     expect(past.map((v) => v.textContent?.match(/· (완료|취소|노쇼)/)?.[1])).toEqual(['완료', '취소', '노쇼', '완료']);
     expect(past[2]).toHaveAttribute('data-status', 'no_show');
@@ -465,15 +468,52 @@ describe('고객 상세: 정보·예약·방문 이력 (명세 3 2A-2.4)', () =>
     expect(await screen.findByRole('list', { name: '다가오는 예약' })).toBeInTheDocument();
   });
 
-  it('이력을 아직 받아 올 수 없으면(실제 API) "없어요"가 아니라 준비 중으로 보인다(#72 리뷰)', async () => {
+  it('지난 방문 아래에 그 예약의 차감이 보이고, 되돌린 차감은 줄을 긋고 "차감 취소"로 남는다(정본 M6-R13·M8-R18)', async () => {
+    setTestWidth(1280);
+    renderAt('/customers/c1');
+    const past = await visitRows('지난 방문');
+    const deductions = (item: HTMLElement) => within(item).queryAllByRole('listitem').map((d) => [d.textContent, d.getAttribute('data-cancelled')]);
+    expect(deductions(past[0]!)).toEqual([['선불금 50,000원 차감', 'false']]);
+    expect(deductions(past[1]!)).toEqual([]);
+    expect(deductions(past[3]!)).toEqual([['합성 10회권 1회 차감 · 차감 취소', 'true']]);
+  });
+
+  it('다가오는 예약과 지난 방문은 따로 읽는다 — 한쪽이 실패해도 다른 쪽은 보이고, 실패한 쪽만 다시 불러온다', async () => {
+    setTestWidth(1280);
     const memory = createMemoryCustomerApi();
-    const api: CustomerApi = { ...memory, get: async (id) => {
-      const c = await memory.get(id);
-      return c && { ...c, visits: null };
+    let failUpcoming = true;
+    const api: CustomerApi = { ...memory, listVisits: async (id, when, cursor) => {
+      if (when === 'upcoming' && failUpcoming) throw new NetworkError();
+      return memory.listVisits(id, when, cursor);
     } };
     renderAt('/customers/c1', api);
-    expect(await screen.findByRole('region', { name: '예약' })).toHaveTextContent('예약·방문 이력은 준비 중이에요');
-    expect(screen.queryByText('예약·방문 이력이 없어요')).not.toBeInTheDocument();
+    expect(await screen.findByRole('list', { name: '지난 방문' })).toBeInTheDocument();
+    const region = screen.getByRole('region', { name: '예약' });
+    expect(within(region).getByText('다가오는 예약을 불러오지 못했어요.')).toBeInTheDocument();
+    // 읽지 못한 다가오는 예약을 "없음"으로 보이지 않는다(CLAUDE.md 독립 조회).
+    expect(within(region).queryByText('다가오는 예약이 없어요')).toBeNull();
+    failUpcoming = false;
+    await userEvent.click(within(region).getByRole('button', { name: '다가오는 예약 다시 불러오기' }));
+    expect(await screen.findByRole('list', { name: '다가오는 예약' })).toBeInTheDocument();
+  });
+
+  it('지난 방문은 20건씩, 더 있으면 "더 보기"로 이어 읽는다', async () => {
+    setTestWidth(1280);
+    const memory = createMemoryCustomerApi();
+    const asked: (string | null | undefined)[] = [];
+    const api: CustomerApi = { ...memory, listVisits: async (id, when, cursor) => {
+      if (when === 'upcoming') return { items: [], nextCursor: null };
+      asked.push(cursor);
+      const all = (await memory.listVisits(id, 'past')).items;
+      return cursor ? { items: all.slice(2), nextCursor: null } : { items: all.slice(0, 2), nextCursor: 'next' };
+    } };
+    renderAt('/customers/c1', api);
+    expect(await visitRows('지난 방문')).toHaveLength(2);
+    expect(screen.getByText('다가오는 예약이 없어요')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '지난 방문 더 보기' }));
+    await waitFor(async () => expect(await visitRows('지난 방문')).toHaveLength(4));
+    expect(asked).toEqual([null, 'next']);
+    expect(screen.queryByRole('button', { name: '지난 방문 더 보기' })).toBeNull();
   });
 
   it('없는 고객은 안내를 보여 준다', async () => {

@@ -2,7 +2,8 @@
 // 머리(큰 이름 · 전화) · 버튼 · 폰은 탭 [지갑·기록(처음) · 예약 · 정보 · 문자] — 기록 사항은 지갑 바로 아래(정본 M6-R12).
 // 웹(≥768)은 디자인 D-1(설계 2026-11-29 ⑧): 목록과 같은 흰 시트 안에서 카드 없이 1px 선으로 한 줄 — 지갑 → 기록 사항 → 예약 → 보조 정보(펼치기).
 // 웹에는 "문자 준비 중" 칸을 두지 않는다(머리의 문자 버튼이 자리).
-// 예약 칸: "다가오는 예약"(예정) 카드와 "지난 방문"(시각 옆 완료·취소·노쇼 글자, 노쇼 행은 연한 빨강 — 디자인 D-2). 되돌린(voided) 예약은 보이지 않는다(명세 1 §3.3).
+// 예약 칸: "다가오는 예약"(예정) 카드와 "지난 방문"(시각 옆 완료·취소·노쇼 글자, 노쇼 행은 연한 빨강 — 디자인 D-2).
+// 지난 방문 아래에 그 예약의 차감(정본 M6-R13), 되돌린 차감은 줄을 긋는다(M8-R18). 두 쪽은 따로 읽는다.. 되돌린(voided) 예약은 보이지 않는다(명세 1 §3.3).
 // 지갑 칸은 WalletPanel(S4 지갑 API, rev.3.1 §4.3 D-4). 문자 칸은 아직 "준비 중" 자리만 있다(설계서 W6, 2A-2-B3).
 // 버튼(설계서 W6): 주 `예약 넣기`(캘린더의 예약 넣기 W3를 이 고객으로 채워 연다), `정보 고치기`, `문자 보내기`(M3라 꺼짐), ⋯(숨기기·되살리기).
 // 숨김(BEA-173, 정본 M6-R9·ST-M6-17·18): 배지 "숨김". 숨길 때 확인 창 — 예정 예약이 있으면 "예정 예약 N건이 남아 있습니다",
@@ -13,7 +14,7 @@
 // 문자 수신 거부 스위치(켤 때만 확인 — 예약된 안내 문자가 취소된다), 배지 "수신 거부 고객"(warning)·"문자 수신 불가 번호"(neutral, 유선).
 import { ActionButton, AlertDialog, Badge, Callout, Icon, Popover, Switch, Tabs, useBreakpointValue } from '@seed-design/react';
 import { Ellipsis, MessageSquare } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { HttpError, NetworkError } from '@/lib/http';
 import { useRetryKey } from '@/lib/retryKey';
@@ -22,7 +23,7 @@ import { shopDate, shopTime } from '@/features/calendar/model';
 import { EmptyState, ErrorState } from '@/components/states/DataState';
 import { CustomerConflictError, NoteContentError, useCustomerApi } from '@/features/customers/api';
 import {
-  formatBirthdate, formatNoteTime, formatPhone, visitHistory, VISIT_STATUS_TEXT, type CustomerDetail, type CustomerNote,
+  deductionText, formatBirthdate, formatNoteTime, formatPhone, VISIT_STATUS_TEXT, type CustomerDetail, type CustomerNote, type Visit,
 } from '@/features/customers/model';
 import { useLoad } from '@/lib/useLoad';
 import { DetailSection } from './DetailSection';
@@ -169,7 +170,7 @@ function CustomerView({ customer: c, onChanged }: { customer: CustomerDetail; on
   const book = () => navigate('/calendar', { state: { entryFor: { id: c.id, name: c.name, phone: c.phone ?? null } } });
   const info = <InfoSection customer={c} collapsible={isWeb} />;
   const notes = <NotesCard customerId={c.id} />;
-  const visits = <VisitsCard customer={c} />;
+  const visits = <VisitsCard customerId={c.id} />;
   const wallet = <WalletPanel key={c.id} customerId={c.id} />;
   // 문자는 아직 자리만(설계서 W6 "준비 중", 2A-2-B3)
   const messages = <ComingCard title="문자" text="준비 중" />;
@@ -502,52 +503,93 @@ function NotesCard({ customerId }: { customerId: string }) {
   );
 }
 
-function VisitsCard({ customer: c }: { customer: CustomerDetail }) {
-  // 실제 API에는 아직 방문 이력 조회가 없다(null) — '없음'과 구분해 준비 중으로 보인다(#72 리뷰).
-  if (c.visits === null) {
-    return (
-      <DetailSection title="예약">
-        <p className="text-sm text-ink-soft">예약·방문 이력은 준비 중이에요</p>
-      </DetailSection>
-    );
-  }
-  const all = visitHistory(c.visits);
-  // 다가오는 예약은 가까운 것부터, 지난 방문은 최근 것부터(visitHistory가 최근순).
-  const upcoming = all.filter((v) => v.status === 'scheduled').reverse();
-  const past = all.filter((v) => v.status !== 'scheduled');
+type VisitPage = { status: 'loading' | 'failed' | 'ready'; items: Visit[]; cursor: string | null; more: boolean };
+
+/** 다가오는·지난 예약 한쪽. 실패하면 그쪽만 다시 불러온다 — 읽지 못한 쪽을 "없음"으로 보이지 않는다. */
+function useVisits(customerId: string, when: 'upcoming' | 'past') {
+  const api = useCustomerApi();
+  const [page, setPage] = useState<VisitPage>({ status: 'loading', items: [], cursor: null, more: false });
+  const load = useCallback(async (from: string | null) => {
+    setPage((prev) => ({ ...prev, status: from ? prev.status : 'loading', more: from !== null }));
+    try {
+      const next = await api.listVisits(customerId, when, from);
+      setPage((prev) => ({ status: 'ready', items: from ? [...prev.items, ...next.items] : next.items, cursor: next.nextCursor, more: false }));
+    } catch {
+      setPage((prev) => (from ? { ...prev, more: false } : { status: 'failed', items: [], cursor: null, more: false }));
+    }
+  }, [api, customerId, when]);
+  useEffect(() => {
+    void load(null);
+  }, [load]);
+  return { ...page, reload: () => load(null), loadMore: () => page.cursor && load(page.cursor) };
+}
+
+function VisitsCard({ customerId }: { customerId: string }) {
+  const upcoming = useVisits(customerId, 'upcoming');
+  const past = useVisits(customerId, 'past');
+  const count = (v: VisitPage) => (v.status === 'ready' ? `${v.items.length}${v.cursor ? '+' : ''}` : '–');
 
   return (
-    <DetailSection title="예약" aside={`다가오는 ${upcoming.length} · 지난 ${past.length}`}>
-      {all.length === 0 ? (
-        <p className="text-sm text-ink-soft">예약·방문 이력이 없어요</p>
-      ) : (
-        <div className="flex flex-col gap-4">
-          {upcoming.length > 0 && (
-            <ul aria-label="다가오는 예약" className="flex flex-col gap-2">
-              {upcoming.map((v) => (
-                <li key={v.id} className="rounded-lg border border-line p-3">
-                  <VisitText startsAt={v.startsAt} menu={v.menu} />
+    <DetailSection title="예약" aside={`다가오는 ${count(upcoming)} · 지난 ${count(past)}`}>
+      <div className="flex flex-col gap-4">
+        <VisitState label="다가오는 예약" page={upcoming} empty="다가오는 예약이 없어요">
+          <ul aria-label="다가오는 예약" className="flex flex-col gap-2">
+            {upcoming.items.map((v) => (
+              <li key={v.id} className="rounded-lg border border-line p-3">
+                <VisitText startsAt={v.startsAt} menu={v.menu} />
+              </li>
+            ))}
+          </ul>
+        </VisitState>
+        <div className="flex flex-col gap-1">
+          <h3 className="text-sm font-semibold text-ink-soft">지난 방문</h3>
+          <VisitState label="지난 방문" page={past} empty="지난 방문이 없어요">
+            <ul aria-label="지난 방문" className="flex flex-col divide-y divide-line">
+              {past.items.map((v) => (
+                // 디자인 D-2(카본 확정): 오른쪽 상태 배지 없이 시각 옆 글자로, 노쇼만 행 전체를 연한 빨강 표면으로. 취소는 흐린 글자.
+                <li key={v.id} data-status={v.status} className={`py-2 ${v.status === 'no_show' ? 'rounded-md bg-cal-noshow px-2' : ''}`}>
+                  <VisitText startsAt={v.startsAt} menu={v.menu} status={v.status === 'voided' ? undefined : v.status} />
+                  {v.deductions && v.deductions.length > 0 && (
+                    <ul aria-label="차감" className="mt-1 flex flex-col gap-0.5">
+                      {v.deductions.map((d) => (
+                        <li key={d.entryId} data-cancelled={d.cancelled} className="text-sm text-ink-soft tabular-nums">
+                          <span className={d.cancelled ? 'line-through' : ''}>{deductionText(d)}</span>
+                          {d.cancelled && ' · 차감 취소'}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </li>
               ))}
             </ul>
-          )}
-          {past.length > 0 && (
-            <div className="flex flex-col gap-1">
-              <h3 className="text-sm font-semibold text-ink-soft">지난 방문</h3>
-              <ul aria-label="지난 방문" className="flex flex-col divide-y divide-line">
-                {past.map((v) => (
-                  // 디자인 D-2(카본 확정): 오른쪽 상태 배지 없이 시각 옆 글자로, 노쇼만 행 전체를 연한 빨강 표면으로. 취소는 흐린 글자.
-                  <li key={v.id} data-status={v.status} className={`py-2 ${v.status === 'no_show' ? 'rounded-md bg-cal-noshow px-2' : ''}`}>
-                    <VisitText startsAt={v.startsAt} menu={v.menu} status={v.status} />
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+            {past.cursor && (
+              <button type="button" aria-label="지난 방문 더 보기" disabled={past.more} className="mt-2 self-start text-sm text-ink-soft underline" onClick={() => void past.loadMore()}>
+                {past.more ? '불러오는 중…' : '더 보기'}
+              </button>
+            )}
+          </VisitState>
         </div>
-      )}
+      </div>
     </DetailSection>
   );
+}
+
+function VisitState({ label, page, empty, children }: {
+  label: string; page: VisitPage & { reload: () => void }; empty: string; children: ReactNode;
+}) {
+  if (page.status === 'loading') return <p className="text-sm text-ink-soft">불러오는 중…</p>;
+  if (page.status === 'failed') {
+    return (
+      <p className="text-sm text-ink-soft">
+        {label}을 불러오지 못했어요.{' '}
+        <button type="button" aria-label={`${label} 다시 불러오기`} className="underline" onClick={page.reload}>
+          다시 불러오기
+        </button>
+      </p>
+    );
+  }
+  if (page.items.length === 0) return <p className="text-sm text-ink-soft">{empty}</p>;
+  return <>{children}</>;
 }
 
 /** 시각 · 메뉴. 지난 방문은 시각 옆에 상태 글자(완료·취소·노쇼)를 붙인다(D-2). 다가오는 예약은 모두 예정이라 붙이지 않는다. */

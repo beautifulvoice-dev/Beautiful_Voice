@@ -26,6 +26,22 @@ export interface Visit {
   startsAt: string;
   menu: string;
   status: VisitStatus;
+  /** 지난 방문의 완료 카드 차감(정본 M6-R13·M8-R7). 다가오는 예약·차감 없는 방문은 빈 배열. */
+  deductions?: VisitDeduction[];
+}
+
+/** 방문 기록의 차감 한 줄. amount는 양수(원 또는 회). cancelled = 24시간 되돌리기로 차감취소됨(방문 기록은 남는다, M8-R18). */
+export interface VisitDeduction {
+  entryId: string;
+  unitType: 'amount' | 'sessions';
+  passName: string | null;
+  amount: number;
+  cancelled: boolean;
+}
+
+/** "선불금 50,000원 차감" / "10회권 1회 차감". */
+export function deductionText(d: VisitDeduction): string {
+  return d.unitType === 'amount' ? `선불금 ${d.amount.toLocaleString('ko-KR')}원 차감` : `${d.passName ?? '횟수권'} ${d.amount}회 차감`;
 }
 
 export const VISIT_STATUS_TEXT: Record<Exclude<VisitStatus, 'voided'>, string> = {
@@ -61,10 +77,8 @@ export function formatNoteTime(iso: string): string {
   return `${parts.month} ${parts.day}일(${parts.weekday}) ${parts.dayPeriod} ${parts.hour}:${parts.minute}`;
 }
 
-export interface CustomerDetail extends Customer {
-  /** null = 이력을 아직 받아 올 수 없음(실제 API에 고객별 이력 창구가 없다, #42). 빈 배열(이력 없음)과 구분한다. */
-  visits: Visit[] | null;
-}
+/** 고객 상세. 예약·방문 이력은 따로 읽는다(CustomerApi.listVisits — 다가오는·지난 각각). */
+export type CustomerDetail = Customer;
 
 // 표시는 매장 시간대 기준(절대 규칙 7). 2A는 서울 고정(#19 결정).
 const seoulDateTime = new Intl.DateTimeFormat('ko-KR', {

@@ -1087,7 +1087,7 @@ describe('예약 넣기 W3', () => {
     const withIds = { ...seed, appointments: seed.appointments.map((a) => ({ ...a, customerId: `c-${a.customerName}` })) };
     const customers = createMemoryCustomerApi();
     vi.spyOn(customers, 'get').mockImplementation(async (id) => {
-      if (id === 'c-이서윤') return { ...(await customers.list(''))[0]!, id, name: '이서윤', phone: '01000002001', visits: null };
+      if (id === 'c-이서윤') return { ...(await customers.list(''))[0]!, id, name: '이서윤', phone: '01000002001' };
       throw new Error('조회 실패');
     });
     renderAt('/calendar?date=2026-11-18', createMemoryCalendarApi(withIds), customers);

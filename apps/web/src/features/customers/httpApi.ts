@@ -1,6 +1,6 @@
 // 고객 창구의 실제 API 구현(#47·#48 서버, 계약 #42). 화면은 CustomerApi만 안다.
 import type { FieldError } from '@bv/customers';
-import type { AppointmentListResponse, Customer as ContractCustomer, CustomerNote as ContractNote, Page, SameNameCheckResponse } from '@bv/contracts';
+import type { AppointmentListResponse, Customer as ContractCustomer, CustomerAppointmentListResponse, CustomerNote as ContractNote, Page, SameNameCheckResponse } from '@bv/contracts';
 import { HttpError, isRecord, resourceOf, sessionPath, type Http } from '@/lib/http';
 import { randomKey } from '@/features/settings/useSaveAction';
 import { CustomerConflictError, CustomerPhoneInUseError, CustomerValidationError, NoteContentError, type CustomerApi } from './api';
@@ -78,8 +78,7 @@ export function createHttpCustomerApi(http: Http): CustomerApi {
     },
     async get(id) {
       try {
-        // ASSUMPTION: M1에는 고객별 방문 이력 API가 없다(#42) — "이력 없음"으로 보이지 않게 null(준비 중)로 둔다.
-        return { ...toCustomer(await http.get<ContractCustomer>(path(id), { envelope: customerData })), visits: null };
+        return toCustomer(await http.get<ContractCustomer>(path(id), { envelope: customerData }));
       } catch (err) {
         if (err instanceof HttpError && err.status === 404) return null;
         throw err;
@@ -117,6 +116,14 @@ export function createHttpCustomerApi(http: Http): CustomerApi {
       // 예약 목록처럼 늘 공통 응답이라 envelope을 고르지 않는다(calendar/httpApi와 같음).
       const { data } = await http.get<AppointmentListResponse>(path(customerId, 'appointments'), { query: { when: 'upcoming', limit: PAGE } });
       return { count: data.appointments.length, more: data.nextCursor !== null };
+    },
+    async listVisits(customerId, when, cursor) {
+      // 예약 목록처럼 늘 공통 응답이다. 메뉴 이름이 없는 예약은 빈 글자, 다가오는 예약엔 차감이 없다.
+      const { data } = await http.get<CustomerAppointmentListResponse>(path(customerId, 'appointments'), { query: { when, limit: 20, cursor: cursor ?? null } });
+      return {
+        items: data.appointments.map((a) => ({ id: a.id, startsAt: a.startAt, menu: a.menuName ?? '', status: a.status, deductions: a.deductions ?? [] })),
+        nextCursor: data.nextCursor,
+      };
     },
     async listNotes(customerId, cursor) {
       const page = await http.get<Page<ContractNote>>(path(customerId, 'notes'), { envelope: pageOf('notes'), query: { limit: 20, cursor: cursor ?? null } });

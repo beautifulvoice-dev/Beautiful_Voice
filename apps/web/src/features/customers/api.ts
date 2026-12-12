@@ -17,7 +17,7 @@ import { useOptionalSession } from '@/features/auth/session';
 import { FAKE_API } from '@/lib/apiMode';
 import { http } from '@/lib/http';
 import { createHttpCustomerApi } from './httpApi';
-import { hangulInitials, type Customer, type CustomerDetail, type CustomerNote, type Visit } from './model';
+import { hangulInitials, visitHistory, type Customer, type CustomerDetail, type CustomerNote, type Visit } from './model';
 import { seedCustomers, seedCustomersWithScene } from './mockData';
 
 export class CustomerValidationError extends Error {
@@ -98,6 +98,11 @@ export interface CustomerApi {
    * 숨기기 확인 창의 "예정 예약 N건이 남아 있습니다"에 쓴다. 한 쪽(100건)만 세고, 더 있으면 more.
    */
   countUpcoming(customerId: string): Promise<{ count: number; more: boolean }>;
+  /**
+   * 예약·방문 이력(GET …/appointments?when=upcoming|past, 정본 M6-R13). 두 쪽을 따로 읽어 한쪽 실패가 다른 쪽에 번지지 않게 한다.
+   * upcoming = 예정이고 시작이 지금 이후(가까운 것부터), past = 시작이 지남(무효 제외, 최근부터, 차감 포함). 20건씩, nextCursor가 있으면 더 보기.
+   */
+  listVisits(customerId: string, when: 'upcoming' | 'past', cursor?: string | null): Promise<{ items: Visit[]; nextCursor: string | null }>;
   /** 누적 기록, 최신순(서버 #105). nextCursor가 있으면 더 보기. */
   listNotes(customerId: string, cursor?: string | null): Promise<{ items: CustomerNote[]; nextCursor: string | null }>;
   /** 기록 한 줄 추가. 비었으면 NoteContentError. */
@@ -179,7 +184,7 @@ export function createMemoryCustomerApi(seed: MemorySeed = seedCustomers()): Cus
     async get(id) {
       const c = find(id);
       if (!c) return null;
-      return { ...out(c), visits: [...(seed.visits[id] ?? [])] };
+      return out(c);
     },
     async checkSameName(subject) {
       return checkSameName(subject, customers);
@@ -214,6 +219,15 @@ export function createMemoryCustomerApi(seed: MemorySeed = seedCustomers()): Cus
       const now = Date.now();
       const count = (seed.visits[customerId] ?? []).filter((v) => v.status === 'scheduled' && Date.parse(v.startsAt) > now).length;
       return { count, more: false };
+    },
+    async listVisits(customerId, when) {
+      if (!find(customerId)) throw new Error('CUSTOMER_NOT_FOUND');
+      const now = Date.now();
+      const all = visitHistory(seed.visits[customerId] ?? []).map((v) => ({ ...v, deductions: [...(v.deductions ?? [])] }));
+      const items = when === 'upcoming'
+        ? all.filter((v) => v.status === 'scheduled' && Date.parse(v.startsAt) > now).reverse().map((v) => ({ ...v, deductions: [] }))
+        : all.filter((v) => Date.parse(v.startsAt) <= now);
+      return { items, nextCursor: null };
     },
     async listNotes(customerId) {
       if (!find(customerId)) throw new Error('CUSTOMER_NOT_FOUND');

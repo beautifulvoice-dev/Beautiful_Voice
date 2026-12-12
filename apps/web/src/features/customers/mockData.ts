@@ -20,10 +20,12 @@ export function seedCustomers(): MemorySeed {
     ],
     visits: {
       c1: [
-        { id: 'v1', startsAt: at(-21, 11), menu: '수분 관리', status: 'completed' },
+        { id: 'v1', startsAt: at(-21, 11), menu: '수분 관리', status: 'completed',
+          deductions: [{ entryId: 'e1', unitType: 'sessions', passName: '합성 10회권', amount: 1, cancelled: true }] },
         { id: 'v2', startsAt: at(-14, 11), menu: '수분 관리', status: 'no_show' },
         { id: 'v3', startsAt: at(-10, 11), menu: '수분 관리', status: 'cancelled' },
-        { id: 'v4', startsAt: at(-7, 11), menu: '수분 관리', status: 'completed' },
+        { id: 'v4', startsAt: at(-7, 11), menu: '수분 관리', status: 'completed',
+          deductions: [{ entryId: 'e4', unitType: 'amount', passName: null, amount: 50000, cancelled: false }] },
         { id: 'v5', startsAt: at(1, 16), menu: '수분 관리', status: 'voided' },
         { id: 'v6', startsAt: at(3, 15), menu: '수분 관리', status: 'scheduled' },
       ],
