@@ -74,6 +74,16 @@ test('AppModule: 지갑 거래 고치기(PATCH)는 늘 공통 응답이라 Accep
   });
 });
 
+test('AppModule: 번호 합치기(POST merges)도 늘 공통 응답이라 깨진 JSON에 {success, data, error} 400으로 답한다', async () => {
+  await withApp(AppModule, async (url) => {
+    const response = await fetch(url + '/api/customers/c1/merges', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"fromCustomerId":',
+    });
+    const body = await response.json();
+    assert.deepEqual([response.status, body.success, body.data, body.error.code], [400, false, null, 'BAD_REQUEST']);
+  });
+});
+
 // .cjs에서는 데코레이터 문법을 쓸 수 없어 함수로 직접 적용한다.
 class ThrowingController {
   domain() {
