@@ -108,15 +108,17 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
   // 경고 문구는 그 경고를 낸 시각으로 만든다(휴무일·영업시간은 날짜가 있어야 한다 — 없으면 Invalid time value).
   // 미리 보기를 못 쓰면 원래 시각 기준임을 밝힌다. 시간 확인 카드는 원장이 고르기 전에는 경고를 미룬다.
   const at = moved ?? (card.timeCheck ? null : card.startAt);
+  // 미리 보기를 기다리는 동안: 시각을 안 고쳤으면 카드 경고를 그대로 보이고, 고쳤으면 새 경고가 올 때까지 수락을 막는다(#248 리뷰).
+  const waitingMoved = fresh === undefined && !!moved;
   const shown = fresh && at ? { warnings: fresh.warnings, at, original: false }
-    : fresh === undefined || !at || !card.startAt ? { warnings: [], at: '', original: false }
+    : waitingMoved || !at || !card.startAt ? { warnings: [], at: '', original: false }
     : { warnings: card.warnings, at: card.startAt, original: !!moved };
   // ASSUMPTION: 수락 전 확정 문자 한 줄은 미리 보기의 판정을 따른다. 못 받았으면 번호가 없을 때만 알린다(보낸다고 넘겨짚지 않는다).
   // 번호 [수정]으로 연 입력 칸이 아직 비어 있는 동안은 감춘다 — 번호를 치면 미리 보기 판정을 따른다.
   const sms = phone !== undefined && !finalPhone ? null
     : fresh ? `${fresh.confirmationSms.willSend ? '수락하면 ' : ''}${confirmationSmsText(fresh.confirmationSms)}`
     : finalPhone ? null : '번호가 없어 문자를 못 보내요.';
-  const canAccept = !!startAt && !!(finalName || finalPhone) && need.every((field) => cleared.includes(field)) && !pending;
+  const canAccept = !!startAt && !!(finalName || finalPhone) && need.every((field) => cleared.includes(field)) && !waitingMoved && !pending;
   const { all, inside } = appointmentStartTimes(date || shopDate(Date.now()), null);
 
   const timeFields = (

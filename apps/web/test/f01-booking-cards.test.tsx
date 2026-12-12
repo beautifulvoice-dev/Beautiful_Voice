@@ -143,6 +143,7 @@ it('시간 확인 카드는 날짜를 고르기 전에는 수락할 수 없고, 
   const [rule] = timeRadios(panel);
   await user.click(rule!);
   for (const clear of within(panel).getAllByRole('radio', { name: '비우기' })) await user.click(clear);
+  await waitFor(() => expect(acceptButton()).toBeEnabled()); // 고른 시각의 경고(미리 보기)를 받은 뒤에 수락된다
   await user.click(acceptButton());
   expect(accept.mock.calls[0]![1].clearedBlanks).toEqual(['customerName', 'menu']);
   expect(accept.mock.calls[0]![1].changes.startAt).toBe('2026-12-09T02:00:00.000Z');
@@ -245,6 +246,24 @@ describe('고친 시각의 경고(리뷰 #187)', () => {
     await waitFor(() => expect(within(panel).queryByText(/겹쳐요/)).not.toBeInTheDocument());
     await user.click(model!);
     expect(await within(panel).findByText('다른 예약 1건과 겹쳐요.')).toBeInTheDocument();
+  });
+
+  it('미리 보기를 기다리는 동안: 시각을 안 고쳤으면 카드 경고를 그대로 보이고, 고쳤으면 새 경고가 올 때까지 수락을 막는다(#248 리뷰)', async () => {
+    const withOverlap = seedHomeCards(TODAY).map((card) => card.kind === 'booking_registration' && card.customer.name === '고객K'
+      ? { ...card, warnings: [{ code: 'OVERLAP_APPOINTMENT', relatedIds: ['a1'] }] } as BookingCard
+      : card);
+    const { cards, user } = setup(withOverlap);
+    vi.spyOn(cards, 'preview').mockImplementation(() => new Promise(() => {}));
+    const panel = await openCard(/고객K/, user);
+    expect(within(panel).getByText('다른 예약 1건과 겹쳐요.')).toBeInTheDocument();
+    expect(acceptButton()).toBeEnabled();
+    // 시각을 고른 카드(202): 새 경고가 오기 전에는 원래 경고를 숨기고 수락을 막는다.
+    const other = await openCard(/010-0000-0202/, user);
+    const [rule] = timeRadios(other);
+    await user.click(rule!);
+    for (const clear of within(other).getAllByRole('radio', { name: '비우기' })) await user.click(clear);
+    expect(await within(other).findByText('고친 시각의 겹침을 확인하는 중이에요.')).toBeInTheDocument();
+    expect(acceptButton()).toBeDisabled();
   });
 
   it('미리 보기를 못 쓰면 경고가 카드에 처음 적힌 시각 기준이라고 밝힌다', async () => {
