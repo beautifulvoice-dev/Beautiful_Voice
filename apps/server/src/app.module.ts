@@ -17,6 +17,8 @@ import { ContactImportService } from './contact-imports/contact-import.service';
 import { CustomerImportController } from './customer-imports/customer-import.controller';
 import { CustomerImportService } from './customer-imports/customer-import.service';
 import { CustomerController } from './customers/customer.controller';
+import { CustomerMergeController } from './customers/customer-merge.controller';
+import { CustomerMergeService } from './customers/customer-merge.service';
 import { CustomerNoteService } from './customers/customer-notes.service';
 import { CustomerService } from './customers/customer.service';
 import { CustomerSmsSync } from './customers/customer-sms-sync';
@@ -41,9 +43,9 @@ class HealthController {
 }
 
 @Module({
-  controllers: [HealthController, ActionTraceController, OwnerAuthController, SettingsController, CatalogController, CustomerController, AppointmentM1Controller, CustomerAppointmentController, CalendarBlockController, WalletController, CompletionReadController, CompletionResolveController, CompletionDismissController, SmsTemplateController, CustomerImportController, ContactImportController],
+  controllers: [HealthController, ActionTraceController, OwnerAuthController, SettingsController, CatalogController, CustomerController, CustomerMergeController, AppointmentM1Controller, CustomerAppointmentController, CalendarBlockController, WalletController, CompletionReadController, CompletionResolveController, CompletionDismissController, SmsTemplateController, CustomerImportController, ContactImportController],
   providers: [
-    DatabaseService, SettingsService, CatalogService, CustomerService, CustomerNoteService, CustomerSmsSync, AppointmentM1Service, CalendarBlockService, WalletService, SmsTemplateService, CustomerImportService, ContactImportService,
+    DatabaseService, SettingsService, CatalogService, CustomerService, CustomerNoteService, CustomerSmsSync, CustomerMergeService, AppointmentM1Service, CalendarBlockService, WalletService, SmsTemplateService, CustomerImportService, ContactImportService,
     CompletionPromotionScheduler, SmsDispatchScheduler,
     { provide: APP_FILTER, useClass: ApiExceptionFilter },
   ],

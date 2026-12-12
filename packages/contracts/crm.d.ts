@@ -303,6 +303,22 @@ export interface CustomerAppointmentListResponse {
   error: null;
 }
 
+/** POST /api/customers/{customerId}/merges — 번호 합치기(정본 M6-R10). */
+export interface CustomerMergeRequest {
+  fromCustomerId: string;
+  fromCustomerVersion: number;
+  customerVersion: number;
+  actionCardId?: string;
+}
+export interface CustomerMergeMoved {
+  appointments: number; notes: number; walletEntries: number; passes: number; smsMessages: number; cards: number;
+}
+export interface CustomerMergeResponse {
+  success: true;
+  data: { customer: Customer; moved: CustomerMergeMoved };
+  error: null;
+}
+
 /** CRM 쓰기 오류 코드(공통 코드에 더해). details에 개인정보를 넣지 않는다. */
 export type CrmErrorCode =
   | 'VALIDATION_FAILED' // 422, details.fields: [{field, code}]
@@ -311,6 +327,7 @@ export type CrmErrorCode =
   | 'NO_CHANGE' // 409
   | 'PHONE_IN_USE' // 409, 같은 매장에 같은 번호 고객(숨김 포함). details: {customerId, active} — 이름·번호는 넣지 않음
   | 'INVALID_TRANSITION' // 409
+  | 'TARGET_CHANGED' // 409, 고르기 카드가 생긴 뒤 합칠 고객이 바뀜(카드는 failed)
   | 'UNDO_BLOCKED' // 409, details: UndoBlockedDetails
   // S3 rev.3.1부터 예약 쓰기는 아래 네 코드로 거부하지 않는다(warnings로 알림). 웹 전환(S3 ③) 뒤 지운다.
   | 'STAFF_OVERLAP'
