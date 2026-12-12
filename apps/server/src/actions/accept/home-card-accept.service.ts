@@ -255,6 +255,13 @@ export async function replyInquiry(
   return { status: 'resolved' };
 }
 
+/** /preview가 카드 종류를 보고 완료 카드 미리 보기와 갈라 부른다. 없거나 다른 매장 카드면 null. */
+export async function homeCardKind(client: PoolClient, shopId: string, cardId: string): Promise<string | null> {
+  if (!UUID.test(cardId) || cardId.length !== 36) return null;
+  const { rows: [row] } = await client.query<{ kind: string }>('SELECT kind FROM crm.action_cards WHERE shop_id = $1 AND id = $2', [shopId, cardId]);
+  return row?.kind ?? null;
+}
+
 async function lockCard(client: PoolClient, shopId: string, cardId: string): Promise<LockedCard> {
   if (!UUID.test(cardId) || cardId.length !== 36) throw cardNotFound();
   // 고객·예약·문자 행보다 매장 쓰기 잠금이 먼저다(shop-lock 규칙). 같은 카드를 다른 키로 두 번 누르면 뒤의 것은 처리된 카드를 본다.

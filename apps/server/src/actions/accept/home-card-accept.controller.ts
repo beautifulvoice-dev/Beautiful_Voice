@@ -9,7 +9,7 @@ import { HomeCardAcceptService } from './home-card-accept.service';
 
 type Request = OwnerSessionRequest & WriteRequest & { ownerSurface?: OwnerSurface };
 
-/** 예약 등록 카드 수락 미리 보기·수락, 문의 카드 답장(v2.6.2 A7: /accept/preview·/accept·/reply). 완료 카드의 /preview·/resolve는 건드리지 않는다. */
+/** 예약 등록 카드 수락 미리 보기·수락, 문의 카드 답장(v2.6.2 A7: /accept/preview·/accept·/reply). 지금 계약의 /preview 주소도 CompletionReadController가 카드 종류로 갈라 같은 처리로 보낸다. */
 @Controller('api/actions')
 @UseGuards(OwnerSessionGuard)
 @JsonRepresentation()
