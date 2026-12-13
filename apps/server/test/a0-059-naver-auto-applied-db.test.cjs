@@ -61,7 +61,7 @@ test('고객 없는 예약은 네이버 자동 등록에만 — 손 입력·이�
   await assert.rejects(book({ created_source: 'web_manual', auto_applied_at: null, naver_booking_key: null, contact: null }),
     { code: '23514', constraint: 'appointment_customer_or_naver_guest' });
   await assert.rejects(book({ guest_name: null, contact }), { code: '23514', constraint: 'appointment_customer_or_naver_guest' });
-  await assert.rejects(book({ contact: null }), { code: '23514', constraint: 'appointment_auto_applied_is_naver' });
+  await assert.rejects(book({ contact: null }), { code: '23514', constraint: 'appointment_auto_applied_source' });
   await assert.rejects(book({ customer_id: customer, contact }), { code: '23514', constraint: 'appointment_guest_only_without_customer' });
 });
 

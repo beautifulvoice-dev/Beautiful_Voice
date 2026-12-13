@@ -64,7 +64,7 @@ test('앱 서버는 기기를 연결하고 생존 신호·채팅+ 상태·진단
     assert.equal(device.rcs_store_state, 'unknown');
     const { rows: [updated] } = await client.query(
       `UPDATE crm.app_device SET heartbeat_at = now(), heartbeat = $2, rcs_store_state = 'locked', rcs_fallback_state = 'guide_shown',
-         capture_daily = $3, version = version + 1 WHERE id = $1 RETURNING rcs_store_state, heartbeat, version`,
+         capture_daily = $3 WHERE id = $1 RETURNING rcs_store_state, heartbeat, version`,
       [device.id, { outboxBacklog: 0, notificationListenerEnabled: true },
         { '2026-12-12': { 'capture.rcs:store_locked': { seen: 3, dropped: 3, sent: 0 } } }]);
     assert.equal(updated.rcs_store_state, 'locked');
@@ -128,7 +128,7 @@ test('앱 연결 코드: 지난 코드·틀린 코드·잘못된 길이는 아�
   assert.deepEqual(await redeem('NOSUCH99'), []);
   const short = await asRole('bv_provision', (c) => c.query("SELECT * FROM crm.redeem_app_pairing_code('\\x00'::bytea)"));
   assert.equal(short.rowCount, 0);
-  // 067: API 서버(bv_app)도 코드를 바꾼다(#298). 지난 코드는 bv_app으로 불러도 아무 줄도 없다.
+  // 068: API 서버(bv_app)도 코드를 바꾼다(#298). 지난 코드는 bv_app으로 불러도 아무 줄도 없다.
   const viaApp = await database.withShop(shop, (client) => client.query('SELECT * FROM crm.redeem_app_pairing_code($1)', [sha('EXPIRED1')]));
   assert.equal(viaApp.rowCount, 0);
   await admin.query('UPDATE crm.shop_member SET pairing_code_hash = NULL, pairing_expires_at = NULL WHERE shop_id = $1', [shop]);
