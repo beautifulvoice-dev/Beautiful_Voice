@@ -49,12 +49,17 @@ const book = (values = {}) => db.withShop(shop, (client) => {
 const rejectsCheck = (promise, constraint = 'appointment_auto_applied_source') =>
   assert.rejects(promise, { code: '23514', constraint });
 
-test('매장 스위치: 기본 꺼짐, 앱 서버는 읽기만, 운영 명령이 켠다', async () => {
+test('매장 스위치: 기본 꺼짐, 원장(앱 서버)이 자기 매장만 켜고 끈다, 운영 명령도 켠다', async () => {
   const read = () => db.withShop(shop, (client) => client.query('SELECT call_agreed_auto_apply FROM crm.shop WHERE id = $1', [shop]))
     .then((r) => r.rows[0].call_agreed_auto_apply);
+  const setFrom = (scope, value) => db.withShop(scope, (client) => client.query(
+    'UPDATE crm.shop SET call_agreed_auto_apply = $2 WHERE id = $1', [shop, value])).then((r) => r.rowCount);
   assert.equal(await read(), false);
-  await assert.rejects(db.withShop(shop, (client) => client.query(
-    'UPDATE crm.shop SET call_agreed_auto_apply = true WHERE id = $1', [shop])), { code: '42501' });
+  assert.equal(await setFrom(shop, true), 1);
+  assert.equal(await read(), true);
+  assert.equal(await setFrom(randomUUID(), false), 0);
+  assert.equal(await read(), true);
+  assert.equal(await setFrom(shop, false), 1);
   await admin.query('BEGIN');
   try {
     await admin.query('SET LOCAL ROLE bv_provision');
