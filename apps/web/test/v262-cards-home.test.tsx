@@ -47,7 +47,7 @@ it('AC-WEB-13 만료까지 2시간이 안 남은 카드에만 "곧 사라져요"
   await waitFor(() => {
     expect(within(screen.getByRole('button', { name: /고객L/ })).getByText('곧 사라져요 · 오후 6:30까지')).toBeInTheDocument();
     expect(within(screen.getByRole('button', { name: /고객K/ })).queryByText(/곧 사라져요/)).not.toBeInTheDocument();
-  });
+  }, { timeout: 5000 }); // 91분 동안 쌓인 10초 읽기를 다 그리는 데 느린 CI는 1초(기본)를 넘긴다
 });
 
 it('AC-WEB-19 "됩니다"가 추천인 문의 카드에만 캘린더 예약만 봤다는 한 줄이 보인다', async () => {
