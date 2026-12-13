@@ -22,8 +22,8 @@ function layOut() {
 }
 afterEach(() => { vi.restoreAllMocks(); });
 
-const week = (focusDate: string) => (
-  <WeekView days={days} data={data} today={today} now={Date.parse('2026-12-13T03:00:00Z')} onOpen={() => {}} focusDate={focusDate} />
+const week = (focusDate: string, shown = data) => (
+  <WeekView days={days} data={shown} today={today} now={Date.parse('2026-12-13T03:00:00Z')} onOpen={() => {}} focusDate={focusDate} />
 );
 
 it('오른쪽 밖에 있는 날(일요일 오늘)이면 그 칸 끝까지 보이게 가로로 민다', () => {
@@ -36,4 +36,13 @@ it('이미 보이는 날(월요일)이면 밀지 않는다', () => {
   layOut();
   const { container } = render(week(days[0]!));
   expect((container.querySelector('.overflow-x-auto') as HTMLElement).scrollLeft).toBe(0);
+});
+
+it('담당자 칸이 늦게 늘어나 격자가 넓어지면(데이터 도착·필터 해제) 다시 맞춘다', () => {
+  layOut();
+  const { container, rerender } = render(week(today, { ...data, staff: [] }));
+  const box = container.querySelector('.overflow-x-auto') as HTMLElement;
+  box.scrollLeft = 0; // 좁은 격자에서는 브라우저가 스크롤을 0으로 되돌린다
+  rerender(week(today, { ...data, staff: [{ id: 's1', name: '박원장' }, { id: 's2', name: '이실장' }] }));
+  expect(box.scrollLeft).toBe(52 + 7 * 200 - 800);
 });

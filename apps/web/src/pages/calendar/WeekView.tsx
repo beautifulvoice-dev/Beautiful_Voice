@@ -81,18 +81,6 @@ function closedLabel(date: string, closures: readonly Closure[]): string {
 }
 
 export function WeekView({ days, data, today, now, onOpen, openId, editingId, staffName, onEmpty, onOpenBlock, phone = false, focusDate }: Props) {
-  // 담당자 칸이 여럿이면 7일이 화면보다 넓어 가로로 넘친다(설계 D2). 그때 오늘(또는 방금 예약을 넣은 날)이
-  // 오른쪽 밖에 숨지 않게, 그 날 칸이 다 보이도록 가로로 밀어 둔다. 이미 보이면 그대로 둔다.
-  const scroller = useRef<HTMLDivElement>(null);
-  const weekKey = days.join();
-  useEffect(() => {
-    const box = scroller.current;
-    const col = focusDate ? box?.querySelector<HTMLElement>(`[data-day="${focusDate}"]`) : null;
-    if (!box || !col) return;
-    const b = box.getBoundingClientRect(); const c = col.getBoundingClientRect();
-    if (c.right > b.right) box.scrollLeft += c.right - b.right;
-    else if (c.left < b.left + TIME_COL_PX) box.scrollLeft -= b.left + TIME_COL_PX - c.left;
-  }, [focusDate, weekKey]);
   const hourPx = phone ? 64 : 48;
   const px = (min: number) => (min * hourPx) / 60;
   const byDay = days.map((d) => segmentsForDay(d, data));
@@ -107,6 +95,19 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
   ])];
   const lanes: (string | null)[] =
     staffLanes.length >= 2 ? [...staffLanes, ...(unassigned ? [UNASSIGNED_LANE] : [])] : staffLanes.length === 1 ? staffLanes : [null];
+  // 담당자 칸이 여럿이면 7일이 화면보다 넓어 가로로 넘친다(설계 D2). 그때 오늘(또는 방금 예약을 넣은 날)이
+  // 오른쪽 밖에 숨지 않게, 그 날 칸이 다 보이도록 가로로 밀어 둔다. 이미 보이면 그대로 둔다.
+  // 담당자 칸 수가 바뀌어도(데이터가 늦게 오거나 담당자 필터를 바꾸면 격자 폭이 달라진다) 다시 맞춘다.
+  const scroller = useRef<HTMLDivElement>(null);
+  const weekKey = days.join();
+  useEffect(() => {
+    const box = scroller.current;
+    const col = focusDate ? box?.querySelector<HTMLElement>(`[data-day="${focusDate}"]`) : null;
+    if (!box || !col) return;
+    const b = box.getBoundingClientRect(); const c = col.getBoundingClientRect();
+    if (c.right > b.right) box.scrollLeft += c.right - b.right;
+    else if (c.left < b.left + TIME_COL_PX) box.scrollLeft -= b.left + TIME_COL_PX - c.left;
+  }, [focusDate, weekKey, lanes.length]);
   // 열이 하나면(담당자 0~1명) 미지정 예약도 같은 전체 폭 열에 그려지므로 담당자 구분 없이 한 열로 묶어 나눈다.
   const columnsByDay = byDay.map((segs) => overlapColumns(lanes.length === 1 ? segs.map((s) => ({ ...s, staffId: null })) : segs));
   const appt = new Map(data.appointments.map((a) => [a.id, a]));
