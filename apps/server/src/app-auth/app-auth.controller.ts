@@ -77,9 +77,8 @@ export class AppAuthController {
         VALUES ($1, $2, $3, $4, $5, $6, $7)
         ON CONFLICT (shop_id, install_id) DO UPDATE
            SET session_id = EXCLUDED.session_id, edition = EXCLUDED.edition, app_version = EXCLUDED.app_version,
-               version_code = EXCLUDED.version_code, os_release = EXCLUDED.os_release,
-               version = crm.app_device.version + 1, updated_at = clock_timestamp()
-        RETURNING id`,
+               version_code = EXCLUDED.version_code, os_release = EXCLUDED.os_release
+        RETURNING id`, // version·updated_at은 DB 트리거가 올린다(061)
       [owner.shopId, session!.id, input.installId, input.edition, input.appVersion, input.versionCode, input.osRelease]);
       // ASSUMPTION: 같은 기기 다시 연결의 폐기 이유는 기존 'logout'을 쓴다(설계 35 D7, 새 마이그레이션 없음).
       if (previous) {
