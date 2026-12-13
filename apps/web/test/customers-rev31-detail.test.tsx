@@ -1,9 +1,9 @@
 // F3 고객 상세 rev.3.1(BEA-227 ⑥, 설계 2026-11-29 G4~G7·F2): 기록 사항(쌓기), 수신 거부(켤 때만 확인), 배지 2종. 합성 데이터만.
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { SessionLoaderProvider } from '@/features/auth/session';
 import { createMemoryCustomerApi, CustomerApiProvider, type CustomerApi } from '@/features/customers/api';
 import { HttpError } from '@/lib/http';
@@ -112,6 +112,28 @@ describe('고객 상세 — 기록 사항', () => {
     expect(text).toHaveClass('line-clamp-5');
     // 짧은 기록 2건은 접을 것이 없다 — 펼침 버튼은 긴 기록 하나뿐
     expect(within(region).getAllByRole('button', { name: /더 보기|접기/ })).toHaveLength(1);
+  });
+
+  it('줄바꿈 없는 기록이 처음엔 5줄 안이어도, 창이 좁아져 넘치면 그때 [더 보기]가 생긴다(정본 D-172)', async () => {
+    // jsdom에는 화면 배치가 없어 너비 변화를 흉내 낸다: 높이를 바꾸고 크기 관찰자를 부른다.
+    let resized: (() => void) | undefined;
+    vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { resized = cb; } observe() {} disconnect() {} });
+    let scrollHeight = 100;
+    const height = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(() => scrollHeight);
+    const client = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(100);
+    try {
+      const data = seed();
+      data.notes.c1 = [{ id: 'n4', content: '합성 긴 문단 '.repeat(20).trim(), createdAt: '2026-12-13T01:00:00Z' }, ...data.notes.c1];
+      renderAt('/customers/c1', createMemoryCustomerApi(data));
+      const region = await notesRegion();
+      await within(region).findByText(/합성 긴 문단/);
+      expect(within(region).queryByRole('button', { name: '더 보기' })).not.toBeInTheDocument();
+      scrollHeight = 180; // 창이 좁아져 감긴 줄이 5줄을 넘었다
+      act(() => resized?.());
+      expect(within(region).getByRole('button', { name: '더 보기', expanded: false })).toBeInTheDocument();
+    } finally {
+      height.mockRestore(); client.mockRestore(); vi.unstubAllGlobals();
+    }
   });
 
   it('기록이 없으면 안내', async () => {

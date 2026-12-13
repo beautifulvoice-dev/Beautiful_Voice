@@ -413,7 +413,14 @@ function NoteText({ content }: { content: string }) {
   const manyLines = content.split('\n').length > NOTE_FOLD_LINES;
   useEffect(() => {
     const el = ref.current;
-    if (el && !open) setWrapsOver(el.scrollHeight > el.clientHeight + 1);
+    if (!el || open) return;
+    const measure = () => setWrapsOver(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    // 창 너비가 바뀌면 같은 글도 감기는 줄 수가 달라진다 — 그때 다시 잰다.
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
   }, [content, open]);
   const foldable = manyLines || wrapsOver;
   return (
