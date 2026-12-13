@@ -107,3 +107,43 @@ test('삭제 요청: 배경 작업이 상태를 넘기고 끝난 시각을 남�
   const other = await db.withShop(otherShop, (client) => client.query('SELECT id FROM crm.batch_job WHERE id = $1', [created.id]));
   assert.equal(other.rowCount, 0);
 });
+
+test('말소와 근거 예약 넣기가 겹치면 넣기가 말소를 기다렸다가 거절된다', async () => {
+  const { rows: [contact] } = await db.withShop(shop, (client) => client.query(
+    `INSERT INTO crm.inbound_contact (shop_id, client_contact_id, channel, occurred_at, raw_text)
+     VALUES ($1, $2, 'naver', now(), '합성님 예약 확정') RETURNING id`, [shop, randomUUID()]));
+  const eraser = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
+  await eraser.connect();
+  try {
+    await eraser.query('BEGIN');
+    await eraser.query('SET LOCAL ROLE bv_system');
+    const { rows: [r] } = await eraser.query("SELECT crm.erase_inbound_contact($1, $2, 'retention.judged_72h') AS erased", [shop, contact.id]);
+    assert.equal(r.erased, true);
+    // 말소가 연락을 잠근 채로 커밋 전 — 넣기는 기다린다.
+    const insert = db.withShop(shop, (client) => client.query(
+      `INSERT INTO crm.appointment (shop_id, start_at, duration_min, created_source, guest_name, naver_booking_key,
+         auto_applied_at, auto_applied_contact_id) VALUES ($1, '2027-02-02T03:00:00Z', 60, 'naver', '합성님', $2, now(), $3)`,
+      [shop, randomBytes(32), contact.id]));
+    const outcome = insert.then(() => 'inserted', (error) => error);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await eraser.query('COMMIT');
+    const error = await outcome;
+    assert.equal(error.code, '23514');
+    assert.equal(error.constraint, 'appointment_auto_applied_contact_live');
+  } finally {
+    await eraser.end();
+  }
+});
+
+test('삭제 요청 상태는 앞으로만 — 건너뛰기·되돌리기·끝난 요청 고치기는 거절', async () => {
+  const transition = { code: '23514', constraint: 'batch_job_privacy_transition' };
+  const created = await request();
+  const asSystem = (sql) => asRole('bv_system', shop, (c) => c.query(sql, [created.id]));
+  await assert.rejects(asSystem("UPDATE crm.batch_job SET status = 'done', finished_at = now() WHERE id = $1"), transition);
+  await assert.rejects(asSystem("UPDATE crm.batch_job SET status = 'rejected', finished_at = now() WHERE id = $1"), transition);
+  await asSystem("UPDATE crm.batch_job SET status = 'in_progress' WHERE id = $1");
+  await assert.rejects(asSystem("UPDATE crm.batch_job SET status = 'received' WHERE id = $1"), transition);
+  await asSystem("UPDATE crm.batch_job SET status = 'rejected', finished_at = now() WHERE id = $1");
+  await assert.rejects(asSystem("UPDATE crm.batch_job SET status = 'in_progress', finished_at = NULL WHERE id = $1"), transition);
+  await assert.rejects(asSystem(`UPDATE crm.batch_job SET result = '{"erasedContacts": 1}' WHERE id = $1`), transition);
+});

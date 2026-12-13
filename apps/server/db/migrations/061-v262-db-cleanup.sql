@@ -1,5 +1,6 @@
 -- v2.6.2 DB 마무리(056~060 후속). 표는 늘리지 않는다.
 --   1) 말소 보호: 네이버 자동 등록 예약의 근거 알림(appointment.auto_applied_contact_id)도 지우지 않는다(#285 해나 🟡).
+--      예약을 넣는 쪽도 근거 연락을 잠그고 말소 여부를 본다 — 말소와 넣기가 겹쳐도 근거 없는 예약이 남지 않는다(#295 🟡).
 --   2) app_device: 고칠 때마다 version·updated_at을 DB가 올린다(#283 해나 🟡). 앱 서버는 이 두 칸을 더 쓰지 않는다.
 --   3) 하는 일 없는 칸 권한 두 줄을 거둔다 — 표 전체 권한이 이미 있다(#285 ❔4).
 --   4) 개인정보 삭제 요청: 새 표 대신 batch_job 종류 'privacy_deletion'(v2.6.2 명세 064 자리, ADR-0010 표 수 유지).
@@ -41,6 +42,28 @@ END
 $$;
 CREATE INDEX appointment_auto_applied_contact ON crm.appointment (shop_id, auto_applied_contact_id)
   WHERE auto_applied_contact_id IS NOT NULL;
+-- 넣는 쪽: 근거 연락을 FOR SHARE로 잠근 뒤 말소되지 않았는지 본다. 말소가 먼저 잠갔으면 커밋을 기다렸다가 말소된 줄을 보고 거절하고,
+-- 넣기가 먼저 잠갔으면 말소가 기다렸다가 예약을 보고 지우지 않는다. 앱 서버는 연락 줄 잠금 권한이 없어 정의자 함수로 본다.
+CREATE FUNCTION crm.appointment_auto_applied_contact_live() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE
+  previous_shop text := current_setting('app.shop_id', true);
+  live boolean;
+BEGIN
+  PERFORM set_config('app.shop_id', NEW.shop_id::text, true);
+  SELECT c.erased_at IS NULL INTO live FROM crm.inbound_contact c
+   WHERE c.shop_id = NEW.shop_id AND c.id = NEW.auto_applied_contact_id FOR SHARE;
+  PERFORM set_config('app.shop_id', coalesce(previous_shop, ''), true);
+  -- 없는 연락은 FK가 23503으로 거절한다.
+  IF live IS FALSE THEN
+    RAISE EXCEPTION 'auto-applied contact was erased' USING ERRCODE = '23514', CONSTRAINT = 'appointment_auto_applied_contact_live';
+  END IF;
+  RETURN NEW;
+END
+$$;
+REVOKE ALL ON FUNCTION crm.appointment_auto_applied_contact_live() FROM PUBLIC;
+CREATE TRIGGER appointment_auto_applied_contact_live BEFORE INSERT ON crm.appointment
+  FOR EACH ROW WHEN (NEW.auto_applied_contact_id IS NOT NULL) EXECUTE FUNCTION crm.appointment_auto_applied_contact_live();
 
 -- 2) app_device version·updated_at은 DB가 올린다(다른 기준 정보 표와 같은 트리거).
 CREATE TRIGGER app_device_next_version BEFORE UPDATE ON crm.app_device
@@ -89,12 +112,18 @@ ALTER TABLE crm.batch_job ADD CONSTRAINT batch_job_shape_by_kind CHECK ((CASE ki
     AND request_fingerprint IS NULL AND date_scope IS NULL AND snapshot_at IS NULL AND file_name IS NULL AND totals IS NULL
     AND lease_until IS NULL AND (result IS NULL OR jsonb_typeof(result) = 'object')
 END) IS TRUE);
--- 요청 내용은 넣은 뒤 바꾸지 않는다.
+-- 요청 내용은 넣은 뒤 바꾸지 않는다. 삭제 요청 상태는 앞으로만 간다(received → in_progress → done | rejected), 끝난 요청은 고정(#295 🟡).
 CREATE FUNCTION crm.batch_job_request_final() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 BEGIN
   IF NEW.request IS DISTINCT FROM OLD.request OR NEW.kind IS DISTINCT FROM OLD.kind OR NEW.created_by IS DISTINCT FROM OLD.created_by THEN
     RAISE EXCEPTION 'batch job request is immutable' USING ERRCODE = '23514', CONSTRAINT = 'batch_job_request_final';
+  END IF;
+  IF OLD.kind = 'privacy_deletion' AND (
+       OLD.status IN ('done', 'rejected')
+       OR (NEW.status IS DISTINCT FROM OLD.status AND (OLD.status, NEW.status) NOT IN
+            (('received', 'in_progress'), ('in_progress', 'done'), ('in_progress', 'rejected')))) THEN
+    RAISE EXCEPTION 'privacy deletion status moves forward only' USING ERRCODE = '23514', CONSTRAINT = 'batch_job_privacy_transition';
   END IF;
   RETURN NEW;
 END
