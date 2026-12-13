@@ -1,10 +1,12 @@
-// S6-12 보완 카드 상세(홈 오른쪽 칸): [빈칸 채우기]·[다시 보내기]·병합 선택. rev.3.1 §5.4-1 ⑤, §4.1-3 ②·4.
+// S6-12 보완 카드 상세(홈 오른쪽 칸): [빈칸 채우기]·[다시 보내기]·병합 선택(합치기, 정본 M6-R10). rev.3.1 §5.4-1 ⑤, §4.1-3 ②·4.
 // 완료·차감은 승인 때 이미 확정됐다 — 여기서는 사후 문자만 보낸다(확정 차감 기준, 서버가 같은 회차 멱등키로 한 번만 쌓는다).
 import type { FollowUpAction } from '@bv/contracts';
-import { ActionButton, Badge, Field, TextField } from '@seed-design/react';
+import { ActionButton, AlertDialog, Badge, Field, TextField } from '@seed-design/react';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { confirmedText, followUpReason, followUpTitle, type ActionsApi } from '@/features/actions/api';
+import { ConfirmTitle } from '@/components/ConfirmTitle';
+import { CustomerConflictError } from '@/features/customers/api';
 import { formatPhone } from '@/features/customers/model';
 import { HttpError } from '@/lib/http';
 import { useRetryKey } from '@/lib/retryKey';
@@ -41,6 +43,58 @@ export function FollowUpInspector({ api, card: latestCard, report }: {
   const typed = phone.trim();
   const phoneChanged = asksPhone && typed !== '' && typed.replace(/\D/gu, '') !== (card.customerPhone ?? '');
   const canSend = card.kind === 'sms_follow_up' && !sending && (!asksPhone || typed !== '');
+
+  // 병합 선택 카드: 확인 창(되돌릴 수 없음) → 합치기(정본 M6-R10). 끝나면 카드를 닫고 목록을 다시 받는다.
+  const [confirmingMerge, setConfirmingMerge] = useState(false);
+  const target = card.conflictingCustomer;
+  // 남는 고객 version은 확인 창을 처음 열 때 한 번만 읽고, 결과가 정해질 때까지(성공·서버 거절) 그대로 쓴다.
+  // 응답을 못 받고 다시 눌러도 같은 본문·같은 키라 서버가 첫 결과를 돌려준다(#291 리뷰 🟡1).
+  const mergeVersion = useRef<number | null>(null);
+  async function openMerge() {
+    if (busy.current || !target) return;
+    if (mergeVersion.current !== null) return setConfirmingMerge(true);
+    busy.current = true;
+    setSending(true);
+    notify(undefined);
+    try {
+      mergeVersion.current = await api.mergeTargetVersion(card);
+      setConfirmingMerge(true);
+    } catch {
+      notify({ alert: true, text: '합칠 고객을 불러오지 못했어요. 다시 시도해 주세요.' });
+    } finally {
+      busy.current = false;
+      setSending(false);
+    }
+  }
+  async function merge() {
+    const version = mergeVersion.current;
+    if (busy.current || !target || version === null) return;
+    busy.current = true;
+    setSending(true);
+    notify(undefined);
+    let settled = true;
+    try {
+      await api.mergeCustomers(card, version, retryKey.keyFor(JSON.stringify(['merge', card.id, version])));
+      retryKey.settle();
+      report({ text: `${target.name} 님으로 합쳤어요. 완료 카드는 ${target.name} 님 이름으로 다시 보여요.` }, true);
+    } catch (error) {
+      settled = error instanceof HttpError && error.status < 500;
+      if (settled) retryKey.settle();
+      if (error instanceof HttpError && error.code === 'TARGET_CHANGED') {
+        report({ alert: true, text: '카드가 생긴 뒤 고객 정보가 바뀌어 합치지 않았어요. 고객 화면에서 확인해 주세요.' }, true);
+      } else if (error instanceof HttpError && error.code === 'INVALID_TRANSITION') {
+        report({ alert: true, text: '이미 처리된 카드예요. 목록을 새로 불러왔어요.' }, true);
+      } else if (error instanceof CustomerConflictError || (error instanceof HttpError && error.code === 'VERSION_CONFLICT')) {
+        report({ alert: true, text: versionMessage }, true);
+      } else if (!settled) notify({ alert: true, text: '합친 결과를 확인하지 못했어요. 다시 눌러 주세요.' });
+      else notify({ alert: true, text: '합치지 못했어요. 다시 시도해 주세요.' });
+    } finally {
+      if (settled) mergeVersion.current = null;
+      busy.current = false;
+      setSending(false);
+      setConfirmingMerge(false);
+    }
+  }
 
   async function send() {
     if (!canSend || busy.current) return;
@@ -83,11 +137,43 @@ export function FollowUpInspector({ api, card: latestCard, report }: {
         <p className="text-sm">{followUpReason[card.category]}</p>
         {deduction && <p className="text-sm"><span className="font-bold">승인한 차감</span> {deduction}</p>}
         {card.kind === 'choice' ? (
-          <p className="text-sm text-ink-soft">
-            {card.conflictingCustomer?.name}
-            {card.conflictingCustomer?.phone && `(${formatPhone(card.conflictingCustomer.phone)})`} 고객과 번호가 같아요.
-            번호 합치기는 아직 준비 중이에요. 완료 카드에서 다른 번호로 다시 수락하거나 고객 화면에서 번호를 정리해 주세요.
-          </p>
+          <>
+            <p className="text-sm text-ink-soft">
+              {target?.name}
+              {target?.phone && `(${formatPhone(target.phone)})`} 고객과 번호가 같아요.
+              같은 손님이면 합치고, 아니면 완료 카드에서 다른 번호로 다시 수락해 주세요.
+            </p>
+            {notice && <p role={notice.alert ? 'alert' : 'status'} className="text-sm text-critical-text">{notice.text}</p>}
+            {target && (
+              <ActionButton variant="brandSolid" size="large" className="w-full rounded-lg" disabled={sending} onClick={() => void openMerge()}>
+                {target.name} 님과 합치기
+              </ActionButton>
+            )}
+            {target && confirmingMerge && (
+              <AlertDialog.Root open onOpenChange={(open) => { if (!open && !sending) setConfirmingMerge(false); }}>
+                <AlertDialog.Backdrop />
+                <AlertDialog.Positioner>
+                  <AlertDialog.Content>
+                    <AlertDialog.Header>
+                      <ConfirmTitle disabled={sending}>{target.name}{target.phone && `(${formatPhone(target.phone)})`} 고객과 합칠까요?</ConfirmTitle>
+                      <AlertDialog.Description>
+                        {card.customerName} 님의 예약·기록·지갑·문자를 {target.name} 님에게 옮기고, {card.customerName} 님은 숨겨요.
+                        {!target.active && ` 숨겨 둔 ${target.name} 님은 다시 보이게 돼요.`} 되돌릴 수 없어요.
+                      </AlertDialog.Description>
+                    </AlertDialog.Header>
+                    <AlertDialog.Footer className="gap-[5px]">
+                      <AlertDialog.Action asChild>
+                        <ActionButton variant="neutralWeak" size="large" flexGrow={1} disabled={sending}>그만두기</ActionButton>
+                      </AlertDialog.Action>
+                      <ActionButton variant="neutralSolid" size="large" flexGrow={1} loading={sending} onClick={() => void merge()}>
+                        합치기
+                      </ActionButton>
+                    </AlertDialog.Footer>
+                  </AlertDialog.Content>
+                </AlertDialog.Positioner>
+              </AlertDialog.Root>
+            )}
+          </>
         ) : (
           <>
             {asksPhone ? (
