@@ -21,13 +21,23 @@ const whenText = (iso: string) => when.format(new Date(iso));
 const needsMenuCheck = (card: BookingCard) => card.menuCheck || (!card.menu && !!card.menuText);
 const MENU_CHECK = <Badge.Root tone="warning" variant="weak" size="medium"><Badge.Label>메뉴 확인</Badge.Label></Badge.Root>;
 
+/** 1분마다 바뀌는 지금 시각 — 열어 둔 홈에서도 "곧 사라져요" 표식이 기준을 넘으면 붙고 만료되면 빠진다. */
+function useMinuteClock(): number {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(id);
+  }, []);
+  return now;
+}
+
 /** 홈 목록의 예약·문의 카드 한 줄. */
 export function HomeCardRow({ card }: { card: HomeCard }) {
   const status = card.kind === 'inquiry' ? '답장 템플릿 고르기'
     : card.timeCheck ? '날짜를 확인해 주세요'
     : card.warnings.length ? '겹치는 일정이 있어요'
     : card.menu?.name ?? card.menuText ?? '메뉴 비어 있음';
-  const expiring = expiringText(card.expiresAt);
+  const expiring = expiringText(card.expiresAt, useMinuteClock());
   return (
     <>
       <span className="flex flex-wrap items-center gap-x-2 text-sm">

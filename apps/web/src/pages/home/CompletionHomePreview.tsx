@@ -286,9 +286,9 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
   return (
     <div className="px-4 py-6 md:px-6">
       {unshown > 0 && (
-        <p role="status" className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line px-4 py-2 text-sm">
-          표시하지 못한 카드 {unshown}장이 있어요. 화면을 새로 고쳐 주세요.
-          <ActionButton variant="neutralWeak" size="small" onClick={() => window.location.reload()}>새로 고침</ActionButton>
+        // 새로 고쳐도 웹이 모르는 종류는 계속 못 그리므로 장수만 알린다(DEC-025).
+        <p role="status" className="mb-3 rounded-xl border border-line px-4 py-2 text-sm">
+          표시하지 못한 카드 {unshown}장이 있어요.
         </p>
       )}
       <UnreadContactsBanner api={contacts} />
