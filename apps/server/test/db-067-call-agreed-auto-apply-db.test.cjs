@@ -90,3 +90,10 @@ test('통화 한 건에 자동 등록 하나 — 되돌린 뒤에도 다시 넣�
   await db.withShop(shop, (client) => client.query("UPDATE crm.appointment SET status = 'voided' WHERE id = $1", [first.id]));
   await assert.rejects(book({ contact: call }), { code: '23505', constraint: 'appointment_one_per_call_contact' });
 });
+
+test('근거 연락의 채널은 출처와 같아야 한다 — 문자·카톡 연락을 통화 건으로, 통화를 네이버 건으로 넣지 못한다 (#303)', async () => {
+  const channel = { code: '23514', constraint: 'appointment_auto_applied_channel' };
+  await assert.rejects(book({ contact: await contact('sms') }), channel);
+  await assert.rejects(book({ contact: await contact('kakao') }), channel);
+  await assert.rejects(book({ created_source: 'naver', naver_booking_key: randomBytes(32), contact: await contact('call') }), channel);
+});
