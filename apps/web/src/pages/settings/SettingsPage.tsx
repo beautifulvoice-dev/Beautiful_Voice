@@ -43,6 +43,8 @@ function useEntries(): Entry[] {
     { title: '고객 장부 가져오기 (CSV)', to: '/settings/customer-import', detail: '기존 고객·선불금·횟수권 일괄 등록' },
     // ASSUMPTION: 그 밖의 항목은 자리만(AI 반영 방식 M5·마이크 Phase 1 연동·내 정보) — 이번 범위 밖, 다음 스프린트.
     ...['AI 반영 방식', '마이크', '내 정보'].map((title) => ({ title })),
+    // 로그아웃·모든 기기 로그아웃(ST-M2-34, U-2-R3: 웹 설정).
+    { title: '로그아웃', to: '/settings/logout' },
   ];
 }
 
