@@ -565,7 +565,7 @@ function Inspector({ api, card: latestCard, report, onDismiss }: {
         <section className="border-t border-line pt-4" aria-label="사후 문자 미리 보기">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h3 className="font-bold">사후 문자 미리 보기</h3>
-            {quantityValid && preview?.messageType && <span className="text-sm tabular-nums text-brand-text">{preview.byteLength}바이트 · {preview.messageType}</span>}
+            {quantityValid && preview?.messageType && <span className="text-sm tabular-nums text-brand-text">{preview.byteLength}바이트 · {preview.messageType === 'LMS' ? '장문' : '단문'}</span>}
           </div>
           {state.status === 'error' ? <ErrorState title="문자를 불러오지 못했어요" onRetry={reload} />
             : current?.changed ? <ErrorState title={versionMessage} description="새로 불러온 뒤 다시 확인해 주세요." onRetry={() => report({ alert: true, text: versionMessage }, true)} />

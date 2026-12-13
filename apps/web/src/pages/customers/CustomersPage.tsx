@@ -4,6 +4,7 @@
 // 줄 오른쪽에 대표 횟수권 남은 횟수 · 선불 잔액(디자인 목록 줄). 목록 응답에 함께 오므로 줄마다 요청하지 않는다.
 // 잔액이 0이면 비우고, 음수면 빨간 글자(M6-R14 마이너스 잔액 경고). 대표 횟수권이 없으면 비운다.
 // 상세 지갑에서 저장하면 지갑 칸이 요약을 다시 읽는다 — 그 응답으로 목록 줄도 바꾼다(추가 요청 없음, 더 본 쪽도 그대로).
+// 등록 시트·상세에서 고객을 만들거나 숨기기·되살리기하면 목록 첫 쪽을 다시 읽는다(카본 QA-03). 읽는 동안 앞 목록은 그대로.
 // 요약 칸은 목록 너비의 절반까지만, 긴 횟수권 이름은 말줄임 — 고객 이름·번호가 밀려나지 않게.
 // 검색(정본 M6-R11): 이름·초성·번호 뒷자리·동네를 서버가 순위대로 찾는다. 동네로만 맞은 줄은 "· 동네"를 덧붙인다(설계 D6).
 // 검색창(카본 QA-01): 입력값은 화면 상태로 두고, 한글을 조합하는 동안은 찾지 않으며, 입력이 SEARCH_DELAY_MS 멈추면 찾는다.
@@ -20,7 +21,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, Outlet, useLocation, useMatch, useNavigate, useParams } from 'react-router';
 import { PhoneShopName } from '@/components/layout/PhoneShopName';
 import { EmptyState, ErrorState } from '@/components/states/DataState';
-import { useCustomerApi } from '@/features/customers/api';
+import { CustomerApiProvider, useCustomerApi } from '@/features/customers/api';
 import { formatPhone, foundByNeighborhood } from '@/features/customers/model';
 import { WalletApiProvider, useWalletApi } from '@/features/wallet/api';
 import { formatValue, type WalletSummary as WalletSummaryData } from '@/features/wallet/model';
@@ -77,6 +78,12 @@ export function CustomersPage() {
       return summary;
     },
   }), [baseWallet]);
+  // 등록 시트와 오른쪽 상세에 넘기는 고객 API — 쓰기가 끝나면 목록을 다시 읽는다. 정보 고치기는 다른 화면이라 돌아오면 목록을 새로 읽는다.
+  const customerApi = useMemo(() => ({
+    ...api,
+    async create(...args: Parameters<typeof api.create>) { const c = await api.create(...args); reload(); return c; },
+    async setActive(...args: Parameters<typeof api.setActive>) { const c = await api.setActive(...args); reload(); return c; },
+  }), [api, reload]);
   const refreshing = state.status === 'loading' && lastFirst !== null;
   const [more, setMore] = useState<More | null>(null);
   const first = state.status === 'ok' ? state.data : refreshing ? lastFirst : null;
@@ -188,6 +195,7 @@ export function CustomersPage() {
       )}
     </div>
 
+      <CustomerApiProvider value={customerApi}>
       <ResponsiveDialog.Root open={adding} onOpenChange={(open) => !open && closeAdd()}>
         <ResponsiveDialog.Positioner>
           <ResponsiveDialog.Backdrop />
@@ -202,6 +210,7 @@ export function CustomersPage() {
       <div data-testid="customer-pane" className={`min-w-0 md:flex-1 ${openId ? '' : 'hidden md:block'}`}>
         {openId ? <WalletApiProvider value={wallet}><Outlet /></WalletApiProvider> : <div className="md:p-6"><EmptyState title="왼쪽에서 고객을 골라 주세요" /></div>}
       </div>
+      </CustomerApiProvider>
     </div>
   );
 }

@@ -9,11 +9,12 @@ import { Badge } from '@seed-design/react';
 import { useEffect, useRef, type MouseEvent } from 'react';
 import {
   dayStart,
-  hourRange,
   hoursBase,
   isClosedDay,
   isShown,
+  offGridAppointments,
   outsideHours,
+  overlapColumns,
   hasOverlap,
   segmentsForDay,
   shopTime,
@@ -37,7 +38,7 @@ const CARD_BADGE = '!min-h-0 !py-0 !leading-[18px]';
 
 /**
  * 설계서 §9.1 "가장 작은 글자 14px"의 예외 하나(카본 11/22 B안 승인): 캘린더 주 보기의 **작은 칸**만 글자 12px.
- * 작은 칸 = 웹에서 담당자 2명 이상이라 반쪽 폭인 칸, 또는 높이가 maxHeightPx보다 낮은 칸. 그 밖의 칸·화면은 14px.
+ * 작은 칸 = 웹에서 담당자 2명 이상이라 반쪽 폭인 칸(겹친 예약과 나눠 반쪽이 된 칸 포함), 또는 높이가 maxHeightPx보다 낮은 칸. 그 밖의 칸·화면은 14px.
  * 판정 기준은 여기 한 곳에 둔다. 12px 클래스는 아래 두 상수에만 쓴다(test/font-size.test.ts가 이 둘만 허용).
  */
 export const SMALL_CARD = { webMinLanes: 2, maxHeightPx: 48 } as const;
@@ -47,6 +48,8 @@ export const SMALL_CARD = { webMinLanes: 2, maxHeightPx: 48 } as const;
  */
 const TIME_COL_PX = 52;
 export const WEB_LANE_MIN_PX = 64; // 48px = 웹 1시간 칸 높이. 이보다 낮으면(1시간 미만) 작은 칸
+/** 웹 격자의 시간 눈금 열: 가로 스크롤에도 남고, 예약 칸(z 1~3)보다 위. */
+const TIME_COLUMN = 'sticky left-0 z-10 bg-paper shadow-[1px_0_0_var(--line)]';
 const SMALL_CARD_TEXT = 'text-xs leading-[15px]';
 const SMALL_CARD_BADGE = '!text-xs !leading-[15px]';
 
@@ -93,7 +96,8 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
   const hourPx = phone ? 64 : 48;
   const px = (min: number) => (min * hourPx) / 60;
   const byDay = days.map((d) => segmentsForDay(d, data));
-  const [h0, h1] = hourRange(byDay.flat(), hoursBase(days, data.businessHours));
+  // 격자는 영업시간 ±1시간으로 고정한다. 그 밖으로 걸친 예약은 날 칸 위·아래 줄로 보인다(QA-05 A안, 옵마 12/13).
+  const [h0, h1] = hoursBase(days, data.businessHours);
   const top = h0 * 60;
   const height = px((h1 - h0) * 60);
   const unassigned = byDay.some((segs) => segs.some((s) => s.staffId === UNASSIGNED_LANE));
@@ -103,20 +107,25 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
   ])];
   const lanes: (string | null)[] =
     staffLanes.length >= 2 ? [...staffLanes, ...(unassigned ? [UNASSIGNED_LANE] : [])] : staffLanes.length === 1 ? staffLanes : [null];
+  // 열이 하나면(담당자 0~1명) 미지정 예약도 같은 전체 폭 열에 그려지므로 담당자 구분 없이 한 열로 묶어 나눈다.
+  const columnsByDay = byDay.map((segs) => overlapColumns(lanes.length === 1 ? segs.map((s) => ({ ...s, staffId: null })) : segs));
   const appt = new Map(data.appointments.map((a) => [a.id, a]));
   const block = new Map(data.blocks.map((b) => [b.id, b]));
   const closed = days.map((d) => isClosedDay(d, data.closures));
   // 칸 사이 띄움(디자인): 웹은 바깥 3px·사이 2px, 폰은 바깥 4px·사이 6px.
   const [edge, gap] = phone ? [4, 6] : [3, 2];
 
-  const horizontal = (staffId: string | null) => {
-    const n = lanes.length;
-    const i = staffId === null ? -1 : lanes.indexOf(staffId);
-    if (i < 0) return { left: `${edge}px`, width: `calc(100% - ${edge * 2}px)` };
-    const w = 100 / n;
-    const l = i === 0 ? edge : gap / 2;
-    const r = i === n - 1 ? edge : gap / 2;
-    return { left: `calc(${i * w}% + ${l}px)`, width: `calc(${w}% - ${l + r}px)` };
+  // 담당자 열 i(n개 중) 안을 겹친 예약 수(cols)만큼 다시 나눈다 = 날 칸을 n × cols 칸으로 본 k번째 칸.
+  // 담당자 열의 경계·빈 칸 누르기(가로 위치 → 담당자)는 그대로다(카본 디자인 11/22).
+  const horizontal = (staffId: string | null, sub = { col: 0, cols: 1 }) => {
+    const i0 = staffId === null ? -1 : lanes.indexOf(staffId);
+    const [i, n] = i0 < 0 ? [0, 1] : [i0, lanes.length];
+    const k = i * sub.cols + sub.col;
+    const m = n * sub.cols;
+    const w = 100 / m;
+    const l = k === 0 ? edge : gap / 2;
+    const r = k === m - 1 ? edge : gap / 2;
+    return { left: `calc(${k * w}% + ${l}px)`, width: `calc(${w}% - ${l + r}px)` };
   };
   const vertical = (from: number, to: number) => {
     const f = Math.max(from, top);
@@ -173,19 +182,43 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
         )}
         {segments.map((s) => {
           if (s.kind === 'cleanup' && careIds.has(s.sourceId)) return null;
-          return renderSegment(s, s.kind === 'care' ? cleanupById.get(s.sourceId) : undefined);
+          return renderSegment(s, s.kind === 'care' ? cleanupById.get(s.sourceId) : undefined, columnsByDay[i]!.get(s.sourceId));
         })}
+        {offGridStrip(d, 'before', offGrid[i]!.before)}
+        {offGridStrip(d, 'after', offGrid[i]!.after)}
       </section>
     );
   };
 
-  const renderSegment = (s: Segment, cleanup?: Segment) => {
+  const offGrid = byDay.map((segs) => offGridAppointments(segs, [h0, h1]));
+  // 영업시간 외 예약 줄: 격자 맨 위(이른 예약)·맨 아래(늦은 예약)에 겹쳐 둔다 — 보통 영업시간 ±1시간의 회색 칸 자리다. 누르면 예약 상세.
+  const offGridStrip = (d: string, side: 'before' | 'after', ids: readonly string[]) => {
+    const items = ids.map((id) => appt.get(id)!).sort((a, b) => a.startAt.localeCompare(b.startAt));
+    if (!items.length) return null;
+    return (
+      <div role="group" aria-label={`${Number(d.slice(8, 10))}일 영업시간 ${side === 'before' ? '전' : '후'} 예약 ${items.length}건`}
+        data-kind="off-grid" className={cn('absolute inset-x-0 z-[4] flex max-h-full flex-col gap-px overflow-y-auto bg-surface/90 p-0.5 text-[13px] shadow-sm',
+          side === 'before' ? 'top-0' : 'bottom-0')}>
+        <span className="px-1 font-semibold text-ink-soft">{side === 'before' ? '▲' : '▼'} 영업시간 외 예약 {items.length}건</span>
+        {items.map((a) => (
+          <button key={a.id} type="button" onClick={() => onOpen(a)}
+            className="flex min-w-0 gap-1 rounded px-1 py-0.5 text-left hover:bg-neutral-weak">
+            <span className="shrink-0 tabular-nums">{shopTime(Date.parse(a.startAt))}</span>
+            <b className="truncate font-bold text-ink">{a.customerName}</b>
+          </button>
+        ))}
+      </div>
+    );
+  };
+
+  const renderSegment = (s: Segment, cleanup?: Segment, sub?: { col: number; cols: number }) => {
     const box = vertical(s.fromMin, s.toMin);
     if (!box) return null;
-    const pos = { ...box, ...horizontal(s.staffId) };
+    const pos = { ...box, ...horizontal(s.staffId, sub) };
     const key = `${s.kind}-${s.sourceId}-${s.staffId ?? 'all'}`;
-    // 작은 칸(SMALL_CARD): 반쪽 폭(웹·담당자 2명↑·담당자 한 명 칸)이거나 낮은 칸이면 12px
-    const small = (!phone && lanes.length >= SMALL_CARD.webMinLanes && s.staffId !== null) || box.height < SMALL_CARD.maxHeightPx;
+    // 작은 칸(SMALL_CARD): 반쪽 폭(웹·담당자 2명↑·담당자 한 명 칸, 또는 겹친 예약과 나눈 칸)이거나 낮은 칸이면 12px
+    const half = (lanes.length >= SMALL_CARD.webMinLanes && s.staffId !== null) || (sub?.cols ?? 1) > 1;
+    const small = (!phone && half) || box.height < SMALL_CARD.maxHeightPx;
     const fs = small ? SMALL_CARD_TEXT : 'text-sm leading-[1.3]';
     const badgeClass = cn(CARD_BADGE, small && SMALL_CARD_BADGE);
     if (s.kind === 'block') {
@@ -357,8 +390,8 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
           gridTemplateColumns: `${TIME_COL_PX}px repeat(${days.length}, minmax(${lanes.length > 1 ? lanes.length * WEB_LANE_MIN_PX + 8 : 0}px, 1fr))`,
         }}
       >
-        {/* 시간 칸은 가로로 밀어도 왼쪽에 남긴다(오늘 칸으로 밀어 둔 뒤에도 몇 시인지 보이게). */}
-        <div className="sticky left-0 z-10 border-b border-line bg-surface" />
+        {/* 시간 눈금 열(빈 머리 칸 포함)은 가로로 넘겨도 왼쪽에 붙어 있다(QA-08). 오른쪽 선은 첫 날 칸의 왼쪽 선 자리에 겹쳐 그린다. */}
+        <div className={cn('border-b border-line', TIME_COLUMN)} />
         {days.map((d, i) => (
           <div
             key={d}
@@ -376,7 +409,7 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
         ))}
 
         {/* 시간 눈금 "09" */}
-        <div className="sticky left-0 z-10 bg-surface" style={{ height }}>
+        <div className={cn('relative', TIME_COLUMN)} style={{ height }}>
           {Array.from({ length: h1 - h0 }, (_, k) => (
             <span
               key={k}

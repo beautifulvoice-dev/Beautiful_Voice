@@ -101,7 +101,18 @@ function CalendarScreen() {
   const to = days[days.length - 1]!;
 
   const { data, loading, failed, reload, resources, appointmentsReady, availabilityReady } = useCalendarRead(api, from, to);
-  const [openId, setOpenId] = useState<string | null>(null);
+  // 연 예약은 주소에 둔다 — 고객 상세로 갔다가 뒤로 오면 다시 열린다(QA-11). 기록은 늘리지 않는다(replace).
+  const openId = params.get('appointment');
+  const setOpenId = (id: string | null) =>
+    setParams(
+      (p) => {
+        const next = new URLSearchParams(p);
+        if (id) next.set('appointment', id);
+        else next.delete('appointment');
+        return next;
+      },
+      { replace: true },
+    );
   // 저장 뒤 "새로 겹치는 예약" 안내로 열면 비교 탭(기존 예약)부터(설계 12 §5-1).
   const [openTab, setOpenTab] = useState<PanelTab>('request');
   // 관리 불가 시간 보기·지우기(W4). 창구가 지원할 때만 칸을 누를 수 있다.
@@ -134,7 +145,7 @@ function CalendarScreen() {
       : undefined;
 
   const go = (next: Partial<{ view: View; date: string }>) =>
-    setParams({ view: next.view ?? view, date: next.date ?? date }, { replace: true });
+    setParams({ view: next.view ?? view, date: next.date ?? date, ...(openId && { appointment: openId }) }, { replace: true });
   const step = (n: number) => go({ date: view === 'week' ? addDays(date, 7 * n) : addMonths(date, n) });
 
   const staffName = (id: string | null) => (id === null ? '미지정' : data?.staff.find((s) => s.id === id)?.name ?? '담당자 미상');

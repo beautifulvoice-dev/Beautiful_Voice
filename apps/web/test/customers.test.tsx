@@ -379,6 +379,7 @@ describe('고객 등록 → 검색 → 수정', () => {
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('같은 이름의 고객이 있어요');
     expect(within(alert).getAllByRole('listitem')).toHaveLength(2);
+    expect(alert).toHaveFocus(); // 창 아래에 숨지 않게 경고로 옮긴다(QA-04)
 
     await userEvent.click(screen.getByRole('button', { name: '다른 고객이에요, 저장' }));
     expect(await screen.findByRole('heading', { level: 1, name: '김하늘' })).toBeInTheDocument();
@@ -637,6 +638,28 @@ describe('숨긴 고객 (BEA-173, 정본 M6-R9·ST-M6-17)', () => {
     await userEvent.click(await screen.findByRole('button', { name: '되살리기' }));
     await waitFor(() => expect(within(screen.getByTestId('customer-pane')).queryByText('숨김')).not.toBeInTheDocument());
     expect(screen.getByRole('button', { name: '예약 넣기' })).toBeEnabled();
+  });
+
+  it('QA-03: 등록·숨기기·되살리기 뒤 새로고침 없이 왼쪽 목록이 바뀐다, 다시 읽는 동안 목록은 그대로', async () => {
+    setTestWidth(1280);
+    const router = renderAt('/customers/new', createMemoryCustomerApi(seed()));
+    const sheet = await screen.findByRole('dialog', { name: '고객 등록' });
+    await userEvent.type(within(sheet).getByLabelText('이름 (필수)'), '합성다');
+    await userEvent.click(within(sheet).getByRole('button', { name: '저장' }));
+    await screen.findByRole('heading', { level: 1, name: '합성다' });
+    await waitFor(() => expect(names().map((n) => n.slice(0, 3))).toEqual(expect.arrayContaining(['합성가', '합성다'])));
+
+    await router.navigate('/customers/a');
+    await screen.findByRole('heading', { level: 1, name: '합성가' });
+    await userEvent.click(screen.getByRole('button', { name: '더보기' }));
+    await userEvent.click(await screen.findByRole('button', { name: '숨기기' }));
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '숨기기' }));
+    await waitFor(() => expect(names().some((n) => n.startsWith('합성가'))).toBe(false));
+    expect(screen.queryByText('불러오는 중…')).toBeNull(); // 목록을 접지 않고 바꾼다
+
+    await userEvent.click(screen.getByRole('button', { name: '더보기' }));
+    await userEvent.click(await screen.findByRole('button', { name: '되살리기' }));
+    await waitFor(() => expect(names().some((n) => n.startsWith('합성가'))).toBe(true));
   });
 });
 

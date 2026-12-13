@@ -23,6 +23,10 @@ const parseValue = (raw: string) => {
   const n = Number(raw.replace(/[^0-9]/gu, ''));
   return raw.trim() !== '' && Number.isInteger(n) && n >= 1 && n <= MAX ? n : null;
 };
+/** parseValue가 null일 때 안내. 상한(DB integer, 서버 MAX_VALUE와 같음)을 넘으면 하한과 따로 알린다(QA-06). */
+// ASSUMPTION: 정본에 지갑 금액·횟수 상한 문구가 없어 실제 상한 숫자를 그대로 보인다.
+const valueError = (raw: string, what = '') =>
+  Number(raw.replace(/[^0-9]/gu, '')) > MAX ? `${what}${MAX.toLocaleString('ko-KR')} 이하로 적어 주세요.` : `${what}1 이상의 숫자로 적어 주세요.`;
 
 /** 저장 한 번: 저장 중·문구·같은 키 재전송. 성공하면 true. */
 /**
@@ -75,7 +79,7 @@ export function RecordEntryDialog({ customerId, summary, initial, retryKey, onCl
   async function submit(e: FormEvent) {
     e.preventDefault();
     const value = parseValue(raw);
-    if (value === null) return save.setMessage('1 이상의 숫자로 적어 주세요.');
+    if (value === null) return save.setMessage(valueError(raw));
     const body = {
       customerId, unitType: item.unitType, ...(item.unitType === 'sessions' ? { passId: item.passId } : {}),
       label, value, memo: memo.trim() || null,
@@ -130,7 +134,7 @@ export function IssuePassDialog({ customerId, summary, retryKey, onClose, onRelo
     const sessions = parseValue(raw);
     if (!menuId) return save.setMessage('메뉴를 골라 주세요.');
     if (!name.trim()) return save.setMessage('횟수권 이름을 적어 주세요.');
-    if (sessions === null) return save.setMessage('횟수는 1 이상의 숫자로 적어 주세요.');
+    if (sessions === null) return save.setMessage(valueError(raw, '횟수는 '));
     const body = { customerId, name: name.trim(), menuId, sessions, isPrimary };
     if (await save.run(body, (idempotencyKey) => api.issuePass(body, { idempotencyKey }))) return onSaved;
   }
@@ -237,7 +241,7 @@ export function EditEntryDialog(props: PatchProps) {
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (value === null) return save.setMessage('1 이상의 숫자로 적어 주세요.');
+    if (value === null) return save.setMessage(valueError(raw));
     return send({ version: entry.version, ...edit });
   }
 
