@@ -82,6 +82,7 @@ paths:
         That is why no Idempotency-Key is needed.
         Web cookie requests must come from the web origin (403 INVALID_ORIGIN), checked before the session is looked up.
         Logging in again from the same browser revokes that browser's previous session (D-140).
+        Accept가 application/vnd.beautifulvoice.envelope+json이면 {success:true, data:{session:{revoked, revokedAll}}, error:null}, 실패는 {success:false, data:null, error}. 아니면 지금 모양 그대로다(파일럿 앱). HTTP 상태는 같다.
       security: [{ownerSession: []}, {appBearer: []}, {}]
       requestBody:
         required: false
@@ -105,8 +106,25 @@ paths:
                   ok: {const: true}
                   revoked: {enum: [current, all, cookie_only]}
                   revokedAll: {type: boolean}
-        '403': {$ref: '#/components/responses/Error'}
-        '503': {$ref: '#/components/responses/Error'}
+            application/vnd.beautifulvoice.envelope+json:
+              schema:
+                type: object
+                required: [success, data, error]
+                properties:
+                  success: {const: true}
+                  data:
+                    type: object
+                    required: [session]
+                    properties:
+                      session:
+                        type: object
+                        required: [revoked, revokedAll]
+                        properties:
+                          revoked: {enum: [current, all, cookie_only]}
+                          revokedAll: {type: boolean}
+                  error: {type: 'null'}
+        '403': {$ref: '#/components/responses/NegotiatedError'}
+        '503': {$ref: '#/components/responses/NegotiatedError'}
   /api/shop:
     get:
       summary: Read the signed-in owner's shop (session address; the shop comes from the session, not the path)

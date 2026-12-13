@@ -264,6 +264,8 @@ test('browser login issues a session and only authorizes the current shop', asyn
   assert.equal((await sessionProbe(bearerOf(app2))).status, 200, '다른 기기는 그대로');
   assert.equal((await sessionProbe({ Cookie: sessionCookie })).status, 200);
   assert.deepEqual(await (await logout(bearerOf(app1))).json(), { ok: true, revoked: 'cookie_only', revokedAll: false }, '다시 보내도 같다');
+  const logoutEnvelope = await logout({ ...bearerOf(app1), Accept: 'application/vnd.beautifulvoice.envelope+json' });
+  assert.deepEqual(await logoutEnvelope.json(), { success: true, data: { session: { revoked: 'cookie_only', revokedAll: false } }, error: null }, '공통 응답(R4)');
   assert.equal((await logout({ Cookie: sessionCookie, Origin: 'https://other.test' }, { scope: 'all' })).status, 403);
   assert.equal((await sessionProbe(bearerOf(app2))).status, 200, '다른 출처의 요청은 아무것도 끊지 않는다');
   const outAll = await logout({ Cookie: sessionCookie, Origin: 'https://example.test' }, { revokeAll: true });

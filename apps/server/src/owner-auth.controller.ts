@@ -119,6 +119,8 @@ export class OwnerAuthController {
   @Post('auth/logout')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
+  // 공통 응답(API 규칙 R4): 무엇이 끊겼는지를 session 아래에 둔다. ok는 success와 같아 뺀다. Accept가 없으면 옛 모양(파일럿 앱 D-122).
+  @JsonRepresentation(({ revoked, revokedAll }: OwnerLogoutResponse) => ({ session: { revoked, revokedAll } }))
   async logout(
     @Req() request: IncomingMessage,
     @Res({ passthrough: true }) response: ServerResponse,
