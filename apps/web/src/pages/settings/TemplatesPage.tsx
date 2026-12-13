@@ -239,7 +239,7 @@ function TemplateEditor({
         <div className="flex items-baseline justify-between gap-2">
           <h3 className="text-sm font-semibold text-ink">실시간 미리보기</h3>
           <span className="text-sm text-brand-text tabular-nums">
-            {preview.byteLength === undefined ? '저장할 수 없는 본문' : `예시 기준 ${preview.byteLength}B · ${preview.messageType}`}
+            {preview.byteLength === undefined ? '저장할 수 없는 본문' : `예시 기준 ${preview.byteLength}B · ${preview.messageType === 'LMS' ? '장문' : '단문'}`}
           </span>
         </div>
         {/* 문자 미리보기 인용 박스: 왼쪽 컬러 줄(네일팁) 없이 연한 표면 + 전체 테두리(디자인 D-2). */}

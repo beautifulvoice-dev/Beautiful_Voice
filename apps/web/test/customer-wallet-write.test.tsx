@@ -81,6 +81,15 @@ describe('지갑 — 결제·차감 기록', () => {
     expect(within(dialog).getByRole('alert')).toHaveTextContent('1 이상의 숫자로 적어 주세요');
     expect(record).not.toHaveBeenCalled();
   });
+
+  it('상한(DB integer)을 넘으면 하한 안내 대신 상한을 알리고 보내지 않는다(QA-06)', async () => {
+    const api = createMemoryWalletApi();
+    const record = vi.spyOn(api, 'record');
+    const dialog = await openEntry(await renderWallet(api));
+    await fillEntry(dialog, '2147483648');
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('2,147,483,647 이하로 적어 주세요');
+    expect(record).not.toHaveBeenCalled();
+  });
 });
 
 describe('지갑 — 저장 실패', () => {
