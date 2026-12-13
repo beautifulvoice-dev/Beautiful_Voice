@@ -4,6 +4,7 @@
 // 경고를 폼 안에 빨갛게 보이고, 저장 버튼 하나로 저장한다. 저장 응답의 경고가 미리 보기보다 늘었으면 화면(CalendarPage)이 알린다.
 // 관리 불가 시간은 겹치는 예약을 막지 않고 미리 알린다(결정 R50).
 import type { BookingWarning } from '@bv/contracts';
+import { normalizePhone } from '@bv/customers';
 import type { Candidate } from '@bv/customers/duplicates';
 import {
   ActionButton,
@@ -24,7 +25,7 @@ import { CalendarDays, Minus, Plus, Search, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FocusEventHandler } from 'react';
 import { UnsavedChangesDialog } from '@/components/UnsavedChangesDialog';
 import { useCalendarApi, type AppointmentChange, type NewAppointment, type SavedAppointment, type WarningPreview } from '@/features/calendar/api';
-import { newWarnings, occupancyText, rejectText, shopIso, shortDate, warningText } from '@/features/calendar/bookingText';
+import { confirmationSmsText, newWarnings, occupancyText, rejectText, shopIso, shortDate, warningText } from '@/features/calendar/bookingText';
 import {
   addDays,
   businessWindowsForDate,
@@ -38,7 +39,7 @@ import {
   type CalendarData,
   type Staff,
 } from '@/features/calendar/model';
-import { CustomerValidationError, useCustomerApi } from '@/features/customers/api';
+import { CustomerPhoneInUseError, CustomerValidationError, useCustomerApi } from '@/features/customers/api';
 import { HttpError, NetworkError } from '@/lib/http';
 import { useEditorNavigation } from '@/lib/useEditorNavigation';
 import { useRetryKey } from '@/lib/retryKey';
@@ -75,6 +76,8 @@ interface Props {
 export interface SaveNotice {
   appointmentId: string;
   fresh: BookingWarning[];
+  /** 확정(변경) 문자 한 줄 — "확정 문자를 보내요", "번호가 없어 확정 문자는 안 보내요" 등. 없으면 안내하지 않는다. */
+  sms?: string | null;
 }
 
 type Kind = 'appointment' | 'block';
@@ -355,6 +358,10 @@ function AppointmentForm({
   const staffChoice = chosen === '' && unassignedOk && staff.length !== 1 ? UNASSIGNED : chosen;
   const staffValue: string | null | undefined = staffChoice === UNASSIGNED ? null : staffChoice === '' ? undefined : staffChoice;
   const [memo, setMemo] = useState('');
+  /** 새 손님(이름만 적음)의 전화번호(선택, AC-M6-15·D-114). 비우면 번호 없는 고객으로 등록한다. */
+  const [newPhone, setNewPhone] = useState('');
+  /** 확정 문자 스위치(M7-F2): 새 예약은 등록 확정 문자(D-34 기본 켬), 바꾸기는 시작 시각을 옮길 때 변경 문자(D-79). */
+  const [sendConfirmation, setSendConfirmation] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // 고객·예약은 서로 다른 키. 응답을 못 받으면 같은 내용·같은 키로 다시(설계 05 D5·06 D2).
   const customerKey = useRetryKey();
@@ -462,9 +469,29 @@ function AppointmentForm({
       alive = false;
     };
   }, [api, day, warned]);
-  /** 저장 성공 → 미리 보기에 없던 경고만 골라 알린다. 순서만 다르면 새 경고가 아니다. */
-  const finish = (saved: SavedAppointment) =>
-    onSaved(shopDate(Date.parse(saved.startAt)), { appointmentId: saved.id, fresh: newWarnings(shownWarnings, saved.warnings) });
+  /** 저장 성공 → 미리 보기에 없던 경고만 골라 알린다. 순서만 다르면 새 경고가 아니다. 확정(변경) 문자 결과도 한 줄. */
+  const finish = (saved: SavedAppointment) => onSaved(shopDate(Date.parse(saved.startAt)), {
+    appointmentId: saved.id,
+    fresh: newWarnings(shownWarnings, saved.warnings),
+    sms: confirmationSmsText(saved.confirmationSms, editing ? 'change' : 'booking'),
+  });
+  /** 새 손님 번호 칸 확인. 비우면 null(번호 없이 등록), 형식이 틀리면 undefined. */
+  const typedPhone = newPhone.trim() === '' ? null : (() => {
+    const r = normalizePhone(newPhone);
+    return r.ok ? r.phone : undefined;
+  })();
+  /** 바꾸기: 예정 예약의 시작 시각을 옮기는가 — 이때만 변경 문자를 고른다(D-79). */
+  const startMoved = editing && base !== null && base.status === 'scheduled' && startAt !== null
+    && Date.parse(startAt) !== Date.parse(base.startAt);
+  /** 스위치를 보이는가: 새 예약은 늘, 바꾸기는 시작 시각을 옮길 때만. */
+  const showSmsSwitch = !editing || startMoved;
+  /**
+   * 문자를 받을 번호가 없어 보이는가(안내만 — 서버가 다시 판정한다). 바꾸기에서 고객을 그대로 두면 상세에 번호가 없어 모른다.
+   * 새 손님은 번호 칸이 비었을 때(형식 오류는 칸 아래에 따로 알린다).
+   */
+  const smsPhoneMissing = picked !== null && (picked.id
+    ? (!editing || customerTouched.current) && !picked.phone
+    : typedPhone === null);
 
   const pickMenu = (id: string) => {
     touched(setMenuId)(id);
@@ -485,7 +512,11 @@ function AppointmentForm({
   /** 새 고객 등록. 성공하면 고른 고객에 id를 넣어 둔다 — 예약이 실패해 다시 저장해도 고객을 또 만들지 않는다. */
   const ensureCustomer = async (who: Picked): Promise<Picked | null> => {
     if (who.id) return who;
-    const input = { name: who.name, phone: null, memo: null };
+    if (typedPhone === undefined) {
+      setError('전화번호 형식을 확인해 주세요. 모르면 비워 두셔도 돼요.');
+      return null;
+    }
+    const input = { name: who.name, phone: typedPhone, memo: null };
     try {
       const created = await customers.create(input, { idempotencyKey: customerKey.keyFor(JSON.stringify(input)) });
       customerKey.settle();
@@ -497,7 +528,8 @@ function AppointmentForm({
       if (err instanceof NetworkError) setError(NETWORK_TEXT);
       else {
         customerKey.settle();
-        setError(err instanceof CustomerValidationError ? '고객 이름을 확인해 주세요.' : '고객을 등록하지 못했어요. 다시 시도해 주세요.');
+        setError(err instanceof CustomerPhoneInUseError ? '이미 등록된 번호예요. 이름으로 검색해 그 고객을 골라 주세요.'
+          : err instanceof CustomerValidationError ? '고객 이름과 전화번호를 확인해 주세요.' : '고객을 등록하지 못했어요. 다시 시도해 주세요.');
       }
       return null;
     }
@@ -521,7 +553,7 @@ function AppointmentForm({
       }
     }
     if (!picked.id && !confirmedNew) {
-      const r = await customers.checkSameName({ name: picked.name, phone: null });
+      const r = await customers.checkSameName({ name: picked.name, phone: typedPhone ?? null });
       if (r.needsReview) return setSameName(r.candidates);
     }
     setSameName(null);
@@ -547,6 +579,7 @@ function AppointmentForm({
     // 가짜 저장소의 카드 이름(실제 API는 보내지 않는다).
     if (has('customerId')) Object.assign(change, { customerName: customer!.name, customerPhone: customer!.phone });
     if (has('menuId')) change.menuName = menu?.name ?? null;
+    if (startMoved) change.sendConfirmation = sendConfirmation;
     const key = appointmentKey.keyFor(JSON.stringify([base.id, change]));
     const r = await api.updateAppointment(base.id, change, { idempotencyKey: key });
     if (r.ok) {
@@ -600,7 +633,7 @@ function AppointmentForm({
       }
       // 0) 새 고객이면 같은 이름 고객이 있는지 먼저 묻는다(읽기 — 키 없음).
       if (!picked.id && !confirmedNew) {
-        const r = await customers.checkSameName({ name: picked.name, phone: null });
+        const r = await customers.checkSameName({ name: picked.name, phone: typedPhone ?? null });
         if (r.needsReview) return setSameName(r.candidates);
       }
       setSameName(null);
@@ -621,6 +654,7 @@ function AppointmentForm({
         durationMin: duration,
         cleanupMin: cleanup,
         memo: memo.trim() || null,
+        sendConfirmation,
       };
       const key = appointmentKey.keyFor(JSON.stringify(input));
       const r = await api.createAppointment(input, { idempotencyKey: key });
@@ -680,6 +714,8 @@ function AppointmentForm({
                   setError(null);
                   setSameName(null);
                   setPicked(null);
+                  // 고객을 다시 고르면 앞 손님에게 적은 번호를 지운다 — 다른 새 손님이 그 번호로 등록되지 않게(#276 리뷰).
+                  setNewPhone('');
                   setQuery(e.target.value);
                 }}
               />
@@ -747,6 +783,29 @@ function AppointmentForm({
             </div>
           )}
         </div>
+        {/* 새 손님을 이름만 적었을 때 번호도 넣을 수 있다(선택, AC-M6-15). 비우면 번호 없는 고객 — 문자만 건너뛴다(D-114). */}
+        {picked && !picked.id && (
+          <Field.Root>
+            <Field.Header>
+              <Field.Label>
+                전화번호 <Field.IndicatorText>(선택)</Field.IndicatorText>
+              </Field.Label>
+            </Field.Header>
+            <TextField.Root size="large">
+              <TextField.Input
+                value={newPhone}
+                inputMode="tel"
+                autoComplete="off"
+                placeholder="010-0000-0000"
+                onChange={(e) => {
+                  touched(setNewPhone)(e.target.value);
+                  setSameName(null);
+                }}
+              />
+            </TextField.Root>
+            {typedPhone === undefined && <p className="pl-0.5 text-sm text-critical-text">전화번호 형식을 확인해 주세요. 모르면 비워 두셔도 돼요.</p>}
+          </Field.Root>
+        )}
 
         {menuState.status !== 'ok' && <BookingReadStatus label="메뉴" status={menuState.status} retry={reloadMenus} />}
         {base?.menuId && base.menuId === menuId && base.menuName && !menus.some((m) => m.id === menuId) && (
@@ -914,6 +973,26 @@ function AppointmentForm({
             />
           </TextField.Root>
         </Field.Root>
+
+        {/* 확정 문자 스위치(M7-F2, D-34 기본 켬). 바꾸기는 시작 시각을 옮길 때만 변경 문자를 고른다(D-79).
+            번호가 없어 보이면 안내만 하고 그대로 둔다 — 보낼지는 서버가 번호·수신 거부·밤 규칙으로 다시 판정한다. */}
+        {showSmsSwitch && picked && (
+          <div className="grid gap-1">
+            <Switch.Root
+              checked={sendConfirmation}
+              onCheckedChange={(on) => touched(setSendConfirmation)(on)}
+              size="32"
+              className="flex items-center justify-between"
+            >
+              <Switch.Label className="text-base">{editing ? '변경 문자 보내기' : '확정 문자 보내기'}</Switch.Label>
+              <Switch.Control>
+                <Switch.Thumb />
+              </Switch.Control>
+              <Switch.HiddenInput />
+            </Switch.Root>
+            {sendConfirmation && smsPhoneMissing && <p className="pl-0.5 text-sm text-ink-soft">번호가 없어 문자는 건너뛰어요.</p>}
+          </div>
+        )}
 
         {/* 점유 미리보기(결정 R33) */}
         {startAt && staffValue !== undefined && (

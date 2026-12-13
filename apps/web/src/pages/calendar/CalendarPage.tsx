@@ -221,8 +221,9 @@ function CalendarScreen() {
   }
 
   /** 저장 뒤 안내(설계 12 §5-1): 미리 보기에 없던 경고만. 겹침이면 누르면 예약 상세의 기존 예약 탭. */
-  const savedNotice = ({ appointmentId, fresh }: SaveNotice) => {
-    if (fresh.length === 0) return show('저장했어요', undefined, { critical: false });
+  const savedNotice = ({ appointmentId, fresh, sms }: SaveNotice) => {
+    // 확정(변경) 문자 결과는 맨 뒤 한 줄(M7-F2). 경고가 없으면 그것만 붙인다.
+    if (fresh.length === 0) return show(sms ? `저장했어요 · ${sms}` : '저장했어요', undefined, { critical: false });
     const appts = fresh.find((w) => w.code === 'OVERLAP_APPOINTMENT')?.relatedIds.length ?? 0;
     const parts = [
       appts > 0 && `새로 겹치는 예약 ${appts}건`,
@@ -230,6 +231,7 @@ function CalendarScreen() {
       fresh.some((w) => w.code === 'OUTSIDE_BUSINESS_HOURS') && '영업시간 밖',
       fresh.some((w) => w.code === 'CLOSED_DAY') && '휴무일',
       fresh.some((w) => w.code === 'PRE_VISIT_ALREADY_SENT') && '변경 전 시각으로 사전 안내가 발송됐어요',
+      sms,
     ].filter(Boolean);
     const openDetail = () => {
       setEntry(null);

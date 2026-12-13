@@ -44,7 +44,9 @@ const toAppointment = (a: Appointment): CalendarAppointment => ({
   blockedBy: a.blockedBy ?? [],
   overlappingAppointmentIds: a.overlappingAppointmentIds ?? [],
 });
-const toSaved = (a: AppointmentSaved): SavedAppointment => ({ ...toAppointment(a), warnings: a.warnings ?? [] });
+const toSaved = (a: AppointmentSaved): SavedAppointment => ({
+  ...toAppointment(a), warnings: a.warnings ?? [], ...(a.confirmationSms ? { confirmationSms: a.confirmationSms } : {}),
+});
 
 const toBlock = (b: ContractBlock): CalendarBlock => ({
   id: b.id, startAt: b.startAt, endAt: b.endAt, allStaff: b.allStaff, staffIds: b.staffIds, memo: b.memo ?? null, version: b.version,
@@ -58,7 +60,9 @@ const savedData = (data: unknown) => {
   const appointment = appointmentData(data);
   const warnings = isRecord(data) ? data.warnings : undefined;
   if (!Array.isArray(warnings)) throw new Error('공통 응답 data에 warnings가 없다');
-  return { ...appointment, warnings };
+  // 확정 문자 계획은 appointment 옆에 온다(스위치를 보낸 저장에만).
+  const confirmationSms = isRecord(data) && isRecord(data.confirmationSms) ? data.confirmationSms : undefined;
+  return { ...appointment, warnings, ...(confirmationSms ? { confirmationSms } : {}) };
 };
 const warningsData = (data: unknown) => {
   if (!isRecord(data) || !Array.isArray(data.warnings)) throw new Error('공통 응답 data에 warnings가 없다');
@@ -176,6 +180,7 @@ export function createHttpCalendarApi(http: Http): CalendarApi {
             durationMin: input.durationMin,
             cleanupMin: input.cleanupMin,
             memo: input.memo,
+            ...(input.sendConfirmation === undefined ? {} : { sendConfirmation: input.sendConfirmation }),
           },
           idempotencyKey: options?.idempotencyKey ?? randomKey(),
         });

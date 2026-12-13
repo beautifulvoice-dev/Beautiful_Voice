@@ -232,8 +232,11 @@ export interface BookingWarning {
   code: 'OVERLAP_APPOINTMENT' | 'OVERLAP_BLOCK' | 'OUTSIDE_BUSINESS_HOURS' | 'CLOSED_DAY' | 'PRE_VISIT_ALREADY_SENT'
     /** 관리 완료 되돌리기(상태 API)만: 남은 차감 거래 id / 이미 나간 사후 문자 id (rev.3.1 §5.3). */
     | 'LINKED_DEDUCTION_REMAINS' | 'POST_VISIT_ALREADY_SENT'
-    /** 24시간 되돌리기(status voided)만: 취소한 안 나간 확정·사전 안내 문자 id / 한 통이라도 나갔을 때 만든 취소 문자 카드 id(D-143, 원래 예약 시각에 만료 D-144) */
-    | 'BOOKING_SMS_CANCELLED' | 'CANCEL_SMS_CARD_CREATED';
+    /**
+     * 24시간 되돌리기(status voided)만: 취소한 안 나간 확정·사전 안내 문자 id / 나갔거나 나가는 중이라 그대로 둔 문자 id(취소 문자 카드 전까지)
+     * / 한 통이라도 나갔을 때 만든 취소 문자 카드 id(D-143, 원래 예약 시각에 만료 D-144)
+     */
+    | 'BOOKING_SMS_CANCELLED' | 'BOOKING_SMS_ALREADY_SENT' | 'CANCEL_SMS_CARD_CREATED';
   /** 겹치는 예약·차단 id(같은 매장). 영업시간·휴무는 빈 배열 */
   relatedIds: string[];
 }
@@ -303,6 +306,22 @@ export interface CustomerAppointmentListResponse {
   error: null;
 }
 
+/** POST /api/customers/{customerId}/merges — 번호 합치기(정본 M6-R10). */
+export interface CustomerMergeRequest {
+  fromCustomerId: string;
+  fromCustomerVersion: number;
+  customerVersion: number;
+  actionCardId?: string;
+}
+export interface CustomerMergeMoved {
+  appointments: number; notes: number; walletEntries: number; passes: number; smsMessages: number; cards: number;
+}
+export interface CustomerMergeResponse {
+  success: true;
+  data: { customer: Customer; moved: CustomerMergeMoved };
+  error: null;
+}
+
 /** CRM 쓰기 오류 코드(공통 코드에 더해). details에 개인정보를 넣지 않는다. */
 export type CrmErrorCode =
   | 'VALIDATION_FAILED' // 422, details.fields: [{field, code}]
@@ -311,6 +330,7 @@ export type CrmErrorCode =
   | 'NO_CHANGE' // 409
   | 'PHONE_IN_USE' // 409, 같은 매장에 같은 번호 고객(숨김 포함). details: {customerId, active} — 이름·번호는 넣지 않음
   | 'INVALID_TRANSITION' // 409
+  | 'TARGET_CHANGED' // 409, 고르기 카드가 생긴 뒤 합칠 고객이 바뀜(카드는 failed)
   | 'UNDO_BLOCKED' // 409, details: UndoBlockedDetails
   // S3 rev.3.1부터 예약 쓰기는 아래 네 코드로 거부하지 않는다(warnings로 알림). 웹 전환(S3 ③) 뒤 지운다.
   | 'STAFF_OVERLAP'

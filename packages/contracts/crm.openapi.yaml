@@ -286,6 +286,55 @@ paths:
             application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [note], properties: {note: {$ref: '#/components/schemas/CustomerNote'}}}}}]}}
         '422': {$ref: '#/components/responses/NegotiatedError'} # VALIDATION_FAILED, fields [{field: content, code: CONTENT_REQUIRED}]
         default: {$ref: '#/components/responses/NegotiatedError'}
+  /api/customers/{customerId}/merges:
+    parameters: [{$ref: '#/components/parameters/CustomerId'}]
+    post:
+      security: [{ownerSession: []}, {appBearer: []}]
+      summary: 번호 합치기 — fromCustomerId 고객의 예약·기록·지갑·횟수권·문자·카드를 이 고객(customerId)으로 옮긴다(정본 M6-R10, 되돌리기 없음)
+      description: |
+        한 트랜잭션: 이 고객이 숨김이면 되살리고, 옮겨 간 고객은 숨긴다. 이 고객에 대표 횟수권이 있으면 옮겨 온 횟수권의 대표 표시를 끈다.
+        지운 지갑 거래도 옮긴다. 고객 칸(이름·번호·동네·생일·수신 거부)은 이 고객 것을 그대로 둔다.
+        옮긴 앞으로 예약의 사전 안내 문자는 이 고객 번호·수신 거부 기준으로 다시 맞춘다. 행동 로그에 customer_merge를 남긴다.
+        두 version이 지금과 다르면 409 VERSION_CONFLICT(아무것도 안 옮김).
+        actionCardId(홈 고르기 카드, merge_customers)를 주면 그 카드가 이 두 고객 것인지 보고, 카드가 생긴 뒤 두 고객 중 하나라도 바뀌었으면
+        카드를 failed(target_changed)로 닫고 409 TARGET_CHANGED. 합치면 카드는 resolved. 원래 완료 카드는 이 고객으로 옮겨져 대기로 남는다.
+        늘 공통 응답 { success, data, error }다.
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [fromCustomerId, fromCustomerVersion, customerVersion]
+              properties:
+                fromCustomerId: {type: string, format: uuid, description: 옮겨 가고 숨겨질 고객}
+                fromCustomerVersion: {type: integer, minimum: 1}
+                customerVersion: {type: integer, minimum: 1}
+                actionCardId: {type: string, format: uuid, description: 합치기를 부른 홈 고르기 카드(있으면)}
+      responses:
+        '200':
+          description: 합침
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data, error]
+                properties:
+                  success: {const: true}
+                  data:
+                    type: object
+                    required: [customer, moved]
+                    properties:
+                      customer: {$ref: '#/components/schemas/Customer'}
+                      moved: {$ref: '#/components/schemas/CustomerMergeMoved'}
+                  error: {type: 'null'}
+        '401': {$ref: '#/components/responses/AppointmentListError'}
+        '404': {$ref: '#/components/responses/AppointmentListError'} # NOT_FOUND — 고객(둘 중 하나)·카드가 이 매장 것이 아님
+        '409': {$ref: '#/components/responses/AppointmentListError'} # VERSION_CONFLICT / TARGET_CHANGED / INVALID_TRANSITION(카드가 대기 아님·다른 고객 카드)
+        '422': {$ref: '#/components/responses/AppointmentListError'} # VALIDATION_FAILED — fromCustomerId·version, SAME_CUSTOMER
+        default: {$ref: '#/components/responses/AppointmentListError'}
   /api/customers/{customerId}/appointments:
     parameters: [{$ref: '#/components/parameters/CustomerId'}]
     get:
@@ -414,11 +463,11 @@ paths:
       description: |
         상태 변경은 version과 status만 보낸다. 일반 수정 필드와 섞으면 422다. 기존 예약 경고·상태 전이 규칙을 각각 적용한다.
         되돌리기(status voided): 카드 수락 등으로 등록된 예약을 등록 뒤 24시간 안에 없던 일로 만든다(D-118·M6-R25). 서버가 매장 쓰기 잠금 안에서 판정하고,
-        안 나간 확정·사전 안내 문자는 취소하고(BOOKING_SMS_CANCELLED), 확정·사전 안내 중 한 통이라도 나갔으면 취소 문자 카드 한 장을 만든다(CANCEL_SMS_CARD_CREATED, D-143).
+        안 나간 확정·사전 안내 문자는 같은 트랜잭션에서 취소하고(BOOKING_SMS_CANCELLED), 확정·사전 안내 중 한 통이라도 나갔으면 취소 문자 카드 한 장을 만든다(CANCEL_SMS_CARD_CREATED, D-143).
         그 카드는 원래 예약 시각이 지나면 알림 없이 만료된다(D-144). 수락 때 등록·복구된 고객은 그대로 둔다(D-142).
+        취소 문자 카드가 들어오기 전에는 나갔거나 나가는 중인 문자를 BOOKING_SMS_ALREADY_SENT로만 알리고 새 문자는 보내지 않는다.
         잠금 안 판정 순서: 409 VERSION_CONFLICT → 409 NO_CHANGE(이미 voided) → 409 UNDO_BLOCKED(details.reason NOT_REVERTIBLE → TARGET_CHANGED → EXPIRED).
-        문자 경고(BOOKING_SMS_CANCELLED·CANCEL_SMS_CARD_CREATED)는 확정 문자 정리 단계가 채운다. 그 단계가 들어올 때 PATCH를 연다.
-        voided는 이 PATCH에서만 받는다. 서버가 확정 문자 취소·발송 워커 확인을 갖추기 전에는 422 VALIDATION_FAILED(status INVALID_STATUS)다.
+        voided는 이 PATCH에서만 받는다.
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody:
         required: true
@@ -678,6 +727,17 @@ components:
     CustomerPatch:
       allOf: [{$ref: '#/components/schemas/CustomerFields'}, {type: object, required: [version], properties: {version: {type: integer}, active: {type: boolean}, smsOptOut: {type: boolean}}}]
       description: version만 필수, 나머지는 보낸 것만 바뀐다. 여러 칸을 바꿔도 version은 1만 오른다
+    CustomerMergeMoved:
+      type: object
+      description: 옮긴 줄 수
+      required: [appointments, notes, walletEntries, passes, smsMessages, cards]
+      properties:
+        appointments: {type: integer, minimum: 0}
+        notes: {type: integer, minimum: 0}
+        walletEntries: {type: integer, minimum: 0, description: 지운 거래 포함}
+        passes: {type: integer, minimum: 0}
+        smsMessages: {type: integer, minimum: 0}
+        cards: {type: integer, minimum: 0}
     Customer:
       allOf:
         - {$ref: '#/components/schemas/CustomerFields'}
@@ -779,12 +839,12 @@ components:
       description: '순서는 예약 겹침 → 차단 겹침 → 영업시간 밖/휴무. 영업시간·휴무는 시술 구간 기준(ASSUMPTION: 정리 시간 제외, M1 유지)'
       properties:
         code:
-          enum: [OVERLAP_APPOINTMENT, OVERLAP_BLOCK, OUTSIDE_BUSINESS_HOURS, CLOSED_DAY, PRE_VISIT_ALREADY_SENT, LINKED_DEDUCTION_REMAINS, POST_VISIT_ALREADY_SENT, BOOKING_SMS_CANCELLED, CANCEL_SMS_CARD_CREATED]
+          enum: [OVERLAP_APPOINTMENT, OVERLAP_BLOCK, OUTSIDE_BUSINESS_HOURS, CLOSED_DAY, PRE_VISIT_ALREADY_SENT, LINKED_DEDUCTION_REMAINS, POST_VISIT_ALREADY_SENT, BOOKING_SMS_CANCELLED, BOOKING_SMS_ALREADY_SENT, CANCEL_SMS_CARD_CREATED]
           description: |
             LINKED_DEDUCTION_REMAINS·POST_VISIT_ALREADY_SENT는 상태 API에서 관리 완료를 되돌릴 때만(rev.3.1 §5.3). LINKED_DEDUCTION_REMAINS는 남은 차감 거래 id, POST_VISIT_ALREADY_SENT는 이미 나갔거나 나가는 중인 사후 문자 id.
-            뒤 둘은 되돌리기(status voided)에서만. BOOKING_SMS_CANCELLED는 취소한 안 나간 확정·사전 안내 문자 id,
+            뒤 셋은 되돌리기(status voided)에서만. BOOKING_SMS_CANCELLED는 취소한 안 나간 확정·사전 안내 문자 id,
+            BOOKING_SMS_ALREADY_SENT는 이미 나갔거나 나가는 중이라 그대로 둔 확정·사전 안내 문자 id(취소 문자 카드가 생기기 전까지),
             CANCEL_SMS_CARD_CREATED는 확정·사전 안내 중 한 통이라도 나갔을 때 만든 취소 문자 카드 id(D-143, 원래 예약 시각에 만료 D-144).
-            되돌리기 경고는 모두 확정 문자 정리 단계(PATCH를 여는 PR)가 채운다
         relatedIds: {type: array, items: {type: string, format: uuid}, description: '겹치는 예약 id 또는 차단 id(같은 매장). 영업시간·휴무는 빈 배열'}
     AppointmentPreviewRequest:
       description: 'appointmentId가 없으면 새 예약(startAt·durationMin 필수, customerId는 선택), 있으면 기존 예약 수정(version 필수, 나머지는 바꿀 필드만)'

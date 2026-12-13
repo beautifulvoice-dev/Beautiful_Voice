@@ -10,6 +10,8 @@ type ActionEvent =
   | { eventType: 'deduct_cancel'; resultCode: 'cancelled' }
   | { eventType: 'post_visit_cancel'; resultCode: 'phone_changed' | 'sms_opt_out' | 'appointment_reverted' | 'deduction_cancelled' }
   | { eventType: 'follow_up_card'; resultCode: 'created' | 'dismissed' }
+  /** 번호 합치기(M6-R10). trace는 남는 고객 id, 카드가 바뀐 고객을 가리켜 닫혔으면 카드 id. */
+  | { eventType: 'customer_merge'; resultCode: 'merged' | 'target_changed' }
   /** J2 등록 확정 문자를 만들었는지(queued) 건너뛰었는지(skipped, reason_code에 이유). trace는 예약 id. */
   | { eventType: 'booking_confirmation'; resultCode: 'queued' | 'skipped' };
 

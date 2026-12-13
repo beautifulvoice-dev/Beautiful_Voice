@@ -54,6 +54,7 @@ const NEGOTIATED_JSON_INPUTS: readonly { method: string; path: RegExp }[] = [
 const ENVELOPE_JSON_INPUTS: typeof NEGOTIATED_JSON_INPUTS = [
   { method: 'PATCH', path: routes(`customers/${ID}/wallet/entries/${ID}`) },
   { method: 'PATCH', path: routes(`customers/${ID}/wallet/passes/${ID}`) },
+  { method: 'POST', path: routes(`customers/${ID}/merges`) },
 ];
 
 function matches(inputs: typeof NEGOTIATED_JSON_INPUTS, { method, path }: HttpRequest): boolean {
