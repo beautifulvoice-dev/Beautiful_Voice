@@ -4,7 +4,7 @@ import { recordFlowEvent, type AcceptSurface, type Actor, type FlowEvent, type R
 import type { SourceChannel } from './source-channel';
 
 /**
- * B8-2 카드 결과(M12-R2·R3). 카드를 수락·치움·만료·대체하는 도메인 코드(S05)가 **같은 트랜잭션**에서 부른다.
+ * B8-2 카드 결과(M12-R2·R3). 카드 줄의 outcome_* 칸(066, 예전 card_outcomes 표). 카드를 수락·치움·만료·대체하는 도메인 코드(S05)가 **같은 트랜잭션**에서 부른다.
  * - 버전 충돌(409)로 거부된 수락은 트랜잭션이 롤백되므로 결과가 남지 않는다(ST-M12-10).
  * - 3초 안에 실행 취소한 치움은 undoCardDismissal로 결과를 지운다(ST-M12-8).
  * - 24시간 안 되돌리기는 결과를 그대로 두고 undo.applied 사건만 더한다(ST-M12-11) — 여기서는 다루지 않는다.
@@ -63,14 +63,18 @@ export async function recordCardOutcome(client: PoolClient, shopId: string, inpu
     : accepted.vsSeen.outcome === 'as_is' ? 'accepted_as_is' : 'accepted_edited';
   const a = input.outcome === 'accepted' ? input : null;
 
-  await client.query(`
-    INSERT INTO crm.card_outcomes (shop_id, card_id, outcome, card_kind, channel, contact_id, actor, seen_version,
-      initial_fields, seen_fields, final_fields, edited_fields, edited_fields_vs_initial, final_ref)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-  [shopId, input.cardId, outcome, input.cardKind, input.channel ?? null, input.contactId ?? null, input.actor,
+  // 결과는 카드 줄의 outcome_* 칸에 남긴다(066). 이미 결과가 있으면 DB가 23514(action_cards_outcome_final)로 막는다.
+  const { rowCount } = await client.query(`
+    UPDATE crm.action_cards
+       SET outcome = $3, outcome_actor = $4, outcome_channel = $5, outcome_seen_version = $6, outcome_initial_fields = $7,
+           outcome_seen_fields = $8, outcome_final_fields = $9, outcome_edited_fields = $10, outcome_edited_vs_initial = $11,
+           outcome_final_ref = $12, outcome_decided_at = clock_timestamp()
+     WHERE shop_id = $1 AND id = $2`,
+  [shopId, input.cardId, outcome, input.actor, input.channel ?? null,
     a?.seenVersion ?? null, a ? JSON.stringify(a.initial) : null, a ? JSON.stringify(a.seen) : null,
     a ? JSON.stringify(a.final) : null, accepted?.vsSeen.editedFields ?? null, accepted?.vsInitial.editedFields ?? null,
     a ? JSON.stringify(a.finalRef) : null]);
+  if (rowCount !== 1) throw new Error(`card ${input.cardId} not found in this shop`);
 
   // 받은 연락에서 시작한 흐름은 연락 ID가 trace다(B8-1). 손 입력 카드는 카드 ID로 묶는다.
   await recordFlowEvent(client, shopId, input.contactId ?? input.cardId, flowEvent(outcome), {
@@ -90,8 +94,11 @@ export async function recordCardOutcome(client: PoolClient, shopId: string, inpu
 
 /** 3초 실행 취소: 치움 결과를 지운다. 카드는 대기로 돌아간다(카드 상태는 S05가 바꾼다). 지운 줄이 없으면 false. */
 export async function undoCardDismissal(client: PoolClient, shopId: string, cardId: string): Promise<boolean> {
-  const { rowCount } = await client.query(
-    "DELETE FROM crm.card_outcomes WHERE shop_id = $1 AND card_id = $2 AND outcome = 'dismissed'", [shopId, cardId]);
+  const { rowCount } = await client.query(`
+    UPDATE crm.action_cards
+       SET outcome = NULL, outcome_actor = NULL, outcome_channel = NULL, outcome_decided_at = NULL
+     WHERE shop_id = $1 AND id = $2 AND outcome = 'dismissed' AND outcome_decided_at > clock_timestamp() - interval '1 minute'`,
+  [shopId, cardId]);
   return rowCount === 1;
 }
 

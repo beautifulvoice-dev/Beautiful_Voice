@@ -64,7 +64,7 @@ test('앱 서버는 기기를 연결하고 생존 신호·채팅+ 상태·진단
     assert.equal(device.rcs_store_state, 'unknown');
     const { rows: [updated] } = await client.query(
       `UPDATE crm.app_device SET heartbeat_at = now(), heartbeat = $2, rcs_store_state = 'locked', rcs_fallback_state = 'guide_shown',
-         capture_daily = $3, version = version + 1 WHERE id = $1 RETURNING rcs_store_state, heartbeat, version`,
+         capture_daily = $3 WHERE id = $1 RETURNING rcs_store_state, heartbeat, version`,
       [device.id, { outboxBacklog: 0, notificationListenerEnabled: true },
         { '2026-12-12': { 'capture.rcs:store_locked': { seen: 3, dropped: 3, sent: 0 } } }]);
     assert.equal(updated.rcs_store_state, 'locked');

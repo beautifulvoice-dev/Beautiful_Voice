@@ -129,6 +129,21 @@ describe('완료 카드 HTTP 어댑터', () => {
     expect(sent.map(({ method, url }) => `${method} ${url}`)).toEqual(['GET /api/customers/cust-1', 'GET /api/customers/cust-1/wallet']);
   });
 
+  it('병합 카드: 남는 고객 version은 따로 읽고, 합치기는 받은 version을 그대로 보낸다(다시 보내도 같은 본문, #291 리뷰)', async () => {
+    const mergeCard = { id: CARD, customerId: 'cust-1', customerVersion: 2, conflictingCustomer: { id: 'cust-9', name: '고객J', phone: null, active: true } } as Parameters<ReturnType<typeof createHttpActionsApi>['mergeCustomers']>[0];
+    const merged = { customer: { id: 'cust-9', name: '고객J', version: 6, active: true }, moved: { appointments: 0, notes: 0, walletEntries: 0, passes: 0, smsMessages: 0, cards: 1 } };
+    const { api, sent } = fakeFetch(json(200, { id: 'cust-9', name: '고객J', version: 5, active: true }), new Error('끊김'), ok(merged));
+    expect(await api.mergeTargetVersion(mergeCard)).toBe(5);
+    await expect(api.mergeCustomers(mergeCard, 5, 'k-1')).rejects.toBeInstanceOf(NetworkError);
+    await api.mergeCustomers(mergeCard, 5, 'k-1');
+    const body = { fromCustomerId: 'cust-1', fromCustomerVersion: 2, customerVersion: 5, actionCardId: CARD };
+    expect(sent.map(({ method, url, body: b, headers }) => [method, url, b, headers['Idempotency-Key']])).toEqual([
+      ['GET', '/api/customers/cust-9', undefined, undefined],
+      ['POST', '/api/customers/cust-9/merges', body, 'k-1'],
+      ['POST', '/api/customers/cust-9/merges', body, 'k-1'],
+    ]);
+  });
+
   it('번호가 없는 고객은 phone을 null로 둔다', async () => {
     const { api } = fakeFetch(json(200, { id: 'cust-1', name: '고객D', version: 1, active: true }));
     expect(await api.phone(card)).toBeNull();
