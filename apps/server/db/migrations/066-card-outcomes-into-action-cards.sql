@@ -110,3 +110,44 @@ SELECT shop_id, id AS card_id, outcome,
   FROM crm.action_cards
  WHERE outcome IS NOT NULL;
 GRANT SELECT ON crm.card_outcomes TO bv_app, bv_system, bv_ops;
+
+-- 결과만 남기는 UPDATE는 카드 판을 올리지 않는다(#296 🟡). 결과는 카드 내용이 아니라 기록이라, 수락이 돌려준 판이
+-- outcome_final_ref·event_log 참조와 화면이 쥔 판에서 그대로 최종 판이다. 다른 칸이 바뀌면 018처럼 판을 올린다.
+CREATE FUNCTION crm.action_cards_next_version() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+DECLARE
+  record_only constant text[] := ARRAY['version', 'updated_at', 'outcome', 'outcome_actor', 'outcome_channel', 'outcome_seen_version',
+    'outcome_initial_fields', 'outcome_seen_fields', 'outcome_final_fields', 'outcome_edited_fields', 'outcome_edited_vs_initial',
+    'outcome_final_ref', 'outcome_decided_at'];
+BEGIN
+  IF (to_jsonb(NEW) - record_only) = (to_jsonb(OLD) - record_only) THEN
+    NEW.version := OLD.version;
+    NEW.updated_at := OLD.updated_at;
+  ELSE
+    NEW.version := OLD.version + 1;
+    NEW.updated_at := clock_timestamp();
+  END IF;
+  RETURN NEW;
+END
+$$;
+REVOKE ALL ON FUNCTION crm.action_cards_next_version() FROM PUBLIC;
+DROP TRIGGER action_cards_next_version ON crm.action_cards;
+CREATE TRIGGER action_cards_next_version BEFORE UPDATE ON crm.action_cards
+  FOR EACH ROW EXECUTE FUNCTION crm.action_cards_next_version();
+
+-- 시스템이 대체·만료로 닫은 카드에 같은 결과를 남기는 길(#296 🟡). 058 system_card_transitions는 상태 전이만 열어 둬서
+-- 상태를 안 바꾸는 결과 UPDATE를 막는다. 닫힌 이유와 결과가 같을 때만, 결과가 아직 없을 때만 연다.
+-- 대기 카드를 대체·만료로 닫는 전이 자체는 그 작업(1분 작업)을 붙일 때 정책에 더한다.
+DROP POLICY system_card_transitions ON crm.action_cards;
+CREATE POLICY system_card_transitions ON crm.action_cards AS RESTRICTIVE FOR UPDATE TO bv_system
+  USING ((kind = 'completion_cycle' AND status = 'dismissed' AND dismiss_reason = 'rescheduled')
+    OR (status = 'dismissing' AND undo_until < clock_timestamp())
+    OR (status = 'dismissed' AND dismiss_reason IN ('expired', 'superseded') AND outcome IS NULL))
+  WITH CHECK ((status = 'dismissed' AND dismiss_reason = 'user' AND undo_until IS NOT NULL AND resolved_at IS NOT NULL)
+    OR (kind = 'completion_cycle' AND initial_deduction IS NOT NULL AND status = 'pending' AND dismiss_reason IS NULL
+      AND resolved_at IS NULL AND EXISTS (
+        SELECT 1 FROM crm.appointment a
+         WHERE a.shop_id = action_cards.shop_id AND a.id = action_cards.appointment_id
+           AND a.status = 'scheduled' AND a.customer_id = action_cards.customer_id
+           AND a.cycle_seq = action_cards.cycle_seq AND a.version = action_cards.appointment_version))
+    OR (status = 'dismissed' AND dismiss_reason IN ('expired', 'superseded') AND outcome = dismiss_reason));

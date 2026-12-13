@@ -211,3 +211,36 @@ test('수락 위치는 웹·앱·폰 알림 셋 중 하나이고, 수락 사건�
   await assert.rejects(insert('card.dismissed', 'web'), { code: '23514' });
   for (const surface of ['web', 'app', 'notification']) await insert('card.accepted', surface);
 });
+
+test('결과만 남기는 UPDATE는 카드 판을 올리지 않는다 — 수락이 돌려준 판이 최종 판 (#296)', async () => {
+  const input = await accepted();
+  const before = (await admin.query('SELECT version FROM crm.action_cards WHERE id = $1', [input.cardId])).rows[0].version;
+  await database.withShop(shop, (tx) => recordCardOutcome(tx, shop, input));
+  const after = (await admin.query('SELECT version FROM crm.action_cards WHERE id = $1', [input.cardId])).rows[0].version;
+  assert.equal(after, before);
+  // 카드 내용이 바뀌면 전처럼 판이 오른다.
+  const { rows: [edited] } = await admin.query(
+    `UPDATE crm.action_cards SET payload = payload || '{"summary": "합성 카드 2"}' WHERE id = $1 RETURNING version`, [input.cardId]);
+  assert.equal(edited.version, before + 1);
+});
+
+test('시스템이 만료로 닫은 카드에는 배경 작업이 같은 결과(만료)를 남긴다 — 다른 결과는 안 된다 (#296)', async () => {
+  const { cardId } = await newCard();
+  await admin.query(`UPDATE crm.action_cards SET status = 'dismissed', dismiss_reason = 'expired', resolved_at = now() WHERE id = $1`, [cardId]);
+  const asSystem = async (outcome) => {
+    await admin.query('BEGIN');
+    try {
+      await admin.query('SET LOCAL ROLE bv_system');
+      await admin.query("SELECT set_config('app.shop_id', $1, true)", [shop]);
+      const result = await recordCardOutcome(admin, shop, { outcome, cardId, cardKind: 'booking', actor: 'system' });
+      await admin.query('COMMIT');
+      return result;
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
+    }
+  };
+  await assert.rejects(asSystem('superseded'), /row-level security/);
+  assert.deepEqual(await asSystem('expired'), { outcome: 'expired', editedFields: [] });
+  assert.equal((await outcomeRow(cardId)).outcome, 'expired');
+});
