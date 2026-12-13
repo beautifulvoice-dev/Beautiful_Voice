@@ -142,6 +142,12 @@ describe('고객 장부 가져오기 — 파일 문제', () => {
     expect(await readCsvFile(new File(['﻿이름\n김하늘'], 'utf8.csv'))).toEqual({ ok: true, content: '이름\n김하늘' });
   });
 
+  it('0바이트·BOM만·빈 줄만인 파일은 올리지 않고 비어 있다고 안내(QA-07)', async () => {
+    for (const body of ['', '\uFEFF', '\r\n \r\n']) {
+      expect(await readCsvFile(new File([body], 'empty.csv'))).toEqual({ ok: false, message: '파일이 비어 있어요.' });
+    }
+  });
+
   it('양식 파일은 지원 칸 8개 머리글 + 합성 예시, 엑셀용 BOM', () => {
     expect(TEMPLATE_CSV.startsWith('﻿이름,전화번호,선불잔액,횟수권명,잔여횟수,기록사항,생년월일,거주동네\r\n')).toBe(true);
     expect(TEMPLATE_CSV).toContain('010-0000-0001');

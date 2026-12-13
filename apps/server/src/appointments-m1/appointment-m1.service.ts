@@ -14,7 +14,7 @@ import { readCalendarRange } from '../common/calendar-range';
 import { decodeTimestampCursor, parseLimit, toPage, type CursorPosition } from '../common/pagination';
 import { lockShopWrites } from '../common/shop-lock';
 import type { SourceChannel } from '../common/source-channel';
-import { planBookingConfirmation } from '../sms/booking-confirmation';
+import { cancelPendingBookingChanges, planBookingChange, planBookingConfirmation } from '../sms/booking-confirmation';
 import { cancelPreVisit } from '../sms/cancel-pre-visit';
 import { syncPreVisit } from '../sms/pre-visit-sync';
 import { dismissPendingCompletion, lockPendingCompletion, revertCompletedCycle } from '../completion/appointment-card';
@@ -123,7 +123,7 @@ export class AppointmentM1Service {
    * 잠금 안에서 version → 이미 voided(NO_CHANGE) → UNDO_BLOCKED(NOT_REVERTIBLE → TARGET_CHANGED → EXPIRED) 순서로 본다.
    * 문자 정리는 revert.settleSms(주드 S05·S06 몫)가 같은 트랜잭션에서 하고 경고를 돌려준다. 열려면 이 함수를 꼭 넘긴다.
    * 안 나간 문자는 취소하고, 확정·사전 안내 중 한 통이라도 나갔으면 취소 문자 카드 한 장(D-143), 만료는 원래 예약 시각(D-144).
-   * PATCH는 settleSms와 발송 워커의 예약 상태 확인이 들어올 때까지 revert를 넘기지 않는다(설계 24 §7 J6).
+   * PATCH 컨트롤러가 settleBookingSmsOnRevert(sms/booking-revert-sms.ts)를 넘겨 연다(설계 24 §7 J6). 다른 호출(AI 등)은 넘기지 않는다.
    */
   async setStatus(
     client: PoolClient, shopId: string, id: string, input: unknown,
@@ -189,10 +189,14 @@ export class AppointmentM1Service {
     return saved(await this.find(client, shopId, row!.id), warnings, confirmationSms);
   }
 
-  /** 일반 수정은 보낸 필드만 바꾼다. 상태 변경은 setStatus에서 처리한다. */
+  /**
+   * 일반 수정은 보낸 필드만 바꾼다. 상태 변경은 setStatus에서 처리한다.
+   * 예정 예약의 시작 시각을 옮기고 본문에 sendConfirmation이 있으면 같은 트랜잭션에서 변경 확정 문자를 잡는다(D-79, M7-R10).
+   * 시각이 그대로면(메모·담당자·시술 시간만) 문자도 응답 칸도 없다.
+   */
   async update(client: PoolClient, shopId: string, id: string, input: unknown, aiAppliedAt: Date | null = null): Promise<AppointmentSaved> {
     if (!UUID.test(id)) throw appointmentNotFound();
-    const { values, version } = readInput(input, 'patch');
+    const { values, version, sendConfirmation } = readInput(input, 'patch');
     await lockShopWrites(client, shopId);
     const cardId = COMPLETION_FIELDS.some((field) => values[field] !== undefined)
       ? await lockPendingCompletion(client, shopId, id) : undefined;
@@ -200,6 +204,7 @@ export class AppointmentM1Service {
     if (!current) throw appointmentNotFound();
     if (current.version !== version) throw versionConflict(current.version);
     const { after, changed, warnings } = await planUpdate(client, shopId, id, current, values);
+    let confirmationSms: ConfirmationSmsPlan | undefined;
     if (changed.length > 0) {
       const columns = changed.map((k, i) => `${COLUMN[k]} = $${i + 3}`);
       if (changed.includes('menuId')) {
@@ -219,10 +224,15 @@ export class AppointmentM1Service {
               AND kind = 'pre_visit_auto' AND status = 'sent' AND appointment_start_at <> $3 LIMIT 1`,
           [shopId, id, after.start]);
           if (previouslySent) warnings.push({ code: 'PRE_VISIT_ALREADY_SENT', relatedIds: [] });
+          await cancelPendingBookingChanges(client, shopId, id);
+          // 사전 안내를 새 시각으로 맞춘 뒤라 "사전 안내가 30분 안에 나감"(M7-R4)을 새 시각으로 본다.
+          if (sendConfirmation !== null) {
+            confirmationSms = await planBookingChange(client, shopId, id, { send: sendConfirmation, aiAppliedAt });
+          }
         }
       }
     }
-    return saved(await this.find(client, shopId, id), warnings);
+    return saved(await this.find(client, shopId, id), warnings, confirmationSms);
   }
 
   /**

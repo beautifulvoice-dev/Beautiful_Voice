@@ -994,13 +994,6 @@ function AppointmentForm({
           </div>
         )}
 
-        {/* 점유 미리보기(결정 R33) */}
-        {startAt && staffValue !== undefined && (
-          <p aria-live="polite" className="flex items-start gap-2 rounded-xl bg-brand-weak px-3 py-2.5 text-[15px] text-cal-appt-text">
-            <CalendarDays aria-hidden size={20} className="mt-px flex-none" />
-            {occupancyText(startAt, duration, cleanup, staffName)}
-          </p>
-        )}
         {/* 경고 4종(설계 12 §5-1): 막지 않는다 — 확인 창 없이 아래 저장 버튼으로 그대로 저장. */}
         {startAt && shownWarnings.length > 0 && (
           <Callout.Root tone="critical" aria-label="저장 전 확인">
@@ -1042,6 +1035,13 @@ function AppointmentForm({
         )}
       </ResponsiveSidePanel.Body>
       <ResponsiveSidePanel.Footer className={sheetFootClass(phone)}>
+        {/* 점유 미리보기(결정 R33) — 스크롤에 묻히지 않게 저장 버튼 바로 위에 고정(QA-09) */}
+        {startAt && staffValue !== undefined && (
+          <p aria-live="polite" className="flex w-full items-start gap-2 rounded-xl bg-brand-weak px-3 py-2.5 text-[15px] text-cal-appt-text">
+            <CalendarDays aria-hidden size={20} className="mt-px flex-none" />
+            {occupancyText(startAt, duration, cleanup, staffName)}
+          </p>
+        )}
         <ActionButton variant="brandSolid" size="large" flexGrow={1} disabled={!ready} loading={busy} onClick={() => save()}>
           저장
         </ActionButton>
@@ -1084,8 +1084,8 @@ function Stepper({
         <button
           type="button"
           aria-label={`${step}분 줄이기`}
-          disabled={value - step < min}
-          onClick={() => onChange(value - step)}
+          disabled={value <= min}
+          onClick={() => onChange(Math.max(min, value - step))}
           className="grid h-12 w-11 place-items-center disabled:text-ink-disabled"
         >
           <Minus aria-hidden size={20} />
@@ -1096,8 +1096,8 @@ function Stepper({
         <button
           type="button"
           aria-label={`${step}분 늘리기`}
-          disabled={value + step > max}
-          onClick={() => onChange(value + step)}
+          disabled={value >= max}
+          onClick={() => onChange(Math.min(max, value + step))}
           className="grid h-12 w-11 place-items-center"
         >
           <Plus aria-hidden size={20} />
@@ -1265,6 +1265,7 @@ function BlockForm({
               </label>
               <TimeField
                 id="block-to"
+                name="끝"
                 value={to}
                 options={ends}
                 phone={phone}

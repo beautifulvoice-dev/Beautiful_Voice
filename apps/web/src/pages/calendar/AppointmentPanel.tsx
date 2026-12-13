@@ -192,17 +192,17 @@ function Body({
           </span>
           <div className="flex shrink-0 items-center gap-2">
             {phone && scheduled && moreButton('small')}
-            <ResponsiveSidePanel.CloseButton asChild>
-              <ActionButton
-                variant="ghost"
-                size="small"
-                layout="iconOnly"
-                className={phone ? cn('static', calendarIconButtonClass) : undefined}
-                aria-label="닫기"
-              >
-                <Icon svg={<X />} />
-              </ActionButton>
-            </ResponsiveSidePanel.CloseButton>
+            {/* SEED CloseButton(폰은 Drawer) 대신 직접 닫는다 — 폰 시트에서 [X]가 안 닫히는 보고(QA-02), 다른 캘린더 시트와 같은 방식. */}
+            <ActionButton
+              variant="ghost"
+              size="small"
+              layout="iconOnly"
+              className={phone ? cn('static', calendarIconButtonClass) : undefined}
+              aria-label="닫기"
+              onClick={onClose}
+            >
+              <Icon svg={<X />} />
+            </ActionButton>
           </div>
         </div>
         <div className="flex items-center justify-between gap-2">

@@ -16,7 +16,7 @@
 // rev.3.1(BEA-227 ⑥, 설계 2026-11-29 G4~G7·F2): 특이사항 한 칸 → "기록 사항"(쌓기, 최신순, + 추가),
 // 문자 수신 거부 스위치(켤 때만 확인 — 예약된 안내 문자가 취소된다), 배지 "수신 거부 고객"(warning)·"문자 수신 불가 번호"(neutral, 유선).
 import { ActionButton, AlertDialog, Badge, Callout, Icon, Popover, Switch, Tabs, useBreakpointValue } from '@seed-design/react';
-import { Ellipsis, MessageSquare } from 'lucide-react';
+import { ChevronDown, Ellipsis, MessageSquare } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { HttpError, NetworkError } from '@/lib/http';
@@ -390,8 +390,12 @@ function InfoSection({ customer: c, collapsible }: { customer: CustomerDetail; c
   if (!collapsible) return <DetailSection title="정보">{fields}</DetailSection>;
   return (
     <section aria-label="정보" className="border-t border-line">
-      <details>
-        <summary className="flex min-h-11 cursor-pointer items-center bg-neutral-weak px-4 py-2 text-base font-semibold text-ink">보조 정보</summary>
+      {/* flex가 기본 펼침 삼각형을 지우므로 오른쪽에 화살표를 둔다(카본 QA-12). 열리면 뒤집힌다. */}
+      <details className="group">
+        <summary className="flex min-h-11 cursor-pointer items-center justify-between bg-neutral-weak px-4 py-2 text-base font-semibold text-ink">
+          보조 정보
+          <ChevronDown aria-hidden className="size-4 text-ink-soft transition-transform group-open:rotate-180" />
+        </summary>
         <div className="border-t border-line px-4 py-3">{fields}</div>
       </details>
     </section>
