@@ -104,7 +104,9 @@ describe('홈 — 실제 API로 읽은 예약·문의 카드', () => {
   it('대기 목록의 예약·문의 카드를 보이고, 수락하면 서버에 보낸 뒤 안내하고 목록을 다시 읽는다', async () => {
     // 예약 변경·취소 카드(A6)는 아직 그리지 않는다 — 목록에 섞여 와도 건너뛴다.
     const change = { ...base, id: 'x1', kind: 'booking_change', cardVersion: 1, summary: '시간을 바꾸고 싶어요', customer: { id: 'c9', name: '고객X', phone: null, hidden: false } };
-    let pending: unknown[] = [booking, change, inquiry];
+    // 취소 문자 카드(D-143)는 실제 API에 수락 주소가 아직 없다 — 서버가 내려 줘도 보이지 않는다.
+    const cancelSms = { id: 'x2', kind: 'booking_revert_sms', status: 'pending', cardVersion: 1, expiresAt: '2026-12-10T02:00:00Z', customer: { name: '고객Y' }, appointment: { id: 'a9', startAt: '2026-12-10T02:00:00Z' }, smsText: '가짜 문구' };
+    let pending: unknown[] = [booking, change, cancelSms, inquiry];
     const server = serve(({ method }) => {
       if (method === 'GET') return ok({ actions: pending, nextCursor: null });
       pending = [inquiry];
@@ -112,7 +114,7 @@ describe('홈 — 실제 API로 읽은 예약·문의 카드', () => {
     });
     const user = home(server);
     expect(await row(/문의.*고객N/)).toBeInTheDocument();
-    expect(screen.queryByText(/고객X/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/고객X|고객Y/)).not.toBeInTheDocument();
     await user.click(await row(/예약.*고객K/));
     expect(server.writes()).toEqual([]); // 열어 보기만으로는 쓰지 않는다(ST-M5-4)
     await user.click(screen.getByRole('button', { name: '수락' }));

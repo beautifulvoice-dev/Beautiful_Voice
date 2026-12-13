@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createMockActions } from '@/features/actions/mockApi';
-import type { BookingCard } from '@/features/cards/api';
+import type { BookingCard, InquiryCard } from '@/features/cards/api';
 import { createMockCards, seedHomeCards } from '@/features/cards/mockApi';
 import { HttpError, NetworkError } from '@/lib/http';
 import { CompletionHomePreview } from '@/pages/home/CompletionHomePreview';
@@ -71,7 +71,7 @@ it('번호가 없으면 문자 앱 열기를 끈다', async () => {
   setTestWidth(375);
   const { cards, user } = setup();
   await screen.findByRole('button', { name: /고객N/ });
-  const inquiry = cards.pending().find(({ id }) => id.endsWith('205'))!;
+  const inquiry = cards.pending().find(({ id }) => id.endsWith('205')) as InquiryCard;
   act(() => cards.upsert({ ...inquiry, customer: { id: null, name: '고객Q', phone: null, hidden: false } }));
   await act(async () => { window.dispatchEvent(new Event('focus')); });
   const panel = await openInquiry(/고객Q/, user);
