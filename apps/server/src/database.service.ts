@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { Pool, type PoolClient } from 'pg';
 import {
@@ -117,7 +118,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     return this.inTransaction(async (client) => {
       await client.query(`SELECT set_config('app.authenticated_user_id', $1::uuid::text, true)`, [authenticatedUserId]);
       const { rows } = await client.query<{ shop_id: string }>(
-        `SELECT shop_id FROM crm.user_membership WHERE user_id = $1::uuid LIMIT 2`,
+        `SELECT shop_id FROM crm.shop_member WHERE user_id = $1::uuid LIMIT 2`,
         [authenticatedUserId],
       );
       return rows.length === 1 ? rows[0].shop_id : null;
@@ -129,7 +130,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     return this.inTransaction(async (client) => {
       await client.query(`SELECT set_config('app.authenticated_kakao_id', $1, true)`, [kakaoId]);
       const { rows: [owner] } = await client.query<{ user_id: string; shop_id: string }>(
-        'SELECT user_id, shop_id FROM crm.user_membership WHERE kakao_user_id = $1',
+        'SELECT user_id, shop_id FROM crm.shop_member WHERE kakao_user_id = $1',
         [kakaoId],
       );
       return owner ? { userId: owner.user_id, shopId: owner.shop_id } : null;
@@ -189,7 +190,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
       await client.query("SELECT set_config('app.authenticated_user_id', $1::uuid::text, true)", [session.user_id]);
       const { rows: memberships } = await client.query<{ shop_id: string }>(
-        'SELECT shop_id FROM crm.user_membership WHERE user_id = $1 LIMIT 2', [session.user_id]);
+        'SELECT shop_id FROM crm.shop_member WHERE user_id = $1 LIMIT 2', [session.user_id]);
       if (memberships.length !== 1 || memberships[0]!.shop_id !== session.shop_id) return null;
 
       let expiresAt = session.expires_at;
@@ -228,11 +229,14 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  /** 원장 동의(052): 동의는 그 매장 공통 기록에 영구 보관한 줄이다. 매장은 로그인한 사용자의 원장 자리로 찾는다. */
   async ownerConsentAccepted(userId: string, version: string): Promise<boolean> {
     return this.inTransaction(async (client) => {
-      await client.query("SELECT set_config('app.authenticated_user_id', $1::uuid::text, true)", [userId]);
+      const shopId = await this.consentShop(client, userId);
+      if (!shopId) return false;
       const { rowCount } = await client.query(
-        'SELECT 1 FROM crm.owner_consent WHERE user_id = $1 AND version = $2', [userId, version],
+        "SELECT 1 FROM crm.event_log WHERE shop_id = $1 AND event_type = 'owner_consent' AND detail->>'version' = $2",
+        [shopId, version],
       );
       return rowCount === 1;
     });
@@ -240,12 +244,23 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
   async recordOwnerConsent(userId: string, consent: { version: string; text: string }): Promise<void> {
     await this.inTransaction(async (client) => {
-      await client.query("SELECT set_config('app.authenticated_user_id', $1::uuid::text, true)", [userId]);
-      await client.query(
-        'INSERT INTO crm.owner_consent (user_id, version, consent_text) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
-        [userId, consent.version, consent.text],
-      );
+      const shopId = await this.consentShop(client, userId);
+      if (!shopId) throw new Error('owner seat not found');
+      await client.query(`
+        INSERT INTO crm.event_log (shop_id, trace_id, event_type, result_code, actor, detail, expires_at)
+        VALUES ($1, $2, 'owner_consent', 'accepted', 'owner', jsonb_build_object('version', $3::text, 'text', $4::text), NULL)
+        ON CONFLICT DO NOTHING`, [shopId, randomUUID(), consent.version, consent.text]);
     });
+  }
+
+  /** 로그인한 사용자의 원장 자리 매장을 찾고, 이 트랜잭션을 그 매장 범위로 둔다. */
+  private async consentShop(client: PoolClient, userId: string): Promise<string | undefined> {
+    await client.query("SELECT set_config('app.authenticated_user_id', $1::uuid::text, true)", [userId]);
+    const { rows: [seat] } = await client.query<{ shop_id: string }>(
+      'SELECT shop_id FROM crm.shop_member WHERE user_id = $1', [userId]);
+    if (!seat) return undefined;
+    await client.query("SELECT set_config('app.shop_id', $1, true)", [seat.shop_id]);
+    return seat.shop_id;
   }
 
   private async inTransaction<T>(

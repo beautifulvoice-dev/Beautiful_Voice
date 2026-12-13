@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 
 import {
   applyEntryEdit, deductCancelDeadline, MAX_VALUE, signedDeltaFor, validateDeductCancel, validateEntryPatch, validateManualEntry,
-  validatePassIssue, type EditableEntry,
+  validatePassIssue, validatePassPatch, type EditableEntry,
 } from "../src/wallet.ts";
 
 // 합성 ID만 쓴다.
@@ -187,5 +187,24 @@ describe("applyEntryEdit — 종류는 같은 부호끼리만, 크기는 양수(
     assert.deepEqual(applyEntryEdit(entry("payment", 10), {}), { ok: true, value: { label: "payment", signedDelta: 10, memo: "처음", changed: false } });
     const same = applyEntryEdit(entry("deduct", -10), { value: 10, label: "deduct", memo: "처음" });
     assert.ok(same.ok && !same.value.changed);
+  });
+});
+
+describe("validatePassPatch — 대표 횟수권 고르기·횟수권 지우기 본문", () => {
+  it("대표 고르기 {version, isPrimary: true}와 지우기 {version, active: false} 중 하나만 받는다", () => {
+    assert.deepEqual(validatePassPatch({ version: 2, isPrimary: true }), { ok: true, value: { version: 2, isPrimary: true } });
+    assert.deepEqual(validatePassPatch({ version: 1, active: false }), { ok: true, value: { version: 1, active: false } });
+    assert.deepEqual(validatePassPatch({ version: 1, isPrimary: true, active: false }),
+      { ok: false, errors: [{ field: "active", code: "MUST_BE_EMPTY" }] });
+    assert.deepEqual(validatePassPatch({ version: 1 }), { ok: false, errors: [{ field: "isPrimary", code: "REQUIRED" }] });
+  });
+
+  it("대표 내리기·되살리기·version 없음·모르는 칸은 거부", () => {
+    assert.deepEqual(validatePassPatch({ version: 1, isPrimary: false }), { ok: false, errors: [{ field: "isPrimary", code: "INVALID_VALUE" }] });
+    assert.deepEqual(validatePassPatch({ version: 1, active: true }), { ok: false, errors: [{ field: "active", code: "INVALID_VALUE" }] });
+    assert.deepEqual(validatePassPatch({ isPrimary: true }), { ok: false, errors: [{ field: "version", code: "REQUIRED" }] });
+    assert.deepEqual(validatePassPatch({ version: 0, isPrimary: true }), { ok: false, errors: [{ field: "version", code: "INVALID_VALUE" }] });
+    assert.deepEqual(validatePassPatch({ version: 1, isPrimary: true, name: "x" }), { ok: false, errors: [{ field: "name", code: "UNKNOWN_FIELD" }] });
+    assert.deepEqual(validatePassPatch([]), { ok: false, errors: [{ field: "", code: "INVALID_SHAPE" }] });
   });
 });

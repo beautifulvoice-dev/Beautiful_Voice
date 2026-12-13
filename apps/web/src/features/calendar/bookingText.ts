@@ -1,5 +1,5 @@
 // 예약 넣기(W3)의 문구: 점유 미리보기, 경고 4종(rev.3.1 — 겹쳐도 저장), 저장 거부 이유(화면 설계서 W3 거부 표).
-import type { BookingWarning } from '@bv/contracts';
+import type { BookingWarning, ConfirmationSmsPlan } from '@bv/contracts';
 import { occupancyOf } from '@bv/scheduling/warnings';
 import type { SaveReject } from './api';
 import { REVERT_WARNING_TEXT } from './revert';
@@ -110,4 +110,33 @@ export function rejectText(reason: SaveReject): string {
 export function shopIso(date: string, hhmm: string): string {
   const [h, m] = hhmm.split(':').map(Number) as [number, number];
   return new Date(dayStart(date) + (h * 60 + m) * MIN).toISOString();
+}
+
+/** 확정 문자를 안 보내는 이유(M7-R4·R17). 모르는 값은 그냥 "안 보내요"(계약). turned_off는 원장이 끈 것이라 알리지 않는다. */
+const CONFIRMATION_SKIP: Partial<Record<NonNullable<ConfirmationSmsPlan['reason']>, string>> = {
+  missing_phone: '번호가 없어',
+  invalid_phone: '문자를 받을 수 없는 번호라',
+  landline: '문자를 받을 수 없는 번호라',
+  opted_out: '수신 거부 손님이라',
+  missing_owner_phone: '설정에 원장 연락 번호가 없어',
+  pre_visit_soon: '곧 사전 안내가 나가서',
+  starts_before_send: '보낼 때보다 예약이 먼저 시작해서',
+  unsendable_text: '이름에 문자로 못 보내는 글자가 있어',
+};
+
+/**
+ * 저장 뒤 안내에 붙일 확정 문자 한 줄. kind는 등록(확정 문자)·시간 옮기기(변경 문자, D-79).
+ * 없으면(스위치를 안 보냄·원장이 끔) null.
+ */
+export function confirmationSmsText(plan: ConfirmationSmsPlan | undefined, kind: 'booking' | 'change'): string | null {
+  if (!plan || plan.reason === 'turned_off') return null;
+  const name = kind === 'booking' ? '확정 문자' : '변경 문자';
+  if (plan.willSend) {
+    if (!plan.scheduledAt) return `${name}를 보내요`;
+    // 밤(21:00~08:00)이라 미룬 문자는 발송함·카드와 같은 말로(2.6.2 웹 명세 AC-WEB-24·51). 그 밖의 늦춤은 날짜·시각.
+    if (shopTime(plan.scheduledAt) === '08:00') return `${name}는 밤이라 아침 8시에 보내요`;
+    return `${name}는 ${shortDate(shopDate(Date.parse(plan.scheduledAt)))} ${shopTime(plan.scheduledAt)}에 보내요`;
+  }
+  const why = plan.reason ? CONFIRMATION_SKIP[plan.reason] : undefined;
+  return why ? `${why} ${name}는 안 보내요` : `${name}는 안 보내요`;
 }

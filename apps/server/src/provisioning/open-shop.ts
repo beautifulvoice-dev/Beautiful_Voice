@@ -29,7 +29,7 @@ export interface OpenedShop {
 
 /**
  * A1 매장 열기(M01 O-3). 호출한 쪽이 bv_provision 역할의 한 트랜잭션 안에서 부른다 — 중간에 실패하면 하나도 남지 않는다.
- * 설정 행은 매장 INSERT 트리거(010)가 만든다. 메뉴·영업시간은 원장이 웹 설정에서 넣는다.
+ * 매장 설정은 crm.shop의 칸이라 기본값으로 함께 생긴다(045). 메뉴·영업시간은 원장이 웹 설정에서 넣는다.
  * 원장 연락 번호는 매장을 열 때 함께 넣는다(정본 M1-R2, 권장). 빼면 비어 있고, 원장이 웹에서 채울 때까지 문자가 나가지 않는다(D-73).
  */
 export async function openShop(client: ClientBase, input: { name: string; ownerContactPhone?: string }): Promise<OpenedShop> {
@@ -42,14 +42,12 @@ export async function openShop(client: ClientBase, input: { name: string; ownerC
     'INSERT INTO crm.shop (name) VALUES ($1) RETURNING id', [name]);
   const shopId = shop!.id;
   // 원장 자리. 카카오 ID는 초대를 쓸 때(A1-2) 묶는다.
-  await client.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2)', [shopId, randomUUID()]);
-  // 문자 양식 표는 매장 범위(app.shop_id) 정책만 있다. 이 트랜잭션 안에서만 새 매장으로 둔다.
+  await client.query('INSERT INTO crm.shop_member (shop_id, user_id) VALUES ($1, $2)', [shopId, randomUUID()]);
+  // 기본 문자 양식은 crm.shop.sms_templates 칸 기본값으로 함께 생긴다(054).
+  // 원장 번호 고치기(045 provision_update_current_shop)는 지금 매장만 되므로 이 트랜잭션 안에서 새 매장으로 둔다.
   await client.query("SELECT set_config('app.shop_id', $1, true)", [shopId]);
-  await client.query(`
-    INSERT INTO crm.sms_templates (shop_id, template_key, body)
-    SELECT $1, template_key, body FROM crm.default_sms_templates()`, [shopId]);
   if (phone?.ok) {
-    await client.query('UPDATE crm.shop_settings SET owner_contact_phone = $2 WHERE shop_id = $1', [shopId, phone.phone]);
+    await client.query('UPDATE crm.shop SET owner_contact_phone = $2 WHERE id = $1', [shopId, phone.phone]);
   }
   return { shopId, invite: await issueInvite(client, shopId) };
 }
@@ -58,13 +56,16 @@ export async function openShop(client: ClientBase, input: { name: string; ownerC
 export async function reissueOwnerInvite(client: ClientBase, shopId: string): Promise<OwnerInvite> {
   const { rows: [owner] } = await client.query<{ kakao_user_id: string | null }>(`
     SELECT membership.kakao_user_id
-      FROM crm.shop JOIN crm.user_membership membership ON membership.shop_id = shop.id
+      FROM crm.shop JOIN crm.shop_member membership ON membership.shop_id = shop.id
      WHERE shop.id = $1`, [shopId]);
   if (!owner) throw new ProvisionError('SHOP_NOT_FOUND');
   if (owner.kakao_user_id !== null) throw new ProvisionError('OWNER_ALREADY_LINKED');
+  // 원장 자리의 초대 칸을 덮어쓰므로 이전 초대는 저절로 무효가 된다(052). 무효가 된 사실은 영구 줄로 남긴다.
+  await client.query("SELECT set_config('app.shop_id', $1, true)", [shopId]);
   await client.query(`
-    UPDATE crm.owner_invite SET revoked_at = clock_timestamp()
-     WHERE shop_id = $1 AND used_at IS NULL AND revoked_at IS NULL`, [shopId]);
+    INSERT INTO crm.event_log (shop_id, trace_id, event_type, result_code, actor, expires_at)
+    SELECT shop_id, $2, 'owner_invite', 'revoked', 'operator', NULL FROM crm.shop_member
+     WHERE shop_id = $1 AND invite_expires_at IS NOT NULL`, [shopId, randomUUID()]);
   return issueInvite(client, shopId);
 }
 
@@ -85,7 +86,7 @@ export function hashInviteToken(token: string): Buffer {
 async function issueInvite(client: ClientBase, shopId: string): Promise<OwnerInvite> {
   const token = randomBytes(32).toString('base64url');
   const expiresAt = new Date(Date.now() + INVITE_DAYS * 86_400_000);
-  await client.query('INSERT INTO crm.owner_invite (shop_id, token_hash, expires_at) VALUES ($1, $2, $3)',
+  await client.query('UPDATE crm.shop_member SET invite_token_hash = $2, invite_expires_at = $3 WHERE shop_id = $1',
     [shopId, hashInviteToken(token), expiresAt]);
   return { token, expiresAt };
 }
@@ -106,11 +107,14 @@ export async function recordOperatorConsent(
 ): Promise<RecordedConsent> {
   const { rows: [owner] } = await client.query<{ user_id: string }>(`
     SELECT membership.user_id
-      FROM crm.shop JOIN crm.user_membership membership ON membership.shop_id = shop.id
+      FROM crm.shop JOIN crm.shop_member membership ON membership.shop_id = shop.id
      WHERE shop.id = $1`, [shopId]);
   if (!owner) throw new ProvisionError('SHOP_NOT_FOUND');
+  // 동의는 공통 기록에 영구 보관한다(052). 같은 매장·같은 판은 한 번만(event_log_one_consent_per_version).
+  await client.query("SELECT set_config('app.shop_id', $1, true)", [shopId]);
   const { rowCount } = await client.query(`
-    INSERT INTO crm.owner_consent (user_id, version, consent_text, source) VALUES ($1, $2, $3, 'operator')
-    ON CONFLICT (user_id, version) DO NOTHING`, [owner.user_id, consent.version, consent.text]);
+    INSERT INTO crm.event_log (shop_id, trace_id, event_type, result_code, actor, detail, expires_at)
+    VALUES ($1, $2, 'owner_consent', 'accepted', 'operator', jsonb_build_object('version', $3::text, 'text', $4::text), NULL)
+    ON CONFLICT DO NOTHING`, [shopId, randomUUID(), consent.version, consent.text]);
   return { userId: owner.user_id, recorded: rowCount === 1 };
 }

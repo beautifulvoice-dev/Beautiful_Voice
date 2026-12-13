@@ -13,11 +13,11 @@ async function register(client, kakaoId) {
     await client.query('INSERT INTO crm.shop (id, name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING',
       [SHOP, 'BeautifulVoice local test shop']);
     await client.query(
-      `INSERT INTO crm.user_membership (shop_id, user_id, kakao_user_id)
+      `INSERT INTO crm.shop_member (shop_id, user_id, kakao_user_id)
        VALUES ($1, $2, $3) ON CONFLICT (shop_id) DO NOTHING`, [SHOP, OWNER, kakaoId],
     );
     const { rows: [row] } = await client.query(
-      'SELECT user_id, kakao_user_id FROM crm.user_membership WHERE shop_id = $1', [SHOP],
+      'SELECT user_id, kakao_user_id FROM crm.shop_member WHERE shop_id = $1', [SHOP],
     );
     if (row?.user_id !== OWNER || row.kakao_user_id !== kakaoId) {
       throw new Error('The test shop already belongs to another account');
@@ -45,7 +45,7 @@ async function main() {
   const client = new Client({ connectionString: dbUrl.href, connectionTimeoutMillis: 5000 });
   await client.connect();
   try {
-    await client.query('SELECT kakao_user_id FROM crm.user_membership LIMIT 0');
+    await client.query('SELECT kakao_user_id FROM crm.shop_member LIMIT 0');
     await new Promise((resolve, reject) => {
       const state = randomBytes(32).toString('base64url');
       let claimed = false;

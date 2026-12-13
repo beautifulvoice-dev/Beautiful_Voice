@@ -58,12 +58,12 @@ export class ActionTraceController {
       const { rows } = await client.query<TraceEvent>(`
         SELECT id AS event_id, causation_id, event_type, result_code, recorded_at, actor, channel,
                target_kind, target_id, contact_id, before_ref, after_ref, reason_code, rule_version, elapsed_ms
-        FROM crm.action_logs WHERE shop_id = $1 AND trace_id = $2 AND event_type <> 'ops.log_query'
+        FROM crm.event_log WHERE shop_id = $1 AND trace_id = $2 AND event_type <> 'ops.log_query'
           AND recorded_at >= transaction_timestamp() - interval '90 days'
         ORDER BY recorded_at, id`, [shopId, traceId]);
       // No event means the trace may be absent, expired or in another shop. Log only for an existing shop.
       await client.query(`
-        INSERT INTO crm.action_logs (shop_id, trace_id, event_type, result_code)
+        INSERT INTO crm.event_log (shop_id, trace_id, event_type, result_code)
         SELECT id, $2, 'ops.log_query', $3 FROM crm.shop WHERE id = $1`,
       [shopId, traceId, rows.length ? 'found' : 'not_found']);
       return rows;

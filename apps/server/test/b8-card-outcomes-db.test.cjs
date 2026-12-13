@@ -21,7 +21,7 @@ before(async () => {
 after(async () => {
   try {
     await database.onModuleDestroy();
-    for (const table of ['card_outcomes', 'action_logs', 'shop_settings']) {
+    for (const table of ['card_outcomes', 'event_log']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
@@ -63,7 +63,7 @@ test('1판 14시 → 2판 15시, 2판을 보고 15시로 수락: 본 판 기준 
 
   // 같은 트랜잭션에서 행동 기록도 남는다. trace는 받은 연락 ID.
   const { rows: [event] } = await admin.query(`
-    SELECT event_type, result_code, actor, target_id, before_ref, after_ref, accept_surface, elapsed_ms FROM crm.action_logs
+    SELECT event_type, result_code, actor, target_id, before_ref, after_ref, accept_surface, elapsed_ms FROM crm.event_log
     WHERE shop_id = $1 AND trace_id = $2`, [shop, input.contactId]);
   assert.deepEqual(event, {
     event_type: 'card.accepted', result_code: 'as_is', actor: 'owner', target_id: input.cardId,
@@ -91,7 +91,7 @@ test('치움·만료·대체는 값 없이 결과만 남는다. 원장 명령 �
   assert.equal(row.contact_id, null);
   assert.equal(row.seen_fields, null);
   assert.equal(row.edited_fields, null);
-  const { rows } = await admin.query('SELECT event_type FROM crm.action_logs WHERE shop_id = $1 AND trace_id = $2', [shop, cardId]);
+  const { rows } = await admin.query('SELECT event_type FROM crm.event_log WHERE shop_id = $1 AND trace_id = $2', [shop, cardId]);
   assert.deepEqual(rows.map((r) => r.event_type), ['card.expired']);
 });
 
@@ -188,7 +188,7 @@ test('다른 매장의 결과는 보이지 않고, 다른 매장 이름으로 �
 
 test('수락 위치는 웹·앱·폰 알림 셋 중 하나이고, 수락 사건에만 붙는다 (D-135)', async () => {
   const insert = (eventType, surface) => admin.query(`
-    INSERT INTO crm.action_logs (shop_id, trace_id, event_type, result_code, actor, accept_surface)
+    INSERT INTO crm.event_log (shop_id, trace_id, event_type, result_code, actor, accept_surface)
     VALUES ($1, $2, $3, 'as_is', 'owner', $4)`, [shop, randomUUID(), eventType, surface]);
   await assert.rejects(insert('card.accepted', 'kakao'), { code: '23514' });
   await assert.rejects(insert('card.dismissed', 'web'), { code: '23514' });

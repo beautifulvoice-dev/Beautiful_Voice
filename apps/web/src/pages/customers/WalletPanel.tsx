@@ -3,20 +3,23 @@
 // [+ 내역 추가](결제·차감)·[+ 횟수권](구매·발급)으로 쓰고, 저장하면 요약과 그 항목 내역을 다시 읽는다(설계 13 §3).
 // 내역 줄에서 [고치기]·[지움]을 한다(D-138) — 차감취소 거래와 이미 취소된 차감은 뺀다. 완료 카드 차감은 24시간 안에 [차감취소]로
 // 반대 거래를 걸 수 있고(설계 18), 한 번 고치면 그 버튼이 사라진다.
+// 횟수권 내역 아래에서 [대표로 정하기](고객당 하나)와 [횟수권 지우기](남은 거래가 없을 때만, rev.3.1 §4.3.2)를 한다.
 import { Badge } from '@seed-design/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatNoteTime } from '@/features/customers/model';
 import { useWalletApi } from '@/features/wallet/api';
 import {
-  cancelNotice, canCancel, entryLine, formatDelta, formatValue, itemKey, LABEL_TEXT, patchNotice, type WalletEntry, type WalletItem, type WalletSummary,
+  cancelNotice, canCancel, entryLine, formatDelta, formatValue, itemKey, LABEL_TEXT, patchNotice, type PassSummary, type WalletEntry, type WalletItem,
+  type WalletSummary,
 } from '@/features/wallet/model';
 import { useRetryKey } from '@/lib/retryKey';
 import { useLoad } from '@/lib/useLoad';
 import { cn } from '@/lib/utils';
-import { CancelDeductDialog, EditEntryDialog, IssuePassDialog, RecordEntryDialog, VoidEntryDialog } from './WalletDialogs';
+import { CancelDeductDialog, EditEntryDialog, HidePassDialog, IssuePassDialog, PrimaryPassDialog, RecordEntryDialog, VoidEntryDialog } from './WalletDialogs';
 import { DetailSection } from './DetailSection';
 
 type EntryAction = 'cancel' | 'edit' | 'void';
+type PassAction = 'primary' | 'hide';
 
 export function WalletPanel({ customerId }: { customerId: string }) {
   const api = useWalletApi();
@@ -29,19 +32,26 @@ export function WalletPanel({ customerId }: { customerId: string }) {
   const passKey = useRetryKey();
   const cancelKey = useRetryKey();
   const patchKey = useRetryKey();
+  const passPatchKey = useRetryKey();
   const [acting, setActing] = useState<{ action: EntryAction; entry: WalletEntry; title: string } | null>(null);
+  const [passActing, setPassActing] = useState<{ action: PassAction; pass: PassSummary } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   // 저장 뒤 열린 내역을 새로 읽게 key를 바꾼다.
   const [saved, setSaved] = useState(0);
   const after = (item: WalletItem | null) => {
     setWriting(null);
     setActing(null);
+    setPassActing(null);
     if (item) setOpen(item);
     setSaved((n) => n + 1);
     reload();
   };
   const summary = state.status === 'ok' ? state.data : null;
-  const acted = acting && { entry: acting.entry, onClose: () => setActing(null), onReload: () => { reload(); setSaved((n) => n + 1); } };
+  const onReloadAll = () => { reload(); setSaved((n) => n + 1); };
+  const acted = acting && { entry: acting.entry, onClose: () => setActing(null), onReload: onReloadAll };
+  const passActed = passActing && {
+    customerId, pass: passActing.pass, retryKey: passPatchKey, onClose: () => setPassActing(null), onReload: onReloadAll,
+  };
 
   return (
     // 디자인 D-1: 상세 시트 안의 한 칸(카드 테두리 없이 머리 줄 + 선). 안쪽 항목 카드(8px)는 그대로.
@@ -68,7 +78,8 @@ export function WalletPanel({ customerId }: { customerId: string }) {
       {summary && (
         <WalletCards customerId={customerId} summary={summary} open={open} saved={saved}
           onToggle={(item) => setOpen((o) => (o && itemKey(o) === itemKey(item) ? null : item))}
-          onAct={(action, entry, title) => { setNotice(null); setActing({ action, entry, title }); }} />
+          onAct={(action, entry, title) => { setNotice(null); setActing({ action, entry, title }); }}
+          onPassAct={(action, pass) => { setNotice(null); setPassActing({ action, pass }); }} />
       )}
       {summary && writing === 'entry' && (
         <RecordEntryDialog customerId={customerId} summary={summary} initial={open} retryKey={entryKey} onClose={() => setWriting(null)} onReload={reload} onSaved={after} />
@@ -88,20 +99,28 @@ export function WalletPanel({ customerId }: { customerId: string }) {
         <VoidEntryDialog {...acted} customerId={customerId} title={acting.title} retryKey={patchKey}
           onSaved={(warnings) => { setNotice(patchNotice(true, warnings)); after(open); }} />
       )}
+      {passActed && passActing.action === 'primary' && (
+        <PrimaryPassDialog {...passActed} onSaved={() => { setNotice('대표 횟수권을 바꿨어요.'); after(open); }} />
+      )}
+      {passActed && passActing.action === 'hide' && (
+        // 지운 횟수권은 요약에서 빠지니 내역도 닫는다.
+        <HidePassDialog {...passActed} onSaved={() => { setNotice('횟수권을 지웠어요.'); setOpen(null); after(null); }} />
+      )}
     </DetailSection>
   );
 }
 
-function WalletCards({ customerId, summary, open, saved, onToggle, onAct }: {
+function WalletCards({ customerId, summary, open, saved, onToggle, onAct, onPassAct }: {
   customerId: string; summary: WalletSummary; open: WalletItem | null; saved: number; onToggle: (item: WalletItem) => void;
   onAct: (action: EntryAction, entry: WalletEntry, title: string) => void;
+  onPassAct: (action: PassAction, pass: PassSummary) => void;
 }) {
   const cards = [
     ...summary.passes.map((p) => ({
       item: { unitType: 'sessions', passId: p.id } as WalletItem,
-      kind: '횟수권', name: p.name, menu: p.menuName, value: p.remainingSessions, primary: p.isPrimary,
+      kind: '횟수권', name: p.name, menu: p.menuName, value: p.remainingSessions, primary: p.isPrimary, pass: p as PassSummary | null,
     })),
-    { item: { unitType: 'amount' } as WalletItem, kind: '선불금 잔액', name: null, menu: null, value: summary.prepaidBalance, primary: false },
+    { item: { unitType: 'amount' } as WalletItem, kind: '선불금 잔액', name: null, menu: null, value: summary.prepaidBalance, primary: false, pass: null },
   ];
   const openKey = open && itemKey(open);
   const openCard = cards.find((c) => itemKey(c.item) === openKey);
@@ -150,7 +169,8 @@ function WalletCards({ customerId, summary, open, saved, onToggle, onAct }: {
       </ul>
       {open && openCard && (
         <History key={`${openKey}:${saved}`} customerId={customerId} item={open} title={openCard.name ?? openCard.kind}
-          onAct={(action, entry) => onAct(action, entry, openCard.name ?? '선불금')} />
+          onAct={(action, entry) => onAct(action, entry, openCard.name ?? '선불금')}
+          pass={openCard.pass} onPassAct={(action) => openCard.pass && onPassAct(action, openCard.pass)} />
       )}
     </div>
   );
@@ -158,8 +178,10 @@ function WalletCards({ customerId, summary, open, saved, onToggle, onAct }: {
 
 const ROW_ACTION = 'min-h-11 text-sm font-semibold text-brand-text underline sm:min-h-0';
 
-function History({ customerId, item, title, onAct }: {
+function History({ customerId, item, title, onAct, pass, onPassAct }: {
   customerId: string; item: WalletItem; title: string; onAct: (action: EntryAction, entry: WalletEntry) => void;
+  /** 열린 항목이 횟수권이면 그 횟수권 — 내역 아래에 대표·지우기 버튼을 둔다. */
+  pass: PassSummary | null; onPassAct: (action: PassAction) => void;
 }) {
   const api = useWalletApi();
   const passId = item.unitType === 'sessions' ? item.passId : null;
@@ -235,6 +257,20 @@ function History({ customerId, item, title, onAct }: {
         <button type="button" disabled={loading} className="mt-1 text-sm text-ink-soft underline disabled:no-underline" onClick={() => loadMore(cursor)}>
           {loading ? '불러오는 중…' : '더 보기'}
         </button>
+      )}
+      {pass && items !== null && !failed && (
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line pt-2">
+          {!pass.isPrimary && (
+            <button type="button" className={ROW_ACTION} aria-label={`${title} 대표로 정하기`} onClick={() => onPassAct('primary')}>대표로 정하기</button>
+          )}
+          {/* 내역은 지움 표시하지 않은 거래만 보인다 — 다 불러왔는데 비었으면 서버도 지우기를 받는다(ST-M6-28). */}
+          {items.length === 0 && !cursor ? (
+            <button type="button" className={ROW_ACTION} aria-label={`${title} 횟수권 지우기`} onClick={() => onPassAct('hide')}>횟수권 지우기</button>
+          ) : pass.remainingSessions <= 0 && (
+            // 다 쓴 횟수권도 거래가 남아 있어 지울 수 없다 — 버튼을 찾는 원장에게 이유를 보인다.
+            <span className="text-sm text-ink-soft">거래가 남은 횟수권은 지울 수 없어요</span>
+          )}
+        </div>
       )}
     </div>
   );

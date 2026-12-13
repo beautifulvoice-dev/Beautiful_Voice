@@ -905,8 +905,8 @@ describe('예약 넣기 W3', () => {
     expect(await within(sheet).findByText(text)).toBeInTheDocument();
     await userEvent.click(within(sheet).getByRole('button', { name: '저장' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '예약 넣기' })).not.toBeInTheDocument());
-    // 미리 보기에서 본 경고뿐이라 "새로 겹치는" 안내 없이 저장 완료만
-    expect(await screen.findByText('저장했어요')).toBeInTheDocument();
+    // 미리 보기에서 본 경고뿐이라 "새로 겹치는" 안내 없이 저장 완료만(뒤에 확정 문자 한 줄)
+    expect(await screen.findByText(/^저장했어요( · 확정 문자를 보내요)?$/)).toBeInTheDocument();
   });
 
   it('메뉴 칩을 고르면 시술·정리 시간이 채워지고, 점유 미리보기가 보인다. 저장하면 캘린더에 생긴다', async () => {

@@ -39,7 +39,7 @@ async function seedShop(client) {
 
 async function appointment(client, { shopId, customerId, menuId }, startAt, durationMin = 60) {
   const { rows: [row] } = await client.query(`
-    INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
+    INSERT INTO crm.appointment (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
     VALUES ($1, $2, $3, $4, $5, $6, 'web_manual') RETURNING id, version`, [randomUUID(), shopId, customerId, menuId, startAt, durationMin]);
   return row;
 }
@@ -110,7 +110,7 @@ test('S6 승격: 예약 변경으로 해제된 같은 회차 카드는 ID를 유
   const [first] = await cardsOf(client, shop.shopId);
   await client.query(`UPDATE crm.action_cards SET status = 'dismissed', dismiss_reason = 'rescheduled', resolved_at = now()
     WHERE id = $1`, [first.id]);
-  const { rows: [moved] } = await client.query(`UPDATE crm.appointment_m1 SET start_at = '2026-11-30T04:00:00Z'
+  const { rows: [moved] } = await client.query(`UPDATE crm.appointment SET start_at = '2026-11-30T04:00:00Z'
     WHERE id = $1 RETURNING version`, [booked.id]);
 
   assert.deepEqual(await asWorker(client, shop.shopId), { created: 0, reopened: 1, skipped: 0 });

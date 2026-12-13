@@ -378,8 +378,12 @@ export interface BookingAcceptRequest extends BookingAcceptPreviewRequest {
 
 export interface ConfirmationSmsPlan {
   willSend: boolean;
-  reason: 'missing_phone' | 'invalid_phone' | 'landline' | 'opted_out' | 'missing_owner_phone' | 'turned_off' | null;
-  /** 밤이라 미뤘을 때만 그 시각(ST-M5-23). willSend=true인데 null이면 수락 직후 보낸다. */
+  reason: 'missing_phone' | 'invalid_phone' | 'landline' | 'opted_out' | 'missing_owner_phone' | 'turned_off'
+    /** 같은 예약의 사전 안내가 30분 안에 나감 / 보낼 때(밤이면 08:00)에 이미 예약이 시작함(M7-R4, D-115). */
+    | 'pre_visit_soon' | 'starts_before_send'
+    /** 이름·매장 이름에 문자로 보낼 수 없는 글자(이모지 등)가 있음. */
+    | 'unsendable_text' | null;
+  /** 바로 보내지 않을 때 그 시각: 밤이라 08:00로 미뤘거나, AI가 만든 예약이라 10분 늦췄을 때(ST-M5-23, D-35). null이면 수락 직후 보낸다. */
   scheduledAt: string | null;
 }
 

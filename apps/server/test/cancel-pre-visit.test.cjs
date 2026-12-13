@@ -15,14 +15,14 @@ async function seedShop(client, { ownerPhone = '01000000000' } = {}) {
   const shopId = randomUUID();
   const customerId = randomUUID();
   await client.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic SMS shop')", [shopId]);
-  await client.query('UPDATE crm.shop_settings SET owner_contact_phone = $2 WHERE shop_id = $1', [shopId, ownerPhone]);
+  await client.query('UPDATE crm.shop SET owner_contact_phone = $2 WHERE id = $1', [shopId, ownerPhone]);
   await client.query("INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES ($1, $2, 'Synthetic customer', 'web_manual')", [customerId, shopId]);
   return { shopId, customerId };
 }
 
 async function seedAppointment(client, { shopId, customerId }, start = startsAt) {
   const appointmentId = randomUUID();
-  await client.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, start_at, duration_min, created_source)
+  await client.query(`INSERT INTO crm.appointment (id, shop_id, customer_id, start_at, duration_min, created_source)
     VALUES ($1, $2, $3, $4, 60, 'web_manual')`, [appointmentId, shopId, customerId, start]);
   return { shopId, customerId, appointmentId };
 }
@@ -81,7 +81,7 @@ test('pre-visit sync moves an unclaimed reminder and restores it after opt-out e
     await client.query('BEGIN');
     const { shopId, customerId, appointmentId } = await seedAppointment(client, await seedShop(client), upcoming);
     await client.query("UPDATE crm.customer SET phone = '01000000001' WHERE shop_id = $1 AND id = $2", [shopId, customerId]);
-    await client.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'pre_visit', 'Test reminder')", [shopId]);
+    await client.query("UPDATE crm.shop SET sms_templates = jsonb_set(sms_templates, '{pre_visit,body}', to_jsonb('Test reminder'::text)) WHERE id = $1", [shopId]);
     await client.query('SET LOCAL ROLE bv_app');
     await client.query("SELECT set_config('app.shop_id', $1, true)", [shopId]);
     await lockShopWrites(client, shopId);
@@ -95,7 +95,7 @@ test('pre-visit sync moves an unclaimed reminder and restores it after opt-out e
     assert.equal(first.quiet_hour_adjusted, true);
     assert.equal(first.scheduled_at.getTime(), upcoming.getTime() - 26 * 3600_000);
     const moved = new Date(upcoming.getTime() + 86400_000);
-    await client.query('UPDATE crm.appointment_m1 SET start_at = $3 WHERE shop_id = $1 AND id = $2', [shopId, appointmentId, moved]);
+    await client.query('UPDATE crm.appointment SET start_at = $3 WHERE shop_id = $1 AND id = $2', [shopId, appointmentId, moved]);
     await syncPreVisit(client, shopId, appointmentId);
     const rescheduled = (await queue()).rows;
     assert.equal(rescheduled.length, 1);
@@ -120,7 +120,7 @@ test('pre-visit sync moves an unclaimed reminder and restores it after opt-out e
     assert.equal((await queue()).rows[0].retry_count, 1);
 
     const movedAgain = new Date(moved.getTime() + 86400_000);
-    await client.query('UPDATE crm.appointment_m1 SET start_at = $3 WHERE shop_id = $1 AND id = $2', [shopId, appointmentId, movedAgain]);
+    await client.query('UPDATE crm.appointment SET start_at = $3 WHERE shop_id = $1 AND id = $2', [shopId, appointmentId, movedAgain]);
     await syncPreVisit(client, shopId, appointmentId);
     await syncPreVisit(client, shopId, appointmentId);
     const [previous, replacement, ...duplicates] = (await queue()).rows;
@@ -187,8 +187,9 @@ test('editing the pre-visit template revives held reminders and re-plans only th
     const future = await seedAppointment(client, shop, upcoming);
     const overdue = await seedAppointment(client, shop, new Date(upcoming.getTime() + 86400_000));
     const { rows: [template] } = await client.query(`
-      INSERT INTO crm.sms_templates (shop_id, template_key, body)
-      VALUES ($1, 'pre_visit', '{매장 위치·링크} 예약 안내') RETURNING id, version`, [shop.shopId]);
+      UPDATE crm.shop SET sms_templates = jsonb_set(sms_templates, '{pre_visit,body}', to_jsonb('{매장 위치·링크} 예약 안내'::text))
+       WHERE id = $1
+      RETURNING (sms_templates->'pre_visit'->>'id')::uuid AS id, (sms_templates->'pre_visit'->>'version')::integer AS version`, [shop.shopId]);
     await client.query("UPDATE crm.customer SET phone = '01000000001' WHERE shop_id = $1 AND id = $2", [shop.shopId, shop.customerId]);
     await client.query('SET LOCAL ROLE bv_app');
     await client.query("SELECT set_config('app.shop_id', $1, true)", [shop.shopId]);
@@ -229,7 +230,7 @@ test('M7-R14: without an owner contact phone the reminder is held, and filling t
     const shop = await seedShop(client, { ownerPhone: null });
     const future = await seedAppointment(client, shop, upcoming);
     const overdue = await seedAppointment(client, shop, new Date(upcoming.getTime() + 86400_000));
-    await client.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'pre_visit', '예약 안내')", [shop.shopId]);
+    await client.query("UPDATE crm.shop SET sms_templates = jsonb_set(sms_templates, '{pre_visit,body}', to_jsonb('예약 안내'::text)) WHERE id = $1", [shop.shopId]);
     await client.query("UPDATE crm.customer SET phone = '01000000001' WHERE shop_id = $1 AND id = $2", [shop.shopId, shop.customerId]);
     await client.query('SET LOCAL ROLE bv_app');
     await client.query("SELECT set_config('app.shop_id', $1, true)", [shop.shopId]);

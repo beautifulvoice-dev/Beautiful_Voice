@@ -42,7 +42,7 @@ before(async () => {
   await admin.connect();
   await database.onModuleInit();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic RA'), ($2, 'Synthetic RB')", [shopA, shopB]);
-  await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
+  await admin.query('INSERT INTO crm.shop_member (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
   await admin.query(`INSERT INTO crm.customer (id, shop_id, name, created_source) VALUES
     ($1, $4, '합성 고객1', 'web_manual'), ($2, $4, '합성 고객2', 'web_manual'), ($3, $5, '합성 고객B', 'web_manual')`,
   [customer1, customer2, customerB, shopA, shopB]);
@@ -62,7 +62,7 @@ after(async () => {
   await app?.close();
   await database.onModuleDestroy();
   try {
-    for (const table of ['idempotency_key', 'action_logs', 'action_cards', 'sms_messages', 'appointment_m1', 'staff', 'menu', 'customer', 'shop_settings', 'user_membership']) {
+    for (const table of ['idempotency_key', 'event_log', 'action_cards', 'sms_messages', 'appointment', 'staff', 'menu', 'customer', 'shop_member']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
@@ -99,10 +99,10 @@ const noWarnings = async () => [];
 const revert = (id, version, settleSms = noWarnings, shop = shopA) => database.withShop(shop, (tx) =>
   service.setStatus(tx, shop, id, { version, status: 'voided' }, { revert: { settleSms } }));
 const update = (id, version, fields) => database.withShop(shopA, (tx) => service.update(tx, shopA, id, { version, ...fields }));
-const statusOf = async (id) => (await admin.query('SELECT status, version FROM crm.appointment_m1 WHERE id = $1', [id])).rows[0];
+const statusOf = async (id) => (await admin.query('SELECT status, version FROM crm.appointment WHERE id = $1', [id])).rows[0];
 /** 관리자 연결로 기한을 지금 + interval로 옮긴다(UPDATE라 version이 1 오른다 — 다섯 칸은 그대로). */
 const moveDeadline = async (id, interval) => (await admin.query(
-  'UPDATE crm.appointment_m1 SET revertible_until = clock_timestamp() + $2::interval WHERE id = $1 RETURNING version, revertible_until',
+  'UPDATE crm.appointment SET revertible_until = clock_timestamp() + $2::interval WHERE id = $1 RETURNING version, revertible_until',
   [id, interval])).rows[0];
 
 async function rejects(promise, status, code, reason) {
@@ -119,7 +119,7 @@ test('O1: 카드 수락처럼 등록하면 DB 시각 + 24시간 기한, 손 입�
   const manual = await book({ revertible: false });
   const { rows } = await admin.query(`SELECT id, revertible_until IS NOT NULL AS has,
       revertible_until BETWEEN created_at + interval '24 hours' AND created_at + interval '24 hours 1 minute' AS about_24h
-    FROM crm.appointment_m1 WHERE id = ANY($1)`, [[card.id, manual.id]]);
+    FROM crm.appointment WHERE id = ANY($1)`, [[card.id, manual.id]]);
   const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
   assert.deepEqual([byId[card.id].has, byId[card.id].about_24h], [true, true]);
   assert.equal(byId[manual.id].has, false);
@@ -131,7 +131,7 @@ test('AC-M6-8: 23시간 뒤(기한 1시간 남음) 되돌리면 voided, 문자 �
   const { version } = await moveDeadline(a.id, '1 hour');
   const calls = [];
   const settleSms = async (tx, shopId, appointmentId) => {
-    const { rows: [row] } = await tx.query('SELECT status FROM crm.appointment_m1 WHERE id = $1', [appointmentId]);
+    const { rows: [row] } = await tx.query('SELECT status FROM crm.appointment WHERE id = $1', [appointmentId]);
     calls.push([shopId, appointmentId, row.status]);
     return [{ code: 'BOOKING_SMS_CANCELLED', relatedIds: [randomUUID()] }];
   };
@@ -249,7 +249,7 @@ test('다른 매장 예약은 404(존재를 숨김)', async () => {
 });
 
 test('되돌리기 목록: 대상만, 기한 내림차순·커서, revertibleUntil, 매장 격리, 잘못된 쿼리는 422', async () => {
-  await admin.query("UPDATE crm.appointment_m1 SET status = 'cancelled' WHERE shop_id = $1 AND status = 'scheduled'", [shopA]);
+  await admin.query("UPDATE crm.appointment SET status = 'cancelled' WHERE shop_id = $1 AND status = 'scheduled'", [shopA]);
   const [first, second, third] = [await book(), await book(), await book()];
   await moveDeadline(first.id, '3 hours');
   await moveDeadline(second.id, '2 hours');
@@ -277,6 +277,6 @@ test('되돌리기 목록: 대상만, 기한 내림차순·커서, revertibleUnt
 test('bv_app은 revertible_until을 UPDATE할 수 없다(기한을 늘리지 못함)', async () => {
   const a = await book();
   await assert.rejects(database.withShop(shopA, (tx) => tx.query(
-    "UPDATE crm.appointment_m1 SET revertible_until = clock_timestamp() + interval '10 days' WHERE shop_id = $1 AND id = $2", [shopA, a.id])),
+    "UPDATE crm.appointment SET revertible_until = clock_timestamp() + interval '10 days' WHERE shop_id = $1 AND id = $2", [shopA, a.id])),
   (error) => error.code === '42501');
 });

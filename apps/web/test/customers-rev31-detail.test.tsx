@@ -53,7 +53,7 @@ describe('고객 상세 — 기록 사항', () => {
     const api = createMemoryCustomerApi(seed());
     renderAt('/customers/c1', api);
     const region = await notesRegion();
-    await userEvent.click(within(region).getByRole('button', { name: '+ 추가' }));
+    await userEvent.click(within(region).getByRole('button', { name: '+ 기록 추가' }));
     await userEvent.click(within(region).getByRole('button', { name: '저장' }));
     expect(within(region).getByRole('alert')).toHaveTextContent('내용을 적어 주세요');
     await userEvent.type(within(region).getByLabelText('새 기록'), '고주파 4단계 이하');
@@ -77,13 +77,24 @@ describe('고객 상세 — 기록 사항', () => {
     };
     renderAt('/customers/c1', api);
     const region = await notesRegion();
-    await userEvent.click(within(region).getByRole('button', { name: '+ 추가' }));
+    await userEvent.click(within(region).getByRole('button', { name: '+ 기록 추가' }));
     await userEvent.type(within(region).getByLabelText('새 기록'), '합성 기록');
     await userEvent.click(within(region).getByRole('button', { name: '저장' }));
     expect(await within(region).findByRole('alert')).toHaveTextContent('저장 결과를 확인하지 못했어요');
     await userEvent.click(within(region).getByRole('button', { name: '저장' }));
     expect(await within(region).findByText('합성 기록')).toBeInTheDocument();
     expect(keys[1]).toBe(keys[0]);
+  });
+
+  it('머리에 기록 수 "N건"(더 있으면 "N건+")을 보이고, 추가하면 늘어난다(rev.3.1 시안 기록 사항 강조)', async () => {
+    renderAt('/customers/c1', createMemoryCustomerApi(seed()));
+    const region = await notesRegion();
+    expect(await within(region).findByText('2건')).toBeInTheDocument();
+    await userEvent.click(within(region).getByRole('button', { name: '+ 기록 추가' }));
+    expect(within(region).getByLabelText('새 기록')).toHaveAttribute('placeholder', '시술 특이사항·압 세기·주의사항');
+    await userEvent.type(within(region).getByLabelText('새 기록'), '합성 주의');
+    await userEvent.click(within(region).getByRole('button', { name: '저장' }));
+    expect(await within(region).findByText('3건')).toBeInTheDocument();
   });
 
   it('기록이 없으면 안내', async () => {

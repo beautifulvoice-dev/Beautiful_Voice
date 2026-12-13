@@ -1,6 +1,6 @@
 import type {
-  ActionCard, CompletionAction, CompletionActionPage, ConfirmedDeduction, FollowUpAction, FollowUpCategory, CompletionActionWarning, CompletionDeduction, CompletionPlan,
-  CompletionPreview, CompletionWalletOverride, DismissedCompletionPage,
+  ActionCard, CompletionAction, ConfirmedDeduction, FollowUpAction, FollowUpCategory, CompletionActionWarning, CompletionDeduction, CompletionPlan,
+  CompletionPreview, CompletionWalletOverride, DismissedCompletionPage, HomeCard, PendingActionPage,
 } from '@bv/contracts';
 import { normalizePhone, validateCustomerPatch } from '@bv/customers';
 import { matchCompletion, type CompletionPass, type WalletOverride } from '@bv/scheduling/completion';
@@ -13,6 +13,7 @@ import { renderSmsTemplate } from '@bv/sms';
 import { WalletService } from '../wallet/wallet.service';
 import { readCompletionPreviewRequest } from './completion-approval';
 import { listDismissedCompletions } from './completion-dismiss.service';
+import { listHomeCards } from './home-cards';
 
 type ListQuery = Record<string, string | string[] | undefined>;
 type ListRow = Omit<CompletionAction, 'kind' | 'status' | 'deduction' | 'warnings'> & {
@@ -31,7 +32,7 @@ const wallet = new WalletService();
 
 export async function listCompletionActions(
   client: PoolClient, shopId: string, query: ListQuery,
-): Promise<CompletionActionPage | DismissedCompletionPage> {
+): Promise<PendingActionPage | DismissedCompletionPage> {
   if (Object.keys(query).some((key) => !['status', 'cursor', 'limit'].includes(key))
     || (query.status !== undefined && query.status !== 'pending' && query.status !== 'dismissed')) {
     throw new ApiError(400, 'BAD_REQUEST', '완료 카드 목록 필터를 확인해 주세요.');
@@ -54,7 +55,7 @@ export async function listCompletionActions(
           AS "conflictingCustomer"
       FROM crm.action_cards c
       JOIN crm.customer u ON u.shop_id = c.shop_id AND u.id = c.customer_id
-      JOIN crm.appointment_m1 a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
+      JOIN crm.appointment a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
       LEFT JOIN crm.action_cards src ON src.shop_id = c.shop_id AND src.id = c.source_action_card_id
       LEFT JOIN crm.customer cc ON cc.shop_id = c.shop_id AND cc.id = c.conflicting_customer_id
       WHERE c.shop_id = $1 AND c.status = 'pending'
@@ -63,11 +64,16 @@ export async function listCompletionActions(
     WHERE $2::integer IS NULL OR "priorityRank" < $2 OR ("priorityRank" = $2 AND ("sortAt", id) > ($3::timestamptz, $4::uuid))
     ORDER BY "priorityRank" DESC, "sortAt" ASC, id ASC LIMIT $5`,
   [shopId, cursor?.rank ?? null, cursor?.at ?? null, cursor?.id ?? null, limit + 1]);
-  const page = toPage(rows, limit, ({ priorityRank, appointmentStartAt, id }) => ({ v: `${priorityRank}|${appointmentStartAt}`, id }));
-  return {
-    nextCursor: page.nextCursor,
-    items: page.items.map(toActionCard),
-  };
+  // S05: 완료 계열 카드(순위 1 이상)를 다 내린 뒤 예약·문의 카드(순위 0)를 생긴 순서로 잇는다. 커서 순위 0 = 예약·문의 카드 안의 위치.
+  const completion = rows.map((row) => ({ card: toActionCard(row) as ActionCard | HomeCard, v: `${row.priorityRank}|${row.appointmentStartAt}` }));
+  if (completion.length <= limit) {
+    const after = cursor?.rank === 0 ? { at: cursor.at, id: cursor.id } : null;
+    for (const { createdAt, ...card } of await listHomeCards(client, shopId, after, limit + 1 - completion.length)) {
+      completion.push({ card, v: `0|${createdAt}` });
+    }
+  }
+  const page = toPage(completion, limit, ({ card, v }) => ({ v, id: card.id }));
+  return { nextCursor: page.nextCursor, items: page.items.map(({ card }) => card) };
 }
 
 function toActionCard(row: ListRow & { sortAt?: unknown }): ActionCard {
@@ -122,16 +128,15 @@ export async function previewCompletionAction(
       c.appointment_id AS "appointmentId",
       u.phone, u.active, u.sms_opt_out AS "optedOut", a.start_at AS "startAt", a.menu_id AS "menuId",
       a.menu_name_snapshot AS "menuName", m.default_price AS "defaultPrice", s.name AS "shopName", s.timezone,
-      ss.owner_contact_phone AS "ownerPhone",
-      concat_ws(' ', nullif(btrim(ss.location_text),''), nullif(btrim(ss.naver_place_url),'')) AS "shopLocation",
+      s.owner_contact_phone AS "ownerPhone",
+      concat_ws(' ', nullif(btrim(s.location_text),''), nullif(btrim(s.naver_place_url),'')) AS "shopLocation",
       (a.status = 'scheduled' AND a.customer_id = c.customer_id AND a.cycle_seq = c.cycle_seq
         AND a.start_at = c.appointment_start_at AND a.duration_min = c.appointment_duration_min
         AND a.menu_id IS NOT DISTINCT FROM c.appointment_menu_id) AS matches
     FROM crm.action_cards c
     JOIN crm.customer u ON u.shop_id = c.shop_id AND u.id = c.customer_id
-    JOIN crm.appointment_m1 a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
+    JOIN crm.appointment a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
     JOIN crm.shop s ON s.id = c.shop_id
-    LEFT JOIN crm.shop_settings ss ON ss.shop_id = c.shop_id
     LEFT JOIN crm.menu m ON m.shop_id = c.shop_id AND m.id = a.menu_id
     WHERE c.shop_id = $1 AND c.id = $2 AND c.kind = 'completion_cycle'`, [shopId, id]);
   if (!card) throw cardNotFound();
@@ -156,7 +161,8 @@ export async function previewCompletionAction(
      WHERE shop_id = $1 AND appointment_id = $2 AND label IN ('deduct', 'deduct_cancel') AND deleted_at IS NULL`, [shopId, card.appointmentId]);
   if (linked?.net !== null && linked?.net !== undefined && Number(linked.net) < 0) warnings.push({ code: 'DUPLICATE_DEDUCTION' });
   const { rows: [template] } = await client.query<{ id: string; body: string }>(
-    'SELECT id, body FROM crm.sms_templates WHERE shop_id = $1 AND template_key = $2', [shopId, templateSlot]);
+    `SELECT sms_templates->$2::text->>'id' AS id, sms_templates->$2::text->>'body' AS body
+       FROM crm.shop WHERE id = $1 AND sms_templates ? $2::text`, [shopId, templateSlot]);
   const baseline = {
     templateId: template?.id ?? null, templateSlot, deduction,
     cardVersion: card.cardVersion, customerVersion: card.customerVersion,

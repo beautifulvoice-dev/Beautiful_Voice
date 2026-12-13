@@ -2,14 +2,18 @@ import type { PoolClient } from 'pg';
 import type { SourceChannel } from './source-channel';
 
 type ActionEvent =
-  | { eventType: 'pre_visit_dispatch' | 'post_visit_dispatch'; resultCode: 'provider_halt' | 'quiet_hours' | 'rate_limited' | 'template_invalid' | 'owner_phone_missing' | 'accepted' | 'failed' | 'unknown' | 'retry_scheduled' }
+  | { eventType: 'pre_visit_dispatch' | 'post_visit_dispatch' | 'booking_confirmed_dispatch'; resultCode: 'provider_halt' | 'quiet_hours' | 'rate_limited' | 'template_invalid' | 'owner_phone_missing' | 'accepted' | 'failed' | 'unknown' | 'retry_scheduled' }
   | { eventType: 'completion_promotion'; resultCode: 'skipped' | 'overdue' | 'created' | 'reopened' | 'rescheduled' | 'status_changed' }
   | { eventType: 'post_visit_queue'; resultCode: 'queued' | 'already_queued' | 'needs_input' | 'skipped' }
   | { eventType: 'completion_approval'; resultCode: 'approved' | 'target_changed' }
   | { eventType: 'completion_revert'; resultCode: 'reverted' }
   | { eventType: 'deduct_cancel'; resultCode: 'cancelled' }
   | { eventType: 'post_visit_cancel'; resultCode: 'phone_changed' | 'sms_opt_out' | 'appointment_reverted' | 'deduction_cancelled' }
-  | { eventType: 'follow_up_card'; resultCode: 'created' | 'dismissed' };
+  | { eventType: 'follow_up_card'; resultCode: 'created' | 'dismissed' }
+  /** 번호 합치기(M6-R10). trace는 남는 고객 id, 카드가 바뀐 고객을 가리켜 닫혔으면 카드 id. */
+  | { eventType: 'customer_merge'; resultCode: 'merged' | 'target_changed' }
+  /** J2 등록 확정 문자를 만들었는지(queued) 건너뛰었는지(skipped, reason_code에 이유). trace는 예약 id. */
+  | { eventType: 'booking_confirmation'; resultCode: 'queued' | 'skipped' };
 
 /** Use the caller's shop-scoped transaction so the event rolls back with its action. */
 export async function recordActionLog(
@@ -22,7 +26,7 @@ export async function recordActionLog(
   reasonCode: string | null = null,
 ): Promise<string> {
   const { rows: [inserted] } = await client.query<{ id: string }>(`
-    INSERT INTO crm.action_logs (shop_id, trace_id, causation_id, event_type, result_code, reason_code)
+    INSERT INTO crm.event_log (shop_id, trace_id, causation_id, event_type, result_code, reason_code)
     VALUES ($1, $2, $3, $4, $5, $6)
     RETURNING id`, [shopId, traceId, causationId, eventType, resultCode, reasonCode]);
   return inserted!.id;
@@ -32,7 +36,7 @@ export async function latestTraceEvent(
   client: PoolClient, shopId: string, traceId: string, eventTypes: (ActionEvent | FlowEvent)['eventType'][],
 ): Promise<string | null> {
   const { rows: [row] } = await client.query<{ id: string }>(`
-    SELECT id FROM crm.action_logs WHERE shop_id = $1 AND trace_id = $2 AND event_type = ANY($3::text[])
+    SELECT id FROM crm.event_log WHERE shop_id = $1 AND trace_id = $2 AND event_type = ANY($3::text[])
     ORDER BY recorded_at DESC, id DESC LIMIT 1`, [shopId, traceId, eventTypes]);
   return row?.id ?? null;
 }
@@ -56,9 +60,12 @@ export type FlowEvent =
   | { eventType: 'sms.result'; resultCode: 'sent' | 'failed' | 'skipped' }
   | { eventType: 'undo.applied'; resultCode: 'reverted' }
   | { eventType: 'naver.job_result'; resultCode: 'done' | 'failed' | 'stopped' }
-  // D-138 지갑 거래 고치기·지움. 대상·전후 참조는 wallet_entry(값은 지갑 쪽 wallet_entry_revision에 있다).
+  // D-138 지갑 거래 고치기·지움. 대상·전후 참조는 wallet_entry(값은 event_log wallet_revision 줄의 detail에 있다, 053).
   | { eventType: 'wallet.entry_edited'; resultCode: 'edited' }
-  | { eventType: 'wallet.entry_voided'; resultCode: 'voided' };
+  | { eventType: 'wallet.entry_voided'; resultCode: 'voided' }
+  // 대표 횟수권 바꾸기·횟수권 지우기(숨김). trace = 횟수권 id, 대상 = 고객(횟수권은 대상 종류에 없다).
+  | { eventType: 'wallet.pass_primary_set'; resultCode: 'set' }
+  | { eventType: 'wallet.pass_hidden'; resultCode: 'hidden' };
 
 export type Actor = 'owner' | 'system' | 'agent' | 'operator';
 export type TargetKind = 'contact' | 'action_card' | 'appointment' | 'customer' | 'customer_note'
@@ -89,9 +96,9 @@ export async function recordFlowEvent(
   client: PoolClient, shopId: string, traceId: string, { eventType, resultCode }: FlowEvent, context: FlowContext,
 ): Promise<string> {
   const { rows: [inserted] } = await client.query<{ id: string }>(`
-    INSERT INTO crm.action_logs (shop_id, trace_id, causation_id, event_type, result_code, actor, channel,
+    INSERT INTO crm.event_log (shop_id, trace_id, causation_id, event_type, result_code, actor, channel,
       target_kind, target_id, contact_id, before_ref, after_ref, reason_code, rule_version, elapsed_ms, accept_surface)
-    VALUES ($1, $2, (SELECT id FROM crm.action_logs WHERE shop_id = $1 AND trace_id = $2 AND event_type <> 'ops.log_query'
+    VALUES ($1, $2, (SELECT id FROM crm.event_log WHERE shop_id = $1 AND trace_id = $2 AND event_type <> 'ops.log_query'
                      ORDER BY recorded_at DESC, id DESC LIMIT 1),
       $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
     RETURNING id`, [shopId, traceId, eventType, resultCode, context.actor, context.channel ?? null,

@@ -76,7 +76,7 @@ export async function blockedByOf(client: PoolClient, shopId: string, appointmen
   if (appointmentIds.length === 0) return out;
   const { rows } = await client.query<{ appointment_id: string; block_id: string }>(
     `SELECT a.id AS appointment_id, b.id AS block_id
-       FROM crm.appointment_m1 a
+       FROM crm.appointment a
        JOIN crm.calendar_block b
          ON b.shop_id = a.shop_id AND b.status = 'active' AND tstzrange(b.start_at, b.end_at, '[)') && a.occupied
       WHERE a.shop_id = $1 AND a.id = ANY($2::uuid[]) AND a.status IN ('scheduled', 'completed', 'no_show')
