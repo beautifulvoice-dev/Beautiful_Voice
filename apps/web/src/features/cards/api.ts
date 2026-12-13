@@ -1,5 +1,5 @@
 // 홈의 예약·문의 카드(F01) 화면이 쓰는 모양 — 카드·목록은 S05 계약(@bv/contracts actions) 그대로, 요청·결과는 화면이 쓰는 칸만.
-import type { BookingAccepted, BookingAcceptRequest as AcceptBody, BookingCard, CardChannel, CardCustomer, ConfirmationSmsPlan, InquiryCard, PendingActionPage } from '@bv/contracts';
+import type { BlankField, BookingAccepted, BookingAcceptPreview, BookingAcceptPreviewRequest, BookingAcceptRequest as AcceptBody, BookingCard, BookingChanges, CardChannel, CardCustomer, ConfirmationSmsPlan, InquiryCard, PendingActionPage } from '@bv/contracts';
 import { formatPhone } from '@/features/customers/model';
 import type { HttpError } from '@/lib/http';
 
@@ -16,13 +16,25 @@ export type BookingAcceptRequest = Omit<AcceptBody, 'acceptSurface'>;
 
 export type BookingAcceptResult = Pick<BookingAccepted, 'kind' | 'outcome' | 'appointmentId' | 'customerId' | 'startAt' | 'warnings' | 'confirmationSms'>;
 
+/** 수락 전 미리 보기에서 화면이 쓰는 칸: 남은 빈 칸, 고친 값 기준 경고, 확정 문자를 보낼지. */
+export type BookingPreview = Pick<BookingAcceptPreview, 'kind' | 'blanks' | 'warnings' | 'confirmationSms'>;
+
 export interface CardsApi {
+  /** 지금 고친 값으로 수락하면 어떻게 되는지 묻는다(S05 preview). 아무것도 저장하지 않는다. */
+  preview(id: string, request: BookingAcceptPreviewRequest): Promise<BookingPreview>;
+  /** 빈 메뉴 칸을 [수정]할 때 고를 매장 메뉴. */
+  menus(): Promise<{ id: string; name: string }[]>;
   accept(id: string, request: BookingAcceptRequest, key: string): Promise<BookingAcceptResult>;
   /** 문의 카드 [문자 앱 열기] = 답장하러 감 → 완료(정본 M5-R10, D-117). */
   complete(id: string, cardVersion: number, key: string): Promise<void>;
   /** 예약·문의 카드 [치우기] — 3초 실행 취소가 지난 뒤에만 보낸다(S3-R3). */
   dismiss(id: string, cardVersion: number, key: string): Promise<void>;
 }
+
+const BLANK_FIELDS: BlankField[] = ['customerName', 'customerPhone', 'menu'];
+/** 고친 값을 넣고도 비어 있는 칸 — 수락하려면 칸마다 [비우기]로 확인받아야 한다(M5-R17, D-153). */
+export const remainingBlanks = (card: BookingCard, changes: BookingChanges): BlankField[] => BLANK_FIELDS.filter((field) =>
+  !(field === 'menu' ? changes.menuId ?? card.menu : field === 'customerName' ? changes.customerName ?? card.customer.name : changes.customerPhone ?? card.customer.phone));
 
 export const isHomeCard = (item: HomePage['items'][number]): item is HomeCard =>
   item.kind === 'booking_registration' || item.kind === 'inquiry';
@@ -38,15 +50,15 @@ const sentAt = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', hour: 
 // ASSUMPTION: 확정 문자 안내 문구는 정본에 "번호가 없어 문자를 못 보내요"(ST-M5-27)만 있다. 나머지는 웹 초안(PM 확인 전).
 const SMS_SKIPPED: Partial<Record<NonNullable<ConfirmationSmsPlan['reason']>, string>> = {
   missing_phone: '번호가 없어 문자를 못 보내요.',
-  invalid_phone: '문자를 받을 수 없는 번호라 확정 문자를 보내지 않았어요.',
-  landline: '문자를 받을 수 없는 번호라 확정 문자를 보내지 않았어요.',
-  opted_out: '문자 수신을 거부한 손님이라 확정 문자를 보내지 않았어요.',
-  missing_owner_phone: '매장 연락 번호가 없어 확정 문자를 보내지 못했어요. 설정에서 채워 주세요.',
+  invalid_phone: '문자를 받을 수 없는 번호라 확정 문자를 보내지 않아요.',
+  landline: '문자를 받을 수 없는 번호라 확정 문자를 보내지 않아요.',
+  opted_out: '문자 수신을 거부한 손님이라 확정 문자를 보내지 않아요.',
+  missing_owner_phone: '매장 연락 번호가 없어 확정 문자를 보내지 못해요. 설정에서 채워 주세요.',
 };
 
-/** 수락 결과의 확정 문자 한 줄 — 예약은 들어갔어도 문자가 안 나갔으면 이유를 알린다(ST-M5-16). 밤 수락은 08:00(ST-M5-23). */
+/** 확정 문자 한 줄(수락 전 미리 보기·수락 결과 공용) — 예약은 들어가도 문자가 안 나가면 이유를 알린다(ST-M5-16). 밤 수락은 08:00(ST-M5-23). */
 export function confirmationSmsText({ willSend, reason, scheduledAt }: ConfirmationSmsPlan): string {
-  if (!willSend) return (reason && SMS_SKIPPED[reason]) ?? '확정 문자는 보내지 않았어요.';
+  if (!willSend) return (reason && SMS_SKIPPED[reason]) ?? '확정 문자는 보내지 않아요.';
   return scheduledAt ? `확정 문자는 ${sentAt.format(new Date(scheduledAt))}에 보내요.` : '확정 문자를 보내요.';
 }
 

@@ -23,10 +23,3 @@ export function useCardsApi(injected?: CardsApi | null): CardsApi | null {
   fakeCalendar = calendar;
   return fakeCards();
 }
-
-/** 수락 전 고친 시각의 경고 미리 보기(캘린더 preview-warnings): 주입(테스트) → 가짜 모드면 가짜 캘린더 → 실제 모드는 null(카드 미리 보기 연결 전). */
-export function useCardPreview(injected?: CalendarApi['previewWarnings'] | null): CalendarApi['previewWarnings'] | null {
-  const calendar = useFakeCalendar();
-  if (injected !== undefined) return injected;
-  return calendar ? calendar.previewWarnings : null;
-}

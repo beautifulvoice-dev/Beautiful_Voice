@@ -9,7 +9,7 @@ import { deductionText, expectedDeduction, followUpTitle, type ActionsApi } from
 import { formatPhone } from '@/features/customers/model';
 import { useActionsApi } from '@/features/actions/useActionsApi';
 import { acceptRejectText, confirmationSmsText, customerText, isHomeCard, type BookingAcceptRequest, type CardsApi, type HomeCard, type HomePage } from '@/features/cards/api';
-import { useCardPreview, useCardsApi } from '@/features/cards/useCardsApi';
+import { useCardsApi } from '@/features/cards/useCardsApi';
 import type { ContactsApi } from '@/features/contacts/api';
 import type { RevertApi } from '@/features/calendar/revert';
 import { shopDate, smsQuietHoursMorning } from '@/features/calendar/model';
@@ -19,7 +19,7 @@ import { useRetryKey } from '@/lib/retryKey';
 import { useIsPhone } from '@/lib/useLayout';
 import { useLoad } from '@/lib/useLoad';
 import { cn } from '@/lib/utils';
-import { BookingInspector, HomeCardRow, type PendingAccept, type PreviewWarnings } from './BookingInspector';
+import { BookingInspector, HomeCardRow, type PendingAccept } from './BookingInspector';
 import { FollowUpInspector } from './FollowUpInspector';
 import { InquiryInspector } from './InquiryInspector';
 import { RecentBookingsBanner } from './RecentBookings';
@@ -53,14 +53,13 @@ const fieldButton = 'flex h-11 w-full items-center justify-between gap-2 rounded
 const sourceOf = (plan: CompletionPlan) => plan.needsChoice ? undefined
   : plan.instrument === 'pass' ? (plan.passId ? `pass:${plan.passId}` : undefined) : plan.instrument;
 
-export function CompletionHomePreview({ api: supplied, cards: suppliedCards, preview: suppliedPreview, contacts, recent }: {
-  api?: ActionsApi; cards?: CardsApi | null; preview?: PreviewWarnings | null; contacts?: ContactsApi | null; recent?: RevertApi | null;
+export function CompletionHomePreview({ api: supplied, cards: suppliedCards, contacts, recent }: {
+  api?: ActionsApi; cards?: CardsApi | null; contacts?: ContactsApi | null; recent?: RevertApi | null;
 }) {
   // 실제·가짜는 다른 창구처럼 apiMode로 고른다. 테스트는 api를 주입한다.
   const api = useActionsApi(supplied);
   // 예약·문의 카드 수락 창구. 창구가 없으면(null 주입) 수락할 수 없는 카드를 보이지 않는다.
   const cardsApi = useCardsApi(suppliedCards);
-  const preview = useCardPreview(suppliedPreview);
   const phone = useIsPhone();
   const chunks = useRef(1);
   const more = useRef<HomePage | null>(null);
@@ -140,6 +139,8 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
   // 결과를 모르는 수락: 상세가 닫히거나 카드가 목록에서 빠져도 최초 본문·키 그대로 다시 보낸다(설계 20 D14).
   // shortcut: 메모리 보관이라 새로고침하면 사라진다 — 본문에 이름·번호가 있어 브라우저 저장소에는 두지 않는다.
   const [pendingAccepts, setPendingAccepts] = useState<Record<string, PendingAccept>>({});
+  // 서버가 빈 칸을 다르게 봤을 때(422 BLANKS_UNCONFIRMED) 상세를 새로 열어 빈 칸 확인을 처음부터 다시 받는다.
+  const [reask, setReask] = useState(0);
   const orphans = Object.values(pendingAccepts).filter((entry) => entry.unknown && !cards.some(({ id }) => id === entry.cardId));
   const refreshList = () => { if (isLoading() || more.current) refreshAfter.current = true; else reload(); };
   // 예약 카드 수락에 성공하면 "최근 등록한 예약" 띠도 바로 다시 읽는다(설계 24 §8-1, 10초를 기다리지 않게).
@@ -176,7 +177,8 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
         notify({ alert: true, text: '수락 결과를 확인하지 못했어요. 목록을 다시 불러왔어요.' });
       } else if (error.status === 422) {
         notify({ alert: true, text: acceptRejectText(error) });
-        return;
+        if (error.code !== 'BLANKS_UNCONFIRMED') return;
+        setReask((n) => n + 1);
       } else if (error.code === 'PHONE_IN_USE') {
         // 카드는 그대로 남는 실패(카드 계약 409) — 상세를 열어 두어 원장이 넣은 번호를 고칠 수 있게 한다(FollowUpInspector와 같은 문구).
         notify({ alert: true, text: '다른 고객이 쓰는 번호예요. 고객 화면에서 확인해 주세요.' });
@@ -349,7 +351,7 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, pre
           </div>
         )}
         {card && (card.kind === 'booking_registration'
-            ? <BookingInspector key={`${card.id}:${card.cardVersion}`} card={card} pending={pendingAccepts[card.id]} preview={preview}
+            ? <BookingInspector key={`${card.id}:${card.cardVersion}:${reask}`} card={card} pending={pendingAccepts[card.id]} api={cardsApi!}
               onAccept={(body) => acceptCard(card, body)} onRetry={() => { const entry = pendingAccepts[card.id]; if (entry) void sendAccept(entry); }} onDismiss={() => dismissCard(card)} />
             : card.kind === 'inquiry' ? <InquiryInspector key={`${card.id}:${card.cardVersion}`} card={card} onOpened={() => completeInquiry(card)} onDismiss={() => dismissCard(card)} />
             : card.kind === 'completion_cycle' ? <Inspector key={card.id} api={api} card={card} report={report} onDismiss={dismissCard} />

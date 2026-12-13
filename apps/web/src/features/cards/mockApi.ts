@@ -3,7 +3,7 @@ import type { CalendarApi } from '@/features/calendar/api';
 import { shopIso } from '@/features/calendar/bookingText';
 import { addDays, shopDate } from '@/features/calendar/model';
 import { HttpError } from '@/lib/http';
-import type { BookingAcceptResult, BookingCard, CardCustomer, CardsApi, HomeCard, InquiryCard } from './api';
+import { remainingBlanks, type BookingAcceptResult, type BookingCard, type BookingPreview, type CardCustomer, type CardsApi, type HomeCard, type InquiryCard } from './api';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
@@ -30,7 +30,8 @@ export function seedHomeCards(today = shopDate(Date.now())): HomeCard[] {
     suggestedReply: 'available', ...fields,
   });
   return [
-    booking(201, { summary: '내일 오후 3시에 예약하고 싶어요', customer: { id: id(301), name: '고객K', phone: '01000000201', hidden: false }, startAt: at(1, '15:00') }),
+    booking(201, { summary: '내일 오후 3시에 예약하고 싶어요', customer: { id: id(301), name: '고객K', phone: '01000000201', hidden: false }, startAt: at(1, '15:00'),
+      menu: { id: 'm1', name: '수분 관리' } }),
     booking(202, { channel: 'call', summary: '모레 오전 11시로 잡아 달라는 통화', customer: { id: null, name: null, phone: '01000000202', hidden: false },
       startAt: at(1, '11:00'), timeCheck: { ruleStartAt: at(2, '11:00'), modelStartAt: at(1, '11:00') } }),
     booking(203, { channel: 'naver', summary: '네이버 예약 요청', customer: { id: null, name: '고객L', phone: null, hidden: false },
@@ -47,7 +48,7 @@ export function seedHomeCards(today = shopDate(Date.now())): HomeCard[] {
 const sameCustomer = (a: CardCustomer, b: CardCustomer) =>
   (a.id !== null && a.id === b.id) || (a.phone !== null && a.phone === b.phone);
 
-export function createMockCards(calendar: () => Pick<CalendarApi, 'createAppointment'> | null, seed = seedHomeCards()): MockCards {
+export function createMockCards(calendar: () => Pick<CalendarApi, 'createAppointment' | 'previewWarnings' | 'menus'> | null, seed = seedHomeCards()): MockCards {
   const cards = new Map(seed.map((card) => [card.id, card]));
   // 진행 중인 요청도 키별로 보관한다: 같은 키가 동시에 와도 예약은 한 번만 만든다. 실패하면 지워 같은 키로 다시 시도할 수 있다.
   const replays = new Map<string, Promise<BookingAcceptResult>>();
@@ -65,7 +66,23 @@ export function createMockCards(calendar: () => Pick<CalendarApi, 'createAppoint
     cards.delete(cardId);
     closed.add(key);
   };
+  const booking = (cardId: string, cardVersion: number): BookingCard => {
+    const card = cards.get(cardId);
+    if (!card || card.kind !== 'booking_registration') throw new HttpError(409, 'INVALID_TRANSITION');
+    if (card.cardVersion !== cardVersion) throw new HttpError(409, 'VERSION_CONFLICT', { currentVersion: card.cardVersion });
+    return card;
+  };
+  const smsPlan = (phone?: string | null): BookingPreview['confirmationSms'] => ({ willSend: !!phone, reason: phone ? null : 'missing_phone', scheduledAt: null });
   return {
+    async preview(cardId, { cardVersion, changes }) {
+      const card = booking(cardId, cardVersion);
+      // 고치지 않은 시각은 카드에 적힌 경고 그대로, 고친 시각은 수락이 만드는 예약과 같은 값(담당자 미지정·정리 0분)으로 다시 본다.
+      const moved = changes.startAt && await calendar()?.previewWarnings({
+        customerId: card.customer.id ?? undefined, staffId: null, startAt: changes.startAt, durationMin: card.durationMin ?? 60, cleanupMin: 0 });
+      return { kind: 'booking_registration', blanks: remainingBlanks(card, changes), warnings: (moved || card.warnings) as BookingPreview['warnings'],
+        confirmationSms: smsPlan(changes.customerPhone ?? card.customer.phone) };
+    },
+    menus: async () => (await calendar()?.menus()) ?? [],
     complete: (cardId, cardVersion, key) => close(cardId, cardVersion, key, ['inquiry']),
     dismiss: (cardId, cardVersion, key) => close(cardId, cardVersion, key, ['inquiry', 'booking_registration']),
     pending: () => [...cards.values()],
@@ -90,25 +107,27 @@ export function createMockCards(calendar: () => Pick<CalendarApi, 'createAppoint
     },
   };
 
-  async function acceptOnce(cardId: string, { cardVersion, changes }: Parameters<MockCards['accept']>[1]): Promise<BookingAcceptResult> {
-    const card = cards.get(cardId);
-    if (!card || card.kind !== 'booking_registration') throw new HttpError(409, 'INVALID_TRANSITION');
-    if (card.cardVersion !== cardVersion) throw new HttpError(409, 'VERSION_CONFLICT', { currentVersion: card.cardVersion });
+  async function acceptOnce(cardId: string, { cardVersion, changes, clearedBlanks = [] }: Parameters<MockCards['accept']>[1]): Promise<BookingAcceptResult> {
+    const card = booking(cardId, cardVersion);
     // 서버처럼 필수 칸과 시간 확인을 다시 본다(설계 20 Q2·Q3).
     const name = changes.customerName ?? card.customer.name;
     const phone = changes.customerPhone ?? card.customer.phone;
     const startAt = changes.startAt ?? card.startAt;
     if (!startAt || (!name && !phone)) throw new HttpError(422, 'VALIDATION_FAILED');
     if (card.timeCheck && !changes.startAt) throw new HttpError(422, 'VALIDATION_FAILED', { fields: [{ field: 'startAt', code: 'REQUIRED' }] });
+    // 남은 빈 칸은 원장이 칸마다 [비우기]로 확인한 것만 받는다(M5-R17).
+    const unconfirmed = remainingBlanks(card, changes).filter((field) => !clearedBlanks.includes(field));
+    if (unconfirmed.length) throw new HttpError(422, 'BLANKS_UNCONFIRMED', { fields: unconfirmed });
+    const menu = changes.menuId ? (await calendar()?.menus())?.find((m) => m.id === changes.menuId) ?? null : card.menu;
     const customerId = card.customer.id ?? id(500 + ++newCustomers);
     const saved = await calendar()?.createAppointment({
-      customerId, customerName: name ?? phone!, customerPhone: phone, menuName: card.menu?.name ?? null, menuId: card.menu?.id ?? null,
+      customerId, customerName: name ?? phone!, customerPhone: phone, menuName: menu?.name ?? null, menuId: menu?.id ?? null,
       staffId: null, startAt, durationMin: card.durationMin ?? 60, cleanupMin: 0, memo: null,
     });
     if (saved && !saved.ok) throw new HttpError(422, 'VALIDATION_FAILED', { reason: saved.reason });
     const result: BookingAcceptResult = { kind: 'booking_registration', outcome: 'accepted', appointmentId: saved?.value.id ?? id(600), customerId, startAt,
       warnings: (saved?.value.warnings ?? card.warnings) as BookingAcceptResult['warnings'],
-      confirmationSms: { willSend: !!phone, reason: phone ? null : 'missing_phone', scheduledAt: null } };
+      confirmationSms: smsPlan(phone) };
     cards.delete(cardId);
     return result;
   }
