@@ -12,7 +12,8 @@ import { createMemoryCustomerApi, CustomerApiProvider, type CustomerApi } from '
 import {
   appointmentTimeText,
   forStaff,
-  hourRange,
+  offGridAppointments,
+  overlapColumns,
   hoursBase,
   isClosedDay,
   monthGrid,
@@ -111,9 +112,42 @@ describe('캘린더 배치 규칙', () => {
     expect(segs.map((s) => [s.sourceId, s.staffId])).toEqual([['all', null], ['two', 's1'], ['two', 's2']]);
   });
 
-  it('세로 범위는 기본 9~21시, 밖의 조각이 있으면 넓힌다', () => {
-    expect(hourRange([])).toEqual([9, 21]);
-    expect(hourRange([{ kind: 'care', sourceId: 'a', fromMin: 8 * 60 + 30, toMin: 22 * 60 + 10, staffId: null }])).toEqual([8, 23]);
+  it('격자(9~21시) 밖으로 걸친 예약을 위·아래로 나눈다 — 시술 + 정리 한 덩어리, 차단은 빼고(QA-05)', () => {
+    const seg = (sourceId: string, kind: 'care' | 'cleanup' | 'block', fromMin: number, toMin: number) => ({ kind, sourceId, fromMin, toMin, staffId: null });
+    expect(offGridAppointments([], [9, 21])).toEqual({ before: [], after: [] });
+    expect(offGridAppointments([
+      seg('early', 'care', 8 * 60 + 30, 9 * 60 + 30),
+      seg('late', 'care', 20 * 60, 20 * 60 + 50), seg('late', 'cleanup', 20 * 60 + 50, 21 * 60 + 10),
+      seg('inside', 'care', 10 * 60, 11 * 60),
+      seg('block', 'block', 6 * 60, 23 * 60),
+    ], [9, 21])).toEqual({ before: ['early'], after: ['late'] });
+  });
+});
+
+describe('같은 담당자 열의 겹친 예약 나눠 그리기(QA-08·10)', () => {
+  const seg = (sourceId: string, from: number, to: number, staffId: string | null = 's1', kind: 'care' | 'cleanup' | 'block' = 'care') =>
+    ({ kind, sourceId, fromMin: from * 60, toMin: to * 60, staffId });
+  it('겹치면 빈 칸부터 채워 나란히, 맞닿거나 다른 담당자·차단이면 나누지 않는다. 정리 시간도 점유', () => {
+    const cols = overlapColumns([
+      seg('blk', 13, 18, 's1', 'block'),
+      seg('a', 14, 15),
+      seg('b', 14.5, 15.5),
+      seg('c', 15, 16), // a가 끝난 0번 칸을 다시 쓴다
+      seg('d', 16, 17), // c와 맞닿음 — 새 덩어리
+      seg('other', 14, 15, 's2'),
+      seg('e', 17, 17.5),
+      seg('e', 17.5, 18, 's1', 'cleanup'),
+      seg('f', 17.75, 18.5), // e의 정리와 겹침
+    ]);
+    expect(Object.fromEntries(cols)).toEqual({
+      a: { col: 0, cols: 2 },
+      b: { col: 1, cols: 2 },
+      c: { col: 0, cols: 2 },
+      d: { col: 0, cols: 1 },
+      other: { col: 0, cols: 1 },
+      e: { col: 0, cols: 2 },
+      f: { col: 1, cols: 2 },
+    });
   });
 });
 
@@ -244,6 +278,27 @@ describe('캘린더 화면', () => {
     expect(sunday.querySelector('[data-kind="closed"]')).toHaveTextContent('정기 휴무');
   });
 
+  it('영업시간 밖 예약 한 건 때문에 주 전체 격자가 늘어나지 않고, 날 칸 위·아래 "영업시간 외 예약" 줄에서 열린다(QA-05 A안)', async () => {
+    renderAt(
+      '/calendar?date=2026-11-18',
+      createMemoryCalendarApi({
+        staff: [{ id: 's1', name: '원장' }],
+        appointments: [
+          appt({ id: 'early', customerName: '새벽손님', startAt: '2026-11-17T21:00:00Z' }), // 11/18 06:00
+          appt({ id: 'late', customerName: '밤손님', startAt: '2026-11-18T14:00:00Z' }), // 11/18 23:00
+        ],
+        blocks: [],
+      }),
+    );
+    const wed = await screen.findByRole('region', { name: '11월 18일' });
+    expect(wed.style.height).toBe('576px'); // 9~21시 그대로
+    const before = within(wed).getByRole('group', { name: '18일 영업시간 전 예약 1건' });
+    expect(before).toHaveTextContent('영업시간 외 예약 1건');
+    expect(within(wed).getByRole('group', { name: '18일 영업시간 후 예약 1건' })).toHaveTextContent('23:00밤손님');
+    await userEvent.click(within(before).getByRole('button', { name: /새벽손님/ }));
+    expect(await screen.findByRole('dialog')).toHaveTextContent('새벽손님');
+  });
+
   it('담당자가 1명이면 칩이 없다', async () => {
     renderAt('/calendar?date=2026-11-18');
     await screen.findByRole('region', { name: '11월 16일' });
@@ -353,6 +408,36 @@ describe('캘린더 화면', () => {
     expect(long.className).toContain('z-[2]');
     await userEvent.click(long);
     expect(await screen.findByRole('heading', { name: /손님긴/ })).toBeInTheDocument();
+  });
+
+  it('같은 담당자 열에서 겹친 예약은 그 열 안에서 반씩 나눠 서로 가리지 않고, 다른 담당자 열은 그대로다(QA-08·10)', async () => {
+    const api = createMemoryCalendarApi({
+      staff: [{ id: 's1', name: '원장' }, { id: 's2', name: '보조' }],
+      appointments: [
+        appt({ id: 'a', customerName: '손님가' }),
+        appt({ id: 'b', customerName: '손님나', startAt: '2026-11-18T05:30:00Z' }),
+        appt({ id: 'c', customerName: '손님다', staffId: 's2' }),
+      ],
+      blocks: [],
+    });
+    renderAt('/calendar?date=2026-11-18', api);
+    const wed = await screen.findByRole('region', { name: '11월 18일' });
+    const box = (name: RegExp) => within(wed).getByRole('button', { name }).parentElement!.style;
+    expect([box(/손님가/).left, box(/손님가/).width]).toEqual(['calc(0% + 3px)', 'calc(25% - 4px)']);
+    expect([box(/손님나/).left, box(/손님나/).width]).toEqual(['calc(25% + 1px)', 'calc(25% - 2px)']);
+    expect([box(/손님다/).left, box(/손님다/).width]).toEqual(['calc(50% + 1px)', 'calc(50% - 4px)']);
+    cleanup();
+
+    // 담당자 1명 매장: 미지정 예약도 같은 전체 폭 열이라 겹치면 나눈다
+    const one = createMemoryCalendarApi({
+      staff: [{ id: 's1', name: '원장' }],
+      appointments: [appt({ id: 'a', customerName: '손님가' }), appt({ id: 'u', customerName: '손님미', staffId: null })],
+      blocks: [],
+    });
+    renderAt('/calendar?date=2026-11-18', one);
+    const wed1 = await screen.findByRole('region', { name: '11월 18일' });
+    const lefts = [/손님가/, /손님미/].map((name) => within(wed1).getByRole('button', { name }).parentElement!.style.left);
+    expect(lefts).toEqual(['calc(0% + 3px)', 'calc(50% + 1px)']);
   });
 
   it('담당자 2명 + 미지정 예약이면 맨 오른쪽에 "미지정" 열, 없으면 열이 없다. 1명이면 구분 없이 전체 너비(옵마 11/27)', async () => {
