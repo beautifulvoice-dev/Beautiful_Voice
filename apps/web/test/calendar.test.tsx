@@ -603,6 +603,18 @@ describe('폰·웹 배치(캘린더 PR 2a) — 너비 기준 SEED md 768', () =>
     expect(await screen.findByRole('dialog', { name: '이서윤' })).toBeInTheDocument();
   });
 
+  it('폰 월 보기: 예약 상세 시트의 [X]를 누르면 닫힌다(QA-02)', async () => {
+    setTestWidth(390);
+    renderAt('/calendar?view=month&date=2026-11-18');
+    const monday = await screen.findByRole('region', { name: '11월 16일' });
+    await userEvent.click(within(monday).getByRole('button', { name: '16일 · 예약 3건' }));
+    const list = await screen.findByRole('region', { name: '11/16(월) 예약' });
+    await userEvent.click(within(list).getByRole('button', { name: /이서윤/ }));
+    const sheet = await screen.findByRole('dialog', { name: '이서윤' });
+    await userEvent.click(within(sheet).getByRole('button', { name: '닫기' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '이서윤' })).not.toBeInTheDocument());
+  });
+
   it('폰 월 보기: 관리 불가와 겹치는 예약에만 겹침을 표시한다', async () => {
     setTestWidth(390);
     const data = seedCalendar('2026-11-18');
@@ -994,6 +1006,22 @@ describe('예약 넣기 W3', () => {
     expect(await screen.findByText(/^저장했어요( · 확정 문자를 보내요)?$/)).toBeInTheDocument();
   });
 
+  it('75분 메뉴에서 −를 누르면 하한 10분까지 내려가고, 점유 줄은 스크롤 영역 밖 저장 버튼 위에 있다(QA-16·QA-09)', async () => {
+    renderAt('/calendar?date=2026-11-18', createMemoryCalendarApi(seedCalendar('2026-11-18'), [{ id: 'm75', name: '합성 75분', durationMin: 75, cleanupMin: 0 }]));
+    const sheet = await openEntry('이서윤', '2026-11-17', '14:00');
+    await userEvent.click(within(sheet).getByText('합성 75분'));
+    const group = within(sheet).getByRole('group', { name: '시술 시간' });
+    expect(group).toHaveTextContent('75분');
+    const minus = within(group).getByRole('button', { name: '10분 줄이기' });
+    for (let i = 0; i < 7; i++) await userEvent.click(minus);
+    expect(group).toHaveTextContent('10분');
+    expect(minus).toBeDisabled();
+
+    const occupancy = within(sheet).getByText(/원장 일정이 잡혀요/);
+    expect(occupancy.closest('[class*="overflow-y-auto"]')).toBeNull();
+    expect(occupancy.compareDocumentPosition(within(sheet).getByRole('button', { name: '저장' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('메뉴 칩을 고르면 시술·정리 시간이 채워지고, 점유 미리보기가 보인다. 저장하면 캘린더에 생긴다', async () => {
     renderAt('/calendar?date=2026-11-18');
     const sheet = await openEntry('이서윤', '2026-11-17', '14:00');
@@ -1188,6 +1216,22 @@ describe('예약 넣기 W3', () => {
     await waitFor(() => expect(customers.get).toHaveBeenCalledWith('c-김하늘'));
     expect(within(failed).queryByText('연락처 미등록')).not.toBeInTheDocument();
   });
+
+  it('예약 보기 → 고객 상세 → 뒤로가기면 예약 보기가 다시 열린다(QA-11)', async () => {
+    const seed = seedCalendar('2026-11-18');
+    const withIds = { ...seed, appointments: seed.appointments.map((a) => ({ ...a, customerId: `c-${a.customerName}` })) };
+    const router = renderAt('/calendar?date=2026-11-18', createMemoryCalendarApi(withIds));
+    const monday = await screen.findByRole('region', { name: '11월 16일' });
+    await userEvent.click(within(monday).getByRole('button', { name: /이서윤/ }));
+    const panel = await screen.findByRole('dialog', { name: '이서윤' });
+    await userEvent.click(within(panel).getByRole('link', { name: /이서윤/ }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/customers/c-이서윤'));
+    await act(async () => { await router.navigate(-1); });
+    expect(await screen.findByRole('dialog', { name: '이서윤' })).toBeInTheDocument();
+    // 닫으면 주소에서도 빠진다
+    await userEvent.click(within(screen.getByRole('dialog', { name: '이서윤' })).getByRole('button', { name: '닫기' }));
+    await waitFor(() => expect(router.state.location.search).toBe('?date=2026-11-18'));
+  });
 });
 
 describe('관리 불가 시간 W4', () => {
@@ -1217,6 +1261,9 @@ describe('관리 불가 시간 W4', () => {
     await waitFor(() => expect(within(sheet).getByRole('button', { name: /달력 열기/ })).toHaveTextContent('11/16('));
     await pick(sheet, 'block-from', '15:30');
     await pick(sheet, 'block-to', '17:00');
+    // 끝 칸의 접근성 이름은 "끝"(QA-15)
+    expect(sheet.querySelector('#block-from')).toHaveAccessibleName('시작 15:30');
+    expect(sheet.querySelector('#block-to')).toHaveAccessibleName('끝 17:00');
     expect(await within(sheet).findByText('이 시간에 예약 1건이 있어요')).toBeInTheDocument();
     expect(sheet).toHaveTextContent('박지민 · 16:00 수분 관리. 예약은 그대로 두고 캘린더에 겹침으로 표시해요.');
     await userEvent.click(within(sheet).getByRole('button', { name: '저장' }));
