@@ -97,6 +97,23 @@ describe('고객 상세 — 기록 사항', () => {
     expect(await within(region).findByText('3건')).toBeInTheDocument();
   });
 
+  it('긴 기록은 처음엔 5줄만 보이고 [더 보기]로 펼치고 [접기]로 다시 접는다(정본 D-172), 짧은 기록에는 버튼이 없다', async () => {
+    const long = Array.from({ length: 12 }, (_, i) => `${i + 1}회 2026-0${(i % 9) + 1}-01 얼굴관리 50000`).join('\n');
+    const data = seed();
+    data.notes.c1 = [{ id: 'n3', content: long, createdAt: '2026-12-13T01:00:00Z' }, ...data.notes.c1];
+    renderAt('/customers/c1', createMemoryCustomerApi(data));
+    const region = await notesRegion();
+    const text = await within(region).findByText(/1회 2026-01-01/);
+    expect(text).toHaveClass('line-clamp-5');
+    const more = within(region).getByRole('button', { name: '더 보기', expanded: false });
+    await userEvent.setup().click(more);
+    expect(text).not.toHaveClass('line-clamp-5');
+    await userEvent.setup().click(within(region).getByRole('button', { name: '접기', expanded: true }));
+    expect(text).toHaveClass('line-clamp-5');
+    // 짧은 기록 2건은 접을 것이 없다 — 펼침 버튼은 긴 기록 하나뿐
+    expect(within(region).getAllByRole('button', { name: /더 보기|접기/ })).toHaveLength(1);
+  });
+
   it('기록이 없으면 안내', async () => {
     renderAt('/customers/c2', createMemoryCustomerApi(seed()));
     expect(within(await notesRegion()).getByText('아직 기록이 없어요')).toBeInTheDocument();
