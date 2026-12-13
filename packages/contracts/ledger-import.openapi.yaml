@@ -90,7 +90,7 @@ components:
           type: array
           minItems: 1
           maxItems: 20
-          items: { type: string, format: binary, maxLength: 10485760, description: 'image/jpeg 또는 image/png, 한 장 10MB 이하' }
+          items: { type: string, format: binary, maxLength: 10485760, description: 'image/jpeg 또는 image/png, 한 장 10MB·합쳐 60MB 이하' }
         tallyRule: { $ref: '#/components/schemas/TallyRule' }
         pledge: { type: string, const: agreed, description: '"장부 이관 말고는 쓰지 않고, 반영이 끝나면 사진을 지운다" 서약에 표시함' }
     LedgerExtractEnvelope:
