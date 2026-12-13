@@ -1,6 +1,6 @@
 // v2.6.2 web SLICE-W01 가운데 서버 계약을 기다리지 않는 것: AC-WEB-1(표시하지 못한 카드), AC-WEB-13(곧 만료 표식), AC-WEB-19(문의 추천 근거).
 // 합성 데이터만. 시계는 가짜로 고정한다.
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -42,12 +42,13 @@ it('AC-WEB-13 만료까지 2시간이 안 남은 카드에만 "곧 사라져요"
   expect(within(await screen.findByRole('button', { name: /고객K/ })).getByText('곧 사라져요 · 오후 6:00까지')).toBeInTheDocument();
   expect(within(screen.getByRole('button', { name: /고객L/ })).queryByText(/곧 사라져요/)).not.toBeInTheDocument();
   // 열어 둔 채 시간이 지나면: 고객L은 2시간 안으로 들어와 표식이 붙고, 만료 시각이 지난 고객K는 표식이 빠진다.
-  await act(async () => { vi.advanceTimersByTime(91 * 60 * 1000); });
-  // 홈 목록은 10초마다 다시 읽는다 — 느린 CI에서는 그 응답이 시계를 돌린 뒤에 그려질 수 있어 화면이 따라올 때까지 기다린다.
-  await waitFor(() => {
-    expect(within(screen.getByRole('button', { name: /고객L/ })).getByText('곧 사라져요 · 오후 6:30까지')).toBeInTheDocument();
-    expect(within(screen.getByRole('button', { name: /고객K/ })).queryByText(/곧 사라져요/)).not.toBeInTheDocument();
-  }, { timeout: 5000 }); // 91분 동안 쌓인 10초 읽기를 다 그리는 데 느린 CI는 1초(기본)를 넘긴다
+  // 91분을 한 번에 돌리면 10초 읽기 546번이 쌓여 바쁜 CI에서 늦게 그려진다(흔들림) — 시계를 90분 옮기고,
+  // 화면이 따라올 때까지 1분씩 돌려 분 시계를 깨운다(waitFor는 가짜 시계에서 제 기다림까지 넘겨 쓰지 않는다. 09:30 만료 전까지 여유가 있다).
+  vi.setSystemTime(new Date('2026-12-08T09:00:00Z'));
+  const badgeL = () => within(screen.getByRole('button', { name: /고객L/ })).queryByText('곧 사라져요 · 오후 6:30까지');
+  for (let minute = 0; minute < 10 && !badgeL(); minute += 1) await act(async () => { vi.advanceTimersByTime(60 * 1000); });
+  expect(badgeL()).toBeInTheDocument();
+  expect(within(screen.getByRole('button', { name: /고객K/ })).queryByText(/곧 사라져요/)).not.toBeInTheDocument();
 });
 
 it('AC-WEB-19 "됩니다"가 추천인 문의 카드에만 캘린더 예약만 봤다는 한 줄이 보인다', async () => {

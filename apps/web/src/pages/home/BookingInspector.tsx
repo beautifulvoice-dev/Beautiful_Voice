@@ -130,10 +130,12 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
   // 경고 문구는 그 경고를 낸 시각으로 만든다(휴무일·영업시간은 날짜가 있어야 한다 — 없으면 Invalid time value).
   // 미리 보기를 못 쓰면 원래 시각 기준임을 밝힌다. 시간 확인 카드는 원장이 고르기 전에는 경고를 미룬다.
   const at = moved ?? (card.timeCheck ? null : card.startAt);
-  // 미리 보기를 기다리는 동안: 시각을 안 고쳤으면 카드 경고를 그대로 보이고, 고쳤으면 새 경고가 올 때까지 수락을 막는다(#248 리뷰).
-  const waitingMoved = fresh === undefined && !!moved;
+  // 미리 보기를 기다리는 동안: 시각·메뉴를 안 고쳤으면 카드 경고를 그대로 보이고, 고쳤으면 새 경고가 올 때까지 수락을 막는다(#248·#257 리뷰).
+  // 메뉴만 바꿔도 예약 길이·정리 시간이 달라져 겹침·영업시간 경고가 새로 생길 수 있다.
+  const menuChanged = changes.menuId !== undefined && changes.menuId !== card.menu?.id;
+  const waitingFresh = fresh === undefined && (!!moved || menuChanged);
   const shown = fresh && at ? { warnings: fresh.warnings, at, original: false }
-    : waitingMoved || !at || !card.startAt ? { warnings: [], at: '', original: false }
+    : waitingFresh || !at || !card.startAt ? { warnings: [], at: '', original: false }
     : { warnings: card.warnings, at: card.startAt, original: !!moved };
   // ASSUMPTION: 수락 전 확정 문자 한 줄은 미리 보기의 판정을 따른다. 못 받았으면 번호가 없을 때만 알린다(보낸다고 넘겨짚지 않는다).
   // 번호 [수정]으로 연 입력 칸이 아직 비어 있는 동안은 감춘다 — 번호를 치면 미리 보기 판정을 따른다.
@@ -141,7 +143,7 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
     : fresh ? `${fresh.confirmationSms.willSend ? '수락하면 ' : ''}${confirmationSmsText(fresh.confirmationSms)}`
     : finalPhone ? null : '번호가 없어 문자를 못 보내요.';
   // D-163: 추천으로 넣은 메뉴는 원장이 메뉴를 한 번 눌러야 [수락]이 켜진다(시간 확인과 같은 방식).
-  const canAccept = !!startAt && !!(finalName || finalPhone) && need.every((field) => cleared.includes(field)) && (!(menuCheck && card.menu) || !!menuId) && !waitingMoved && !pending;
+  const canAccept = !!startAt && !!(finalName || finalPhone) && need.every((field) => cleared.includes(field)) && (!(menuCheck && card.menu) || !!menuId) && !waitingFresh && !pending;
   // 묶음 이름은 낭독기가 "메뉴 확인" 한 번만 읽게 한다(보이는 제목 "메뉴"는 그대로).
   const menuTitle = <span className="flex items-center gap-2"><span aria-hidden>메뉴</span> {MENU_CHECK}</span>;
   const menuNote = card.menuText && <p className="text-sm">연락에 적힌 시술명: {card.menuText}</p>;
@@ -225,7 +227,7 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
               <ActionButton type="button" variant="ghost" size="small" onClick={() => setMenuId(card.menu?.id ?? '')}>메뉴 고치기</ActionButton>
             </p>
           )}
-          {fresh === undefined && moved && <p role="status" className="text-sm text-ink-soft">고친 시각의 겹침을 확인하는 중이에요.</p>}
+          {waitingFresh && <p role="status" className="text-sm text-ink-soft">{moved ? '고친 시각의 겹침을 확인하는 중이에요.' : '바꾼 메뉴의 겹침을 확인하는 중이에요.'}</p>}
           {shown.warnings.map((warning) => (
             <p key={warning.code} className="break-keep text-sm text-critical-text">
               {warningText(warning, { ...NO_CALENDAR, startAt: shown.at })}

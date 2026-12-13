@@ -108,6 +108,7 @@ describe('빈 칸 확인(M5-R17, D-153)', () => {
     await user.click(blankOf(panel, '메뉴가 비어 있어요').getByRole('radio', { name: '수정' }));
     expect(acceptButton()).toBeDisabled();
     await user.click(await within(panel).findByRole('radio', { name: menu!.name }));
+    await waitFor(() => expect(acceptButton()).toBeEnabled()); // 바꾼 메뉴의 미리 보기를 받은 뒤에 켜진다
     await user.click(acceptButton());
     expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: { menuId: menu!.id } });
   });
@@ -364,6 +365,7 @@ describe('메뉴 확인(D-155)', () => {
     const { accept, user } = setup();
     const panel = await openCard(/고객U/, user);
     await user.click(await menuGroup(panel).findByRole('radio', { name: '수분 관리' }));
+    await waitFor(() => expect(acceptButton()).toBeEnabled()); // 바꾼 메뉴의 미리 보기를 받은 뒤에 켜진다
     await user.click(acceptButton());
     expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: { menuId: 'm1' } });
   });
@@ -378,6 +380,7 @@ describe('메뉴 확인(D-155)', () => {
     await user.click(menuGroup(panel).getByRole('radio', { name: '메뉴 고르기' }));
     expect(acceptButton()).toBeDisabled();
     await user.click(await menuGroup(panel).findByRole('radio', { name: '등 관리' }));
+    await waitFor(() => expect(acceptButton()).toBeEnabled()); // 바꾼 메뉴의 미리 보기를 받은 뒤에 켜진다
     await user.click(acceptButton());
     expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: { menuId: 'm3' } });
   });
@@ -410,8 +413,20 @@ describe('메뉴 확인(D-155)', () => {
     await user.click(within(panel).getByRole('radio', { name: '수분 관리' }));
     await waitFor(() => expect(within(panel).queryByText(/겹쳐요/)).not.toBeInTheDocument());
     await user.click(within(panel).getByRole('radio', { name: '등 관리' }));
+    await waitFor(() => expect(acceptButton()).toBeEnabled()); // 바꾼 메뉴의 미리 보기를 받은 뒤에 켜진다
     await user.click(acceptButton());
     expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: { menuId: 'm3' } });
+  });
+
+  it('메뉴만 바꿔도 새 미리 보기가 오기 전에는 카드 경고를 숨기고 수락을 막는다(#257 리뷰)', async () => {
+    const { cards, user } = setup();
+    const panel = await openCard(/고객K/, user);
+    await waitFor(() => expect(acceptButton()).toBeEnabled());
+    vi.spyOn(cards, 'preview').mockImplementation(() => new Promise(() => {}));
+    await user.click(within(panel).getByRole('button', { name: '메뉴 고치기' }));
+    await user.click(await within(panel).findByRole('radio', { name: '리프팅 관리' }));
+    expect(await within(panel).findByText('바꾼 메뉴의 겹침을 확인하는 중이에요.')).toBeInTheDocument();
+    expect(acceptButton()).toBeDisabled();
   });
 
   it('[메뉴 고치기]를 열어 다른 메뉴를 골랐다가 [닫기]하면 고른 것을 버리고 카드의 메뉴 그대로 수락한다', async () => {
