@@ -46,4 +46,22 @@ export function useImportBodyLimit(app: INestApplication): void {
       next(error);
     });
   });
+  // 앱 글 연락 올리기(app-uplink.openapi.yaml): 50건 × 본문 20,000자(한글 3바이트)는 기본 한도를 넘는다. 4MB까지 받는다.
+  // 이 경로는 맨몸·공통 응답을 Accept로 고르므로 413도 그렇게 낸다. 깨진 JSON은 Nest 필터(NEGOTIATED_JSON_INPUTS)가 맡는다.
+  const parseUplink = json({ limit: APP_UPLINK_JSON_LIMIT });
+  app.use('/api/app/contacts', (request: ImportRequest, response: JsonResponse, next: (error?: unknown) => void) => {
+    parseUplink(request, response, (error) => {
+      if ((error as { type?: string } | undefined)?.type === 'entity.too.large') {
+        const error = { code: 'PAYLOAD_TOO_LARGE', message: '한 번에 올린 내용이 너무 커요.', details: { maxBytes: 4_194_304 } };
+        response.vary('Accept');
+        if (!wantsEnvelope(request)) return response.status(413).json(error);
+        response.setHeader('Content-Type', ENVELOPE_MEDIA_TYPE);
+        response.status(413).json(failure(error, 413));
+        return;
+      }
+      next(error);
+    });
+  });
 }
+
+export const APP_UPLINK_JSON_LIMIT = '4mb';

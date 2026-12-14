@@ -106,6 +106,18 @@ export class OwnerSessionGuard implements CanActivate {
   }
 }
 
+/** 앱만 부르는 주소(/api/app/*, #297). 웹 쿠키로는 403 — 웹 화면이 앱 수집을 흉내 내 올리지 못하게 한다. */
+@Injectable()
+export class AppSessionGuard extends OwnerSessionGuard {
+  override async canActivate(context: ExecutionContext): Promise<boolean> {
+    await super.canActivate(context);
+    if (context.switchToHttp().getRequest<SurfaceRequest>().ownerSurface !== 'app') {
+      throw new ApiError(403, 'APP_SESSION_REQUIRED', '앱에서만 쓸 수 있어요.');
+    }
+    return true;
+  }
+}
+
 export function shopNotFound(): ApiError<'SHOP_NOT_FOUND'> {
   return new ApiError(404, 'SHOP_NOT_FOUND', '매장을 찾을 수 없습니다.');
 }

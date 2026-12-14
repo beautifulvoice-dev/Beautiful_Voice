@@ -1,0 +1,70 @@
+// 앱 수집 올리기 API 타입(app-uplink.openapi.yaml, #297 가4·가5). 매장은 앱 Bearer 토큰이 정한다(ADR-0009).
+// 앱(안드로이드 v2.6.2)이 이미 이 모양으로 보낸다 — 기본 응답은 맨몸 JSON, 공통 응답은 Accept로 고른다(api-rules R4 전환 경로).
+
+export type AppTextChannel = 'sms' | 'kakao' | 'naver';
+export type AppTextTransport = 'sms' | 'mms' | 'rcs';
+export type AppTextCapturePath = 'notification' | 'sms_inbox' | 'rcs_store' | 'share';
+export type AppContactDirection = 'inbound' | 'outbound';
+
+export interface AppTextContact {
+  /** 폰이 만든 고유 키, 1~128자. 같은 매장에서 같은 값이 다시 오면 재전송이다. */
+  clientContactId: string;
+  channel: AppTextChannel;
+  /** channel이 sms일 때만 값이 있다. 채팅+는 rcs. */
+  transport: AppTextTransport | null;
+  direction: AppContactDirection;
+  capturePath: AppTextCapturePath;
+  occurredAt: string;
+  /** 숫자만 8~12자리. 없으면 null. */
+  counterpartPhone: string | null;
+  /** 폰에 보인 상대 이름, 1~80자. 서버는 이것만으로 고객을 잇지 않는다. */
+  senderLabel: string | null;
+  /** 본문, 20,000자까지. */
+  text: string;
+  isSavedContact: boolean;
+}
+
+export interface AppContactsRequest {
+  /** 1~50건. */
+  contacts: AppTextContact[];
+}
+
+/**
+ * accepted: 새로 받음 · duplicate: 이미 받음(같은 키, 또는 다른 길로 180초 안에 온 같은 글)
+ * erased: 말소된 연락의 재전송이라 받지 않음 · rejected: 이 건의 값이 규칙을 어김(rejectCode)
+ */
+export type AppUploadResult = 'accepted' | 'duplicate' | 'erased' | 'rejected';
+export type AppUploadRejectCode = 'TEXT_TOO_LONG' | 'PHONE_FORMAT' | 'OCCURRED_AT_RANGE' | 'TRANSPORT_CHANNEL_MISMATCH' | 'LABEL_TOO_LONG';
+
+export interface AppContactResult {
+  clientContactId: string;
+  result: AppUploadResult;
+  /** 받은 연락 id. 말소·거절이면 null. */
+  contactId: string | null;
+  rejectCode?: AppUploadRejectCode;
+}
+
+/** 보낸 순서 그대로 한 건에 한 줄. 공통 응답(Accept)이면 data: { contacts: AppContactResult[] }. */
+export interface AppContactsResponse {
+  results: AppContactResult[];
+}
+
+export interface AppCall {
+  clientContactId: string;
+  direction: AppContactDirection;
+  outcome: 'answered' | 'missed' | 'rejected';
+  /** 울린 시각. */
+  occurredAt: string;
+  /** 통화 길이(밀리초). 부재중은 0. */
+  durationMs: number;
+  counterpartPhone: string | null;
+  senderLabel: string | null;
+  isSavedContact: boolean;
+}
+
+/** 공통 응답(Accept)이면 data: { call: AppCallResponse }. */
+export interface AppCallResponse {
+  result: AppUploadResult;
+  contactId: string | null;
+  rejectCode?: AppUploadRejectCode;
+}
