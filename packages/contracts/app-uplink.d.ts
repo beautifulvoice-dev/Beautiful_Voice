@@ -115,3 +115,22 @@ export interface AppPolicy {
   rcsStoreReadEnabled: boolean;
   overlayShadowEnabled: boolean;
 }
+
+// ── 통화 녹음(#297 가6) ──
+
+/** POST /api/app/calls/recordings의 multipart `meta` 칸(JSON). `audio` 칸은 파일(50MB까지). */
+export interface AppRecordingMeta {
+  /** 같은 통화의 clientContactId. 통화를 먼저 올려야 한다(없으면 404 CALL_NOT_FOUND). */
+  clientContactId: string;
+  /** audio 파일의 sha256(소문자 16진수 64자). 서버가 다시 계산해 다르면 422 FILE_HASH_MISMATCH. */
+  fileSha256: string;
+  /** audio/로 시작하는 형식. */
+  mimeType: string;
+  durationMs: number;
+}
+
+/** 새로 붙이면 201 accepted, 이미 녹음이 있으면 200 duplicate, 말소된 통화면 200 erased. 공통 응답이면 data: { recording }. */
+export interface AppRecordingResponse {
+  result: 'accepted' | 'duplicate' | 'erased';
+  contactId: string | null;
+}

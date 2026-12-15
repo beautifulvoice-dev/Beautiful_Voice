@@ -9,6 +9,7 @@ const { Client } = require('pg');
 const { DatabaseService } = require('../dist/database.service.js');
 const { ApiExceptionFilter } = require('../dist/common/api-exception.filter.js');
 const { AppUplinkController } = require('../dist/app-uplink/app-uplink.controller.js');
+const { RECORDING_STORE } = require('../dist/app-uplink/recording-store.js');
 const { appPolicy } = require('../dist/app-uplink/app-device.js');
 const { APP_SESSION_PURPOSE, hashSessionToken, newSessionToken, signCookie } = require('../dist/owner-session.js');
 
@@ -59,7 +60,7 @@ before(async () => {
     VALUES ($1, 'inquiry', NULL, $2, now() + interval '1 day', 0, now())`,
   [shopA, { kind: 'inquiry', summary: '합성 문의', receivedAt: new Date().toISOString(), customerName: null, customerPhone: null, askedStartAt: null }]);
   class TestModule {}
-  Module({ controllers: [AppUplinkController], providers: [DatabaseService] })(TestModule);
+  Module({ controllers: [AppUplinkController], providers: [DatabaseService, { provide: RECORDING_STORE, useValue: { put: async () => {} } }] })(TestModule);
   app = await NestFactory.create(TestModule, { logger: false });
   app.useGlobalFilters(new ApiExceptionFilter());
   await app.listen(0, '127.0.0.1');

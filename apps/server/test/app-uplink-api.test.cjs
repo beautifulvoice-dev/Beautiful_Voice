@@ -10,6 +10,7 @@ const { DatabaseService } = require('../dist/database.service.js');
 const { ApiExceptionFilter } = require('../dist/common/api-exception.filter.js');
 const { useImportBodyLimit } = require('../dist/common/import-body-limit.js');
 const { AppUplinkController } = require('../dist/app-uplink/app-uplink.controller.js');
+const { RECORDING_STORE } = require('../dist/app-uplink/recording-store.js');
 const { APP_SESSION_PURPOSE, signCookie } = require('../dist/owner-session.js');
 
 const SECRET = 'cd'.repeat(32);
@@ -38,7 +39,7 @@ before(async () => {
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic uplink A'), ($2, 'Synthetic uplink B')", [shopA, shopB]);
   await admin.query('INSERT INTO crm.shop_member (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
   class TestModule {}
-  Module({ controllers: [AppUplinkController], providers: [DatabaseService] })(TestModule);
+  Module({ controllers: [AppUplinkController], providers: [DatabaseService, { provide: RECORDING_STORE, useValue: { put: async () => {} } }] })(TestModule);
   app = await NestFactory.create(TestModule, { logger: false });
   useImportBodyLimit(app);
   app.useGlobalFilters(new ApiExceptionFilter());
