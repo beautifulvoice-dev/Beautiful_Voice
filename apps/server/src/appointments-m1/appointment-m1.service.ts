@@ -148,7 +148,7 @@ export class AppointmentM1Service {
     const warnings = change.needsOverlapCheck
       ? await judge(client, shopId, toFields(current), { hours: false, overlap: true, excludeId: id }) : [];
     await client.query('UPDATE crm.appointment SET status = $3 WHERE shop_id = $1 AND id = $2', [shopId, id, status]);
-    await syncNaverTarget(client, shopId, { kind: 'appointment', id });
+    await syncNaverTarget(client, shopId, { kind: 'appointment', id }, { previousStart: current.start_at });
     if (cardId && current.status === 'scheduled') await dismissPendingCompletion(client, shopId, cardId, 'status_changed');
     // 관리 완료에서 벗어나면 승인 카드·회차·대기 사후 문자를 정산하고, 남은 차감·이미 나간 문자를 경고로 알린다(§5.3).
     if (current.status === 'completed') warnings.push(...await revertCompletedCycle(client, shopId, id));
@@ -216,7 +216,7 @@ export class AppointmentM1Service {
       await client.query(
         `UPDATE crm.appointment SET ${columns.join(', ')} WHERE shop_id = $1 AND id = $2`,
         [shopId, id, ...changed.map((k) => after[k])]);
-      await syncNaverTarget(client, shopId, { kind: 'appointment', id });
+      await syncNaverTarget(client, shopId, { kind: 'appointment', id }, { previousStart: current.start_at });
       if (cardId && changed.some((field) => COMPLETION_FIELDS.includes(field))) {
         await dismissPendingCompletion(client, shopId, cardId, 'rescheduled');
       }

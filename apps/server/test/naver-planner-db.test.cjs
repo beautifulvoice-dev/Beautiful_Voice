@@ -129,9 +129,50 @@ test('다시 로그인 필요 매장도 작업은 쌓아 둔다(다시 연결되
   assert.deepEqual((await jobs(shopId)).map((j) => j.kind), ['block_time']);
 });
 
-test('네이버에서 온 예약은 막지 않는다(요청 확정·변경·취소가 맡는다)', async () => {
+test('네이버에서 온 예약: 막지 않고, 시각을 바꾸면 change_booking(번호 이음), 취소하면 cancel_booking', async () => {
   const { shopId, customerId } = await shopWith();
-  await db.withShop(shopId, (c) => appointments.create(c, shopId,
+  const saved = await db.withShop(shopId, (c) => appointments.create(c, shopId,
     { customerId, startAt: '2027-01-10T12:00:00+09:00', durationMin: 60 }, 'naver'));
-  assert.deepEqual(await jobs(shopId), []);
+  assert.deepEqual(await jobs(shopId), [], '등록만으로는 막지 않는다');
+  // 수락 때 요청 확정이 성공했다고 둔다(번호 NB-합성).
+  await admin.query(`
+    INSERT INTO crm.naver_job (shop_id, kind, target_kind, target_id, target_version, idempotency_key, slot_start_at, naver_booking_ref,
+      max_attempts, requested_at, deadline_at, status, result_code, finished_at)
+    VALUES ($1, 'confirm_request', 'appointment', $2, 1, $3, '2027-01-10T03:00:00Z', 'NB-SYN-1', 2, now(), now(), 'succeeded', 'applied', now())`,
+  [shopId, saved.id, `confirm_request:appointment:${saved.id}:1`]);
+
+  const moved = await db.withShop(shopId, (c) => appointments.update(c, shopId, saved.id, { version: saved.version, startAt: '2027-01-10T14:00:00+09:00' }));
+  let rows = (await admin.query("SELECT kind, slot_start_at, previous_slot_start_at, naver_booking_ref FROM crm.naver_job WHERE shop_id = $1 AND status = 'queued'", [shopId])).rows;
+  assert.deepEqual(rows.map((r) => [r.kind, iso(r.slot_start_at), iso(r.previous_slot_start_at), r.naver_booking_ref]),
+    [['change_booking', '2027-01-10T05:00:00.000Z', '2027-01-10T03:00:00.000Z', 'NB-SYN-1']]);
+
+  await db.withShop(shopId, (c) => appointments.setStatus(c, shopId, saved.id, { version: moved.version, status: 'cancelled' }));
+  rows = (await admin.query("SELECT kind, status, slot_start_at FROM crm.naver_job WHERE shop_id = $1 AND kind <> 'confirm_request' ORDER BY created_at", [shopId])).rows;
+  assert.deepEqual(rows.map((r) => [r.kind, r.status, iso(r.slot_start_at)]), [
+    ['change_booking', 'superseded', '2027-01-10T05:00:00.000Z'],
+    ['cancel_booking', 'queued', '2027-01-10T03:00:00.000Z'],
+  ], '변경이 아직 안 됐으니 네이버가 아는 시각(12:00)의 예약을 취소한다');
+});
+
+test('네이버에서 온 예약: 확정 전(요청 확정 대기)에는 변경 작업을 만들지 않는다', async () => {
+  const { shopId, customerId } = await shopWith();
+  const saved = await db.withShop(shopId, (c) => appointments.create(c, shopId,
+    { customerId, startAt: '2027-01-11T12:00:00+09:00', durationMin: 60 }, 'naver'));
+  await admin.query(`
+    INSERT INTO crm.naver_job (shop_id, kind, target_kind, target_id, target_version, idempotency_key, slot_start_at,
+      max_attempts, requested_at, deadline_at)
+    VALUES ($1, 'confirm_request', 'appointment', $2, 1, $3, '2027-01-11T03:00:00Z', 2, now(), now() + interval '4 minutes')`,
+  [shopId, saved.id, `confirm_request:appointment:${saved.id}:1`]);
+  await db.withShop(shopId, (c) => appointments.update(c, shopId, saved.id, { version: saved.version, startAt: '2027-01-11T15:00:00+09:00' }));
+  assert.deepEqual((await jobs(shopId)).map((j) => [j.kind, j.status]), [['confirm_request', 'queued']]);
+});
+
+test('네이버에서 온 예약: 작업 기록이 없으면 바꾸기 직전 시각을 네이버가 아는 시각으로 본다', async () => {
+  const { shopId, customerId } = await shopWith();
+  const saved = await db.withShop(shopId, (c) => appointments.create(c, shopId,
+    { customerId, startAt: '2027-01-12T12:00:00+09:00', durationMin: 60 }, 'naver'));
+  await db.withShop(shopId, (c) => appointments.update(c, shopId, saved.id, { version: saved.version, startAt: '2027-01-12T13:00:00+09:00' }));
+  const rows = await jobs(shopId);
+  assert.deepEqual(rows.map((r) => [r.kind, iso(r.slot_start_at), iso(r.previous_slot_start_at)]),
+    [['change_booking', '2027-01-12T04:00:00.000Z', '2027-01-12T03:00:00.000Z']]);
 });
