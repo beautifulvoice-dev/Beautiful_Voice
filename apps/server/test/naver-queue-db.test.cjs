@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { after, test } = require('node:test');
 const { Pool } = require('pg');
-const { claimNaverJob, finishNaverJob, recoverExpiredNaverLeases } = require('../dist/naver/naver-queue.js');
+const { claimNaverJob, finishNaverJob, lastHeldSlots, recoverExpiredNaverLeases } = require('../dist/naver/naver-queue.js');
 
 // 네이버 작업 대기 줄(M9 3-2-R3·3-3-R2·3-5·3-6-R3). 합성 매장·id·시간만 쓴다. 손님 정보는 없다.
 const pool = new Pool({ connectionString: process.env.DATABASE_MIGRATION_URL });
@@ -185,4 +185,22 @@ test('동시 집기: 두 실행기가 같은 매장을 집어도 실행 중은 �
   assert.equal(mine.length, 1);
   const { rows: [{ running }] } = await pool.query("SELECT count(*)::int AS running FROM crm.naver_job WHERE shop_id = $1 AND status = 'running'", [shopId]);
   assert.equal(running, 1);
+});
+
+test('막은 칸 찾기: 같은 대상의 마지막 성공 막기 작업의 칸, 마지막이 풀기면 빈 목록', async (t) => {
+  const shopId = await shopWith(t);
+  const target = randomUUID();
+  const insert = (kind, held, finishedAt) => pool.query(`
+    INSERT INTO crm.naver_job (shop_id, kind, target_kind, target_id, target_version, idempotency_key, slot_start_at, slot_end_at,
+      max_attempts, requested_at, status, result_code, held_slots, finished_at)
+    VALUES ($1, $2, 'calendar_block', $3, $4, $5, '2027-01-05T03:00:00Z', '2027-01-05T04:00:00Z', 1, now(), 'succeeded', 'applied', $6, $7)`,
+  [shopId, kind, target, finishedAt.getTime() % 1000 + 1, `${kind}:${target}:${finishedAt.getTime()}`, JSON.stringify(held), finishedAt]);
+  const job = { id: randomUUID(), shopId, targetKind: 'calendar_block', targetId: target };
+  assert.deepEqual(await lastHeldSlots(db, job), []);
+  const held = [{ start: '2027-01-05T03:00:00.000Z', preExisting: false }, { start: '2027-01-05T03:30:00.000Z', preExisting: true }];
+  await insert('block_time', held, new Date('2026-12-17T01:00:00Z'));
+  assert.deepEqual(await lastHeldSlots(db, job), held);
+  assert.deepEqual(await lastHeldSlots(db, { ...job, targetId: randomUUID() }), [], '다른 대상의 칸은 보지 않는다');
+  await insert('release_block', [], new Date('2026-12-17T02:00:00Z'));
+  assert.deepEqual(await lastHeldSlots(db, job), []);
 });

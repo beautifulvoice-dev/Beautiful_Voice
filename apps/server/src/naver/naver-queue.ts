@@ -223,3 +223,22 @@ export async function recoverExpiredNaverLeases(db: SystemDb): Promise<number> {
   }
   return recovered;
 }
+
+/**
+ * 이 대상의 마지막 성공 막기·옮기기·풀기 작업이 실제로 막은 칸. 옮기기·풀기가 "우리가 막은 칸"만 풀 때 쓴다.
+ * 마지막이 풀기였으면 빈 목록이다.
+ */
+export async function lastHeldSlots(
+  db: SystemDb, job: Pick<ClaimedNaverJob, 'id' | 'shopId' | 'targetKind' | 'targetId'>,
+): Promise<{ start: string; preExisting: boolean }[]> {
+  return db.withSystem(async (client) => {
+    await setShop(client, job.shopId);
+    const { rows: [row] } = await client.query<{ held_slots: { start: string; preExisting: boolean }[] }>(`
+      SELECT held_slots FROM crm.naver_job
+       WHERE shop_id = $1 AND target_kind = $2 AND target_id = $3 AND id <> $4 AND status = 'succeeded'
+         AND kind IN ('block_time', 'move_block', 'release_block')
+       ORDER BY finished_at DESC, id DESC
+       LIMIT 1`, [job.shopId, job.targetKind, job.targetId, job.id]);
+    return row?.held_slots ?? [];
+  });
+}
