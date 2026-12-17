@@ -3,6 +3,7 @@
 // - 등록·문의 카드는 손 입력·원장 명령과 같은 createHomeCard·payload 검사를 쓴다.
 // - 변경·취소 카드는 대상 예약 스냅샷(@bv/scheduling/booking-target-card TargetSnapshot 모양)을 payload에 담는다.
 // - 카드에 이 연락을 근거로 붙인다(contact_ids, 붙이기만 됨). 붙은 연락은 말소되지 않는다(058).
+import { changeCancelExpiresAt } from '@bv/scheduling/booking-target-card';
 import { planRoute, type CardMenu, type CardOp, type CardWhen, type RouteAppointment } from '@bv/judgment/routing';
 import type { PoolClient } from 'pg';
 import { createHomeCard, expiresAt, readPayload, type HomeCardPayload } from '../actions/home-cards';
@@ -12,7 +13,6 @@ import type { JudgedContact, RouteJudged } from './judge-worker';
 
 /** 원장이 치운 등록 카드를 같은 시각으로 다시 만들지 않는 기간(K-R6). */
 const DISMISSED_LOOKBACK_DAYS = 14;
-const INQUIRY_TTL_MS = 48 * 3_600_000;
 
 export const writeCards: RouteJudged = async (client, shopId, judged) => {
   await lockShopWrites(client, shopId);
@@ -92,9 +92,12 @@ async function apply(client: PoolClient, shopId: string, judged: JudgedContact, 
         customerPhone: party.phone, target: op.target && snapshot(op.target), candidates: op.candidates.map(snapshot),
         ...when, durationMin: op.op === 'create_change' ? op.durationMin : null, ...(op.op === 'create_change' ? menuOf(op) : noMenu),
       };
-      // 만료: 대상(후보) 예약 시각 중 가장 이른 것, 모르면 받은 뒤 48시간.
-      const starts = [op.target, ...op.candidates].filter((a): a is RouteAppointment => a !== null).map((a) => a.startAt.getTime());
-      const expires = new Date(starts.length > 0 ? Math.min(...starts) : Date.parse(party.receivedAt) + INQUIRY_TTL_MS);
+      // 만료는 목록·수락과 같은 함수(J4): 취소 = 대상 시각, 변경 = 대상 시각과 새 시각 중 이른 쪽, 후보면 가장 늦은 후보.
+      const expires = changeCancelExpiresAt({
+        kind: payload.kind as 'booking_change' | 'booking_cancel', target: op.target && targetOf(op.target), candidates: op.candidates.map(targetOf),
+        startAt: op.op === 'create_change' ? op.startAt : null, durationMin: payload.durationMin, menuId: payload.menuId,
+        timeCheck: op.op === 'create_change' ? op.timeCheck : null,
+      });
       const { rows: [inserted] } = await client.query<{ id: string }>(`
         INSERT INTO crm.action_cards (shop_id, customer_id, kind, contact_id, payload, expires_at, priority_rank, available_at, target_appointment_id, target_seen_version)
         VALUES ($1, $2, $3, $4, $5, $6, 0, clock_timestamp(), $7, $8)
@@ -113,6 +116,7 @@ async function apply(client: PoolClient, shopId: string, judged: JudgedContact, 
   }
 }
 
+const targetOf = (a: RouteAppointment) => ({ appointmentId: a.id, version: a.version, startAt: a.startAt, durationMin: a.durationMin, status: a.status, menuId: a.menuId });
 const noMenu: CardMenu = { menuId: null, menuText: null, menuCheck: false };
 const menuOf = (op: CardMenu): CardMenu => ({ menuId: op.menuId, menuText: op.menuText, menuCheck: op.menuCheck });
 const iso = (at: Date | null) => at === null ? null : at.toISOString();
