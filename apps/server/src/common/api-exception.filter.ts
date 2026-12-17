@@ -46,6 +46,8 @@ const NEGOTIATED_JSON_INPUTS: readonly { method: string; path: RegExp }[] = [
   { method: 'POST', path: /^\/api\/customer-imports(?:\/preview)?\/?$/i },
   // 문자 양식 고치기(세션 주소만 있다)
   { method: 'PATCH', path: /^\/api\/sms-templates\/[^/]+\/?$/i },
+  // 로그아웃(웹은 공통 응답으로 부른다)
+  { method: 'POST', path: /^\/api\/auth\/logout\/?$/i },
   // 고객 비활성·수신 거부, 설정 3개(영업시간·매장 안내 정보·예약 규칙)
   { method: 'PUT', path: routes(`customers/${ID}/(?:active|sms-opt-out)`, 'settings/(?:business-hours|shop-info|appointment-rules)') },
 ];
