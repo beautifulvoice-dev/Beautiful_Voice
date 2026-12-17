@@ -9,7 +9,7 @@ const { Client } = require('pg');
 const { DatabaseService } = require('../dist/database.service.js');
 const { ApiExceptionFilter } = require('../dist/common/api-exception.filter.js');
 const { AppUplinkController } = require('../dist/app-uplink/app-uplink.controller.js');
-const { appPolicy } = require('../dist/app-uplink/app-device.js');
+const { appPolicy, isCalendarDay } = require('../dist/app-uplink/app-device.js');
 const { APP_SESSION_PURPOSE, hashSessionToken, newSessionToken, signCookie } = require('../dist/owner-session.js');
 
 const SECRET = 'ef'.repeat(32);
@@ -82,9 +82,9 @@ after(async () => {
   }
 });
 
-async function call(method, path, body, { token = tokenA, accept } = {}) {
+async function call(method, path, body, { token = tokenA, accept, idem = randomUUID() } = {}) {
   const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
-  if (method === 'POST') headers['Idempotency-Key'] = randomUUID();
+  if (method === 'POST') headers['Idempotency-Key'] = idem;
   if (accept) headers.Accept = accept;
   const res = await fetch(`${base}/api/app/${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await res.text();
@@ -122,23 +122,55 @@ test('생존 신호: 한글 문구·번호 같은 숫자·모르는 칸은 422, 
   assert.deepEqual([missing.status, missing.body.code], [404, 'APP_DEVICE_NOT_FOUND']);
 });
 
-test('수집 진단: 그날 누적으로 바꾸고(204), 14일 지난 날은 지우고, 범위 밖 날짜는 422', async () => {
-  await admin.query(`UPDATE crm.app_device SET capture_daily = $2 WHERE shop_id = $1`,
+test('수집 진단: 증분을 더하고(204), 같은 키 재전송은 다시 안 더하고, 14일 지난 날은 지운다', async () => {
+  await admin.query('UPDATE crm.app_device SET capture_daily = $2 WHERE shop_id = $1',
     [shopA, { [kstDay(-20)]: { 'capture.notification:sent': { seen: 1, dropped: 0, sent: 1 } } }]);
   const today = kstDay(0);
-  const first = await call('POST', 'diagnostics', { day: today, counts: [
+  const idem = randomUUID();
+  const firstBody = { day: today, counts: [
     { category: 'capture.notification', reasonCode: 'sent', seen: 5, dropped: 1, sent: 4 },
     { category: 'capture.rcs', reasonCode: 'otp_or_bank', seen: 2, dropped: 2, sent: 0 },
-  ] });
+  ] };
+  const first = await call('POST', 'diagnostics', firstBody, { idem });
   assert.deepEqual([first.status, first.body], [204, null]);
+  assert.equal((await call('POST', 'diagnostics', firstBody, { idem })).status, 204, '같은 키·같은 본문 재전송');
+  const reused = await call('POST', 'diagnostics', { day: today, counts: [{ category: 'a', reasonCode: 'b', seen: 1, dropped: 0, sent: 1 }] }, { idem });
+  assert.deepEqual([reused.status, reused.body.code], [422, 'IDEMPOTENCY_KEY_REUSED']);
   await call('POST', 'diagnostics', { day: today, counts: [{ category: 'capture.notification', reasonCode: 'sent', seen: 9, dropped: 1, sent: 8 }] });
   assert.deepEqual((await device()).capture_daily, { [today]: {
-    'capture.notification:sent': { seen: 9, dropped: 1, sent: 8 }, 'capture.rcs:otp_or_bank': { seen: 2, dropped: 2, sent: 0 },
+    'capture.notification:sent': { seen: 14, dropped: 2, sent: 12 }, 'capture.rcs:otp_or_bank': { seen: 2, dropped: 2, sent: 0 },
   } });
+  // 같은 값이라도 새 키면 한 번 더, 같은 요청 안의 같은 칸도 더한다.
+  await call('POST', 'diagnostics', { day: today, counts: [
+    { category: 'capture.rcs', reasonCode: 'otp_or_bank', seen: 2, dropped: 2, sent: 0 },
+    { category: 'capture.rcs', reasonCode: 'otp_or_bank', seen: 1, dropped: 1, sent: 0 },
+  ] });
+  assert.deepEqual((await device()).capture_daily[today]['capture.rcs:otp_or_bank'], { seen: 5, dropped: 5, sent: 0 });
+  assert.equal((await device(shopB)).capture_daily && Object.keys((await device(shopB)).capture_daily).length, 0, '다른 매장 기기는 그대로');
+});
+
+test('수집 진단: 동시 두 키도 둘 다 더한다, 100행까지·101행은 422, 범위 밖·없는 날짜는 422', async () => {
+  const today = kstDay(0);
+  const inc = { day: today, counts: [{ category: 'capture.share', reasonCode: 'sent', seen: 1, dropped: 0, sent: 1 }] };
+  await Promise.all([call('POST', 'diagnostics', inc), call('POST', 'diagnostics', inc)]);
+  assert.deepEqual((await device()).capture_daily[today]['capture.share:sent'], { seen: 2, dropped: 0, sent: 2 });
+  const rows = (n) => Array.from({ length: n }, (_, i) => ({ category: 'capture.bulk', reasonCode: `r${i}`, seen: 1, dropped: 0, sent: 1 }));
+  assert.equal((await call('POST', 'diagnostics', { day: today, counts: rows(100) })).status, 204);
+  assert.equal((await call('POST', 'diagnostics', { day: today, counts: rows(101) })).status, 422);
   const old = await call('POST', 'diagnostics', { day: kstDay(-15), counts: [{ category: 'a', reasonCode: 'b', seen: 1, dropped: 0, sent: 1 }] });
   assert.deepEqual([old.status, old.body.details.fields], [422, [{ field: 'day', code: 'OUT_OF_RANGE' }]]);
+  const bad = await call('POST', 'diagnostics', { day: '2026-02-31', counts: [{ category: 'a', reasonCode: 'b', seen: 1, dropped: 0, sent: 1 }] });
+  assert.deepEqual([bad.status, bad.body.details.fields], [422, [{ field: 'day', code: 'INVALID' }]]);
   assert.equal((await call('POST', 'diagnostics', { day: today, counts: [{ category: '수집', reasonCode: 'b', seen: 1, dropped: 0, sent: 1 }] })).status, 422);
   assert.equal((await call('POST', 'diagnostics', { day: today, counts: [] })).status, 422);
+});
+
+test('달력 날짜 검사: 없는 날·평년 2월 29일은 아니고, 윤년 2월 29일은 맞다', () => {
+  assert.equal(isCalendarDay('2026-02-31'), false);
+  assert.equal(isCalendarDay('2026-02-29'), false);
+  assert.equal(isCalendarDay('2028-02-29'), true);
+  assert.equal(isCalendarDay('2026-12-17'), true);
+  assert.equal(isCalendarDay('2026-1-7'), false);
 });
 
 test('정책: 서버 설정에서 읽고, 매장 스위치는 적힌 매장만 켜진다', async () => {

@@ -102,7 +102,7 @@ export interface AppHeartbeatResponse {
   advice: ('show_chat_plus_off_guide' | 'update_available' | 'relogin_required')[];
 }
 
-/** POST /api/app/diagnostics — 그날(매장 날짜) 누적 건수. 같은 분류·사유는 마지막 값으로 바뀐다. 성공은 204. */
+/** POST /api/app/diagnostics — 앞서 성공한 전송 이후의 증분. 그날(매장 날짜) 분류·사유마다 더한다. 같은 키 재전송은 다시 더하지 않는다. 성공은 204. */
 export interface AppDiagnostics {
   day: string;
   counts: { category: string; reasonCode: string; seen: number; dropped: number; sent: number }[];

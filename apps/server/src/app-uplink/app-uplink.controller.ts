@@ -47,7 +47,7 @@ export class AppUplinkController {
       (client) => saveHeartbeat(client, shopId, sessionId ?? null, body, appPolicy(shopId)));
   }
 
-  /** 그날 누적 건수로 바꾼다. 본문 없는 204. */
+  /** 그날 칸에 증분을 더한다. 본문 없는 204. 같은 키 재전송은 처음 결과(204)를 돌려주고 다시 더하지 않는다. */
   @Post('diagnostics')
   @JsonRepresentation()
   async diagnostics(@Req() request: Request, @Body() body: unknown, @Res({ passthrough: true }) response: WriteResponse) {

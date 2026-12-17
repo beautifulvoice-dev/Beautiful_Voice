@@ -37,15 +37,18 @@ export async function saveHeartbeat(
     SELECT count(*)::int AS n FROM crm.action_cards
      WHERE shop_id = $1 AND status = 'pending' AND available_at <= clock_timestamp()
        AND (expires_at IS NULL OR expires_at > clock_timestamp())`, [shopId]);
-  // ASSUMPTION: 지시는 정책에서 바로 나오는 update_available만 낸다. 채팅+ 끄기 안내·재로그인 지시의 조건은 #297에서 정한다.
+  // 지시는 정책에서 바로 나오는 update_available만 낸다(#297 답변). 이력은 두지 않고 기기별 최신 상태만 칸에 둔다.
   const advice: AppHeartbeatResponse['advice'] = policy.latest && beat.versionCode < policy.latest.versionCode ? ['update_available'] : [];
   return { pendingCardCount: count.n, advice };
 }
 
-/** 수집 진단: 그날의 "분류:사유" 건수를 앱이 보낸 값으로 바꾼다(앱은 그날 누적을 보낸다). 매장 날짜로 14일 지난 날은 지운다. */
+/**
+ * 수집 진단: 앱은 앞서 성공한 전송 이후의 증분을 보낸다(#309 PM 보완). 그날(매장 날짜) "분류:사유"마다 세 건수를 더한다.
+ * 같은 요청 안의 같은 칸도 더한다. 같은 멱등 키의 재전송은 idempotentWrite가 처음 결과를 돌려줘 다시 더하지 않는다.
+ * 매장 날짜로 14일 지난 날은 지운다.
+ */
 export async function saveDiagnostics(client: PoolClient, shopId: string, sessionId: string | null, body: unknown): Promise<void> {
   const { day, counts } = parseDiagnostics(body);
-  const entries = Object.fromEntries(counts.map((c) => [`${c.category}:${c.reasonCode}`, { seen: c.seen, dropped: c.dropped, sent: c.sent }]));
   const { rows: [device] } = await client.query<{ fresh: boolean }>(`
     SELECT $3::date BETWEEN today - $4::int + 1 AND today + 1 AS fresh
       FROM crm.app_device d JOIN crm.shop s ON s.id = d.shop_id,
@@ -58,10 +61,20 @@ export async function saveDiagnostics(client: PoolClient, shopId: string, sessio
     UPDATE crm.app_device d
        SET capture_daily = (
          SELECT coalesce(jsonb_object_agg(key, value), '{}'::jsonb)
-           FROM jsonb_each(d.capture_daily || jsonb_build_object($3::text, coalesce(d.capture_daily -> $3, '{}'::jsonb) || $4::jsonb))
+           FROM jsonb_each(d.capture_daily || jsonb_build_object($3::text, (
+             SELECT coalesce(jsonb_object_agg(k, jsonb_build_object('seen', seen, 'dropped', dropped, 'sent', sent)), '{}'::jsonb)
+               FROM (SELECT k, sum(seen) AS seen, sum(dropped) AS dropped, sum(sent) AS sent
+                       FROM (SELECT key AS k, (value->>'seen')::bigint AS seen, (value->>'dropped')::bigint AS dropped,
+                                    (value->>'sent')::bigint AS sent
+                               FROM jsonb_each(coalesce(d.capture_daily -> ($3::text), '{}'::jsonb))
+                             UNION ALL
+                             SELECT category || ':' || "reasonCode", seen, dropped, sent
+                               FROM jsonb_to_recordset($4::jsonb)
+                                 AS x(category text, "reasonCode" text, seen bigint, dropped bigint, sent bigint)) samples
+                      GROUP BY k) per_key)))
           WHERE key::date > (clock_timestamp() AT TIME ZONE coalesce(s.timezone, 'Asia/Seoul'))::date - $5::int)
       FROM crm.shop s
-     WHERE s.id = d.shop_id AND d.shop_id = $1 AND d.session_id = $2`, [shopId, sessionId, day, entries, KEEP_DAYS])
+     WHERE s.id = d.shop_id AND d.shop_id = $1 AND d.session_id = $2`, [shopId, sessionId, day, JSON.stringify(counts), KEEP_DAYS])
     .catch((error: { code?: string; constraint?: string }) => {
       // 14일 치가 64KB(057 칸 한도)를 넘으면 그 요청만 거절한다 — 앱이 분류·사유를 너무 많이 만든 것이다.
       if (error.code !== '23514' || error.constraint !== 'app_device_capture_daily_check') throw error;
@@ -116,7 +129,7 @@ function parseHeartbeat(body: unknown): AppHeartbeat {
 function parseDiagnostics(body: unknown): AppDiagnostics {
   const errors: FieldError[] = [];
   if (!isObject(body) || !onlyKeys(body, ['day', 'counts'])) throw invalid([{ field: 'body', code: 'INVALID' }]);
-  if (typeof body.day !== 'string' || !DAY.test(body.day) || Number.isNaN(Date.parse(`${body.day}T00:00:00Z`))) {
+  if (typeof body.day !== 'string' || !isCalendarDay(body.day)) {
     errors.push({ field: 'day', code: 'INVALID' });
   }
   const counts = body.counts;
@@ -132,6 +145,13 @@ function parseDiagnostics(body: unknown): AppDiagnostics {
   }
   if (errors.length > 0) throw invalid(errors);
   return body as unknown as AppDiagnostics;
+}
+
+/** YYYY-MM-DD이고 달력에 있는 날(2026-02-31·평년 2월 29일은 아님). Date.parse의 자동 보정에 기대지 않는다. */
+export function isCalendarDay(day: string): boolean {
+  if (!DAY.test(day)) return false;
+  const ms = Date.parse(`${day}T00:00:00Z`);
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === day;
 }
 
 type Rule = 'bool' | 'count' | 'time' | 'code' | string[];
