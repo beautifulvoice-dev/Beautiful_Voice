@@ -1,11 +1,15 @@
 // A4 판정 작업자 — 받은 글 줄을 집어 선별 → 맥락 → 모델 1회 → 결과 저장까지(에이전트 설계 10-1절 A3·A4).
 // - 집기: 매장마다 received 글(문자·카톡·톡톡)을 25건씩 lease_until(3분)로 잡는다. 기한이 지난 줄은 다시 집는다.
 //   네이버 알림은 네이버 규칙(A8)이, 통화는 통화 연결(A11)이 집는다.
+// - 카카오 1:1은 먼저 같은 방 말풍선을 묶는다(마지막 뒤 30초·첫 수신부터 60초, I-10). 닫힌 묶음은 bundle_id(대표 = 첫 말풍선)를
+//   DB에 남겨 재시작해도 겹치지 않고, 대표만 집어 판정 한 번. 나머지 말풍선은 대표와 같은 상태로 닫히고 같은 카드에 붙는다.
+//   ASSUMPTION: 같은 방 = 같은 번호, 번호가 없으면 같은 표시 이름. 원장이 보낸 카톡(outbound)은 묶지 않는다.
 // - 모델 호출은 트랜잭션 밖에서 끝낸다. 저장할 때 잡은 줄인지 다시 보고, 다른 작업자가 가져갔으면 버린다.
 // - 실패(공급자·형식)는 "예약 무관"으로 닫지 않는다(AC-AGT-8). 3분·10분·30분·2시간·6시간 뒤 다시, 5번째 실패면 failed(DEC-203).
 // - 판정 결과는 inbound_contact.structured에 둔다. 카드를 만들지 맥락으로 둘지는 route(카드 길 정하기, A6)가 같은 트랜잭션에서 정한다.
 // - 기록에는 사유 코드·판·시간만. 손님 글은 넣지 않는다.
 import type { JudgmentResult } from '@bv/contracts/judgment';
+import { readyKakaoBundles } from '@bv/judgment/bundle';
 import { screenContact, type ScreeningFilterReason } from '@bv/judgment/screening';
 import { buildTextJudgmentRequest, readTextJudgmentAnswer, resolveRefersTo, type ResolvedAction, type TextJudgmentRequest } from '@bv/judgment/text';
 import type { PoolClient } from 'pg';
@@ -46,17 +50,38 @@ export class JudgeWorker {
 
   async runShop(shopId: string): Promise<RunSummary> {
     const summary: RunSummary = { picked: 0, judged: 0, closed: 0, retried: 0, failed: 0, lost: 0 };
+    await this.bundleKakao(shopId);
     const ids = await this.db.withShop(shopId, async (client) => (await client.query<{ id: string }>(`
       UPDATE crm.inbound_contact SET lease_until = $2::timestamptz + interval '${LEASE_MS / 1000} seconds'
        WHERE shop_id = $1 AND id IN (
          SELECT id FROM crm.inbound_contact
           WHERE shop_id = $1 AND status = 'received' AND channel IN ('sms', 'kakao', 'naver_talktalk') AND erased_at IS NULL
             AND (lease_until IS NULL OR lease_until < $2) AND (next_attempt_at IS NULL OR next_attempt_at <= $2)
+            AND (channel <> 'kakao' OR direction = 'outbound' OR bundle_id = id)
           ORDER BY occurred_at, id LIMIT ${PICK_LIMIT} FOR UPDATE SKIP LOCKED)
       RETURNING id`, [shopId, this.now()])).rows.map((r) => r.id));
     summary.picked = ids.length;
     for (const id of ids) summary[await this.handle(shopId, id)] += 1;
     return summary;
+  }
+
+  /** 닫힌 카카오 묶음에 bundle_id를 단다. 매장마다 한 작업자만(잠금) — 방 하나가 두 묶음으로 갈리지 않게. */
+  private async bundleKakao(shopId: string): Promise<void> {
+    await this.db.withShop(shopId, async (client) => {
+      await client.query(`SELECT pg_advisory_xact_lock(hashtextextended('crm.kakao-bundle:' || $1::uuid::text, 0))`, [shopId]);
+      const { rows } = await client.query<{ id: string; occurred_at: Date; room: string }>(`
+        SELECT id, occurred_at, coalesce('phone:' || nullif(counterpart_phone, ''), 'label:' || sender_label, 'id:' || id) AS room
+          FROM crm.inbound_contact
+         WHERE shop_id = $1 AND channel = 'kakao' AND direction = 'inbound' AND status = 'received' AND bundle_id IS NULL AND erased_at IS NULL`, [shopId]);
+      const rooms = new Map<string, { id: string; occurredAt: Date }[]>();
+      for (const r of rows) rooms.set(r.room, [...(rooms.get(r.room) ?? []), { id: r.id, occurredAt: r.occurred_at }]);
+      for (const bubbles of rooms.values()) {
+        for (const bundle of readyKakaoBundles(bubbles, this.now())) {
+          await client.query('UPDATE crm.inbound_contact SET bundle_id = $2 WHERE shop_id = $1 AND id = ANY($3::uuid[]) AND bundle_id IS NULL',
+            [shopId, bundle.leadId, bundle.memberIds]);
+        }
+      }
+    });
   }
 
   private async handle(shopId: string, contactId: string): Promise<'judged' | 'closed' | 'retried' | 'failed' | 'lost'> {
@@ -94,11 +119,17 @@ export class JudgeWorker {
       const structured = {
         ruleVersion: request.ruleVersion, judgment: parsed.value,
         summary: parsed.value.actions.length > 0 ? parsed.value.actions.map((a) => a.summary).join(' / ') : null,
-        contextIds: request.contextIds, openItemMap: request.openItemMap,
+        contextIds: [...new Set([...request.contextIds, ...loaded.contact.bundleIds])], openItemMap: request.openItemMap,
         model: { name: answer.model, fallback: answer.fallback, latencyMs: answer.latencyMs, inputTokens: answer.inputTokens, outputTokens: answer.outputTokens },
       };
       await client.query('UPDATE crm.inbound_contact SET structured = $3 WHERE shop_id = $1 AND id = $2', [shopId, contactId, structured]);
       const routed = await this.route(client, shopId, { contact: loaded.contact, result: parsed.value, actions, request });
+      // 묶음의 나머지 말풍선도 대표가 붙은 대기 카드에 근거로 붙인다(붙은 연락은 말소되지 않는다, 058).
+      for (const memberId of loaded.contact.bundleIds.filter((id) => id !== contactId)) {
+        await client.query(`
+          UPDATE crm.action_cards SET contact_ids = contact_ids || $3::uuid
+           WHERE shop_id = $1 AND status = 'pending' AND $2 = ANY(contact_ids) AND NOT ($3 = ANY(contact_ids))`, [shopId, contactId, memberId]);
+      }
       const purge = routed.status === 'structured' ? null : new Date(this.now().getTime() + 72 * HOUR);
       await this.finish(client, shopId, contactId, { status: routed.status, filterReason: routed.filterReason, purgeDueAt: purge });
       await this.log(client, shopId, loaded.contact, routed.status === 'structured' ? 'card' : 'no_card', routed.filterReason, request.ruleVersion, answer.latencyMs);
@@ -114,7 +145,7 @@ export class JudgeWorker {
       await client.query(`
         UPDATE crm.inbound_contact SET judge_attempts = $3, lease_until = NULL, next_attempt_at = $4,
                status = CASE WHEN $5 THEN 'failed' ELSE status END
-         WHERE shop_id = $1 AND id = $2`,
+         WHERE shop_id = $1 AND (id = $2 OR bundle_id = $2) AND status = 'received'`,
       [shopId, contact.id, attempts, last ? null : new Date(this.now().getTime() + RETRY_DELAYS_MS[attempts - 1]!), last]);
       await this.log(client, shopId, contact, 'failed', code === 'missing_api_key' ? 'judge_unavailable' : `judge_${code}`);
       return last ? 'failed' as const : 'retried' as const;
@@ -132,9 +163,9 @@ export class JudgeWorker {
     end: { status: string; filterReason: string | null; purgeDueAt: Date | null }): Promise<boolean> {
     const { rowCount } = await client.query(`
       UPDATE crm.inbound_contact SET status = $3, filter_reason = $4, judged_at = $5, purge_due_at = $6, lease_until = NULL, next_attempt_at = NULL
-       WHERE shop_id = $1 AND id = $2 AND status = 'received' AND erased_at IS NULL`,
+       WHERE shop_id = $1 AND (id = $2 OR bundle_id = $2) AND status = 'received' AND erased_at IS NULL`,
     [shopId, contactId, end.status, end.filterReason, this.now(), end.purgeDueAt]);
-    return rowCount === 1;
+    return (rowCount ?? 0) >= 1;
   }
 
   private log(client: PoolClient, shopId: string, contact: LoadedContact, resultCode: 'card' | 'no_card' | 'failed',

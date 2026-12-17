@@ -5,6 +5,8 @@
 //   네이버 알림은 번호가 없어 다른 연락과 잇지 않는다(설계 4-1). 말소·스팸 등으로 닫힌 글·민감 글은 뺀다.
 //   우리 시스템이 보낸 문자(crm.sms_messages)도 같은 72시간 안에서 넣는다.
 // - 대기 카드·예정 예약(앞으로 14일)·메뉴(별칭 포함)·14일 안 휴무일.
+// - 카카오 묶음(bundle_id = 이 연락)이면 말풍선 글을 받은 순서대로 이어 한 건으로 판정하고, 묶음 말풍선은 앞 연락에 넣지 않는다(I-10).
+import { joinBubbles } from '@bv/judgment/bundle';
 import type { ContactChannel, ContextBundle, OpenCard, OpenCardKind, ThreadEntry } from '@bv/judgment/context';
 import type { ScreeningInput } from '@bv/judgment/screening';
 import type { PoolClient } from 'pg';
@@ -16,6 +18,8 @@ export interface LoadedContact {
   direction: 'inbound' | 'outbound';
   occurredAt: Date;
   judgeAttempts: number;
+  /** 이 판정에 든 연락. 묶음이면 말풍선 모두(대표가 처음), 아니면 자기 하나. */
+  bundleIds: string[];
 }
 
 export interface LoadedContext {
@@ -38,13 +42,15 @@ export async function loadContext(client: PoolClient, shopId: string, contactId:
   const { rows: [row] } = await client.query<{
     id: string; trace_id: string; channel: string; direction: 'inbound' | 'outbound'; raw_text: string | null;
     counterpart_phone: string | null; sender_label: string | null; is_saved_contact: boolean | null;
-    occurred_at: Date; filter_reason: string | null; judge_attempts: number; timezone: string;
+    occurred_at: Date; filter_reason: string | null; judge_attempts: number; timezone: string; bundle_id: string | null;
   }>(`
     SELECT c.id, c.trace_id, c.channel, c.direction, c.raw_text, c.counterpart_phone, c.sender_label, c.is_saved_contact,
-           c.occurred_at, c.filter_reason, c.judge_attempts, s.timezone
+           c.occurred_at, c.filter_reason, c.judge_attempts, s.timezone, c.bundle_id
       FROM crm.inbound_contact c JOIN crm.shop s ON s.id = c.shop_id
      WHERE c.shop_id = $1 AND c.id = $2 AND c.erased_at IS NULL`, [shopId, contactId]);
   if (!row || row.channel === 'call' || row.channel === 'voice' || row.raw_text === null) return null;
+  const { rows: bubbles } = row.bundle_id !== row.id ? { rows: [{ id: row.id, raw_text: row.raw_text }] } : await client.query<{ id: string; raw_text: string | null }>(`
+    SELECT id, raw_text FROM crm.inbound_contact WHERE shop_id = $1 AND bundle_id = $2 AND erased_at IS NULL ORDER BY occurred_at, id`, [shopId, row.id]);
 
   const phone = row.counterpart_phone && row.counterpart_phone !== '' ? row.counterpart_phone : null;
   // 번호 없는 카카오만 표시 이름으로 같은 대화를 찾는다. 그 밖에 번호가 없으면 같은 상대를 정하지 않는다.
@@ -87,7 +93,7 @@ export async function loadContext(client: PoolClient, shopId: string, contactId:
     SELECT x.id, x.occurred_at, x.channel, x.direction, x.raw_text, x.structured->>'summary' AS summary
       FROM crm.inbound_contact x
      WHERE x.shop_id = $1 AND x.id <> $6 AND x.erased_at IS NULL AND x.channel NOT IN ('voice', 'naver')
-       AND x.occurred_at <= $2 AND ${sameParty}
+       AND x.occurred_at <= $2 AND ${sameParty} AND x.bundle_id IS DISTINCT FROM $6
        AND x.status <> 'ignored' AND x.filter_reason IS DISTINCT FROM 'sensitive_redacted'
        AND (x.occurred_at > $2::timestamptz - interval '${THREAD_HOURS} hours' OR x.id = ANY($5::uuid[]))
      ORDER BY x.occurred_at DESC LIMIT 12`, [shopId, row.occurred_at, phone, kakaoLabel, cardContactIds, row.id]);
@@ -110,7 +116,7 @@ export async function loadContext(client: PoolClient, shopId: string, contactId:
                      AND ((k.kind = 'weekly' AND k.weekday = extract(isodow FROM d)) OR (k.kind <> 'weekly' AND d::date BETWEEN k.start_date AND k.end_date)))
      ORDER BY d`, [shopId, row.occurred_at, row.timezone]);
 
-  const text = row.raw_text;
+  const text = joinBubbles(bubbles.flatMap((b) => b.raw_text === null ? [] : [b.raw_text]));
   const entries: ThreadEntry[] = [
     ...thread.map((t): ThreadEntry => ({
       id: t.id, occurredAt: t.occurred_at, channel: t.channel, from: t.direction === 'outbound' ? 'owner' : 'customer',
@@ -125,7 +131,7 @@ export async function loadContext(client: PoolClient, shopId: string, contactId:
   const channel = row.channel as LoadedContact['channel'];
 
   return {
-    contact: { id: row.id, traceId: row.trace_id, channel, direction: row.direction, occurredAt: row.occurred_at, judgeAttempts: row.judge_attempts },
+    contact: { id: row.id, traceId: row.trace_id, channel, direction: row.direction, occurredAt: row.occurred_at, judgeAttempts: row.judge_attempts, bundleIds: bubbles.map((b) => b.id) },
     screening: {
       channel, direction: row.direction, text, senderLabel: row.sender_label,
       sensitiveRedacted: row.filter_reason === 'sensitive_redacted' || SENSITIVE.test(text),

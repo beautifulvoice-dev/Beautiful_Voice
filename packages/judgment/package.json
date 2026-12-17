@@ -13,7 +13,8 @@
     "./text": "./src/text-judgment.ts",
     "./screening": "./src/screening.ts",
     "./routing": "./src/routing.ts",
-    "./when": "./src/when.ts"
+    "./when": "./src/when.ts",
+    "./bundle": "./src/bundle.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
