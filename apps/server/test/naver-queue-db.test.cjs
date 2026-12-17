@@ -94,6 +94,14 @@ test('집기: 연결·동의·쓰기 방식이 맞는 매장만, 한 매장에�
   }
 });
 
+test('쓰기 방식: 기본은 시험 계정만, 실제 매장(live)은 그 방식을 다루는 실행기만 집는다', async (t) => {
+  const live = await shopWith(t, { writeMode: 'live' });
+  const id = await addJob(live);
+  assert.equal(await claimFor(live), null);
+  const job = await claimNaverJob(db, { writeModes: ['live'] });
+  assert.equal(job?.id, id);
+});
+
 test('끝내기: 성공은 결과·막은 칸을 남기고, 판이 바뀐 결과(임대 잃음)는 쓰지 않는다', async (t) => {
   const shopId = await shopWith(t);
   const id = await addJob(shopId);

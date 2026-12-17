@@ -61,20 +61,28 @@ const logResult = (client: PoolClient, job: { id: string; shop_id: string; trace
     actor: 'system', target: { kind: 'naver_job', id: job.id }, reasonCode: reasonCode ?? undefined, elapsedMs,
   });
 
+export interface ClaimOptions {
+  leaseSeconds?: number;
+  /** 이 실행기가 다룰 쓰기 방식. 실제 매장(live)은 실제 화면 절차가 준비된 실행기만 넣는다. */
+  writeModes?: ('test_account' | 'live')[];
+}
+
 /**
  * 집을 수 있는 작업 하나를 실행 중으로 바꿔 돌려준다. 없으면 null.
  * 동의·연결됨·쓰기 방식(off 아님) 세 가지가 맞는 매장만 본다(AC-3-6-3). 기한이 지난 작업은 집지 않고 실패로 끝낸다.
  */
-export async function claimNaverJob(db: SystemDb, leaseSeconds = NAVER_LEASE_SECONDS): Promise<ClaimedNaverJob | null> {
+export async function claimNaverJob(db: SystemDb, options: ClaimOptions = {}): Promise<ClaimedNaverJob | null> {
+  const leaseSeconds = options.leaseSeconds ?? NAVER_LEASE_SECONDS;
+  const writeModes = options.writeModes ?? ['test_account'];
   const candidates = await db.withSystem(async (client) => (await client.query<{ id: string; shop_id: string }>(`
     SELECT j.id, j.shop_id
       FROM crm.naver_job j
       JOIN crm.naver_connection c ON c.shop_id = j.shop_id
      WHERE j.status = 'queued' AND j.next_attempt_at <= clock_timestamp()
-       AND c.status = 'connected' AND c.write_mode <> 'off' AND c.consented_at IS NOT NULL
+       AND c.status = 'connected' AND c.write_mode = ANY($1::text[]) AND c.consented_at IS NOT NULL
        AND NOT EXISTS (SELECT 1 FROM crm.naver_job r WHERE r.shop_id = j.shop_id AND r.status = 'running')
      ORDER BY j.next_attempt_at, j.id
-     LIMIT 20`)).rows);
+     LIMIT 20`, [writeModes])).rows);
 
   for (const candidate of candidates) {
     const claimed = await db.withSystem(async (client) => {
@@ -82,7 +90,8 @@ export async function claimNaverJob(db: SystemDb, leaseSeconds = NAVER_LEASE_SEC
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended('naver_runner:' || $1::text, 0))", [candidate.shop_id]);
       const { rows: [connection] } = await client.query<{ write_mode: 'test_account' | 'live'; state_ref: string; slot_minutes: number }>(`
         SELECT write_mode, state_ref, slot_minutes FROM crm.naver_connection
-         WHERE shop_id = $1 AND status = 'connected' AND write_mode <> 'off' AND consented_at IS NOT NULL`, [candidate.shop_id]);
+         WHERE shop_id = $1 AND status = 'connected' AND write_mode = ANY($2::text[]) AND consented_at IS NOT NULL`,
+      [candidate.shop_id, writeModes]);
       if (!connection) return null;
       const { rows: [busy] } = await client.query(
         "SELECT 1 FROM crm.naver_job WHERE shop_id = $1 AND status = 'running' LIMIT 1", [candidate.shop_id]);
