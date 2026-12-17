@@ -4,12 +4,17 @@
 // - 변경·취소 카드는 대상 예약 스냅샷(@bv/scheduling/booking-target-card TargetSnapshot 모양)을 payload에 담는다.
 // - 카드에 이 연락을 근거로 붙인다(contact_ids, 붙이기만 됨). 붙은 연락은 말소되지 않는다(058).
 import { changeCancelExpiresAt } from '@bv/scheduling/booking-target-card';
+import { decideAutoApply } from '@bv/judgment/auto-apply';
 import { planRoute, type CardMenu, type CardOp, type CardWhen, type RouteAppointment } from '@bv/judgment/routing';
 import type { PoolClient } from 'pg';
-import { createHomeCard, expiresAt, readPayload, type HomeCardPayload } from '../actions/home-cards';
+import { createHomeCard, DEFAULT_DURATION_MIN, expiresAt, readPayload, type HomeCardPayload } from '../actions/home-cards';
+import { AppointmentM1Service, slotWarnings } from '../appointments-m1/appointment-m1.service';
 import { recordFlowEvent } from '../common/action-log';
 import { lockShopWrites } from '../common/shop-lock';
 import type { JudgedContact, RouteJudged } from './judge-worker';
+
+/** 바로 반영도 손 입력·카드 수락과 같은 예약 쓰기 함수로(절대 규칙 3·4). 이 서비스는 주입받는 것이 없다. */
+const appointments = new AppointmentM1Service();
 
 /** 원장이 치운 등록 카드를 같은 시각으로 다시 만들지 않는 기간(K-R6). */
 const DISMISSED_LOOKBACK_DAYS = 14;
@@ -46,11 +51,40 @@ export const writeCards: RouteJudged = async (client, shopId, judged) => {
     dismissedStarts: dismissed.map((d) => new Date(d.start_at)), appointments, menus,
   });
   const receivedAt = who.received_at.toISOString();
-  for (const op of plan.ops) await apply(client, shopId, judged, op, { phone, customerId: who.customer_id, receivedAt });
+  const ops = await autoApply(client, shopId, judged, plan.ops, phone) ? plan.ops.filter((op) => op.op !== 'create_registration') : plan.ops;
+  for (const op of ops) await apply(client, shopId, judged, op, { phone, customerId: who.customer_id, receivedAt });
   return { status: plan.status, filterReason: plan.filterReason };
 };
 
 interface Party { phone: string | null; customerId: string | null; receivedAt: string }
+
+/**
+ * M11 통화 합의 바로 반영(#297 4절, 067). 조건을 다 채우면 카드 대신 예약을 넣고 true. 하나라도 걸리면 false(지금처럼 카드).
+ * 이미 매장 쓰기 잠금 안이라 겹침·영업시간 판정과 저장 사이에 다른 쓰기가 끼지 않는다. 확정 문자는 보내지 않고 사전 안내만(10분 늦춤).
+ * ASSUMPTION: 매장이 담당자 필수(require_staff_selection)면 담당자를 정할 수 없어 카드로 내린다.
+ */
+async function autoApply(client: PoolClient, shopId: string, judged: JudgedContact, ops: readonly CardOp[], phone: string | null): Promise<boolean> {
+  if (judged.contact.channel !== 'call' || phone === null) return false;
+  const { rows: [shop] } = await client.query<{ on: boolean; staff: boolean }>(
+    'SELECT call_agreed_auto_apply AS on, require_staff_selection AS staff FROM crm.shop WHERE id = $1', [shopId]);
+  if (!shop?.on || shop.staff) return false;
+  const { rows: customers } = await client.query<{ id: string }>(
+    'SELECT id FROM crm.customer WHERE shop_id = $1 AND phone = $2 AND active ORDER BY created_at LIMIT 2', [shopId, phone]);
+  const first = ops.find((op) => op.op === 'create_registration');
+  const agreement = first ? judged.actions.find((a) => a.key === first.actionKey)?.agreement ?? null : null;
+  const decision = decideAutoApply({ switchOn: true, channel: 'call', ops, agreement, phoneCustomers: customers.length, now: new Date() });
+  if (!decision.ok) return false;
+  const op = decision.registration;
+  const { rows: [menu] } = op.menuId === null ? { rows: [] } : await client.query<{ duration: number | null; cleanup: number | null }>(
+    'SELECT default_duration_min AS duration, default_cleanup_min AS cleanup FROM crm.menu WHERE shop_id = $1 AND id = $2', [shopId, op.menuId]);
+  const durationMin = op.durationMin ?? menu?.duration ?? DEFAULT_DURATION_MIN;
+  const cleanupMin = menu?.cleanup ?? 0;
+  if ((await slotWarnings(client, shopId, { start: op.startAt!, durationMin, staffId: null, cleanupMin })).length > 0) return false;
+  await appointments.create(client, shopId, {
+    customerId: customers[0]!.id, menuId: op.menuId, staffId: null, startAt: op.startAt!.toISOString(), durationMin, cleanupMin, memo: null,
+  }, 'call', new Date(), { revertible: true, autoAppliedContactId: judged.contact.id });
+  return true;
+}
 
 async function apply(client: PoolClient, shopId: string, judged: JudgedContact, op: CardOp, party: Party): Promise<void> {
   const contactId = judged.contact.id;
