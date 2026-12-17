@@ -9,6 +9,8 @@ import type { PoolClient } from 'pg';
 import { type ChangeCancelPayload } from '../actions/change-cancel-cards';
 import { createHomeCard, expiresAt, readPayload, type HomeCardPayload } from '../actions/home-cards';
 import { recordFlowEvent } from '../common/action-log';
+import { recordCardOutcome } from '../common/card-outcome';
+import type { SourceChannel } from '../common/source-channel';
 import { lockShopWrites } from '../common/shop-lock';
 import type { JudgedContact, RouteJudged } from './judge-worker';
 
@@ -112,7 +114,14 @@ async function apply(client: PoolClient, shopId: string, judged: JudgedContact, 
       const { rowCount } = await client.query(`
         UPDATE crm.action_cards SET status = 'dismissed', dismiss_reason = 'superseded', resolved_at = clock_timestamp()
          WHERE shop_id = $1 AND id = $2 AND status = 'pending' AND kind = 'inquiry'`, [shopId, op.cardId]);
-      if (rowCount) await log(client, shopId, judged, { eventType: 'card.superseded', resultCode: 'superseded' }, op.cardId);
+      // 대체도 결과로 남긴다(분모 밖, ST-M12-22). 사건 card.superseded는 recordCardOutcome이 남긴다.
+      if (rowCount) {
+        const { rows: [old] } = await client.query<{ contact_id: string | null; channel: SourceChannel | null }>(`
+          SELECT a.contact_id, c.channel FROM crm.action_cards a LEFT JOIN crm.inbound_contact c ON c.shop_id = a.shop_id AND c.id = a.contact_id
+           WHERE a.shop_id = $1 AND a.id = $2`, [shopId, op.cardId]);
+        await recordCardOutcome(client, shopId, { cardId: op.cardId, cardKind: 'inquiry', outcome: 'superseded', actor: 'agent',
+          ...(old?.contact_id && old.channel ? { contactId: old.contact_id, channel: old.channel } : {}) });
+      }
     }
   }
 }
@@ -126,7 +135,7 @@ function whenOf(op: CardWhen): { startAt: string | null; timeCheck: { ruleStartA
 }
 
 function log(client: PoolClient, shopId: string, judged: JudgedContact,
-  event: { eventType: 'card.created'; resultCode: 'created' } | { eventType: 'card.superseded'; resultCode: 'superseded' }, cardId: string): Promise<string> {
+  event: { eventType: 'card.created'; resultCode: 'created' }, cardId: string): Promise<string> {
   return recordFlowEvent(client, shopId, judged.contact.traceId, event, {
     actor: 'agent', channel: judged.contact.channel, contactId: judged.contact.id, target: { kind: 'action_card', id: cardId }, ruleVersion: judged.request.ruleVersion,
   });

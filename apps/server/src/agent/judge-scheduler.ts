@@ -1,12 +1,14 @@
 import { Injectable, Logger, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { DatabaseService } from '../database.service';
+import { expireCards } from './card-expirer';
 import { writeCards } from './card-writer';
 import { JudgeWorker } from './judge-worker';
 import { LlmClient, llmTargetsFromEnv } from './llm-client';
 
 // 판정 작업자를 10초마다 돌린다(설계 7절 "작업자가 집기 10초"). 기본은 꺼짐 — BV_AGENT_JUDGE_ENABLED=true이고 모델이 설정돼 있어야 켠다.
 // ASSUMPTION: 판정 모델 ZDR(D4) 확인 전에는 합성 자료가 든 dev 매장에서만 켠다. 이 스케줄러는 그것을 막지 않는다.
-// 집을 매장은 bv_system으로 고른다(received 글이 있는 매장). 판정·카드 쓰기는 매장마다 bv_app + RLS.
+// 같은 차례에 만료 시각이 지난 대기 카드를 먼저 닫는다(card-expirer).
+// 집을 매장은 bv_system으로 고른다(received 글이 있거나 만료할 카드가 있는 매장). 판정·카드 쓰기는 매장마다 bv_app + RLS.
 const TICK_MS = 10_000;
 
 @Injectable()
@@ -40,10 +42,12 @@ export class JudgeScheduler implements OnApplicationBootstrap, OnModuleDestroy {
     this.running = true;
     try {
       const shops = await this.db.withSystem(async (client) => (await client.query<{ shop_id: string }>(
-        "SELECT DISTINCT shop_id FROM crm.inbound_contact WHERE status = 'received' AND erased_at IS NULL")).rows.map((r) => r.shop_id));
+        `SELECT shop_id FROM crm.inbound_contact WHERE status = 'received' AND erased_at IS NULL
+         UNION SELECT shop_id FROM crm.action_cards WHERE status = 'pending' AND expires_at <= clock_timestamp()`)).rows.map((r) => r.shop_id));
       for (const shopId of shops) {
         if (this.stopping) break;
         try {
+          await expireCards(this.db, shopId);
           await this.worker.runShop(shopId);
         } catch {
           // 매장 하나의 실패가 다른 매장을 막지 않는다. 손님 글은 로그에 넣지 않는다.
