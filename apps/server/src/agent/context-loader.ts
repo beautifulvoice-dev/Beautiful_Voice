@@ -1,7 +1,8 @@
 // A4 맥락 불러오기 — 받은 글 한 건의 선별 입력과 모델 맥락(ContextBundle)을 DB에서 모은다(에이전트 설계 4-1·4-2절).
 // 매장 트랜잭션(withShop) 안에서만 부른다. 쿼리마다 shop_id 조건을 단다(RLS가 최종 보장).
 // - 같은 상대: 번호가 있으면 번호(채널 가리지 않음). 번호 없는 카카오는 같은 카카오 표시 이름 대화만(I-11·I-56).
-// - 앞 연락: 최근 72시간 + 그보다 오래됐어도 지금 대기 카드에 이어진 연락(말소 규칙, 056). 말소·스팸 등으로 닫힌 글·민감 글은 뺀다.
+// - 앞 연락: 최근 72시간 + 그보다 오래됐어도 대기 카드·예정 예약에 이어진 연락(말소 규칙, 056·058). 최대 12건.
+//   네이버 알림은 번호가 없어 다른 연락과 잇지 않는다(설계 4-1). 말소·스팸 등으로 닫힌 글·민감 글은 뺀다.
 //   우리 시스템이 보낸 문자(crm.sms_messages)도 같은 72시간 안에서 넣는다.
 // - 대기 카드·예정 예약(앞으로 14일)·메뉴(별칭 포함)·14일 안 휴무일.
 import type { ContactChannel, ContextBundle, OpenCard, OpenCardKind, ThreadEntry } from '@bv/judgment/context';
@@ -65,12 +66,27 @@ export async function loadContext(client: PoolClient, shopId: string, contactId:
        AND (($5::uuid IS NOT NULL AND a.customer_id = $5)
          OR EXISTS (SELECT 1 FROM crm.inbound_contact x WHERE x.shop_id = $1 AND x.id = ANY(a.contact_ids) AND x.id <> $6 AND ${sameParty}))
      ORDER BY a.created_at, a.id`, [shopId, OPEN_KINDS, phone, kakaoLabel, customerId, row.id]);
-  const cardContactIds = cards.flatMap((card) => card.contact_ids);
+  const pendingContactIds = cards.flatMap((card) => card.contact_ids);
+
+  const { rows: appointments } = customerId === null ? { rows: [] } : await client.query<{ id: string; start_at: Date; menu_name: string | null }>(`
+    SELECT a.id, a.start_at, m.name AS menu_name FROM crm.appointment a
+      LEFT JOIN crm.menu m ON m.shop_id = a.shop_id AND m.id = a.menu_id
+     WHERE a.shop_id = $1 AND a.customer_id = $2 AND a.status = 'scheduled'
+       AND a.start_at >= $3::timestamptz - interval '3 hours' AND a.start_at < $3::timestamptz + interval '14 days'
+     ORDER BY a.start_at LIMIT 5`, [shopId, customerId, row.occurred_at]);
+
+  // 예정 예약에 이어진 앞 연락: 그 예약을 만든 카드(수락 결과 outcome_final_ref, 066)·고치려 한 카드(target_appointment_id)의 연락. 처리됐어도 본다. 말소는 카드가 가리키는 연락을 지우지 않는다(058).
+  const { rows: appointmentContacts } = appointments.length === 0 ? { rows: [] } : await client.query<{ id: string }>(`
+    SELECT DISTINCT unnest(contact_ids) AS id FROM crm.action_cards
+     WHERE shop_id = $1 AND (target_appointment_id = ANY($2::uuid[])
+       OR (outcome_final_ref->>'kind' = 'appointment' AND (outcome_final_ref->>'id')::uuid = ANY($2::uuid[])))`,
+  [shopId, appointments.map((a) => a.id)]);
+  const cardContactIds = [...pendingContactIds, ...appointmentContacts.map((c) => c.id)];
 
   const { rows: thread } = await client.query<{ id: string; occurred_at: Date; channel: ContactChannel; direction: string; raw_text: string | null; summary: string | null }>(`
     SELECT x.id, x.occurred_at, x.channel, x.direction, x.raw_text, x.structured->>'summary' AS summary
       FROM crm.inbound_contact x
-     WHERE x.shop_id = $1 AND x.id <> $6 AND x.erased_at IS NULL AND x.channel <> 'voice'
+     WHERE x.shop_id = $1 AND x.id <> $6 AND x.erased_at IS NULL AND x.channel NOT IN ('voice', 'naver')
        AND x.occurred_at <= $2 AND ${sameParty}
        AND x.status <> 'ignored' AND x.filter_reason IS DISTINCT FROM 'sensitive_redacted'
        AND (x.occurred_at > $2::timestamptz - interval '${THREAD_HOURS} hours' OR x.id = ANY($5::uuid[]))
@@ -81,13 +97,6 @@ export async function loadContext(client: PoolClient, shopId: string, contactId:
      WHERE shop_id = $1 AND recipient_phone = $2 AND rendered_body IS NOT NULL AND status IN ('sending', 'sent', 'unknown')
        AND scheduled_at <= $3 AND scheduled_at > $3::timestamptz - interval '${THREAD_HOURS} hours'
      ORDER BY scheduled_at DESC LIMIT 12`, [shopId, phone, row.occurred_at]);
-
-  const { rows: appointments } = customerId === null ? { rows: [] } : await client.query<{ id: string; start_at: Date; menu_name: string | null }>(`
-    SELECT a.id, a.start_at, m.name AS menu_name FROM crm.appointment a
-      LEFT JOIN crm.menu m ON m.shop_id = a.shop_id AND m.id = a.menu_id
-     WHERE a.shop_id = $1 AND a.customer_id = $2 AND a.status = 'scheduled'
-       AND a.start_at >= $3::timestamptz - interval '3 hours' AND a.start_at < $3::timestamptz + interval '14 days'
-     ORDER BY a.start_at LIMIT 5`, [shopId, customerId, row.occurred_at]);
 
   const { rows: menus } = await client.query<{ name: string }>(`
     SELECT name FROM (SELECT name, created_at, id, 0 AS alias FROM crm.menu WHERE shop_id = $1 AND active

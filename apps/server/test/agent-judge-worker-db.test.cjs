@@ -37,7 +37,7 @@ after(async () => {
 });
 
 beforeEach(async () => {
-  for (const table of ['event_log', 'action_cards', 'inbound_contact']) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
+  for (const table of ['event_log', 'action_cards', 'inbound_contact', 'appointment']) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
 });
 
 const contact = (values = {}, shopId = shop) => db.withShop(shopId, (client) => {
@@ -134,6 +134,27 @@ describe('맥락과 함께 모델 1회 — 멘토링 예시', () => {
     assert.equal(r.structured.summary, '대기 카드 시각을 화요일로 변경 요청');
     assert.equal(r.structured.model.name, 'fake-model');
     assert.deepEqual(await events(now), [{ result_code: 'card', reason_code: null, rule_version: 'text-2026-12-18' }]);
+  });
+
+  it('72시간보다 오래된 연락도 예정 예약에 이어져 있으면 맥락에 들어간다 — 이어지지 않은 옛 연락·네이버 알림은 빠진다', async () => {
+    const old = await contact({ occurred_at: hoursAgo(120), raw_text: '다음주 수요일 11시 윤곽관리 예약할게요' });
+    await contact({ occurred_at: hoursAgo(100), raw_text: '이어지지 않은 옛 합성 글' });
+    await contact({ occurred_at: hoursAgo(1), channel: 'naver', raw_text: '네이버 합성 알림' });
+    await admin.query("UPDATE crm.inbound_contact SET status = 'structured', judged_at = now() WHERE shop_id = $1", [shop]);
+    const appointmentId = randomUUID();
+    await admin.query(`INSERT INTO crm.appointment (id, shop_id, customer_id, start_at, duration_min, created_source)
+      VALUES ($1, $2, $3, now() + interval '5 days', 60, 'web_manual')`, [appointmentId, shop, customer]);
+    await admin.query(`INSERT INTO crm.action_cards (shop_id, customer_id, kind, status, resolved_at, available_at, contact_id, contact_ids, expires_at,
+        target_appointment_id, target_seen_version, payload)
+      VALUES ($1, $2, 'booking_change', 'resolved', now(), now(), $3, $4, now() + interval '1 day', $5, 1, $6)`,
+    [shop, customer, old, [old], appointmentId, { summary: '합성 카드', receivedAt: hoursAgo(120).toISOString() }]);
+    const id = await contact({ raw_text: '그 예약 시간 좀 늦출 수 있나요?' });
+    const llm = fakeLlm([(r) => ({ ruleVersion: r.ruleVersion, threadState: 'none', actions: [] })]);
+    await worker(llm).runShop(shop);
+    assert.match(llm.requests[0].user, /윤곽관리 예약할게요/);
+    assert.match(llm.requests[0].user, /b1: 예정 예약/);
+    assert.doesNotMatch(llm.requests[0].user, /이어지지 않은 옛|네이버 합성/);
+    assert.deepEqual((await row(id)).structured.contextIds, [old, id]);
   });
 
   it('할 일이 없으면 route가 정한 대로 맥락으로 남고 요약은 비어 있다 ("5분 늦어요", T-09)', async () => {
