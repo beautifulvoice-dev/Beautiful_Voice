@@ -14,7 +14,8 @@
     "./screening": "./src/screening.ts",
     "./routing": "./src/routing.ts",
     "./when": "./src/when.ts",
-    "./bundle": "./src/bundle.ts"
+    "./bundle": "./src/bundle.ts",
+    "./transcript": "./src/transcript.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
