@@ -67,7 +67,7 @@ test('처음 보는 손님 예약 카드: 고객 id는 비고 카드 값이 계�
     id, status: 'pending', cardVersion: 1, channel: 'sms', receivedAt: card.receivedAt, expiresAt: new Date(startAt).toISOString(),
     summary: '합성 예약 요청', customer: { id: null, name: '합성 손님', phone: '01011112222', hidden: false },
     kind: 'booking_registration', startAt, durationMin: null, menu: null, menuCheck: false, menuText: null, timeCheck: null,
-    warnings: [], quickAcceptable: true,
+    warnings: [], quickAcceptable: true, pastVisit: false,
   });
 });
 

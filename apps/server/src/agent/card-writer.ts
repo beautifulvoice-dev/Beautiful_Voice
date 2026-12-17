@@ -59,6 +59,17 @@ export const writeCards: RouteJudged = async (client, shopId, judged) => {
 interface Party { phone: string | null; customerId: string | null; receivedAt: string }
 
 /**
+ * "다녀간 예약"(AC-AGT-23, DEC-217): 통화에서 합의한 시각이 판정하는 지금 이미 지났다(녹음이 늦게 올라옴).
+ * 등록 카드에 표시만 달고, 만료는 받은 뒤 48시간·수락하면 문자 없이 기록(home-cards·수락).
+ * ASSUMPTION: 기준은 받은 시각이 아니라 판정 시각 — 받은 직후라도 판정이 늦어 지난 시각이면 보통 카드는 곧바로 만료되기 때문.
+ * ASSUMPTION: 통화만. 글로 지난 시각을 말한 것은 날짜 읽기 실수일 수 있어 지금처럼 보통 카드다.
+ */
+function pastVisitOf(judged: JudgedContact, op: Extract<CardOp, { op: 'create_registration' }>): { pastVisit?: true } {
+  return judged.contact.channel === 'call' && op.timeCheck === null && op.startAt !== null && op.startAt.getTime() <= Date.now()
+    ? { pastVisit: true } : {};
+}
+
+/**
  * M11 통화 합의 바로 반영(#297 4절, 067). 조건을 다 채우면 카드 대신 예약을 넣고 true. 하나라도 걸리면 false(지금처럼 카드).
  * 이미 매장 쓰기 잠금 안이라 겹침·영업시간 판정과 저장 사이에 다른 쓰기가 끼지 않는다. 확정 문자는 보내지 않고 사전 안내만(10분 늦춤).
  * ASSUMPTION: 매장이 담당자 필수(require_staff_selection)면 담당자를 정할 수 없어 카드로 내린다.
@@ -94,7 +105,8 @@ async function apply(client: PoolClient, shopId: string, judged: JudgedContact, 
       const common = { summary: op.summary, receivedAt: party.receivedAt, customerName: op.nameHint, customerPhone: party.phone };
       const payload: HomeCardPayload = op.op === 'create_inquiry'
         ? { kind: 'inquiry', ...common, askedStartAt: iso(op.askedStartAt) }
-        : { kind: 'booking_registration', ...common, durationMin: op.durationMin, ...whenOf(op), ...op.menuId === null && op.menuText === null ? noMenu : menuOf(op) };
+        : { kind: 'booking_registration', ...common, durationMin: op.durationMin, ...whenOf(op), ...op.menuId === null && op.menuText === null ? noMenu : menuOf(op),
+          ...pastVisitOf(judged, op) };
       const card = await createHomeCard(client, shopId, { contactId, actionKey: op.actionKey, payload });
       if (card.created) await log(client, shopId, judged, { eventType: 'card.created', resultCode: 'created' }, card.id);
       return;
