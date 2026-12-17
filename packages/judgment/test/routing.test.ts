@@ -138,3 +138,21 @@ describe('planRoute — 설계 6절 표', () => {
     assert.ok(op?.op === 'create_registration' && op.startAt === null && op.timeCheck?.ruleStartAt?.getTime() === at('2026-12-22T15:00').getTime());
   });
 });
+
+describe('상담만 메뉴 (C-R2, AC-AGT-20)', () => {
+  const consult = { id: 'c1', name: '피부 상담', aliases: [] };
+  const care = { id: 'm1', name: '수분 관리', aliases: [] };
+  it('상담 메뉴가 하나면 그 메뉴(메뉴 확인 없음)', () => {
+    assert.deepEqual(matchMenu('상담만', [care, consult]), { menuId: 'c1', menuText: '상담만', menuCheck: false });
+  });
+  it('상담 메뉴가 없으면 메뉴를 비우고 상담 표시', () => {
+    assert.deepEqual(matchMenu('상담', [care]), { menuId: null, menuText: null, menuCheck: false, consult: true });
+  });
+  it('이름이 정확히 같은 메뉴가 먼저, 상담 메뉴가 여럿이면 메뉴 확인', () => {
+    assert.equal(matchMenu('상담', [{ id: 'c0', name: '상담', aliases: [] }, consult]).menuId, 'c0');
+    assert.equal(matchMenu('상담만', [consult, { id: 'c2', name: '두피 상담', aliases: [] }]).menuCheck, true);
+  });
+  it('"상담 후 복부 관리"처럼 시술이 함께면 상담만이 아니다', () => {
+    assert.equal(matchMenu('상담 후 복부 관리', [care]).consult, undefined);
+  });
+});

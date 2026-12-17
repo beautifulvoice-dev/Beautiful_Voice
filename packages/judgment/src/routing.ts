@@ -45,7 +45,8 @@ export interface CardWhen {
   timeCheck: { ruleStartAt: Date | null; modelStartAt: Date | null } | null;
 }
 
-export interface CardMenu { menuId: string | null; menuText: string | null; menuCheck: boolean }
+/** consult: 시술 없이 상담만인데 매장에 상담 메뉴가 없다 — 메뉴는 비우고 메모에 "상담"(C-R2, AC-AGT-20). */
+export interface CardMenu { menuId: string | null; menuText: string | null; menuCheck: boolean; consult?: boolean }
 
 export type CardOp =
   | ({ op: 'create_registration'; actionKey: string; summary: string; nameHint: string | null; durationMin: number | null; changeRequest: boolean } & CardWhen & CardMenu)
@@ -93,8 +94,10 @@ export function planRoute(input: RouteInput): RoutePlan {
 
     if (action.kind === 'booking_create' || (action.kind === 'booking_change' && card?.kind === 'booking_registration')) {
       if (card?.kind === 'booking_registration') {
-        // 대기 등록 카드를 가리키면 그 카드를 고친다(K-R3). 시각이 같으면 근거만 더한다.
-        if (sameInstant(card.startAt, when.startAt) && when.timeCheck === null) refer(card.id, 'same');
+        // 대기 등록 카드를 가리키면 그 카드를 고친다(K-R3). 시각이 같고 메뉴도 말하지 않았으면 근거만 더한다.
+        // 시각이 같아도 메뉴를 새로 말했으면(상담만 포함, AC-AGT-20) 고친다.
+        const menuSaid = menu.menuText !== null || menu.consult === true;
+        if (sameInstant(card.startAt, when.startAt) && when.timeCheck === null && !menuSaid) refer(card.id, 'same');
         else ops.push({ op: 'update_registration', cardId: card.id, summary: action.summary, durationMin: action.durationMin, ...when, ...menu });
         continue;
       }
@@ -188,6 +191,9 @@ export function readCardWhen(action: Pick<JudgmentAction, 'whenText' | 'date' | 
   return { startAt: modelStartAt ?? ruleStartAt, timeCheck: null };
 }
 
+/** 시술 없이 상담만을 뜻하는 시술명(띄어쓰기 뺀 뒤). ASSUMPTION: 모델이 menuHint에 "상담"·"상담만"처럼 적는다. */
+const CONSULT_ONLY = /^(피부|첫|무료)?상담(만|만요|받기|만받기|하기)?$/;
+
 /** 메뉴 맞추기(간단판): 이름·별칭과 띄어쓰기 빼고 같으면 그 메뉴, 이름을 품으면 그 메뉴 + 메뉴 확인, 아니면 적힌 이름만. 5단계 전부는 A5. */
 export function matchMenu(hint: string | null, menus: readonly RouteMenu[]): CardMenu {
   if (hint === null || hint.trim() === '') return { menuId: null, menuText: null, menuCheck: false };
@@ -195,6 +201,12 @@ export function matchMenu(hint: string | null, menus: readonly RouteMenu[]): Car
   const wanted = flat(hint);
   const exact = menus.find((m) => [m.name, ...m.aliases].some((n) => flat(n) === wanted));
   if (exact) return { menuId: exact.id, menuText: hint.trim(), menuCheck: false };
+  // C-R2: 시술 없이 상담만. 이름에 "상담"이 든 메뉴가 하나면 그 메뉴, 없으면 메뉴를 비우고 상담 표시. 여럿이면 아래 보통 맞추기(메뉴 확인).
+  if (CONSULT_ONLY.test(wanted)) {
+    const consults = menus.filter((m) => [m.name, ...m.aliases].some((n) => flat(n).includes('상담')));
+    if (consults.length === 1) return { menuId: consults[0]!.id, menuText: hint.trim(), menuCheck: false };
+    if (consults.length === 0) return { menuId: null, menuText: null, menuCheck: false, consult: true };
+  }
   // 한 글자 이름은 품음 맞추기에 쓰지 않는다(명세 메뉴 ④·⑤).
   const within = menus.filter((m) => [m.name, ...m.aliases].some((n) => flat(n).length > 1 && wanted.includes(flat(n))));
   if (within.length === 1) return { menuId: within[0]!.id, menuText: hint.trim(), menuCheck: true };

@@ -151,7 +151,7 @@ export class HomeCardAcceptService {
     }
     const values = {
       startAt: payload.startAt, durationMin: payload.durationMin, menuId: payload.menuId, menuText: payload.menuText,
-      menuCheck: payload.menuCheck, timeCheck: payload.timeCheck,
+      menuCheck: payload.menuCheck, timeCheck: payload.timeCheck, consult: payload.consult === true,
     };
     const asCustomer = (row: CustomerRow | undefined): AcceptCard['customer'] => (row
       ? { id: row.id, name: row.name, phone: row.phone } : { id: null, name: payload.customerName, phone: payload.customerPhone });
