@@ -55,7 +55,7 @@ export interface AppCall {
   outcome: 'answered' | 'missed' | 'rejected';
   /** 울린 시각. */
   occurredAt: string;
-  /** 통화 길이(밀리초). 부재중은 0. */
+  /** 통화 길이(밀리초). missed·rejected면 서버가 0으로 저장한다. */
   durationMs: number;
   counterpartPhone: string | null;
   senderLabel: string | null;
