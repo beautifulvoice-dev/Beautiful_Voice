@@ -18,6 +18,16 @@ export interface NaverScreenText {
   confirmButton: string;
   confirmDialogTitle: string;
   confirmDialogOk: string;
+  /** 예약 줄의 상태 칸. 버튼 글자(예약 취소 등)와 섞이지 않게 상태는 이 칸에서만 읽는다. */
+  statusCell: string;
+  statusCancelled: string;
+  cancelButton: string;
+  cancelDialogTitle: string;
+  changeButton: string;
+  changeDialogTitle: string;
+  changeDateInput: string;
+  changeTimeInput: string;
+  changeSubmit: string;
   /** 시간 막기 화면(간단 예약 관리). 시각 줄마다 상태 글과 막기·풀기 버튼이 있다. */
   slotListUrl: (adminBaseUrl: string, day: string) => string;
   slotRow: string;
@@ -38,6 +48,15 @@ export const FAKE_ADMIN_TEXT: NaverScreenText = {
   confirmButton: '확정하기',
   confirmDialogTitle: '예약을 확정할까요?',
   confirmDialogOk: '확인',
+  statusCell: '[data-col="status"]',
+  statusCancelled: '취소',
+  cancelButton: '예약 취소',
+  cancelDialogTitle: '예약을 취소할까요?',
+  changeButton: '예약 변경',
+  changeDialogTitle: '예약 시간 변경',
+  changeDateInput: 'input[name="date"]',
+  changeTimeInput: 'input[name="time"]',
+  changeSubmit: '변경하기',
   slotListUrl: (base, day) => `${base}/schedule?date=${day}`,
   slotRow: '[data-row="slot"]',
   slotOpen: '예약 가능',
@@ -104,7 +123,7 @@ export async function runRecipe(ctx: RecipeContext): Promise<{ outcome: NaverJob
     if (ctx.job.kind === 'confirm_request') outcome = await confirmRequest(ctx, text, at, native);
     else if (ctx.job.kind === 'block_time' || ctx.job.kind === 'move_block' || ctx.job.kind === 'release_block') {
       outcome = await syncSlots(ctx, text, at, native);
-    } else return fail(0, 'runner_error', false);
+    } else outcome = await changeOrCancel(ctx, text, at, native);
     return { outcome, info: { recipeVersion: text.recipeVersion, elapsedMs: Date.now() - startedAt } };
   } catch (error) {
     const info = { failedStep: Math.max(step, 1), recipeVersion: text.recipeVersion, elapsedMs: Date.now() - startedAt };
@@ -270,4 +289,85 @@ async function undo(ctx: RecipeContext, text: NaverScreenText, changed: { at: Da
     if (state !== c.to) continue;
     await press(ctx, text, c.at, c.to === 'blocked' ? text.releaseButton : text.blockButton, 0, never);
   }
+}
+
+/**
+ * 네이버에서 온 예약을 바꾸거나 취소(M9-R7·R9). 네이버가 아는 시각(바꾸기는 previous, 취소는 slot)의 확정 예약을 찾는다.
+ * 번호가 있으면 번호로, 없으면 그날 그 시각의 확정 줄로. 정확히 하나일 때만 누른다. 이미 바뀌었거나 취소됐으면 누르지 않는다.
+ */
+async function changeOrCancel(ctx: RecipeContext, text: NaverScreenText, at: (n: number) => void, native: () => boolean): Promise<NaverJobOutcome> {
+  const { page, job } = ctx;
+  const cancel = job.kind === 'cancel_booking';
+  const known = cancel ? job.slotStartAt : job.previousSlotStartAt;
+  if (!known || !job.slotStartAt) return fail(0, 'runner_error', false);
+  const from = dayAndTime(known, ctx.timeZone);
+  const to = dayAndTime(job.slotStartAt, ctx.timeZone);
+  const statusOf = async (row: Locator) => (await row.locator(text.statusCell).innerText()).trim();
+
+  at(1);
+  await page.goto(text.bookingListUrl(ctx.adminBaseUrl, from.day), { waitUntil: 'domcontentloaded' });
+  await guard(page, text, 1, native);
+
+  at(2);
+  const rows = page.locator(text.row);
+  const byRef = job.naverBookingRef ? rows.filter({ hasText: job.naverBookingRef }) : null;
+  const found = byRef ?? rows.filter({ hasText: `${from.day} ${from.time}` });
+  const candidates: Locator[] = [];
+  for (let i = 0; i < await found.count(); i += 1) {
+    const row = found.nth(i);
+    const status = await statusOf(row);
+    if (byRef || status === text.statusConfirmed) candidates.push(row);
+  }
+  if (candidates.length > 1) return fail(2, 'ambiguous', false);
+  const row = candidates[0];
+
+  at(3);
+  if (cancel) {
+    if (!row) return fail(3, 'target_not_found', true);
+    if (await statusOf(row) === text.statusCancelled) return { status: 'succeeded', result: 'already_applied' };
+    if (await statusOf(row) !== text.statusConfirmed) return fail(3, 'target_not_found', false);
+  } else {
+    // 번호로 찾은 줄이 이미 새 시각이면 끝. 번호가 없으면 옛 시각 줄이 없고 새 시각 확정 줄이 하나일 때 끝으로 본다.
+    if (row && (await row.innerText()).includes(`${to.day} ${to.time}`)) return { status: 'succeeded', result: 'already_applied' };
+    if (!row) {
+      if (byRef) return fail(3, 'target_not_found', true);
+      await page.goto(text.bookingListUrl(ctx.adminBaseUrl, to.day), { waitUntil: 'domcontentloaded' });
+      await guard(page, text, 3, native);
+      const moved = page.locator(text.row).filter({ hasText: `${to.day} ${to.time}` });
+      return await moved.count() === 1 ? { status: 'succeeded', result: 'already_applied' } : fail(3, 'target_not_found', true);
+    }
+    if (await statusOf(row) !== text.statusConfirmed) return fail(3, 'target_not_found', false);
+  }
+
+  at(4);
+  const button = row.getByRole('button', { name: cancel ? text.cancelButton : text.changeButton, exact: true });
+  if (await button.count() !== 1) return fail(4, 'target_not_found', false);
+  await guard(page, text, 4, native);
+  await button.click();
+
+  at(5);
+  const title = cancel ? text.cancelDialogTitle : text.changeDialogTitle;
+  const dialog = page.getByRole('dialog').filter({ hasText: title });
+  await dialog.waitFor({ state: 'visible', timeout: 5000 }).catch(() => undefined);
+  await guard(page, text, 5, native, title);
+  if (await dialog.count() !== 1) return fail(5, 'unknown_dialog', false);
+  if (cancel) await dialog.getByRole('button', { name: text.confirmDialogOk, exact: true }).click();
+  else {
+    await dialog.locator(text.changeDateInput).fill(to.day);
+    await dialog.locator(text.changeTimeInput).fill(to.time);
+    await dialog.getByRole('button', { name: text.changeSubmit, exact: true }).click();
+  }
+
+  at(6);
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    await guard(page, text, 6, native);
+    // 바꾼 줄은 옛 시각으로 다시 못 찾으니, 번호(없으면 새 시각)로 다시 찾는다.
+    const done = cancel ? await statusOf(row) === text.statusCancelled
+      : await page.locator(text.row).filter({ hasText: job.naverBookingRef ?? `${to.day} ${to.time}` })
+        .filter({ hasText: `${to.day} ${to.time}` }).count() === 1;
+    if (done) return { status: 'succeeded', result: 'applied' };
+    await page.waitForTimeout(200);
+  }
+  return fail(6, 'verify_failed', true);
 }
