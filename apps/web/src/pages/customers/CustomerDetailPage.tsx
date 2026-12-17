@@ -402,6 +402,45 @@ function InfoSection({ customer: c, collapsible }: { customer: CustomerDetail; c
   );
 }
 
+/** 기록 한 건을 처음에 보여 줄 줄 수(정본 D-172). */
+export const NOTE_FOLD_LINES = 5;
+
+/**
+ * 기록 한 건(정본 D-172): 처음엔 5줄만 보이고 [더 보기]로 펼친다.
+ * 장부에서 옮긴 기록(D-170)은 방문 한 번이 한 줄이라 수십 줄이 될 수 있다 — 지갑 아래가 길게 밀리지 않게.
+ * 적은 줄이 5줄을 넘거나, 줄은 적어도 화면에서 감겨 5줄을 넘으면(긴 한 문단) 접는다.
+ */
+function NoteText({ content }: { content: string }) {
+  const [open, setOpen] = useState(false);
+  const [wrapsOver, setWrapsOver] = useState(false);
+  const ref = useRef<HTMLSpanElement>(null);
+  const manyLines = content.split('\n').length > NOTE_FOLD_LINES;
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || open) return;
+    const measure = () => setWrapsOver(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    // 창 너비가 바뀌면 같은 글도 감기는 줄 수가 달라진다 — 그때 다시 잰다.
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [content, open]);
+  const foldable = manyLines || wrapsOver;
+  return (
+    <>
+      <span ref={ref} className={`text-[15px] font-semibold whitespace-pre-line text-ink ${open ? '' : 'line-clamp-5'}`}>
+        {content}
+      </span>
+      {foldable && (
+        <button type="button" aria-expanded={open} className="self-start text-sm font-semibold text-brand-text" onClick={() => setOpen((v) => !v)}>
+          {open ? '접기' : '더 보기'}
+        </button>
+      )}
+    </>
+  );
+}
+
 /**
  * 기록 사항(rev.3.1 §4.1, 디자인 §3.5 D-4 "강조 기록 사항"): 덮어쓰지 않고 쌓는다, 최신순.
  * 내용은 15px로 강조, 아래 쓴 날짜·시각. 같은 내용 재전송은 같은 키(응답 유실 뒤 두 번 쌓이지 않게).
@@ -505,7 +544,7 @@ function NotesCard({ customerId }: { customerId: string }) {
         <ul className="flex flex-col divide-y divide-line">
           {items.map((n) => (
             <li key={n.id} className="flex flex-col gap-1 py-3 first:pt-0">
-              <span className="text-[15px] font-semibold whitespace-pre-line text-ink">{n.content}</span>
+              <NoteText content={n.content} />
               <span className="text-sm text-ink-soft tabular-nums">{formatNoteTime(n.createdAt)}</span>
             </li>
           ))}

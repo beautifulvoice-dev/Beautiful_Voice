@@ -195,7 +195,7 @@ async function orLoginError<T extends { url: string } | void>(work: () => T | Pr
   }
 }
 
-function requireSameOrigin(request: IncomingMessage): void {
+export function requireSameOrigin(request: IncomingMessage): void {
   const origin = new URL(requireConfig().redirectUri).origin;
   if (request.headers.origin !== origin) throw new ApiError(403, 'INVALID_ORIGIN', '허용되지 않은 요청입니다.');
 }
