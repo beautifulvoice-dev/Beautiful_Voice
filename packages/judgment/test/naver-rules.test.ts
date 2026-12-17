@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { readNaverNotification } from '../src/naver-rules.ts';
+
+// 합성 이름·시술만.
+const at = new Date('2026-12-15T03:00:00Z'); // 12/15 12:00 KST
+
+describe('네이버 알림 규칙 읽기', () => {
+  it('본문 꼴 확정: 이름·시술·시각(KST → UTC)', () => {
+    assert.deepEqual(readNaverNotification('네이버 예약', '합성손님님, 젤네일, 2026.12.21.(월) 오후 6:00, 새로운 예약이 확정되었습니다.', at),
+      { result: 'slot', kind: 'confirmed', name: '합성손님', menu: '젤네일', startAt: '2026-12-21T09:00:00.000Z' });
+  });
+
+  it('신청 꼴과 제목 "예약신청"', () => {
+    const r = readNaverNotification('예약신청', '가나다님, 속눈썹 펌, 2026.12.20.(일) 오전 10:30, 새로운 예약이 접수되었습니다.', at);
+    assert.equal(r.result === 'slot' && r.kind, 'request');
+    assert.equal(r.result === 'slot' && r.startAt, '2026-12-20T01:30:00.000Z');
+  });
+
+  it('[예약확정] 해 없는 날짜는 가장 가까운 해, 이름 없음', () => {
+    const r = readNaverNotification('스마트플레이스', '[예약확정] 12월 21일 (월) 오후 06:00 젤네일', at);
+    assert.deepEqual(r, { result: 'slot', kind: 'confirmed', name: null, menu: null, startAt: '2026-12-21T09:00:00.000Z' });
+    const jan = readNaverNotification('스마트플레이스', '[예약확정] 1월 3일 (토) 오후 2:00', at);
+    assert.equal(jan.result === 'slot' && jan.startAt, '2027-01-03T05:00:00.000Z');
+  });
+
+  it('받은 날에서 180일 넘게 떨어지면 읽기 실패(#111-10)', () => {
+    assert.deepEqual(readNaverNotification('', '합성님, 커트, 2027.08.01. 오후 1:00, 새로운 예약이 확정되었습니다.', at), { result: 'unknown', why: 'far_date' });
+  });
+
+  it('변경·취소 꼴', () => {
+    const c = readNaverNotification('', '합성님, 커트, 2026.12.22.(화) 오후 3:00, 예약이 취소되었습니다.', at);
+    assert.equal(c.result === 'slot' && c.kind, 'cancelled');
+    const ch = readNaverNotification('', '합성님, 커트, 2026.12.23. 15:00, 예약이 변경되었습니다.', at);
+    assert.equal(ch.result === 'slot' && ch.startAt, '2026-12-23T06:00:00.000Z');
+  });
+
+  it('날짜·시각 없으면 no_slot, 종류 없는 날짜 글·잘못된 날짜는 unknown', () => {
+    assert.deepEqual(readNaverNotification('스마트플레이스', '부재중 콜이 있습니다.', at), { result: 'no_slot' });
+    assert.deepEqual(readNaverNotification('', '12월 21일 오후 6:00 이벤트 안내', at), { result: 'unknown', why: 'no_kind' });
+    assert.deepEqual(readNaverNotification('', '[예약확정] 2월 30일 오후 1:00', at), { result: 'unknown', why: 'bad_date' });
+    assert.deepEqual(readNaverNotification('', '[예약확정] 날짜는 곧 알려드려요', at), { result: 'unknown', why: 'bad_date' });
+  });
+});
