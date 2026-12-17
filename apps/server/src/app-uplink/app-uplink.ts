@@ -4,6 +4,7 @@ import type {
 import { createHmac } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { ApiError } from '../common/api-error';
+import { lockShopWrites } from '../common/shop-lock';
 
 // 앱 수집 올리기(#297 가4·가5, app-uplink.openapi.yaml). 받은 것은 crm.inbound_contact(049·056)에 한 줄씩 넣는다.
 // 원본 칸은 넣은 뒤 못 바꾸므로 DB 검사와 같은 규칙을 먼저 본다 — 한 건이 DB에서 깨지면 묶음 전체가 되돌려지기 때문이다.
@@ -66,14 +67,17 @@ export function parseCall(body: unknown, now: number): Row {
     'counterpartPhone', 'senderLabel', 'isSavedContact'])) throw invalid([{ field: 'body', code: 'INVALID' }]);
   const call = body as Partial<AppCall>;
   const base = common(call, 'body', errors);
-  // ASSUMPTION: outcome(받음·부재중·거절)은 칸이 없어 검사만 한다. 부재중·거절은 길이 0으로 남는다(#297 질문으로 확인).
-  oneOf(call.outcome, OUTCOMES, 'outcome', errors);
+  // outcome은 칸 없이 검사만 한다(#297 답변). 부재중·거절은 길이 0, 녹음 없음으로 남는다.
+  const outcome = oneOf(call.outcome, OUTCOMES, 'outcome', errors);
   const durationMs = call.durationMs;
   if (typeof durationMs !== 'number' || !Number.isInteger(durationMs) || durationMs < 0 || durationMs > MAX_CALL_MS) {
     errors.push({ field: 'durationMs', code: 'INVALID' });
   }
   if (errors.length > 0 || !base) throw invalid(errors);
-  const row: Row = { ...base, channel: 'call', transport: null, capturePath: 'call_event', text: null, durationMs: durationMs as number };
+  const row: Row = {
+    ...base, channel: 'call', transport: null, capturePath: 'call_event', text: null,
+    durationMs: outcome === 'answered' ? durationMs as number : 0,
+  };
   row.rejectCode = rejectCode(row, now);
   return row;
 }
@@ -82,12 +86,15 @@ export function parseCall(body: unknown, now: number): Row {
 export async function saveContacts(
   client: PoolClient, shopId: string, sessionId: string | null, rows: Row[], dedupeKey: Buffer | null,
 ): Promise<AppContactsResponse> {
+  // 조회 뒤 넣기 사이에 다른 요청(다른 키·다른 길)이 같은 글을 넣지 못하게 매장 쓰기 잠금 안에서 한다.
+  await lockShopWrites(client, shopId);
   const results: Uploaded[] = [];
   for (const row of rows) results.push(await save(client, shopId, sessionId, row, dedupeKey));
   return { results: results.map(stripEmptyCode) };
 }
 
 export async function saveCall(client: PoolClient, shopId: string, sessionId: string | null, row: Row): Promise<AppCallResponse> {
+  await lockShopWrites(client, shopId);
   const { result, contactId, rejectCode } = await save(client, shopId, sessionId, row, null);
   return stripEmptyCode({ result, contactId, rejectCode });
 }
@@ -101,10 +108,14 @@ export function shopDedupeKey(shopId: string, secret = process.env.BV_CONTACT_DE
   return createHmac('sha256', secret).update(`inbound-contact-dedupe:${shopId}`).digest();
 }
 
-/** 같은 글의 지문: 방향·채널·상대(번호, 없으면 표시 이름)·다듬은 본문·180초 칸. 칸 경계를 넘는 것은 앞뒤 칸으로 찾는다. */
-export function dedupeHmacs(key: Buffer, row: Row): { own: Buffer; neighbors: Buffer[] } {
+/**
+ * 같은 글의 지문: 방향·채널·상대(번호, 없으면 표시 이름)·다듬은 본문·180초 칸. 칸 경계를 넘는 것은 앞뒤 칸으로 찾고,
+ * 실제 시각 차이(±180초)로 한 번 더 거른다. 번호도 이름도 없는 글(익명)은 지문을 만들지 않는다 — 다른 사람의 같은 글을 합치지 않게.
+ */
+export function dedupeHmacs(key: Buffer, row: Row): { own: Buffer; neighbors: Buffer[] } | null {
+  if (row.phone === null && row.label === null) return null;
   const slot = Math.floor(Date.parse(row.occurredAt) / DEDUPE_WINDOW_MS);
-  const who = row.phone ?? `label:${row.label ?? ''}`;
+  const who = row.phone ?? `label:${row.label}`;
   const body = (row.text ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
   const mac = (s: number) => createHmac('sha256', key).update([row.direction, row.channel, who, body, s].join('\u0000')).digest();
   return { own: mac(slot), neighbors: [mac(slot - 1), mac(slot + 1)] };
@@ -117,7 +128,7 @@ async function save(client: PoolClient, shopId: string, sessionId: string | null
   if (known) return known;
   const hmacs = key && row.text !== null ? dedupeHmacs(key, row) : null;
   if (hmacs) {
-    const same = await findByHmac(client, shopId, id, [hmacs.own, ...hmacs.neighbors]);
+    const same = await findByHmac(client, shopId, id, [hmacs.own, ...hmacs.neighbors], row.occurredAt);
     if (same) return same;
   }
   const { rows: [inserted] } = await client.query<{ id: string }>(`
@@ -131,7 +142,7 @@ async function save(client: PoolClient, shopId: string, sessionId: string | null
   if (inserted) return { clientContactId: id, result: 'accepted', contactId: inserted.id };
   // 다른 요청이 같은 키·같은 글을 먼저 넣었다(동시 재전송). 그 줄을 다시 찾는다.
   return await findByClientId(client, shopId, id)
-    ?? (hmacs && await findByHmac(client, shopId, id, [hmacs.own]))
+    ?? (hmacs && await findByHmac(client, shopId, id, [hmacs.own], row.occurredAt))
     ?? { clientContactId: id, result: 'duplicate', contactId: null };
 }
 
@@ -142,10 +153,14 @@ async function findByClientId(client: PoolClient, shopId: string, clientContactI
   return row ? known(clientContactId, row) : null;
 }
 
-async function findByHmac(client: PoolClient, shopId: string, clientContactId: string, hmacs: Buffer[]): Promise<Uploaded | null> {
+async function findByHmac(
+  client: PoolClient, shopId: string, clientContactId: string, hmacs: Buffer[], occurredAt: string,
+): Promise<Uploaded | null> {
   const { rows: [row] } = await client.query<{ id: string; erased: boolean }>(
     `SELECT id, erased_at IS NOT NULL AS erased FROM crm.inbound_contact
-      WHERE shop_id = $1 AND dedupe_hmac = ANY($2::bytea[]) ORDER BY received_at LIMIT 1`, [shopId, hmacs]);
+      WHERE shop_id = $1 AND dedupe_hmac = ANY($2::bytea[])
+        AND occurred_at BETWEEN $3::timestamptz - interval '180 seconds' AND $3::timestamptz + interval '180 seconds'
+      ORDER BY received_at LIMIT 1`, [shopId, hmacs, occurredAt]);
   return row ? known(clientContactId, row) : null;
 }
 

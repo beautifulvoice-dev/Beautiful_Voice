@@ -3,7 +3,7 @@ require('reflect-metadata');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { test, before, after } = require('node:test');
-const { Module } = require('@nestjs/common');
+const { Controller, Get, Module, UseGuards } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const { Client } = require('pg');
 const { DatabaseService } = require('../dist/database.service.js');
@@ -11,13 +11,15 @@ const { ApiExceptionFilter } = require('../dist/common/api-exception.filter.js')
 const { useImportBodyLimit } = require('../dist/common/import-body-limit.js');
 const { AppUplinkController } = require('../dist/app-uplink/app-uplink.controller.js');
 const { RECORDING_STORE } = require('../dist/app-uplink/recording-store.js');
-const { APP_SESSION_PURPOSE, signCookie } = require('../dist/owner-session.js');
+const { APP_SESSION_PURPOSE, hashSessionToken, newSessionToken, signCookie } = require('../dist/owner-session.js');
+const { OwnerSessionGuard } = require('../dist/common/owner-shop.guard.js');
 
 const SECRET = 'cd'.repeat(32);
 const env = {
   KAKAO_CLIENT_ID: 'test-app', KAKAO_CLIENT_SECRET: 'test-secret',
   KAKAO_REDIRECT_URI: 'https://example.test/api/auth/kakao/callback', BV_SESSION_SECRET: SECRET,
-  BV_OWNER_CONSENT_VERSION: undefined, BV_OWNER_CONSENT_TEXT: undefined, BV_CONTACT_DEDUPE_KEY: 'synthetic-dedupe-key',
+  // 동의 설정을 켠다(아무도 동의하지 않음): 앱 수집은 그래도 되고(D-131), 일반 CRM은 막힌다.
+  BV_OWNER_CONSENT_VERSION: 'synthetic-consent-v1', BV_OWNER_CONSENT_TEXT: '[합성] 동의 문서', BV_CONTACT_DEDUPE_KEY: 'synthetic-dedupe-key',
 };
 const savedEnv = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
 const admin = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
@@ -38,8 +40,13 @@ before(async () => {
   await admin.connect();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic uplink A'), ($2, 'Synthetic uplink B')", [shopA, shopB]);
   await admin.query('INSERT INTO crm.shop_member (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
+  // 일반 CRM 주소 하나(동의 검사가 남아 있는지 보려는 시험용).
+  class CrmProbe { ok() { return { ok: true }; } }
+  Get('ok')(CrmProbe.prototype, 'ok', Object.getOwnPropertyDescriptor(CrmProbe.prototype, 'ok'));
+  UseGuards(OwnerSessionGuard)(CrmProbe);
+  Controller('api/probe')(CrmProbe);
   class TestModule {}
-  Module({ controllers: [AppUplinkController], providers: [DatabaseService, { provide: RECORDING_STORE, useValue: { put: async () => {} } }] })(TestModule);
+  Module({ controllers: [AppUplinkController, CrmProbe], providers: [DatabaseService, { provide: RECORDING_STORE, useValue: { put: async () => {} } }] })(TestModule);
   app = await NestFactory.create(TestModule, { logger: false });
   useImportBodyLimit(app);
   app.useGlobalFilters(new ApiExceptionFilter());
@@ -50,7 +57,7 @@ before(async () => {
 after(async () => {
   await app?.close();
   try {
-    for (const table of ['idempotency_key', 'event_log', 'inbound_contact', 'shop_member']) {
+    for (const table of ['idempotency_key', 'event_log', 'inbound_contact', 'owner_session', 'shop_member']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
@@ -194,4 +201,60 @@ test('통화: 새로 받으면 201, 다시 오면 200 duplicate, 번호 형식�
   assert.equal((await send('calls', call({ durationMs: -1 }))).status, 422);
   const envelope = await send('calls', call(), { accept: ENVELOPE });
   assert.equal(envelope.body.data.call.result, 'accepted');
+});
+
+test('앱 수집은 동의 전에도 된다(D-131) — 일반 CRM은 그대로 403, 만료·폐기 토큰은 401', async () => {
+  assert.equal((await send('contacts', { contacts: [text()] })).status, 200);
+  assert.equal((await send('calls', call())).status, 201);
+  const crm = await fetch(`${base}/api/probe/ok`, { headers: { Authorization: `Bearer ${bearerA}` } });
+  assert.deepEqual([crm.status, (await crm.json()).code], [403, 'OWNER_CONSENT_REQUIRED']);
+  const expired = signCookie(key, APP_SESSION_PURPOSE, `${userA}:${shopA}`, -60);
+  assert.equal((await send('contacts', { contacts: [text()] }, { bearer: expired })).status, 401);
+  const token = newSessionToken();
+  await admin.query(`INSERT INTO crm.owner_session (shop_id, user_id, surface, token_hash, expires_at, revoked_at, revoke_reason)
+    VALUES ($1, $2, 'app', $3, now() + interval '1 day', now(), 'logout')`, [shopA, userA, hashSessionToken(token)]);
+  assert.equal((await send('contacts', { contacts: [text()] }, { bearer: token })).status, 401);
+  assert.equal((await send('contacts', { contacts: [text()] }, { cookie: cookieA })).status, 403, '웹 쿠키는 앱 경로 403');
+});
+
+test('부재중·거절은 길이 0으로 남고, 받은 통화는 길이를 그대로 둔다', async () => {
+  const missed = call({ outcome: 'missed', durationMs: 12_000 });
+  const rejected = call({ outcome: 'rejected', durationMs: 3_000 });
+  const answered = call({ durationMs: 61_000 });
+  for (const c of [missed, rejected, answered]) assert.equal((await send('calls', c)).status, 201);
+  assert.equal((await row(shopA, missed.clientContactId)).duration_ms, 0);
+  assert.equal((await row(shopA, rejected.clientContactId)).duration_ms, 0);
+  assert.equal((await row(shopA, answered.clientContactId)).duration_ms, 61_000);
+});
+
+test('번호도 이름도 없는 글은 합치지 않는다 — 같은 ID 재전송만 중복', async () => {
+  const anon = (id) => text({ clientContactId: id, channel: 'naver', transport: null, counterpartPhone: null, senderLabel: null, text: '[합성] 예약 확인 부탁드려요' });
+  const [a, b] = [`ntf:${randomUUID()}`, `ntf:${randomUUID()}`];
+  const res = await send('contacts', { contacts: [anon(a), anon(b)] });
+  assert.deepEqual(res.body.results.map((r) => r.result), ['accepted', 'accepted']);
+  assert.equal((await row(shopA, a)).hmac, false);
+  assert.equal((await send('contacts', { contacts: [anon(a)] })).body.results[0].result, 'duplicate');
+});
+
+test('합치기는 실제 시각 차이 180초까지 — 칸 경계를 넘어도 170초는 한 건, 185초는 별건', async () => {
+  const b = Math.floor((Date.now() - 3_600_000) / 180_000) * 180_000;
+  const at = (ms) => new Date(b + ms).toISOString();
+  const same = { counterpartPhone: '01000000277', text: `[합성] 경계 시험 ${randomUUID().slice(0, 6)}` };
+  const first = text({ ...same, occurredAt: at(-10_000) });
+  const near = text({ ...same, clientContactId: `sms:${randomUUID()}`, capturePath: 'sms_inbox', occurredAt: at(160_000) });
+  const far = text({ ...same, clientContactId: `rcs:${randomUUID()}`, capturePath: 'rcs_store', occurredAt: at(175_000) });
+  const r1 = await send('contacts', { contacts: [first] });
+  const r2 = await send('contacts', { contacts: [near] });
+  const r3 = await send('contacts', { contacts: [far] });
+  assert.deepEqual([r1, r2, r3].map((r) => r.body.results[0].result), ['accepted', 'duplicate', 'accepted']);
+  assert.equal(r2.body.results[0].contactId, r1.body.results[0].contactId);
+});
+
+test('다른 키·다른 길로 같은 글이 동시에 와도 한 건만 받는다', async () => {
+  const same = { counterpartPhone: '01000000288', text: `[합성] 동시 시험 ${randomUUID().slice(0, 6)}`, occurredAt: minutesAgo(2) };
+  const results = await Promise.all([
+    send('contacts', { contacts: [text({ ...same })] }),
+    send('contacts', { contacts: [text({ ...same, clientContactId: `sms:${randomUUID()}`, capturePath: 'sms_inbox' })] }),
+  ]);
+  assert.deepEqual(results.map((r) => r.body.results[0].result).sort(), ['accepted', 'duplicate']);
 });
