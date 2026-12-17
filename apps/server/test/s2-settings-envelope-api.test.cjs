@@ -106,7 +106,7 @@ test('E1: 설정 6개는 세션 주소에서 공통 표현을 고르면 200을 �
 
   const rules = assertEnvelope(await call('PUT', `${S}/appointment-rules`, { body: { requireStaffSelection: true } }), 200, ['requireStaffSelection', 'ledgerMoveUntil']);
   assert.equal(rules.requireStaffSelection, true);
-  assert.deepEqual(assertEnvelope(await call('GET', `${S}/appointment-rules`), 200, ['requireStaffSelection', 'ledgerMoveUntil']), { requireStaffSelection: true });
+  assert.deepEqual(assertEnvelope(await call('GET', `${S}/appointment-rules`), 200, ['requireStaffSelection', 'ledgerMoveUntil']), { requireStaffSelection: true, ledgerMoveUntil: null });
 });
 
 test('E2: Accept가 application/json이면 지금 모양 그대로이고, 앱 Bearer도 같은 값이다', async () => {
