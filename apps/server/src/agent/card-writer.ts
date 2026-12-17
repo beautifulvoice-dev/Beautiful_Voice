@@ -6,6 +6,7 @@
 import { changeCancelExpiresAt } from '@bv/scheduling/booking-target-card';
 import { planRoute, type CardMenu, type CardOp, type CardWhen, type RouteAppointment } from '@bv/judgment/routing';
 import type { PoolClient } from 'pg';
+import { type ChangeCancelPayload } from '../actions/change-cancel-cards';
 import { createHomeCard, expiresAt, readPayload, type HomeCardPayload } from '../actions/home-cards';
 import { recordFlowEvent } from '../common/action-log';
 import { lockShopWrites } from '../common/shop-lock';
@@ -87,14 +88,14 @@ async function apply(client: PoolClient, shopId: string, judged: JudgedContact, 
     case 'create_cancel': {
       const snapshot = (a: RouteAppointment) => ({ appointmentId: a.id, version: a.version, startAt: a.startAt.toISOString(), durationMin: a.durationMin, status: a.status, menuId: a.menuId });
       const when = op.op === 'create_change' ? whenOf(op) : { startAt: null, timeCheck: null };
-      const payload = {
+      const payload: ChangeCancelPayload = {
         kind: op.op === 'create_change' ? 'booking_change' : 'booking_cancel', actionKey: op.actionKey, summary: op.summary, receivedAt: party.receivedAt,
         customerPhone: party.phone, target: op.target && snapshot(op.target), candidates: op.candidates.map(snapshot),
         ...when, durationMin: op.op === 'create_change' ? op.durationMin : null, ...(op.op === 'create_change' ? menuOf(op) : noMenu),
       };
       // 만료는 목록·수락과 같은 함수(J4): 취소 = 대상 시각, 변경 = 대상 시각과 새 시각 중 이른 쪽, 후보면 가장 늦은 후보.
       const expires = changeCancelExpiresAt({
-        kind: payload.kind as 'booking_change' | 'booking_cancel', target: op.target && targetOf(op.target), candidates: op.candidates.map(targetOf),
+        kind: payload.kind, target: op.target && targetOf(op.target), candidates: op.candidates.map(targetOf),
         startAt: op.op === 'create_change' ? op.startAt : null, durationMin: payload.durationMin, menuId: payload.menuId,
         timeCheck: op.op === 'create_change' ? op.timeCheck : null,
       });
