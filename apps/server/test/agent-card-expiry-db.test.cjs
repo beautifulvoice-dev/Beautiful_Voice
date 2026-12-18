@@ -6,6 +6,7 @@ const { Client } = require('pg');
 const { DatabaseService } = require('../dist/database.service.js');
 const { createHomeCard, listHomeCards } = require('../dist/actions/home-cards.js');
 const { expireCards } = require('../dist/agent/card-expirer.js');
+const { JudgeScheduler } = require('../dist/agent/judge-scheduler.js');
 
 // A6 카드 만료. 매장·손님·번호는 합성.
 const admin = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
@@ -57,6 +58,23 @@ describe('카드 만료', () => {
     assert.deepEqual(await outcome(expired), { outcome: 'expired', card_kind: 'booking', contact_id: from });
     assert.deepEqual((await events(expired)).map((e) => [e.event_type, e.trace_id]), [['card.expired', from]], '받은 연락에서 시작한 흐름에 붙는다');
     assert.equal(await expireCards(db, shop), 0);
+  });
+
+  it('판정을 꺼 둔 서버에서도 스케줄러가 만료만 돌린다(#326 리뷰)', async (t) => {
+    if (!process.env.DATABASE_SYSTEM_URL?.trim()) return t.skip('DATABASE_SYSTEM_URL 없음');
+    const saved = process.env.BV_AGENT_JUDGE_ENABLED;
+    process.env.BV_AGENT_JUDGE_ENABLED = 'false';
+    const scheduler = new JudgeScheduler(db);
+    try {
+      const expired = await card(-1);
+      scheduler.onApplicationBootstrap();
+      await scheduler.tick(); // 첫 틱이 돌고 있으면 건너뛰므로 끝날 때까지 기다린다
+      for (let i = 0; i < 50 && (await state(expired)).status === 'pending'; i += 1) await new Promise((r) => setTimeout(r, 100));
+      assert.deepEqual(await state(expired), { status: 'dismissed', dismiss_reason: 'expired' });
+    } finally {
+      scheduler.onModuleDestroy();
+      if (saved === undefined) delete process.env.BV_AGENT_JUDGE_ENABLED; else process.env.BV_AGENT_JUDGE_ENABLED = saved;
+    }
   });
 
   it('손 입력 카드(연락 없음)도 닫히고, 결과의 사건은 카드 ID로 묶인다', async () => {
