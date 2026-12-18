@@ -75,9 +75,16 @@ async function autoApply(client: PoolClient, shopId: string, judged: JudgedConta
   if (shop?.staff) return skip('staff_required');
   const { rows: customers } = await client.query<{ id: string }>(
     'SELECT id FROM crm.customer WHERE shop_id = $1 AND phone = $2 AND active ORDER BY created_at LIMIT 2', [shopId, phone]);
+  // 지연·시계 어긋남 판정용 시각(#327 리뷰). 통화 끝 = 앱이 적은 시각 + 길이, 받은 시각은 서버 시계.
+  const { rows: [times] } = await client.query<{ occurred_at: Date; received_at: Date; ended_at: Date }>(`
+    SELECT occurred_at, received_at, occurred_at + make_interval(secs => coalesce(duration_ms, 0) / 1000.0) AS ended_at
+      FROM crm.inbound_contact WHERE shop_id = $1 AND id = $2`, [shopId, judged.contact.id]);
   const agreement = judged.actions.find((a) => a.key === first.actionKey)?.agreement ?? null;
   // 스위치가 꺼져 있어도 판정은 해 두고 이유(switch_off)를 남긴다 — 켜면 무엇이 바로 들어갔을지 본다(#297 그림자 기록).
-  const decision = decideAutoApply({ switchOn: shop?.on === true, channel: 'call', ops, agreement, phoneCustomers: customers.length, now: new Date() });
+  const decision = decideAutoApply({
+    switchOn: shop?.on === true, channel: 'call', ops, agreement, phoneCustomers: customers.length, now: new Date(),
+    callEndedAt: times!.ended_at, occurredAt: times!.occurred_at, receivedAt: times!.received_at,
+  });
   if (!decision.ok) return skip(decision.blockers[0]!);
   const op = decision.registration;
   const { rows: [menu] } = op.menuId === null ? { rows: [] } : await client.query<{ duration: number | null; cleanup: number | null }>(

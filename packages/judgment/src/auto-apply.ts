@@ -15,12 +15,25 @@ export interface AutoApplyInput {
   agreement: 'requested' | 'proposed' | 'agreed' | 'declined' | null;
   /** 이 번호로 찾은 활성 고객 수. 정확히 한 명이어야 한다(이름만 같은 것은 안 됨). */
   phoneCustomers: number;
+  /** 통화가 끝난 시각(occurred_at + duration_ms). 판정이 늦었는지 본다. */
+  callEndedAt: Date;
+  /** 통화가 일어났다는 시각(앱 시계)과 서버가 받은 시각. 앱 시계가 서버보다 빠른지 본다. */
+  occurredAt: Date;
+  receivedAt: Date;
   now: Date;
 }
 
+/**
+ * ADR-0002(2026-11-26 개정): 지연·시계 미동기화면 Tier 1도 확인 카드로(#327 리뷰).
+ * ASSUMPTION: 통화가 끝나고 15분 안에 판정한 것만 바로 반영한다. 받아쓰기·판정 재시도·앱 오프라인 업로드로 늦으면 그 사이 바뀐 사정을 못 본다.
+ * ASSUMPTION: 앱이 적은 통화 시각이 서버가 받은 시각보다 2분 넘게 뒤면 앱 시계가 빠른 것으로 본다. 두 값은 PM 확인 대상.
+ */
+export const AUTO_APPLY_MAX_DELAY_MS = 15 * 60_000;
+export const AUTO_APPLY_MAX_CLOCK_SKEW_MS = 2 * 60_000;
+
 export type AutoApplyBlocker =
   | 'switch_off' | 'not_call' | 'not_single_booking' | 'not_agreed' | 'change_request'
-  | 'time_check' | 'no_start' | 'not_future' | 'menu_check' | 'customer_not_matched';
+  | 'time_check' | 'no_start' | 'not_future' | 'menu_check' | 'customer_not_matched' | 'delayed' | 'clock_skew';
 
 export type AutoApplyDecision = { ok: true; registration: Registration } | { ok: false; blockers: AutoApplyBlocker[] };
 
@@ -40,5 +53,7 @@ export function decideAutoApply(input: AutoApplyInput): AutoApplyDecision {
   if (registration?.startAt && registration.startAt.getTime() <= input.now.getTime()) blockers.push('not_future');
   if (registration && (registration.menuCheck || (registration.menuId === null && registration.menuText !== null))) blockers.push('menu_check');
   if (input.phoneCustomers !== 1) blockers.push('customer_not_matched');
+  if (input.now.getTime() - input.callEndedAt.getTime() > AUTO_APPLY_MAX_DELAY_MS) blockers.push('delayed');
+  if (input.occurredAt.getTime() - input.receivedAt.getTime() > AUTO_APPLY_MAX_CLOCK_SKEW_MS) blockers.push('clock_skew');
   return blockers.length === 0 ? { ok: true, registration: registration! } : { ok: false, blockers };
 }
