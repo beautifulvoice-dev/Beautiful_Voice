@@ -78,6 +78,10 @@ describe('이름 확인(#105)', () => {
     assert.equal(compareNames('합성가람', '합성 가람'), null);
     assert.equal(compareNames('합성가람', '01055580001'), null);
     assert.deepEqual(compareNames('합성가람', ' 합성누리 '), { rosterName: '합성가람', contactName: '합성누리' });
+    // 한 글자는 품는 것으로 치지 않는다 — "김"이 "김철수"를 품어 통과하지 않게(#341 리뷰).
+    assert.deepEqual(compareNames('합', '합성누리'), { rosterName: '합', contactName: '합성누리' });
+    assert.deepEqual(compareNames('합성누리', '합'), { rosterName: '합성누리', contactName: '합' });
+    assert.equal(compareNames('합', ' 합 '), null);
   });
 
   it('AC-AGT-16: 연락처 이름이 다르면 카드에 표시, 바로 수락 안 됨, 고르기 전 수락은 422 NAME_UNCONFIRMED', async () => {
