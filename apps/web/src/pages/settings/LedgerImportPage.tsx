@@ -11,6 +11,7 @@ import { useLedgerImportApi } from '@/features/ledgerImport/api';
 import { COLUMNS, type EditableRow, failedText, importRows, photoProblem, TALLY_OPTIONS, toEditable, toImportCsv } from '@/features/ledgerImport/model';
 import { HttpError } from '@/lib/http';
 import { type RetryKey, useRetryKey } from '@/lib/retryKey';
+import { LedgerMoveSwitch } from './LedgerMoveSwitch';
 
 const STEPS = ['확인', '사진 올리기', '읽은 내용 고치기', '반영'];
 
@@ -90,6 +91,7 @@ export function LedgerImportPage() {
     <div className="flex flex-col gap-4 px-4 pt-6 pb-8 md:px-0 md:pt-0">
       <Link to="/settings" className="text-sm text-ink-soft md:hidden">‹ 설정</Link>
       <h1 className="text-xl font-semibold text-ink">종이 장부 가져오기 (사진)</h1>
+      <LedgerMoveSwitch />
       <ol aria-label="단계" className="flex flex-wrap gap-3 text-sm">
         {STEPS.map((s, i) => <li key={s} aria-current={i === step ? 'step' : undefined} className={i === step ? 'font-bold text-ink' : 'text-ink-soft'}>{i + 1}. {s}</li>)}
       </ol>

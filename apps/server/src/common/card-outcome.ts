@@ -16,7 +16,7 @@ import type { SourceChannel } from './source-channel';
  */
 interface CardOutcomeBase {
   cardId: string;
-  cardKind: 'booking' | 'inquiry';
+  cardKind: 'booking' | 'inquiry' | 'booking_change' | 'booking_cancel';
   actor: Actor;
   /** 카드를 만든 받은 연락. 원장 명령·시스템 카드는 비운다. */
   contactId?: string;
