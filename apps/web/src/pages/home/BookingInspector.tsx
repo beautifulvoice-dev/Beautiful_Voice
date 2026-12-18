@@ -94,6 +94,8 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
   const [menuId, setMenuId] = useState<string>();
   const [cleared, setCleared] = useState<BlankField[]>([]); // 원장이 [비우기]로 확인한 빈 칸
   const [editTime, setEditTime] = useState(false);
+  // 이름 확인(#105): 명단 이름 그대로(keep) 또는 연락처 이름으로 고치기(rename). 고르기 전에는 수락하지 않는다(422 NAME_UNCONFIRMED).
+  const [nameChoice, setNameChoice] = useState<'keep' | 'rename'>();
   const candidates = [...new Set([card.timeCheck?.ruleStartAt, card.timeCheck?.modelStartAt].filter((x): x is string => !!x))];
   const [pick, setPick] = useState<string>();
   const initial = card.startAt ?? candidates[0];
@@ -143,7 +145,10 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
     : fresh ? `${fresh.confirmationSms.willSend ? '수락하면 ' : ''}${confirmationSmsText(fresh.confirmationSms)}`
     : finalPhone ? null : '번호가 없어 문자를 못 보내요.';
   // D-163: 추천으로 넣은 메뉴는 원장이 메뉴를 한 번 눌러야 [수락]이 켜진다(시간 확인과 같은 방식).
-  const canAccept = !!startAt && !!(finalName || finalPhone) && need.every((field) => cleared.includes(field)) && (!(menuCheck && card.menu) || !!menuId) && !waitingFresh && !pending;
+  const mismatch = card.nameMismatch;
+  const nameCheck: BookingAcceptRequest['nameCheck'] = !mismatch || !nameChoice ? undefined
+    : nameChoice === 'keep' ? { choice: 'keep' } : { choice: 'rename', name: mismatch.contactName };
+  const canAccept = (!mismatch || !!nameCheck) && !!startAt && !!(finalName || finalPhone) && need.every((field) => cleared.includes(field)) && (!(menuCheck && card.menu) || !!menuId) && !waitingFresh && !pending;
   // 묶음 이름은 낭독기가 "메뉴 확인" 한 번만 읽게 한다(보이는 제목 "메뉴"는 그대로).
   const menuTitle = <span className="flex items-center gap-2"><span aria-hidden>메뉴</span> {MENU_CHECK}</span>;
   const menuNote = card.menuText && <p className="text-sm">연락에 적힌 시술명: {card.menuText}</p>;
@@ -174,6 +179,17 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
               {phone !== undefined && <Slot label="전화번호" value={null} input={phone} onInput={setPhone} type="tel" />}
             </Blank>
           ) : <Slot label="전화번호" value={card.customer.phone && formatPhone(card.customer.phone)} input={phone} onInput={setPhone} locked={!!card.customer.id} type="tel" />}
+          {mismatch && (
+            <fieldset className="space-y-2">
+              <legend className="text-sm font-semibold">이름 확인 · 어느 이름으로 할까요?</legend>
+              <p className="text-sm text-ink-soft">번호는 명단 손님과 같은데 폰 연락처 이름이 달라요.</p>
+              <Chip.RadioRoot aria-label="이름 고르기" value={nameChoice ?? ''} onValueChange={(value) => setNameChoice(value as 'keep' | 'rename')} className="flex flex-wrap gap-2">
+                <Chip.RadioItem value="keep" variant="solid" size="medium"><RadioGroupItemHiddenInput /><Chip.Label>명단 이름 그대로 · {mismatch.rosterName}</Chip.Label></Chip.RadioItem>
+                <Chip.RadioItem value="rename" variant="solid" size="medium"><RadioGroupItemHiddenInput /><Chip.Label>연락처 이름으로 고치기 · {mismatch.contactName}</Chip.Label></Chip.RadioItem>
+              </Chip.RadioRoot>
+              {!nameChoice && <p className="text-sm text-ink-soft">이름을 골라야 수락돼요.</p>}
+            </fieldset>
+          )}
           {!finalName && !finalPhone && <p className="text-sm text-ink-soft">이름이나 번호 중 하나는 [수정]으로 채워야 수락돼요.</p>}
           {sms && <p className="text-sm text-ink-soft">{sms}</p>}
           <section className="space-y-2">
@@ -243,7 +259,7 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
         ) : (
           <div className="grid gap-2">
             <ActionButton variant="brandSolid" size="large" className="w-full rounded-lg" disabled={!canAccept} loading={pending?.sending}
-              onClick={() => canAccept && onAccept({ cardVersion: card.cardVersion, changes, ...(need.length ? { clearedBlanks: need } : {}) })}>수락</ActionButton>
+              onClick={() => canAccept && onAccept({ cardVersion: card.cardVersion, changes, ...(need.length ? { clearedBlanks: need } : {}), ...(nameCheck ? { nameCheck } : {}) })}>수락</ActionButton>
             {!pending && <ActionButton variant="ghost" size="medium" className="w-full" onClick={onDismiss}>치우기</ActionButton>}
           </div>
         )}
