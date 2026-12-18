@@ -1,6 +1,6 @@
 import { Injectable, Logger, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { DatabaseService } from '../database.service';
-import { expireCards } from './card-expirer';
+import { expireCards, HOME_KINDS } from './card-expirer';
 import { writeCards } from './card-writer';
 import { JudgeWorker } from './judge-worker';
 import { LlmClient, llmTargetsFromEnv } from './llm-client';
@@ -45,7 +45,9 @@ export class JudgeScheduler implements OnApplicationBootstrap, OnModuleDestroy {
     if (this.stopping || this.running) return;
     this.running = true;
     try {
-      const expiring = "SELECT shop_id FROM crm.action_cards WHERE status = 'pending' AND expires_at <= clock_timestamp()";
+      // expireCards가 닫는 홈 네 종류만 본다 — 만료 지난 완료·지갑 카드만 있는 매장을 10초마다 고르지 않게(#326 리뷰).
+      const kinds = HOME_KINDS.map((k) => `'${k}'`).join(', ');
+      const expiring = `SELECT shop_id FROM crm.action_cards WHERE status = 'pending' AND expires_at <= clock_timestamp() AND kind IN (${kinds})`;
       const shops = await this.db.withSystem(async (client) => (await client.query<{ shop_id: string }>(this.worker
         ? `SELECT shop_id FROM crm.inbound_contact WHERE status = 'received' AND erased_at IS NULL UNION ${expiring}`
         : expiring)).rows.map((r) => r.shop_id));
