@@ -21,7 +21,7 @@ export function seedHomeCards(today = shopDate(Date.now())): HomeCard[] {
     id: id(n), kind: 'booking_registration', status: 'pending', cardVersion: 1, channel: 'sms', receivedAt: received,
     expiresAt: at(2, '09:00'), quickAcceptable: false, menuCheck: false, menuText: null,
     summary: '예약하고 싶어요', customer: { id: null, name: null, phone: null, hidden: false }, startAt: null, durationMin: null,
-    menu: null, timeCheck: null, warnings: [], customerDeclined: false, ...fields,
+    menu: null, timeCheck: null, warnings: [], customerDeclined: false, nameMismatch: null, ...fields,
   });
   const inquiry = (n: number, fields: Partial<InquiryCard>): InquiryCard => ({
     id: id(n), kind: 'inquiry', status: 'pending', cardVersion: 1, channel: 'sms', receivedAt: received,

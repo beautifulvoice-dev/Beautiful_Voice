@@ -13,10 +13,11 @@ import { CustomerService, invalid, UUID } from '../../customers/customer.service
 import type { DatabaseService } from '../../database.service';
 import { planBookingConfirmation } from '../../sms/booking-confirmation';
 import {
-  blanksUnconfirmed, classifyCardAcceptance, notCleanReasons, phoneAsName, planAcceptance, readAcceptBody,
+  blanksUnconfirmed, nameUnconfirmed, classifyCardAcceptance, notCleanReasons, phoneAsName, planAcceptance, readAcceptBody,
   type AcceptBody, type AcceptCard, type AcceptPlan,
 } from './booking-accept-rules';
 import { DEFAULT_DURATION_MIN, type HomeCardPayload } from '../home-cards';
+import { nameMismatchOf } from '../name-check';
 import { isChangeCancelKind, refreshCardTarget, settleChangeCancel, TargetChangedError, type ChangeCancelPayload } from '../change-cancel-cards';
 
 /*
@@ -35,6 +36,8 @@ interface LockedCard {
   createdAt: Date;
   contactId: string | null;
   contactChannel: string | null;
+  /** 카드를 만든 연락의 표시 이름(#105 이름 확인). */
+  contactName: string | null;
   customerId: string | null;
   payload: HomeCardPayload | ChangeCancelPayload;
 }
@@ -109,12 +112,16 @@ export class HomeCardAcceptService {
     }
     const plan = planAcceptance(view, body);
     if (plan.blanks.length > 0) throw blanksUnconfirmed(plan.blanks);
+    if (plan.nameUnconfirmed) throw nameUnconfirmed(view.nameMismatch!);
     const menu = await this.readMenu(client, shopId, plan.menuId);
     const written = await this.write(client, shopId, card, view, plan, menu);
 
     const { rows: [settled] } = await client.query<{ version: number }>(`
-      UPDATE crm.action_cards SET status = 'resolved', resolved_at = clock_timestamp()
-       WHERE shop_id = $1 AND id = $2 AND status = 'pending' RETURNING version`, [shopId, card.id]);
+      UPDATE crm.action_cards SET status = 'resolved', resolved_at = clock_timestamp(),
+             -- #105 "명단 이름 그대로": 같은 고객·같은 연락처 이름은 다시 묻지 않는다(name-check.ts).
+             payload = CASE WHEN $3::text IS NULL THEN payload
+                            ELSE payload || jsonb_build_object('nameKept', $3::text, 'nameKeptCustomer', $4::text) END
+       WHERE shop_id = $1 AND id = $2 AND status = 'pending' RETURNING version`, [shopId, card.id, plan.keepContactName, written.customerId]);
     if (!settled) throw invalidTransition();
     const timeZone = await shopTimeZone(client, shopId);
     const judged = classifyCardAcceptance(seen, body.changes, {
@@ -192,8 +199,12 @@ export class HomeCardAcceptService {
     const asCustomer = (row: CustomerRow | undefined): AcceptCard['customer'] => (row
       ? { id: row.id, name: row.name, phone: row.phone } : { id: null, name: payload.customerName, phone: payload.customerPhone });
     // 카드를 만들 때 붙지 않았던 고객(대기 중 등록)은 본 카드에서는 처음 보는 손님이다 — 그대로 붙으면 "그대로 수락".
-    const seen: AcceptCard = { ...values, customer: asCustomer(card.customerId !== null ? linked : undefined) };
-    const view: AcceptCard = { ...values, customer: asCustomer(chosen) };
+    // #105: 카드가 붙인 고객 그대로일 때만 이름을 견준다(원장이 다른 고객을 고르면 그 고객으로 본 것).
+    const nameMismatch = chosen !== undefined && chosen.id === card.customerId
+      ? await nameMismatchOf(client, shopId, { contactChannel: card.contactChannel, contactName: card.contactName, customerId: chosen.id, rosterName: chosen.name })
+      : null;
+    const seen: AcceptCard = { ...values, customer: asCustomer(card.customerId !== null ? linked : undefined), nameMismatch };
+    const view: AcceptCard = { ...values, customer: asCustomer(chosen), nameMismatch };
     return { card, seen, view };
   }
 
@@ -255,9 +266,11 @@ export class HomeCardAcceptService {
     const revive = !customer.active;
     // 기존 고객의 빈 번호만 채운다. 다른 고객이 쓰는 번호면 고객 쓰기가 409 PHONE_IN_USE로 막는다(카드는 그대로).
     const fillPhone = customer.phone === null && plan.customerPhone !== null;
-    if (revive || fillPhone) {
+    // #105 rename(AC-AGT-17): 고객 화면 이름 고치기와 같은 도메인 쓰기 — 같은 검사·변경 기록. 받아쓰기 별칭은 만들지 않는다.
+    const rename = plan.renameTo !== null && plan.renameTo !== customer.name;
+    if (revive || fillPhone || rename) {
       const updated = await this.customers.update(client, shopId, customer.id, {
-        version: customer.version, ...(revive && { active: true }), ...(fillPhone && { phone: plan.customerPhone }),
+        version: customer.version, ...(revive && { active: true }), ...(fillPhone && { phone: plan.customerPhone }), ...(rename && { name: plan.renameTo }),
       });
       customer = { id: updated.id, name: updated.name, phone: updated.phone, active: updated.active, version: updated.version };
     }
@@ -314,6 +327,7 @@ async function lockCard(client: PoolClient, shopId: string, cardId: string): Pro
   await lockShopWrites(client, shopId);
   const { rows: [card] } = await client.query<LockedCard>(`
     SELECT c.id, c.kind, c.status, c.version, c.created_at AS "createdAt", c.contact_id AS "contactId", ic.channel AS "contactChannel",
+      ic.sender_label AS "contactName",
       c.customer_id AS "customerId", c.payload, coalesce(c.expires_at <= clock_timestamp(), false) AS expired
     FROM crm.action_cards c
     LEFT JOIN crm.inbound_contact ic ON ic.shop_id = c.shop_id AND ic.id = c.contact_id

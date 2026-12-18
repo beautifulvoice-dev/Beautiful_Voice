@@ -4,6 +4,7 @@ import type { PoolClient } from 'pg';
 import { slotWarnings } from '../appointments-m1/appointment-m1.service';
 import { ApiError } from '../common/api-error';
 import { UUID } from '../customers/customer.service';
+import { nameMismatchOf } from './name-check';
 import { isChangeCancelKind, toChangeCancelHomeCard, type ChangeCancelPayload } from './change-cancel-cards';
 
 // S05 예약 등록·문의 카드(M5-F1·F2, 계약 #229). 완료 계열 카드와 같은 표(action_cards)에 두고,
@@ -97,6 +98,7 @@ interface HomeRow {
   customerName: string | null;
   customerPhone: string | null;
   customerActive: boolean | null;
+  contactName: string | null;
   menuName: string | null;
   menuDurationMin: number | null;
   menuCleanupMin: number | null;
@@ -110,7 +112,7 @@ export async function listHomeCards(
     SELECT c.id, c.version AS "cardVersion", c.payload, coalesce((c.payload->>'customerDeclined')::boolean, false) AS "customerDeclined",
       to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",
       to_char(c.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "expiresAt",
-      ic.channel, u.id AS "customerId", u.name AS "customerName", u.phone AS "customerPhone", u.active AS "customerActive",
+      ic.channel, ic.sender_label AS "contactName", u.id AS "customerId", u.name AS "customerName", u.phone AS "customerPhone", u.active AS "customerActive",
       m.name AS "menuName", m.default_duration_min AS "menuDurationMin", m.default_cleanup_min AS "menuCleanupMin",
       c.appointment_id AS "appointmentId", ap.guest_name AS "guestName",
       to_char(ap.start_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "appointmentStartAt"
@@ -166,14 +168,16 @@ async function toHomeCard(client: PoolClient, shopId: string, row: HomeRow): Pro
   const warnings = payload.startAt === null || payload.timeCheck !== null ? []
     : (await slotWarnings(client, shopId, { start: new Date(payload.startAt), durationMin, staffId: null, cleanupMin: row.menuCleanupMin ?? 0 }))
       .filter(isSlotWarning);
+  const nameMismatch = await nameMismatchOf(client, shopId,
+    { contactChannel: row.channel, contactName: row.contactName, customerId: row.customerId, rosterName: row.customerName });
   const card: BookingCard = {
-    ...base, kind: 'booking_registration', startAt: payload.startAt, durationMin: payload.durationMin,
+    ...base, kind: 'booking_registration', nameMismatch, startAt: payload.startAt, durationMin: payload.durationMin,
     menu: payload.menuId !== null && row.menuName !== null ? { id: payload.menuId, name: row.menuName } : null,
     menuCheck: payload.menuCheck, menuText: payload.menuText, timeCheck: payload.timeCheck, warnings,
     // ST-M5-12·13: 경고 없음, 메뉴 말고 빈 칸 없음, 메뉴 확인 없음(D-155), 날짜 후보 하나. 수락 때 잠금 안에서 다시 판정한다.
     // ASSUMPTION: 숨긴 고객의 카드는 "되살린다" 안내(M5-R6)를 봐야 해서 바로 수락에서 뺀다.
     quickAcceptable: warnings.length === 0 && payload.timeCheck === null && payload.startAt !== null && !payload.menuCheck
-      && customer.name !== null && customer.phone !== null && !customer.hidden,
+      && customer.name !== null && customer.phone !== null && !customer.hidden && nameMismatch === null,
   };
   return card;
 }
