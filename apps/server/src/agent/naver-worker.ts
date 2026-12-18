@@ -23,6 +23,7 @@ import { AppointmentM1Service } from '../appointments-m1/appointment-m1.service'
 import type { ChangeCancelPayload } from '../actions/change-cancel-cards';
 import { createHomeCard, DEFAULT_DURATION_MIN, type HomeCardPayload } from '../actions/home-cards';
 import { recordFlowEvent } from '../common/action-log';
+import { lockShopWrites } from '../common/shop-lock';
 import { recordCardOutcome } from '../common/card-outcome';
 import type { DatabaseService } from '../database.service';
 import { loadContext, type LoadedContact } from './context-loader';
@@ -78,6 +79,8 @@ export class NaverWorker {
   }
 
   private async handle(client: PoolClient, shopId: string, contactId: string): Promise<boolean> {
+    // 다른 쓰기(카드 수락·손 입력·판정 저장)와 같은 순서로 잡는다: 매장 쓰기 잠금 → 연락 줄 → 예약·카드 쓰기(#334 리뷰, #322와 같음).
+    await lockShopWrites(client, shopId);
     this.logged.delete(contactId);
     const { rowCount } = await client.query(`
       SELECT 1 FROM crm.inbound_contact WHERE shop_id = $1 AND id = $2 AND status = 'received' AND channel = 'naver' AND erased_at IS NULL

@@ -68,14 +68,14 @@ describe('말소 시계(A9)', () => {
   it('AC-PRV-3: 판정으로 닫힌 택배 문자는 71시간째 남고 72시간 뒤 본문·번호·이름이 없다. 다시 돌려도 같다', async () => {
     const judged = new Date(T0.getTime() - 71 * HOUR);
     const id = await contact({ status: 'ignored', judgedAt: judged, purgeDueAt: new Date(judged.getTime() + 72 * HOUR) });
-    assert.deepEqual(await run(T0), { erased: 0, protected: 0 });
+    assert.deepEqual(await run(T0), { erased: 0, protected: 0, failed: 0 });
     assert.equal((await row(id)).raw_text, '합성 본문 표식');
     const later = new Date(judged.getTime() + 72 * HOUR + 1000);
-    assert.deepEqual(await run(later), { erased: 1, protected: 0 });
+    assert.deepEqual(await run(later), { erased: 1, protected: 0, failed: 0 });
     const r = await row(id);
     assert.deepEqual([r.raw_text, r.counterpart_phone, r.sender_label, r.status], [null, null, null, 'ignored']);
     assert.ok(r.erased_at);
-    assert.deepEqual(await run(later), { erased: 0, protected: 0 });
+    assert.deepEqual(await run(later), { erased: 0, protected: 0, failed: 0 });
     const { rows: events } = await admin.query("SELECT reason_code FROM crm.event_log WHERE shop_id = $1 AND event_type = 'contact.erased'", [shop]);
     assert.deepEqual(events.map((e) => e.reason_code), ['retention.judged_72h']);
   });
@@ -92,7 +92,7 @@ describe('말소 시계(A9)', () => {
     const llm = { complete: async () => { calls += 1; throw new Error('불리면 안 됨'); } };
     const judged = await new JudgeWorker(db, llm, async () => undefined, () => T0).runShop(shop);
     assert.deepEqual([judged.picked, calls], [0, 0]);
-    assert.deepEqual(await run(T0), { erased: 1, protected: 0 });
+    assert.deepEqual(await run(T0), { erased: 1, protected: 0, failed: 0 });
     const r = await row(id);
     assert.deepEqual([r.raw_text, r.status], [null, 'failed']);
     const { rows: [f] } = await admin.query('SELECT filter_reason FROM crm.inbound_contact WHERE id = $1', [id]);
@@ -112,12 +112,36 @@ describe('말소 시계(A9)', () => {
     const inherited = await contact({ status: 'context', judgedAt: new Date(T0.getTime() - 80 * HOUR), purgeDueAt: dueAt, channel: 'kakao' });
     await admin.query(`INSERT INTO crm.action_cards (shop_id, kind, status, available_at, contact_id, contact_ids, expires_at, payload)
       VALUES ($1, 'inquiry', 'pending', now(), $2, $3, now() + interval '1 day', '{"kind":"inquiry","summary":"합성","receivedAt":"2026-12-17T00:00:00Z"}')`, [shop, first, [first, inherited]]);
-    assert.deepEqual(await run(T0), { erased: 0, protected: 2 });
+    assert.deepEqual(await run(T0), { erased: 0, protected: 2, failed: 0 });
     for (const id of [first, inherited]) {
       const r = await row(id);
-      assert.deepEqual([r.raw_text, r.erased_at, r.purge_due_at], ['합성 본문 표식', null, null]);
+      assert.deepEqual([r.raw_text, r.erased_at], ['합성 본문 표식', null]);
     }
-    assert.deepEqual(await run(T0), { erased: 0, protected: 0 });
+    const { rows: [kept] } = await admin.query("SELECT count(*)::int AS n FROM crm.inbound_contact WHERE id = ANY($1) AND purge_due_at = 'infinity'", [[first, inherited]]);
+    assert.equal(kept.n, 2, '보호된 연락은 기한 없음(infinity)');
+    assert.deepEqual(await run(T0), { erased: 0, protected: 0, failed: 0 });
+  });
+
+  it('#338 리뷰: 판정 못 한 채 카드에 이어진 연락도 한 번 보호하면 다시 집지 않는다', async () => {
+    const id = await contact({ receivedAt: new Date(T0.getTime() - 80 * HOUR) });
+    await admin.query(`INSERT INTO crm.action_cards (shop_id, kind, status, available_at, contact_id, contact_ids, expires_at, payload)
+      VALUES ($1, 'inquiry', 'pending', now(), $2, $3, now() + interval '1 day', '{"kind":"inquiry","summary":"합성","receivedAt":"2026-12-17T00:00:00Z"}')`, [shop, id, [id]]);
+    assert.deepEqual(await run(T0), { erased: 0, protected: 1, failed: 0 });
+    assert.deepEqual(await run(T0), { erased: 0, protected: 0, failed: 0 });
+    assert.equal((await row(id)).raw_text, '합성 본문 표식');
+  });
+
+  it('#338 리뷰: 한 건이 실패해도 다음 건은 지운다', async () => {
+    const broken = await contact({ receivedAt: new Date(T0.getTime() - 90 * HOUR) });
+    const fine = await contact({ receivedAt: new Date(T0.getTime() - 80 * HOUR) });
+    // 가장 오래된 건(먼저 집힘)의 지우기만 던지게 한다.
+    const flaky = { withShop: purgeDb.withShop, withSystem: (task) => purgeDb.withSystem((client) => task({
+      query: (sql, params) => (Array.isArray(params) && params[1] === broken ? Promise.reject(new Error('합성 실패')) : client.query(sql, params)),
+    })) };
+    assert.deepEqual(await new PurgeWorker(flaky, () => T0).runOnce(), { erased: 1, protected: 0, failed: 1 });
+    assert.equal((await row(fine)).raw_text, null);
+    assert.equal((await row(broken)).raw_text, '합성 본문 표식');
+    assert.deepEqual(await run(T0), { erased: 1, protected: 0, failed: 0 }, '다음 차례에 다시 본다');
   });
 
   it('받는 즉시 지우는 사유(단체방)는 판정 시각이 기한이다', async () => {
