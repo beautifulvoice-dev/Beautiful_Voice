@@ -18,10 +18,11 @@ import type { JudgedContact, RouteJudged } from './judge-worker';
 const DISMISSED_LOOKBACK_DAYS = 14;
 
 export const writeCards: RouteJudged = async (client, shopId, judged) => {
+  // 판정 작업자가 이미 잡았으면 같은 트랜잭션이라 바로 지나간다. 다른 호출부를 위해 남겨 둔다.
   await lockShopWrites(client, shopId);
   const { rows: [who] } = await client.query<{ phone: string | null; customer_id: string | null; received_at: Date; timezone: string }>(`
     SELECT c.counterpart_phone AS phone, c.received_at, s.timezone,
-           (SELECT u.id FROM crm.customer u WHERE u.shop_id = c.shop_id AND u.phone = c.counterpart_phone ORDER BY u.active DESC, u.created_at LIMIT 1) AS customer_id
+           (SELECT u.id FROM crm.customer u WHERE u.shop_id = c.shop_id AND u.phone = c.counterpart_phone AND u.active ORDER BY u.created_at LIMIT 1) AS customer_id
       FROM crm.inbound_contact c JOIN crm.shop s ON s.id = c.shop_id WHERE c.shop_id = $1 AND c.id = $2`, [shopId, judged.contact.id]);
   if (!who) throw new Error('judged contact disappeared');
   const phone = who.phone && who.phone !== '' ? who.phone : null;

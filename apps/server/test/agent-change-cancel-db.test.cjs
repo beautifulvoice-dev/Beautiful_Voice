@@ -39,7 +39,7 @@ before(async () => {
 after(async () => {
   try {
     await db.onModuleDestroy();
-    for (const table of ['idempotency_key', 'sms_messages', 'event_log', 'action_cards', 'inbound_contact', 'appointment', 'customer']) {
+    for (const table of ['idempotency_key', 'sms_messages', 'event_log', 'action_cards', 'inbound_contact', 'appointment', 'menu', 'customer']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id = $1`, [shop]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id = $1', [shop]);
@@ -110,6 +110,21 @@ describe('변경 카드', () => {
     const { rows: [outcome] } = await admin.query('SELECT outcome, card_kind, final_ref FROM crm.card_outcomes WHERE card_id = $1', [card.id]);
     assert.deepEqual([outcome.outcome, outcome.card_kind, outcome.final_ref.id], ['accepted_as_is', 'booking_change', appointmentId]);
     assert.equal((await homeCards()).length, 0);
+  });
+
+  it('메뉴만 바꾸고 길이를 정하지 않으면 새 메뉴 기본 길이로 저장한다(#323 리뷰)', async () => {
+    const { rows: [menu] } = await admin.query(
+      "INSERT INTO crm.menu (shop_id, name, default_duration_min) VALUES ($1, '합성 90분 관리', 90) RETURNING id", [shop]);
+    const before = inDays(5, '15:00');
+    const appointmentId = await appointment(before);
+    const next = local(new Date(before.getTime() + DAY));
+    await judge('그 예약 하루 뒤로 옮겨 주세요', (r) => [action({ refersTo: b1(r), date: next.date, time: '15:00' })]);
+    const [card] = await homeCards();
+    const shown = await preview(card.id, { changes: { menuId: menu.id } });
+    assert.equal(shown.durationMin, 90, '미리 보기도 새 메뉴 길이');
+    await accept(card.id, { changes: { menuId: menu.id } });
+    const saved = await row('appointment', appointmentId);
+    assert.deepEqual([saved.menu_id, saved.duration_min], [menu.id, 90]);
   });
 
   it('카드가 생긴 뒤 예약이 옮겨졌으면 목록은 targetChanged, 수락은 409 TARGET_CHANGED이고 카드는 그대로', async () => {

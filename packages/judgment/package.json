@@ -10,8 +10,8 @@
   "exports": {
     "./call": "./src/call-judgment.ts",
     "./context": "./src/context.ts",
-    "./text": "./src/text-judgment.ts",
     "./screening": "./src/screening.ts",
+    "./text": "./src/text-judgment.ts",
     "./routing": "./src/routing.ts",
     "./when": "./src/when.ts",
     "./naver-rules": "./src/naver-rules.ts"
