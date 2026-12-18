@@ -34,6 +34,7 @@ import { CatalogService } from './settings/catalog.service';
 import { SettingsController } from './settings/settings.controller';
 import { SettingsService } from './settings/settings.service';
 import { JudgeScheduler } from './agent/judge-scheduler';
+import { PurgeScheduler } from './retention/purge-scheduler';
 import { SmsDispatchScheduler } from './sms/sms-dispatch-scheduler';
 import { SmsTemplateController } from './sms-templates/sms-template.controller';
 import { SmsTemplateService } from './sms-templates/sms-template.service';
@@ -52,7 +53,7 @@ class HealthController {
   controllers: [HealthController, ActionTraceController, OwnerAuthController, AppAuthController, SettingsController, CatalogController, CustomerController, CustomerMergeController, AppointmentM1Controller, CustomerAppointmentController, CalendarBlockController, WalletController, CompletionReadController, CompletionResolveController, CompletionDismissController, AutoAppliedController, HomeCardAcceptController, SmsTemplateController, CustomerImportController, ContactImportController, LedgerImportController],
   providers: [
     DatabaseService, SettingsService, CatalogService, CustomerService, CustomerNoteService, CustomerSmsSync, CustomerMergeService, AppointmentM1Service, CalendarBlockService, WalletService, SmsTemplateService, CustomerImportService, ContactImportService,
-    CompletionPromotionScheduler, SmsDispatchScheduler, JudgeScheduler,
+    CompletionPromotionScheduler, SmsDispatchScheduler, JudgeScheduler, PurgeScheduler,
     { provide: LEDGER_READER, useClass: HttpLedgerReader },
     { provide: APP_FILTER, useClass: ApiExceptionFilter },
   ],
