@@ -23,11 +23,12 @@ const call = {
 
 test('앱 주소는 모두 앱 Bearer·Idempotency-Key 쓰기이고, 맨몸 JSON과 공통 응답을 함께 적는다', () => {
   assert.deepEqual(doc.security, [{ AppBearer: [] }]);
-  assert.deepEqual(Object.keys(doc.paths), ['/api/app/contacts', '/api/app/calls', '/api/app/heartbeat', '/api/app/diagnostics', '/api/app/policy']);
+  assert.deepEqual(Object.keys(doc.paths), ['/api/app/contacts', '/api/app/calls', '/api/app/calls/recordings', '/api/app/heartbeat', '/api/app/diagnostics', '/api/app/policy']);
   for (const [path, item] of Object.entries(doc.paths).filter(([p]) => !/diagnostics|policy/.test(p))) {
     assert.deepEqual(item.post.parameters, [{ $ref: '#/components/parameters/IdempotencyKey' }], path);
     const ok = item.post.responses['200'];
     assert.ok(ok.content['application/json'] && ok.content[ENVELOPE], path);
+    if (path.endsWith('/recordings')) assert.ok(item.post.requestBody.content['multipart/form-data'], '녹음은 multipart');
     assert.ok(item.post.responses['403'], `${path}: 웹 쿠키 거절`);
   }
 });
@@ -80,4 +81,13 @@ test('생존 신호·진단·정책: 앱 모양을 받고, 한글 문구·배열
   assert.deepEqual(Object.keys(doc.paths['/api/app/diagnostics'].post.responses).filter((s) => s.startsWith('2')), ['204']);
   assert.ok(schema('AppPolicy')({ minSupportedVersion: '2.6.2', latest: null, rcsStoreReadEnabled: false, overlayShadowEnabled: false }));
   assert.equal(doc.paths['/api/app/policy'].get.parameters, undefined, '조회는 멱등 키 없음');
+});
+
+test('녹음: meta는 해시 64자·audio 형식, 결과는 accepted·duplicate·erased', () => {
+  const meta = schema('AppRecordingMeta');
+  assert.ok(meta({ clientContactId: 'call:0001', fileSha256: 'b'.repeat(64), mimeType: 'audio/mp4', durationMs: 95_000 }));
+  assert.equal(meta({ clientContactId: 'call:0001', fileSha256: 'B'.repeat(64), mimeType: 'audio/mp4', durationMs: 1 }), false);
+  assert.equal(meta({ clientContactId: 'call:0001', fileSha256: 'b'.repeat(64), mimeType: 'video/mp4', durationMs: 1 }), false);
+  assert.equal(schema('AppRecordingResponse')({ result: 'rejected', contactId: null }), false);
+  assert.ok(doc.paths['/api/app/calls/recordings'].post.responses['503'], '저장소 없음·실패');
 });

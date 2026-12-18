@@ -10,6 +10,7 @@ const { DatabaseService } = require('../dist/database.service.js');
 const { ApiExceptionFilter } = require('../dist/common/api-exception.filter.js');
 const { useImportBodyLimit } = require('../dist/common/import-body-limit.js');
 const { AppUplinkController } = require('../dist/app-uplink/app-uplink.controller.js');
+const { RECORDING_STORE } = require('../dist/app-uplink/recording-store.js');
 const { APP_SESSION_PURPOSE, hashSessionToken, newSessionToken, signCookie } = require('../dist/owner-session.js');
 const { OwnerSessionGuard } = require('../dist/common/owner-shop.guard.js');
 
@@ -45,7 +46,7 @@ before(async () => {
   UseGuards(OwnerSessionGuard)(CrmProbe);
   Controller('api/probe')(CrmProbe);
   class TestModule {}
-  Module({ controllers: [AppUplinkController, CrmProbe], providers: [DatabaseService] })(TestModule);
+  Module({ controllers: [AppUplinkController, CrmProbe], providers: [DatabaseService, { provide: RECORDING_STORE, useValue: { put: async () => {} } }] })(TestModule);
   app = await NestFactory.create(TestModule, { logger: false });
   useImportBodyLimit(app);
   app.useGlobalFilters(new ApiExceptionFilter());
