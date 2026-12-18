@@ -26,6 +26,8 @@ export interface NewHomeCard {
   /** 카드를 만든 받은 연락. 원장 명령으로 만든 카드는 없다. */
   contactId: string | null;
   payload: HomeCardPayload;
+  /** 한 연락에서 카드가 여럿일 때(시각 후보마다, K-R1) 판정 항목 key. 같은 연락·같은 key의 대기 카드는 한 장. */
+  actionKey?: string | null;
 }
 
 /** 시술 길이를 모를 때(메뉴·카드 모두 비면) 쓰는 기본 길이(계약 durationMin 설명: 메뉴 기본 → 60분). */
@@ -41,7 +43,10 @@ const INQUIRY_TTL_MS = 48 * HOUR;
  * 재처리(만료 뒤 다시 정리)를 막지 않으려는 것이고, 재전송 중복은 받은 연락 표의 앱 연락 ID UNIQUE가 먼저 막는다.
  */
 export async function createHomeCard(client: PoolClient, shopId: string, input: NewHomeCard): Promise<{ id: string; created: boolean }> {
-  const payload = readPayload(input.payload);
+  const checked = readPayload(input.payload);
+  const actionKey = input.actionKey ?? null;
+  if (actionKey !== null && !/^[A-Za-z0-9_-]{1,32}$/.test(actionKey)) throw badCard('actionKey');
+  const payload = actionKey === null ? checked : { ...checked, actionKey };
   if (input.contactId !== null && !UUID.test(input.contactId)) throw badCard('contactId');
   if (payload.kind === 'booking_registration' && payload.menuId !== null) {
     const { rowCount } = await client.query('SELECT 1 FROM crm.menu WHERE shop_id = $1 AND id = $2', [shopId, payload.menuId]);
@@ -59,7 +64,7 @@ export async function createHomeCard(client: PoolClient, shopId: string, input: 
   if (inserted) return { id: inserted.id, created: true };
   const { rows: [existing] } = await client.query<{ id: string }>(
     `SELECT id FROM crm.action_cards WHERE shop_id = $1 AND contact_id = $2 AND status = 'pending'
-      AND coalesce(payload->>'actionKey', '') = ''`, [shopId, input.contactId]);
+      AND coalesce(payload->>'actionKey', '') = coalesce($3, '')`, [shopId, input.contactId, actionKey]);
   return { id: existing.id, created: false };
 }
 
@@ -170,7 +175,8 @@ const isText = (v: unknown, max: number) => typeof v === 'string' && v.trim() !=
 const canon = (v: string | null) => (v === null ? null : new Date(v).toISOString());
 
 /** 저장 전 모양 검사. 손님 번호는 숫자만 남긴다(고객 쓰기와 같은 정규화). */
-function readPayload(raw: HomeCardPayload): HomeCardPayload {
+/** 카드 payload 검사·정리. 판정 작업자가 대기 카드를 고칠 때도 같은 검사를 쓴다. */
+export function readPayload(raw: HomeCardPayload): HomeCardPayload {
   if (!raw || typeof raw !== 'object') throw badCard('payload');
   const name = raw.customerName === null ? null : isText(raw.customerName, 50) ? raw.customerName.trim() : undefined;
   if (name === undefined) throw badCard('customerName');

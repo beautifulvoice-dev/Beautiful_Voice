@@ -144,9 +144,9 @@ export async function finishNaverJob(
 ): Promise<FinishResult> {
   return db.withSystem(async (client) => {
     await setShop(client, job.shopId);
-    const { rows: [row] } = await client.query<JobRow & { can_retry: boolean }>(`
-      SELECT *, (attempts < max_attempts AND (deadline_at IS NULL
-                 OR deadline_at > clock_timestamp() + make_interval(secs => $4))) AS can_retry
+    const { rows: [row] } = await client.query<JobRow & { tries_left: boolean; time_left: boolean }>(`
+      SELECT *, attempts < max_attempts AS tries_left,
+             (deadline_at IS NULL OR deadline_at > clock_timestamp() + make_interval(secs => $4)) AS time_left
         FROM crm.naver_job
        WHERE shop_id = $1 AND id = $2 AND status = 'running' AND version = $3
        FOR UPDATE`, [job.shopId, job.id, job.version, NAVER_RETRY_SECONDS]);
@@ -173,7 +173,7 @@ export async function finishNaverJob(
       await logResult(client, row, 'stopped', outcome.reason, info.elapsedMs);
       return 'blocked';
     }
-    if (outcome.retryable && row.can_retry) {
+    if (outcome.retryable && row.tries_left && row.time_left) {
       await client.query(`
         UPDATE crm.naver_job SET status = 'queued', reason_code = $3, lease_until = NULL,
                next_attempt_at = clock_timestamp() + make_interval(secs => $7),
@@ -181,7 +181,8 @@ export async function finishNaverJob(
          WHERE shop_id = $1 AND id = $2`, [job.shopId, job.id, outcome.reason, ...step, NAVER_RETRY_SECONDS]);
       return 'requeued';
     }
-    const reason = outcome.retryable ? 'attempts_exhausted' : outcome.reason;
+    // 다시 할 수 있는 실패인데 못 돌리면 원인을 가른다: 횟수를 다 썼으면 attempts_exhausted, 횟수는 남았는데 기한이 모자라면 deadline_exceeded.
+    const reason = !outcome.retryable ? outcome.reason : row.tries_left ? 'deadline_exceeded' : 'attempts_exhausted';
     await client.query(`
       UPDATE crm.naver_job SET status = 'failed', reason_code = $3, lease_until = NULL, finished_at = clock_timestamp(),
              failed_step = $4, recipe_version = $5, elapsed_ms = $6

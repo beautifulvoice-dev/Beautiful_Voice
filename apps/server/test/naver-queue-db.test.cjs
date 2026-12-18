@@ -157,7 +157,8 @@ test('기한: 요청 확정 4분이 지나면 집지 않고 실패, 다시 할 �
   assert.equal(job.id, tight);
   assert.equal(await finishNaverJob(db, job, { status: 'failed', reason: 'verify_failed', retryable: true }), 'failed',
     '다시 시도(20초 뒤)가 기한을 넘으면 바로 실패');
-  assert.equal((await jobRow(tight)).reason_code, 'attempts_exhausted');
+  // 횟수는 남았으니 원인은 기한 부족이다(#313 Codex P2).
+  assert.equal((await jobRow(tight)).reason_code, 'deadline_exceeded');
 });
 
 test('임대가 지난 작업: 횟수가 남으면 대기 줄로, 다 썼으면 실패', async (t) => {

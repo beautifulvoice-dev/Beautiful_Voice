@@ -15,7 +15,7 @@ after(async () => { await browser?.close(); });
 
 /** 가상 예약 목록. rows: [{ ref, time, status }], 그리고 화면이 할 일(벽·늦은 반영 등). */
 function adminHtml({ rows, wall = null, popup = false, nativeConfirm = false, noApply = false, extraDialog = false }) {
-  const list = rows.map((r) => `<tr data-row="booking"><td>${r.ref}</td><td>2027-01-05 ${r.time}</td>
+  const list = rows.map((r) => `<tr data-row="booking"><td data-col="ref">${r.ref}</td><td>2027-01-05 ${r.time}</td>
     <td class="st">${r.status}</td><td>${r.status === '확정대기' ? '<button>확정하기</button>' : ''}</td></tr>`).join('');
   const walls = {
     login: '<form><input name="id"><input type="password" name="pw"><button>로그인</button></form>',
@@ -86,6 +86,12 @@ test('번호가 없으면 날짜·시각으로 찾고, 둘이면 아무것도 �
 test('대상이 없으면 target_not_found(다시 할 수 있음)', { skip }, async () => {
   const r = await run({ rows: [pending('NB-9999')] });
   assert.deepEqual(r.outcome, { status: 'failed', reason: 'target_not_found', retryable: true });
+});
+
+test('예약 번호는 칸 전체가 같을 때만 — NB-1001은 NB-10010을 누르지 않는다(#314 Codex P2)', { skip }, async () => {
+  const r = await run({ rows: [pending('NB-10010'), pending('xNB-1001', '13:00')] });
+  assert.deepEqual(r.outcome, { status: 'failed', reason: 'target_not_found', retryable: true });
+  assert.deepEqual(r.statuses, ['확정대기', '확정대기']);
 });
 
 for (const [wall, reason] of [['login', 'wall_login'], ['captcha', 'wall_captcha'], ['twoFactor', 'wall_two_factor']]) {

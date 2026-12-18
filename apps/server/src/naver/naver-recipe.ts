@@ -13,6 +13,8 @@ export interface NaverScreenText {
   /** 예약 목록 주소. 날짜(YYYY-MM-DD, 매장 시간대)를 받는다. */
   bookingListUrl: (adminBaseUrl: string, day: string) => string;
   row: string;
+  /** 줄 안의 예약 번호 칸. 번호는 이 칸 전체가 같을 때만 같은 예약으로 본다(NB-1001 ≠ NB-10010). */
+  refCell: string;
   statusPending: string;
   statusConfirmed: string;
   confirmButton: string;
@@ -43,6 +45,7 @@ export const FAKE_ADMIN_TEXT: NaverScreenText = {
   recipeVersion: 'fake-1',
   bookingListUrl: (base, day) => `${base}/bookings?date=${day}`,
   row: '[data-row="booking"]',
+  refCell: '[data-col="ref"]',
   statusPending: '확정대기',
   statusConfirmed: '확정',
   confirmButton: '확정하기',
@@ -148,6 +151,12 @@ const dayAndTime = (at: Date, timeZone: string) => {
   return { day: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
 };
 
+/** 줄의 예약 번호 칸 글자. 칸이 하나가 아니면(화면이 바뀜) null — 번호로는 찾지 못한 것으로 본다. */
+async function refOf(row: Locator, text: NaverScreenText): Promise<string | null> {
+  const cell = row.locator(text.refCell);
+  return await cell.count() === 1 ? (await cell.innerText()).trim() : null;
+}
+
 /** 요청 확정(3-3). 예약 번호가 있으면 번호로, 없으면 그날 그 시각의 확정대기 줄로 찾는다. */
 async function confirmRequest(ctx: RecipeContext, text: NaverScreenText, at: (n: number) => void, native: () => boolean): Promise<NaverJobOutcome> {
   const { page, job } = ctx;
@@ -163,8 +172,9 @@ async function confirmRequest(ctx: RecipeContext, text: NaverScreenText, at: (n:
   const matches: Locator[] = [];
   for (let i = 0; i < await rows.count(); i += 1) {
     const row = rows.nth(i);
-    const rowText = await row.innerText();
-    const hit = job.naverBookingRef ? rowText.includes(job.naverBookingRef) : rowText.includes(day) && rowText.includes(time);
+    const hit = job.naverBookingRef
+      ? await refOf(row, text) === job.naverBookingRef.trim()
+      : await row.innerText().then((rowText) => rowText.includes(day) && rowText.includes(time));
     if (hit) matches.push(row);
   }
   if (matches.length === 0) return fail(2, 'target_not_found', true);
