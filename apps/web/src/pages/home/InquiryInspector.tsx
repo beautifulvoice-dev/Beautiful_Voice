@@ -78,6 +78,8 @@ export function InquiryInspector({ card, onOpened, onDismiss }: {
             </Chip.RadioItem>
           ))}
         </Chip.RadioRoot>
+        {/* "됩니다" 추천은 캘린더 예약만 본 판정이다 — 원장이 그대로 믿지 않게 밝힌다(v2.6.2 AC-WEB-19). */}
+        {card.suggestedReply === 'available' && <p className="text-sm text-ink-soft">캘린더에 등록된 예약만 보고 판단했어요.</p>}
         <Field.Root>
           <Field.Header><Field.Label>날짜·시간</Field.Label></Field.Header>
           <TextField.Root size="large">

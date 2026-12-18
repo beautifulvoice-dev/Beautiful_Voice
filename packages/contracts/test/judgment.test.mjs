@@ -2,20 +2,21 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { JUDGMENT_KINDS, JUDGMENT_RESULT_JSON_SCHEMA, parseJudgmentResult } from '../judgment.mts';
+import { JUDGMENT_AGREEMENTS, JUDGMENT_KINDS, JUDGMENT_RESULT_JSON_SCHEMA, THREAD_STATES, parseJudgmentResult } from '../judgment.mts';
 
 const action = (input) => ({
   key: 'a1', kind: 'booking_create', summary: '문자 손님이 내일 3시 예약을 원함',
-  nameHint: null, whenText: null, date: null, time: null, durationMin: null, menuHint: null, target: null, ...input,
+  nameHint: null, whenText: null, date: null, time: null, durationMin: null, menuHint: null, target: null,
+  refersTo: null, agreement: 'requested', ...input,
 });
-const result = (actions) => ({ ruleVersion: 'sms-judge-1', actions });
-const ok = (value) => {
-  const parsed = parseJudgmentResult(value);
+const result = (actions, threadState = actions.length === 0 ? 'none' : 'open') => ({ ruleVersion: 'sms-judge-1', threadState, actions });
+const ok = (value, options) => {
+  const parsed = parseJudgmentResult(value, options);
   assert.equal(parsed.ok, true, JSON.stringify(parsed.errors));
   return parsed.value;
 };
-const errors = (value) => {
-  const parsed = parseJudgmentResult(value);
+const errors = (value, options) => {
+  const parsed = parseJudgmentResult(value, options);
   assert.equal(parsed.ok, false);
   return parsed.errors;
 };
@@ -93,8 +94,8 @@ describe('형식이 어긋나면 거절한다 — 판정 실패로 재시도(ST-
     assert.deepEqual(errors(result([action({ key: 'a1' }), action({ key: 'a1' })])), ['actions[1].key:duplicate']);
     assert.deepEqual(errors(result([action({ summary: '  ' })])), ['actions[0].summary:empty']);
     assert.deepEqual(errors(result([action({ nameHint: '' })])), ['actions[0].nameHint:empty']);
-    assert.deepEqual(errors({ ruleVersion: '규칙 1판', actions: [] }), ['ruleVersion:format']);
-    assert.deepEqual(errors({ ruleVersion: 'sms-judge-1', actions: 'none' }), ['actions:type']);
+    assert.deepEqual(errors({ ruleVersion: '규칙 1판', threadState: 'none', actions: [] }), ['ruleVersion:format']);
+    assert.deepEqual(errors({ ruleVersion: 'sms-judge-1', threadState: 'none', actions: 'none' }), ['actions:type']);
     assert.deepEqual(errors('{"actions":[]}'), ['$:type']);
   });
 
@@ -106,12 +107,66 @@ describe('형식이 어긋나면 거절한다 — 판정 실패로 재시도(ST-
   });
 });
 
+describe('맥락 칸 셋 — 어느 카드·예약인지, 합의 단계, 대화가 끝났는지 (설계 4-4절)', () => {
+  const openItemKeys = ['c1', 'b1'];
+
+  it('대기 카드 c1에 "그거 화요일 걸로 바꿀 수 있어요?" → 그 카드를 가리키는 등록 항목, 답을 기다림', () => {
+    const value = ok(result([action({ whenText: '화요일', date: '2026-12-22', refersTo: 'c1' })]), { openItemKeys });
+    assert.equal(value.actions[0].refersTo, 'c1');
+    assert.equal(value.threadState, 'open');
+  });
+
+  it('예정 예약 b1을 취소하고 끝남 → 대상 b1, 합의, closed', () => {
+    ok(result([action({ kind: 'booking_cancel', refersTo: 'b1', agreement: 'agreed',
+      target: { whenText: '목요일 12시', date: '2026-12-24', time: '12:00' } })], 'closed'), { openItemKeys });
+  });
+
+  it('원장이 "토요일 2시 어떠세요?" 제안 → proposed, 손님이 거절 → declined', () => {
+    ok(result([action({ agreement: 'proposed', whenText: '토요일 2시', date: '2026-12-19', time: '14:00' })]));
+    ok(result([action({ agreement: 'declined', refersTo: 'c1' })], 'closed'), { openItemKeys });
+  });
+
+  it('"5분 늦어요"처럼 할 일이 없는 글은 빈 배열에 none 또는 closed', () => {
+    ok(result([], 'none'));
+    ok(result([], 'closed'));
+  });
+
+  it('요청에 없는 이름을 가리키면 지어낸 것으로 보고 거절한다 — 재시도', () => {
+    assert.deepEqual(errors(result([action({ refersTo: 'c3' })]), { openItemKeys }), ['actions[0].refersTo:unknown_item']);
+    assert.deepEqual(errors(result([action({ refersTo: 'c1' })]), { openItemKeys: [] }), ['actions[0].refersTo:unknown_item']);
+  });
+
+  it('이름은 c·b 뒤에 숫자만 — 실제 ID나 손님 글은 받지 않는다', () => {
+    assert.deepEqual(errors(result([action({ refersTo: '3f2a9c10-0000-4000-8000-000000000000' })])), ['actions[0].refersTo:format']);
+    assert.deepEqual(errors(result([action({ refersTo: '화요일 예약' })])), ['actions[0].refersTo:format']);
+    assert.deepEqual(errors(result([action({ refersTo: 'c0' })])), ['actions[0].refersTo:format']);
+    assert.deepEqual(errors(result([action({ refersTo: 1 })])), ['actions[0].refersTo:format']);
+  });
+
+  it('칸이 빠지거나 정해진 값 밖이면 거절한다', () => {
+    const { refersTo, agreement, ...missing } = action({});
+    assert.equal(refersTo, null);
+    assert.equal(agreement, 'requested');
+    assert.deepEqual(errors(result([missing])), ['actions[0].refersTo:required', 'actions[0].agreement:required']);
+    assert.deepEqual(errors(result([action({ agreement: 'maybe' })])), ['actions[0].agreement:enum']);
+    assert.deepEqual(errors({ ruleVersion: 'sms-judge-1', actions: [] }), ['threadState:enum']);
+    assert.deepEqual(errors(result([], 'finished')), ['threadState:enum']);
+  });
+
+  it('할 일이 있는데 예약과 무관(none)이라고 하면 앞뒤가 안 맞아 거절한다', () => {
+    assert.deepEqual(errors(result([action({})], 'none')), ['threadState:none_with_actions']);
+  });
+});
+
 describe('모델 구조화 출력용 JSON 스키마', () => {
   it('검사기와 같은 칸·종류를 쓴다', () => {
     const item = JUDGMENT_RESULT_JSON_SCHEMA.properties.actions.items;
     assert.deepEqual(Object.keys(item.properties).sort(), Object.keys(action({})).sort());
     assert.deepEqual([...item.required].sort(), Object.keys(action({})).sort());
     assert.deepEqual(item.properties.kind.enum, [...JUDGMENT_KINDS]);
+    assert.deepEqual(item.properties.agreement.enum, [...JUDGMENT_AGREEMENTS]);
+    assert.deepEqual(JUDGMENT_RESULT_JSON_SCHEMA.properties.threadState.enum, [...THREAD_STATES]);
+    assert.deepEqual([...JUDGMENT_RESULT_JSON_SCHEMA.required].sort(), ['actions', 'ruleVersion', 'threadState']);
     assert.equal(item.additionalProperties, false);
     assert.equal(JUDGMENT_RESULT_JSON_SCHEMA.additionalProperties, false);
   });

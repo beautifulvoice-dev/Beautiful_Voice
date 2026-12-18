@@ -113,6 +113,22 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     }, 'bv_app', 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
   }
 
+  /**
+   * 앱 연결 코드를 한 번 쓰고(057 정의자 함수, 067로 bv_app), 같은 트랜잭션에서 그 매장 범위로 run을 돈다.
+   * 틀리거나 지났거나 이미 쓴 코드면 null. run이 실패하면 코드도 되살아난다.
+   */
+  async redeemAppPairingCode<T>(
+    codeHash: Buffer, run: (client: PoolClient, owner: { shopId: string; userId: string }) => Promise<T>,
+  ): Promise<T | null> {
+    return this.inTransaction(async (client) => {
+      const { rows: [row] } = await client.query<{ owner_shop_id: string; owner_user_id: string }>(
+        'SELECT owner_shop_id, owner_user_id FROM crm.redeem_app_pairing_code($1)', [codeHash]);
+      if (!row) return null;
+      await client.query("SELECT set_config('app.shop_id', $1::uuid::text, true)", [row.owner_shop_id]);
+      return run(client, { shopId: row.owner_shop_id, userId: row.owner_user_id });
+    });
+  }
+
   // Use only the internal user ID obtained after verifying the caller's identity.
   async findOwnerShop(authenticatedUserId: string): Promise<string | null> {
     return this.inTransaction(async (client) => {

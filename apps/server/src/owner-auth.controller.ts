@@ -119,6 +119,8 @@ export class OwnerAuthController {
   @Post('auth/logout')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
+  // 공통 응답(API 규칙 R4): 무엇이 끊겼는지를 session 아래에 둔다. ok는 success와 같아 뺀다. Accept가 없으면 옛 모양(파일럿 앱 D-122).
+  @JsonRepresentation(({ revoked, revokedAll }: OwnerLogoutResponse) => ({ session: { revoked, revokedAll } }))
   async logout(
     @Req() request: IncomingMessage,
     @Res({ passthrough: true }) response: ServerResponse,
@@ -193,7 +195,7 @@ async function orLoginError<T extends { url: string } | void>(work: () => T | Pr
   }
 }
 
-function requireSameOrigin(request: IncomingMessage): void {
+export function requireSameOrigin(request: IncomingMessage): void {
   const origin = new URL(requireConfig().redirectUri).origin;
   if (request.headers.origin !== origin) throw new ApiError(403, 'INVALID_ORIGIN', '허용되지 않은 요청입니다.');
 }

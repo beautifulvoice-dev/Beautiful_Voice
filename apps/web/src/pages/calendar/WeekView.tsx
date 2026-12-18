@@ -6,7 +6,7 @@
 // 빈 칸을 누르면 그 시각(15분 단위)·담당자로 예약 넣기(W3)를 연다(설계서 W1 "빈 칸 누르기").
 import type { Closure } from '@bv/contracts';
 import { Badge } from '@seed-design/react';
-import type { MouseEvent } from 'react';
+import { useEffect, useRef, type MouseEvent } from 'react';
 import {
   dayStart,
   hoursBase,
@@ -46,6 +46,7 @@ export const SMALL_CARD = { webMinLanes: 2, maxHeightPx: 48 } as const;
  * 웹 담당자 칸(반쪽 칸) 최소 폭: 12px 굵은 이름 4글자(≈48px) + 칸 안 여백 14px, 배지(완료·노쇼·겹침 ≈ 40px)도 들어가는 폭.
  * 날 칸이 이보다 좁아지면 격자를 가로로 넘긴다(설계 D2) — 이름이 말줄임되거나 배지가 칸 밖으로 잘리지 않게(#70 리뷰).
  */
+const TIME_COL_PX = 52;
 export const WEB_LANE_MIN_PX = 64; // 48px = 웹 1시간 칸 높이. 이보다 낮으면(1시간 미만) 작은 칸
 /** 웹 격자의 시간 눈금 열: 가로 스크롤에도 남고, 예약 칸(z 1~3)보다 위. */
 const TIME_COLUMN = 'sticky left-0 z-10 bg-paper shadow-[1px_0_0_var(--line)]';
@@ -69,6 +70,8 @@ interface Props {
   onOpenBlock?: (b: CalendarBlock) => void;
   /** 폰 하루 시간표(디자인 .tl) — 1시간 64px, 시간 글자 "10:00". */
   phone?: boolean;
+  /** 가로로 넘칠 때 처음에 보여 줄 날(주소의 날짜 — 기본은 오늘, 예약을 넣으면 그 날). */
+  focusDate?: string;
 }
 
 /** 휴무 이름: 매주 휴무면 "정기 휴무", 그 밖은 "휴무"(디자인 "수 · 정기 휴무"). */
@@ -77,7 +80,7 @@ function closedLabel(date: string, closures: readonly Closure[]): string {
   return closures.some((c) => c.kind === 'weekly' && c.weekday === weekday) ? '정기 휴무' : '휴무';
 }
 
-export function WeekView({ days, data, today, now, onOpen, openId, editingId, staffName, onEmpty, onOpenBlock, phone = false }: Props) {
+export function WeekView({ days, data, today, now, onOpen, openId, editingId, staffName, onEmpty, onOpenBlock, phone = false, focusDate }: Props) {
   const hourPx = phone ? 64 : 48;
   const px = (min: number) => (min * hourPx) / 60;
   const byDay = days.map((d) => segmentsForDay(d, data));
@@ -92,6 +95,19 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
   ])];
   const lanes: (string | null)[] =
     staffLanes.length >= 2 ? [...staffLanes, ...(unassigned ? [UNASSIGNED_LANE] : [])] : staffLanes.length === 1 ? staffLanes : [null];
+  // 담당자 칸이 여럿이면 7일이 화면보다 넓어 가로로 넘친다(설계 D2). 그때 오늘(또는 방금 예약을 넣은 날)이
+  // 오른쪽 밖에 숨지 않게, 그 날 칸이 다 보이도록 가로로 밀어 둔다. 이미 보이면 그대로 둔다.
+  // 담당자 칸 수가 바뀌어도(데이터가 늦게 오거나 담당자 필터를 바꾸면 격자 폭이 달라진다) 다시 맞춘다.
+  const scroller = useRef<HTMLDivElement>(null);
+  const weekKey = days.join();
+  useEffect(() => {
+    const box = scroller.current;
+    const col = focusDate ? box?.querySelector<HTMLElement>(`[data-day="${focusDate}"]`) : null;
+    if (!box || !col) return;
+    const b = box.getBoundingClientRect(); const c = col.getBoundingClientRect();
+    if (c.right > b.right) box.scrollLeft += c.right - b.right;
+    else if (c.left < b.left + TIME_COL_PX) box.scrollLeft -= b.left + TIME_COL_PX - c.left;
+  }, [focusDate, weekKey, lanes.length]);
   // 열이 하나면(담당자 0~1명) 미지정 예약도 같은 전체 폭 열에 그려지므로 담당자 구분 없이 한 열로 묶어 나눈다.
   const columnsByDay = byDay.map((segs) => overlapColumns(lanes.length === 1 ? segs.map((s) => ({ ...s, staffId: null })) : segs));
   const appt = new Map(data.appointments.map((a) => [a.id, a]));
@@ -367,12 +383,12 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
 
   return (
     // isolate: 칸 안의 z-index(예약·지금 줄)가 머리줄·아래 탭과 겨루지 않게 이 표 안에 가둔다.
-    <div className="isolate overflow-x-auto rounded-2xl border border-line">
+    <div ref={scroller} className="isolate overflow-x-auto rounded-2xl border border-line">
       {/* 7일이면 768~1279px에서 가로로 넘긴다(설계 D2). */}
       <div
         className="grid min-w-[640px]"
         style={{
-          gridTemplateColumns: `52px repeat(${days.length}, minmax(${lanes.length > 1 ? lanes.length * WEB_LANE_MIN_PX + 8 : 0}px, 1fr))`,
+          gridTemplateColumns: `${TIME_COL_PX}px repeat(${days.length}, minmax(${lanes.length > 1 ? lanes.length * WEB_LANE_MIN_PX + 8 : 0}px, 1fr))`,
         }}
       >
         {/* 시간 눈금 열(빈 머리 칸 포함)은 가로로 넘겨도 왼쪽에 붙어 있다(QA-08). 오른쪽 선은 첫 날 칸의 왼쪽 선 자리에 겹쳐 그린다. */}
@@ -380,6 +396,7 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
         {days.map((d, i) => (
           <div
             key={d}
+            data-day={d}
             role="columnheader"
             aria-current={d === today ? 'date' : undefined}
             className={cn('grid border-b border-l border-line px-2 py-2.5 text-sm text-ink-soft', closed[i] && 'bg-cal-closed')}
