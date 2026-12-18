@@ -128,6 +128,8 @@ export type ChangeCancelResult = { accepted: BookingChangeAccepted | BookingCanc
 /**
  * 변경·취소 카드 수락(mode accept) 또는 미리 보기(preview: 같은 쓰기를 세이브포인트 안에서 해 보고 되돌림).
  * 카드 잠금·버전·만료는 호출부(home-card-accept)가 먼저 봤다. 카드 상태·결과 기록도 호출부가 한다.
+ * 잠금 순서: 호출부 lockCard()가 매장 쓰기 잠금 → 카드 줄을 잡은 뒤 여기서 대상 예약 줄을 잡는다. 손 수정(매장 잠금 → 예약 줄)과
+ * 같은 순서라 교착이 없다. 이 함수를 다른 곳에서 부르면 먼저 lockShopWrites()를 잡아야 한다(#323 리뷰).
  */
 export async function settleChangeCancel(
   client: PoolClient, shopId: string, appointments: AppointmentM1Service, payload: ChangeCancelPayload, cardVersion: number,
