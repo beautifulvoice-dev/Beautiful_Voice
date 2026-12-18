@@ -6,21 +6,21 @@
 
 ## Gate A — 병합·개통 순서
 
-| 순서 | 담당 변경(줄 번호는 해당 머리 기준) | 완료 조건 |
+| 순서 | 담당 변경(본문 줄 번호는 초기 대조 커밋 `e79973b`·`38ed013` 기준) | 완료 조건 |
 |---|---|---|
-| 1 | [#298](https://github.com/beautifulvoice-dev/Beautiful_Voice/pull/298) `7f39d22` · P0-3 | 승인·CI 확인 후 병합, dev 068 적용, 웹 코드 발급 UI 별도 PR |
-| 2 | [#308](https://github.com/beautifulvoice-dev/Beautiful_Voice/pull/308) `e79973b` · P0-2 | 앱 전용 수집 동의 검사 분리 + 열린 리뷰 4건 검증 |
-| 3 | [#309](https://github.com/beautifulvoice-dev/Beautiful_Voice/pull/309) `38ed013` · P0-1 | 날짜 검증, 진단 증분 합산과 재전송 시험 |
+| 1 | [#298](https://github.com/beautifulvoice-dev/Beautiful_Voice/pull/298) `main` 병합 완료(`9d2d7af`) · P0-3 | dev 068 적용, 웹 코드 발급 UI 별도 PR |
+| 2 | [#308](https://github.com/beautifulvoice-dev/Beautiful_Voice/pull/308) `2bb302c` 반영 · P0-2 | 동의 검사 분리·열린 리뷰 4건 코드 반영(`2bb302c`), `main` 충돌 해소·실행 검증 |
+| 3 | [#309](https://github.com/beautifulvoice-dev/Beautiful_Voice/pull/309) `2903a72` 반영 · P0-1 | 날짜 검증·진단 증분 합산 코드 반영(`2903a72`), 재전송 시험·앱 묶음 확인 |
 | 4 | [#311](https://github.com/beautifulvoice-dev/Beautiful_Voice/pull/311) `dc68179` · P0-4 | 녹음 저장소·중복 판정 키 준비, 합성 녹음 왕복 |
 | 개통 전 | `main` `500e3f4` · P0-5 | 발송 차단을 먼저 확인한 뒤에만 앱 연결 |
 
-**병합 주의.** #298과 #308의 두 머리를 `git merge-tree`로 대조하면 `apps/server/src/app.module.ts:50`과 `apps/server/package.json:12`가 충돌한다. #298 반영 후 #308에서 두 컨트롤러(`AppAuthController`, `AppUplinkController`)와 두 쪽 DB 시험 목록을 모두 남긴다. #309의 기준 브랜치는 #308, #311은 #309다. 아래 PR이 병합될 때마다 다음 PR의 기준을 최신 `main`으로 바꾸고 상위 변경을 반영한 뒤 차이와 CI를 다시 본다. 특히 #311에서 #309의 합산 설명과 시험을 되돌리지 않는다.
+**병합 주의.** #298과 #308의 두 머리를 `git merge-tree`로 대조하면 `apps/server/src/app.module.ts:50`과 `apps/server/package.json:12`가 충돌하며, #298이 `main`(`9d2d7af`)에 병합된 뒤 현재 #308(`2bb302c`)이 `apps/server/src/app.module.ts`와 `apps/server/package.json`에서 `main`과 병합 충돌 상태다. #298 반영 후 #308에서 두 컨트롤러(`AppAuthController`, `AppUplinkController`)와 두 쪽 DB 시험 목록을 모두 남긴다. #309의 기준 브랜치는 #308, #311은 #309다. 아래 PR이 병합될 때마다 다음 PR의 기준을 최신 `main`으로 바꾸고 상위 변경을 반영한 뒤 차이와 CI를 다시 본다. 특히 #311에서 #309의 합산 설명과 시험을 되돌리지 않는다.
 
 ### P0-1 · #309 — 일별 진단은 덮어쓰지 말고 더한다
 
 - [ ] `packages/contracts/app-uplink.openapi.yaml:129–150,347–366`의 `POST /api/app/diagnostics`와 `AppDiagnostics` 설명부터 수정한다. `day`는 매장 날짜, `counts`는 **성공 처리된 이전 전송 이후의 증분**이다. 15분 주기의 생존 신호 성공 후 전송을 시도하므로 실제 간격은 달라질 수 있다. 앱 `DIAGNOSTICS_CHUNK`와 서버 `MAX_DIAG_ROWS`는 모두 100이다.
 - [ ] 앱은 보내기 전 묶음을 고정한다. 한 묶음의 각 조각은 서로 다른 `Idempotency-Key`를 쓰고 재시도 때는 해당 키와 본문을 그대로 쓴다. 모든 조각 성공 후 그 묶음만 비운다. 동일 수치라도 새 묶음이면 새 키다. 서버는 `apps/server/src/app-uplink/app-uplink.controller.ts:50–56`의 `idempotentWrite`와 본문 없는 204를 유지하고 주석만 바로잡는다. 같은 키를 다시 더하지 않는다.
-- [ ] `apps/server/src/app-uplink/app-device.ts:45–69`의 `saveDiagnostics`를 수정한다. 지금은 같은 칸을 96회 같은 크기로 보내면 마지막 1회만 남는다(예시 손실 95/96). 48행 `Object.fromEntries`도 요청 안의 중복 칸을 덮어쓴다. 49–56행의 기기 행 잠금과 날짜 범위 검사는 유지한다.
+- [x] (`2903a72` 반영 — `saveDiagnostics` 진단 증분 합산: `jsonb_to_recordset` + 같은 요청 안 중복 칸 합산) `apps/server/src/app-uplink/app-device.ts:45–69`의 `saveDiagnostics`를 수정한다. 지금은 같은 칸을 96회 같은 크기로 보내면 마지막 1회만 남는다(예시 손실 95/96). 48행 `Object.fromEntries`도 요청 안의 중복 칸을 덮어쓴다. 49–56행의 기기 행 잠금과 날짜 범위 검사는 유지한다.
 
 변경 전(61행의 날짜별 값):
 
@@ -54,7 +54,7 @@ coalesce(d.capture_daily -> $3, '{}'::jsonb) || $4::jsonb
 
 바깥의 날짜별 병합·14일 정리, `shop_id`와 `session_id` 조건, 64 KiB 초과 422를 유지한다. 앱의 한 요청 값 상한을 누적값에 다시 적용하지 않는다.
 
-- [ ] 열린 날짜 리뷰(P2): `parseDiagnostics:116–121`에서 `Date.parse`의 자동 보정에 의존하지 않는다. 기존 문자열·`DAY` 모양 검사 후 아래처럼 실재 날짜를 판별해 `$3::date` 실행 전에 422 `VALIDATION_FAILED`를 돌려준다.
+- [x] (`2903a72` 반영 — 범위 검사 전 `isCalendarDay` 날짜 검증) 열린 날짜 리뷰(P2): `parseDiagnostics:116–121`에서 `Date.parse`의 자동 보정에 의존하지 않는다. 기존 문자열·`DAY` 모양 검사 후 아래처럼 실재 날짜를 판별해 `$3::date` 실행 전에 422 `VALIDATION_FAILED`를 돌려준다.
 
 ```ts
 const ms = Date.parse(`${day}T00:00:00Z`);
@@ -66,7 +66,9 @@ const valid = Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) ===
 
 ### P0-2 · #308 — 앱 수집만 동의 검사에서 분리한다
 
-- [ ] `apps/server/src/common/owner-shop.guard.ts:17–21,99–118`에서 `AppSessionGuard`가 `super.canActivate()`를 호출하면 `OwnerSessionGuard`가 무조건 `requireOwnerConsent`를 실행한다. `apps/server/src/owner-session.ts:35–42`처럼 동의 설정이 활성화된 환경에서 미동의·버전 변경은 403 `OWNER_CONSENT_REQUIRED`가 된다. D-131에 따라 연결과 앱 수집을 먼저 허용하되, **웹·일반 CRM의 기존 권한은 그대로 둔다**.
+**병합 충돌 안내.** #298이 `main`(`9d2d7af`)에 병합된 뒤 현재 #308(`2bb302c`)이 `apps/server/src/app.module.ts`와 `apps/server/package.json`에서 `main`과 병합 충돌 상태다. 최신 `main`을 받아 두 컨트롤러와 DB 시험 목록을 모두 유지한 채 충돌을 먼저 해소한다.
+
+- [x] (`2bb302c` 반영 — `AppSessionGuard` 동의 검사 분리, D-131) `apps/server/src/common/owner-shop.guard.ts:17–21,99–118`에서 `AppSessionGuard`가 `super.canActivate()`를 호출하면 `OwnerSessionGuard`가 무조건 `requireOwnerConsent`를 실행한다. `apps/server/src/owner-session.ts:35–42`처럼 동의 설정이 활성화된 환경에서 미동의·버전 변경은 403 `OWNER_CONSENT_REQUIRED`가 된다. D-131에 따라 연결과 앱 수집을 먼저 허용하되, **웹·일반 CRM의 기존 권한은 그대로 둔다**.
 
 변경 전: 공통 가드의 `await requireOwnerConsent(this.database, identity.userId);`가 앱 수집에도 실행된다. 변경 후 예시: `AppSessionGuard`에서만 아래와 같이 인증과 앱 표면 검사를 수행한다. 공통 가드에서 모든 Bearer의 동의를 건너뛰면 `ShopSessionGuard:132–139`에도 면제가 번지므로 피한다.
 
@@ -83,6 +85,11 @@ return true;
 - [ ] `apps/server/test/app-uplink-api.test.cjs:19,89–92`는 현재 동의 설정을 비운다. 유효한 동의 설정으로 미동의·버전 변경 후 앱 수집 성공, 웹 쿠키의 앱 경로 403, 토큰 누락·만료·폐기 401, 일반 CRM의 기존 동의 차단과 매장 격리를 검증한다. #309·#311도 동일 가드를 쓴다.
 
 열린 리뷰 4건: `apps/server/src/app-uplink/app-uplink.ts`와 `packages/contracts/app-uplink.openapi.yaml:24,59,133–168,174–195`(`AppContactsRequest`, `AppTextContact`, `AppCall` 등)를 함께 맞춘다.
+
+- [x] (`2bb302c` 반영) 부재중·거절(`missed`·`rejected`) 통화는 길이 `0`으로 저장(`outcome` 칸 없음)
+- [x] (`2bb302c` 반영) 익명 글(전화번호·이름이 모두 없음)은 HMAC 생성 건너뜀
+- [x] (`2bb302c` 반영) `±180초` 실제 시각 범위 검사
+- [x] (`2bb302c` 반영) 조회·삽입을 `lockShopWrites` 매장 쓰기 잠금으로 직렬화
 
 | 위치 | 변경 전 → 변경 후 | 합성 시험 |
 |---|---|---|
@@ -101,7 +108,8 @@ ORDER BY received_at LIMIT 1
 
 ### P0-3 · #298 — 발급부터 앱 세션까지 연결한다
 
-- [ ] 승인된 #298을 CI 확인 후 병합한다. PR 본문의 옛 번호가 아니라 `apps/server/db/migrations/068-app-pairing-redeem-bv-app.sql:5`를 dev에 반영한다. `GRANT EXECUTE ON FUNCTION crm.redeem_app_pairing_code(bytea) TO bv_app;`만 필요하다. 해시 읽기 권한을 늘리지 않는다.
+- [x] 승인된 #298을 CI 확인 후 `main`에 병합 완료(`9d2d7af`).
+- [ ] PR 본문의 옛 번호가 아니라 `apps/server/db/migrations/068-app-pairing-redeem-bv-app.sql:5`를 dev에 반영한다. `GRANT EXECUTE ON FUNCTION crm.redeem_app_pairing_code(bytea) TO bv_app;`만 필요하다. 해시 읽기 권한을 늘리지 않는다.
 - [ ] `packages/contracts/auth.openapi.yaml:110,144`와 `apps/server/src/app-auth/app-auth.controller.ts:22–50,52–99`가 기준이다. 웹 쿠키 + same-origin `POST /api/auth/app-pairing-codes` → 201 `data.appPairingCode.{code,expiresAt}`. 로그인 전 앱 `POST /api/auth/app-sessions` → 201 `data.appSession.{token,deviceId,expiresAt}`. #297 초안의 단수 주소를 새로 만들 필요 없다. 앱은 기존 교환 주소가 404일 때 이 복수형 주소를 호출한다.
 - [ ] 별도 웹 PR: `apps/web/src/pages/settings/SettingsPage.tsx:24,73,77,113`의 공통 설정 항목에 **[앱 연결 코드 만들기]**를 넣는다. 8자리 문자열(앞자리 0 유지), 만료 시각(10분), 재발급 시 이전 코드 무효를 표시한다. **설정만으로는 미동의 사용자가 발급할 수 없다.** `apps/web/src/routes.tsx:29–31,54–57`와 `apps/web/src/features/auth/RequireSession.tsx:40–42`에서 동의 화면이 설정을 가린다. 로그인된 동의 화면에도 같은 발급 기능만 제공하고 CRM은 열지 않는다.
 - [ ] `apps/server/test/app-auth.test.cjs`, `app-session-pairing-db.test.cjs`와 웹에서 출처 위반·Bearer 발급 403, 만료·재사용 401, 실패 5회 후 잠금 429, 같은 기기 재연결 시 그 기기의 옛 세션만 폐기되는지 확인한다. 코드·토큰은 로그나 영속 캐시에 남기지 않으며 응답 유실 시 재발급한다.
