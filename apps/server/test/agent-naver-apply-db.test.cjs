@@ -106,6 +106,28 @@ describe('네이버 알림 작업자', () => {
     assert.equal((await cards('booking_registration')).length, 2);
   });
 
+  it('스위치를 끄면 같은 확정이 이름 없는 것·있는 것으로 어느 순서로 와도 카드는 한 장(이름 있는 쪽)', async () => {
+    await admin.query('UPDATE crm.shop SET naver_confirmed_auto_apply = false WHERE id = $1', [shop]);
+    const ago = (seconds) => new Date(Date.now() - seconds * 1000);
+    // 이름 없는 알림이 먼저: 이름 있는 알림이 그 카드를 대체한다.
+    const s = slot(8);
+    const first = await notify(`[예약확정] ${s.short} 커트`, '스마트플레이스', ago(4));
+    await notify(`합성카타님, 커트, ${s.text}, 새로운 예약이 확정되었습니다.`, '네이버 예약', ago(3));
+    await worker.runShop(shop);
+    let open = (await cards('booking_registration')).filter((c) => c.status === 'pending');
+    assert.deepEqual(open.map((c) => c.payload.customerName), ['합성카타']);
+    assert.equal((await contact(first)).status, 'structured');
+    // 이름 있는 알림이 먼저: 뒤에 온 이름 없는 알림은 중복이다.
+    const t = slot(9);
+    await notify(`합성파하님, 커트, ${t.text}, 새로운 예약이 확정되었습니다.`, '네이버 예약', ago(2));
+    const late = await notify(`[예약확정] ${t.short} 커트`, '스마트플레이스', ago(1));
+    await worker.runShop(shop);
+    open = (await cards('booking_registration')).filter((c) => c.status === 'pending');
+    assert.deepEqual(open.map((c) => c.payload.customerName), ['합성카타', '합성파하']);
+    assert.equal((await contact(late)).filter_reason, 'naver_duplicate');
+    assert.equal((await appts()).length, 0);
+  });
+
   it('네이버 취소 알림은 대상이 하나면 수락 없이 취소', async () => {
     const s = slot(8);
     await notify(`합성카타님, 커트, ${s.text}, 새로운 예약이 확정되었습니다.`);
