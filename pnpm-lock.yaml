@@ -29,6 +29,9 @@ importers:
       '@bv/customers':
         specifier: workspace:*
         version: link:../../packages/customers
+      '@bv/judgment':
+        specifier: workspace:*
+        version: link:../../packages/judgment
       '@bv/scheduling':
         specifier: workspace:*
         version: link:../../packages/scheduling
@@ -185,6 +188,9 @@ importers:
       '@bv/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@bv/scheduling':
+        specifier: workspace:*
+        version: link:../scheduling
     devDependencies:
       '@types/node':
         specifier: ^24.0.0

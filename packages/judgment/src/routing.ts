@@ -1,0 +1,231 @@
+// A6 카드 길 정하기 — 모델이 읽어 낸 할 일(ResolvedAction)을 카드 쓰기 계획으로 바꾼다(에이전트 설계 6절). 순수 함수.
+// 모델은 카드 종류·날짜·대상을 정하지 않는다. 여기서 서버 규칙으로 정하고, 쓰기는 card-writer가 매장 쓰기 잠금 안에서 한다.
+// - 날짜: whenText를 서버가 다시 읽어(when.ts) 모델 값과 다르면 timeCheck(ST-M4-21, D-157).
+// - 대상: refersTo가 b*면 그 예약, 없으면 @bv/scheduling 대상 찾기(하나·여럿·없음, D-146).
+// - 같은 연락의 같은 시각은 카드 하나, 원장이 치운 카드와 같은 시각은 다시 만들지 않는다(K-R6).
+import type { JudgmentAction } from '@bv/contracts/judgment';
+import { matchTargetAppointment } from '@bv/scheduling/target-match';
+import type { ResolvedAction } from './text-judgment.ts';
+import { fromLocal, readWhen } from './when.ts';
+
+export interface RouteCard {
+  id: string;
+  kind: 'booking_registration' | 'inquiry' | 'booking_change' | 'booking_cancel';
+  startAt: Date | null;
+}
+
+export interface RouteAppointment {
+  id: string;
+  version: number;
+  startAt: Date;
+  durationMin: number;
+  status: string;
+  menuId: string | null;
+}
+
+export interface RouteMenu { id: string; name: string; aliases: readonly string[] }
+
+export interface RouteInput {
+  timeZone: string;
+  /** 받은 시각. 날짜 다시 읽기와 앞으로 예약 판단의 기준. */
+  receivedAt: Date;
+  knownCustomer: boolean;
+  actions: readonly ResolvedAction[];
+  /** 같은 상대의 대기 카드. */
+  openCards: readonly RouteCard[];
+  /** 같은 상대의 최근 원장이 치운 등록 카드 시각(K-R6). */
+  dismissedStarts: readonly Date[];
+  /** 번호로 확인된 고객의 예약(지난 것 포함, 대상 찾기가 거른다). */
+  appointments: readonly RouteAppointment[];
+  menus: readonly RouteMenu[];
+}
+
+export interface CardWhen {
+  startAt: Date | null;
+  timeCheck: { ruleStartAt: Date | null; modelStartAt: Date | null } | null;
+}
+
+export interface CardMenu { menuId: string | null; menuText: string | null; menuCheck: boolean }
+
+export type CardOp =
+  | ({ op: 'create_registration'; actionKey: string; summary: string; nameHint: string | null; durationMin: number | null; changeRequest: boolean } & CardWhen & CardMenu)
+  | ({ op: 'update_registration'; cardId: string; summary: string; durationMin: number | null } & CardWhen & CardMenu)
+  | { op: 'add_reference'; cardId: string; note: 'same' | 'declined' | 'cancel_requested' }
+  | { op: 'create_inquiry'; actionKey: string; summary: string; nameHint: string | null; askedStartAt: Date | null }
+  | ({ op: 'create_change'; actionKey: string; summary: string; target: RouteAppointment | null; candidates: RouteAppointment[]; durationMin: number | null } & CardWhen & CardMenu)
+  | { op: 'create_cancel'; actionKey: string; summary: string; target: RouteAppointment | null; candidates: RouteAppointment[] }
+  | { op: 'supersede_inquiry'; cardId: string };
+
+export interface RoutePlan {
+  ops: CardOp[];
+  /** 연락의 마지막 상태. 카드를 하나라도 쓰면 structured. */
+  status: 'structured' | 'context' | 'ignored';
+  filterReason: 'judged_non_booking' | null;
+}
+
+const MINUTE = 60_000;
+
+export function planRoute(input: RouteInput): RoutePlan {
+  const ops: CardOp[] = [];
+  const pending = (kind: RouteCard['kind']) => input.openCards.filter((card) => card.kind === kind);
+  const cardOf = (action: ResolvedAction) => action.refersToId?.kind === 'card' ? input.openCards.find((c) => c.id === action.refersToId!.id) ?? null : null;
+  const appointmentOf = (action: ResolvedAction) => action.refersToId?.kind === 'appointment'
+    ? input.appointments.find((a) => a.id === action.refersToId!.id) ?? null : null;
+  const seenStarts = new Set<number>();
+  const referenced = new Set<string>();
+  const refer = (cardId: string, note: 'same' | 'declined' | 'cancel_requested') => {
+    if (referenced.has(`${cardId}:${note}`)) return;
+    referenced.add(`${cardId}:${note}`);
+    ops.push({ op: 'add_reference', cardId, note });
+  };
+
+  for (const action of input.actions) {
+    const when = readCardWhen(action, input);
+    const menu = matchMenu(action.menuHint, input.menus);
+    const card = cardOf(action);
+    // ASSUMPTION: 원장이 제안하고 손님 답을 기다리는 중(proposed)은 카드를 만들지 않고 맥락으로 둔다(승인 후보 카드 K-R7은 원장 발신 근거 규칙과 함께 따로).
+    if (action.agreement === 'proposed') continue;
+    // ASSUMPTION(O4): 손님이 거절하면 대기 카드에 참조만 더한다. 자동으로 닫지 않는다(원장이 치움).
+    if (action.agreement === 'declined') {
+      if (card) refer(card.id, 'declined');
+      continue;
+    }
+
+    if (action.kind === 'booking_create' || (action.kind === 'booking_change' && card?.kind === 'booking_registration')) {
+      if (card?.kind === 'booking_registration') {
+        // 대기 등록 카드를 가리키면 그 카드를 고친다(K-R3). 시각이 같으면 근거만 더한다.
+        if (sameInstant(card.startAt, when.startAt) && when.timeCheck === null) refer(card.id, 'same');
+        else ops.push({ op: 'update_registration', cardId: card.id, summary: action.summary, durationMin: action.durationMin, ...when, ...menu });
+        continue;
+      }
+      if (card?.kind === 'inquiry') ops.push({ op: 'supersede_inquiry', cardId: card.id });
+      const appointment = appointmentOf(action);
+      if (appointment) {
+        // 예정 예약을 가리키며 "예약할게요"는 그 예약 확인이다. 시각이 다를 때만 변경 카드.
+        if (!sameInstant(appointment.startAt, when.startAt) && when.startAt !== null) {
+          ops.push({ op: 'create_change', actionKey: action.key, summary: action.summary, target: appointment, candidates: [], durationMin: action.durationMin, ...when, ...menu });
+        }
+        continue;
+      }
+      createRegistration(action, when, menu, false);
+      continue;
+    }
+
+    if (action.kind === 'booking_change' || action.kind === 'booking_cancel') {
+      if (card && action.kind === 'booking_cancel') {
+        refer(card.id, 'cancel_requested');
+        continue;
+      }
+      if (card) {
+        refer(card.id, 'same');
+        continue;
+      }
+      const found = appointmentOf(action);
+      const match = found ? { kind: 'one' as const, appointment: found } : matchTargetAppointment(input.appointments, hintOf(action), input.receivedAt, input.timeZone);
+      if (match.kind !== 'none') {
+        const target = match.kind === 'one' ? match.appointment : null;
+        const candidates = match.kind === 'many' ? match.candidates : [];
+        if (action.kind === 'booking_cancel') ops.push({ op: 'create_cancel', actionKey: action.key, summary: action.summary, target, candidates });
+        else ops.push({ op: 'create_change', actionKey: action.key, summary: action.summary, target, candidates, durationMin: action.durationMin, ...when, ...menu });
+        continue;
+      }
+      if (action.kind === 'booking_change') {
+        // 대상 예약이 없으면 새 시각으로 등록 카드 + "기존 일정 변경 요청"(AC-AGT-13).
+        createRegistration(action, when, menu, true);
+        continue;
+      }
+      // 취소인데 대상이 없다: 대기 등록 카드가 하나면 그 카드에 참조, 아니면 문의 카드(D-146).
+      const registrations = pending('booking_registration');
+      if (registrations.length === 1) refer(registrations[0]!.id, 'cancel_requested');
+      else ops.push({ op: 'create_inquiry', actionKey: action.key, summary: action.summary, nameHint: action.nameHint, askedStartAt: null });
+      continue;
+    }
+
+    // inquiry
+    const inquiry = card ?? pending('inquiry')[0] ?? null;
+    if (inquiry) refer(inquiry.id, 'same');
+    else ops.push({ op: 'create_inquiry', actionKey: action.key, summary: action.summary, nameHint: action.nameHint, askedStartAt: when.startAt ?? when.timeCheck?.modelStartAt ?? null });
+  }
+
+  // 같은 손님 문의 뒤 예약 카드가 생기면 문의는 대체됨(K-R4).
+  if (ops.some((op) => op.op === 'create_registration')) {
+    for (const inquiry of pending('inquiry')) {
+      if (!ops.some((op) => op.op === 'supersede_inquiry' && op.cardId === inquiry.id)) ops.push({ op: 'supersede_inquiry', cardId: inquiry.id });
+    }
+  }
+
+  if (ops.length > 0) return { ops: ops.map(fitCard), status: 'structured', filterReason: null };
+  if (input.actions.length === 0 && !input.knownCustomer) return { ops, status: 'ignored', filterReason: 'judged_non_booking' };
+  return { ops, status: 'context', filterReason: null };
+
+  function createRegistration(action: ResolvedAction, when: CardWhen, menu: CardMenu, changeRequest: boolean): void {
+    const at = when.startAt ?? when.timeCheck?.modelStartAt ?? null;
+    if (at !== null) {
+      if (input.dismissedStarts.some((d) => sameInstant(d, at))) return;
+      if (seenStarts.has(at.getTime())) return;
+      seenStarts.add(at.getTime());
+      const existing = pending('booking_registration').find((c) => sameInstant(c.startAt, at));
+      if (existing) {
+        refer(existing.id, 'same');
+        return;
+      }
+    }
+    ops.push({ op: 'create_registration', actionKey: action.key, summary: changeRequest ? `기존 일정 변경 요청 · ${action.summary}` : action.summary,
+      nameHint: action.nameHint, durationMin: action.durationMin, changeRequest, ...when, ...menu });
+  }
+}
+
+/**
+ * 카드 칸 한도(서버 readPayload와 같다): 요약 200자, 적힌 시술명 100자, 손님 이름 50자.
+ * 판정 계약은 summary·menuHint를 200자까지 받고, 변경 요청 등록 카드는 요약 앞에 말을 붙인다 — 넘치면 카드 쓰기가 던져 그 연락이 멈췄다(#321·#322 리뷰).
+ */
+export const CARD_TEXT_LIMITS = { summary: 200, menuText: 100, nameHint: 50 } as const;
+
+/** 한도를 넘으면 끝을 "…"로 바꿔 한도 안에 맞춘다(글자 단위, 앞뒤 공백 정리). */
+export function clip(text: string, limit: number): string {
+  const trimmed = text.trim();
+  const chars = [...trimmed];
+  return chars.length <= limit ? trimmed : `${chars.slice(0, limit - 1).join('').trimEnd()}…`;
+}
+
+function fitCard(op: CardOp): CardOp {
+  const fitted = { ...op };
+  if ('summary' in fitted) fitted.summary = clip(fitted.summary, CARD_TEXT_LIMITS.summary);
+  if ('menuText' in fitted && fitted.menuText !== null) fitted.menuText = clip(fitted.menuText, CARD_TEXT_LIMITS.menuText);
+  if ('nameHint' in fitted && fitted.nameHint !== null) fitted.nameHint = clip(fitted.nameHint, CARD_TEXT_LIMITS.nameHint);
+  return fitted;
+}
+
+/** 모델 date·time과 서버가 다시 읽은 whenText를 견준다. 날짜나 시각 하나라도 서로 다르면 timeCheck. */
+export function readCardWhen(action: Pick<JudgmentAction, 'whenText' | 'date' | 'time'>, input: Pick<RouteInput, 'receivedAt' | 'timeZone'>): CardWhen {
+  const rule = readWhen(action.whenText, input.receivedAt, input.timeZone);
+  const modelStartAt = action.date !== null && action.time !== null ? fromLocal(action.date, action.time, input.timeZone) : null;
+  const ruleDate = rule.date ?? action.date;
+  const ruleTime = rule.time ?? action.time;
+  const ruleStartAt = ruleDate !== null && ruleTime !== null ? fromLocal(ruleDate, ruleTime, input.timeZone) : null;
+  const disagree = (rule.date !== null && action.date !== null && rule.date !== action.date)
+    || (rule.time !== null && action.time !== null && rule.time !== action.time);
+  if (disagree) return { startAt: null, timeCheck: { ruleStartAt, modelStartAt } };
+  return { startAt: modelStartAt ?? ruleStartAt, timeCheck: null };
+}
+
+/** 메뉴 맞추기(간단판): 이름·별칭과 띄어쓰기 빼고 같으면 그 메뉴, 이름을 품으면 그 메뉴 + 메뉴 확인, 아니면 적힌 이름만. 5단계 전부는 A5. */
+export function matchMenu(hint: string | null, menus: readonly RouteMenu[]): CardMenu {
+  if (hint === null || hint.trim() === '') return { menuId: null, menuText: null, menuCheck: false };
+  const flat = (s: string) => s.normalize('NFKC').replace(/\s/g, '').toLowerCase();
+  const wanted = flat(hint);
+  const exact = menus.find((m) => [m.name, ...m.aliases].some((n) => flat(n) === wanted));
+  if (exact) return { menuId: exact.id, menuText: hint.trim(), menuCheck: false };
+  // 한 글자 이름은 품음 맞추기에 쓰지 않는다(명세 메뉴 ④·⑤).
+  const within = menus.filter((m) => [m.name, ...m.aliases].some((n) => flat(n).length > 1 && wanted.includes(flat(n))));
+  if (within.length === 1) return { menuId: within[0]!.id, menuText: hint.trim(), menuCheck: true };
+  return { menuId: null, menuText: hint.trim(), menuCheck: true };
+}
+
+function hintOf(action: ResolvedAction): { date: string | null; time: string | null } {
+  return { date: action.target?.date ?? null, time: action.target?.time ?? null };
+}
+
+function sameInstant(a: Date | null, b: Date | null): boolean {
+  return a !== null && b !== null && Math.abs(a.getTime() - b.getTime()) < MINUTE;
+}
