@@ -108,6 +108,19 @@ describe('통화 연결', () => {
     assert.deepEqual([(await row(id)).status, (await row(id)).judge_attempts, (await cards()).length], ['failed', 3, 0]);
   });
 
+  it('한 건이 예상 못 한 오류를 던져도 다른 건은 받아쓰고, 그 건은 시도 +1(transcribe_unexpected)로 다시(#325 리뷰)', async () => {
+    const broken = await call({ minutesAgo: 6 });
+    const fine = await call({ minutesAgo: 5 });
+    const stt = fakeTranscriber((input) => (input.contactId === broken ? new Error('합성 예상 못 한 오류') : '손님: 내일 3시 될까요?'));
+    const summary = await new TranscribeWorker(db, stt).runShop(shop);
+    assert.deepEqual([summary.picked, summary.transcribed, summary.retried], [2, 1, 1]);
+    const b = await row(broken);
+    assert.deepEqual([b.status, b.judge_attempts, b.lease_until], ['received', 1, null]);
+    const { rows: [event] } = await admin.query("SELECT reason_code FROM crm.event_log WHERE contact_id = $1 AND event_type = 'judgment.completed'", [broken]);
+    assert.equal(event.reason_code, 'transcribe_unexpected');
+    assert.equal((await row(fine)).status, 'transcribed');
+  });
+
   it('번호 없는 통화는 판정만 하고 카드 없이 context·call_withheld_or_unmatched', async () => {
     const id = await call({ phone: null });
     await new TranscribeWorker(db, fakeTranscriber(['손님: 내일 3시 될까요?'])).runShop(shop);
