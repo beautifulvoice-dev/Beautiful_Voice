@@ -1,5 +1,5 @@
 import type { Page } from 'playwright-core';
-import { claimNaverJob, finishNaverJob, recoverExpiredNaverLeases, type ClaimOptions, type ClaimedNaverJob, type FinishResult } from './naver-queue';
+import { claimNaverJob, finishNaverJob, lastHeldSlots, recoverExpiredNaverLeases, type ClaimOptions, type ClaimedNaverJob, type FinishResult } from './naver-queue';
 import { runRecipe } from './naver-recipe';
 import type { DatabaseService } from '../database.service';
 
@@ -25,8 +25,11 @@ export async function runNaverOnce(
   if (!job) return 'idle';
   let session: Awaited<ReturnType<NaverBrowserPort['openPage']>> | undefined;
   try {
+    const previousHeld = job.kind === 'move_block' || job.kind === 'release_block' ? await lastHeldSlots(db, job) : undefined;
     session = await browser.openPage(job);
-    const { outcome, info } = await runRecipe({ page: session.page, job, adminBaseUrl: config.adminBaseUrl, timeZone: config.timeZone ?? 'Asia/Seoul' });
+    const { outcome, info } = await runRecipe({
+      page: session.page, job, adminBaseUrl: config.adminBaseUrl, timeZone: config.timeZone ?? 'Asia/Seoul', previousHeld,
+    });
     return await finishNaverJob(db, job, outcome, info);
   } catch {
     return finishNaverJob(db, job, { status: 'failed', reason: 'runner_error', retryable: true });
