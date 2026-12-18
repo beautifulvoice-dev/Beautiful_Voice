@@ -404,7 +404,8 @@ describe('캘린더 화면', () => {
     const strip = wed.querySelector('[data-kind="cleanup"]') as HTMLElement;
     // 감싸는 칸은 z를 두지 않아 쌓임 맥락을 만들지 않고, 시술 버튼만 z로 올라간다 — 정리 띠(z 없음)가 늘 시술 영역 아래다.
     expect(strip.className).not.toMatch(/\bz-/);
-    expect(strip.parentElement!.className).not.toMatch(/\bz-/);
+    // 테두리의 ::after는 버튼 위에 그리되, 예약을 감싸는 칸 자체에는 z-index를 주지 않는다.
+    expect(strip.parentElement!.className).not.toMatch(/(?:^|\s)z-/);
     expect(long.className).toContain('z-[2]');
     await userEvent.click(long);
     expect(await screen.findByRole('heading', { name: /손님긴/ })).toBeInTheDocument();
