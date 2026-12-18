@@ -55,6 +55,9 @@ async function judgeCall({ phone = KNOWN, agreement = 'agreed' } = {}) {
 const appointments = () => admin.query(`SELECT id, customer_id, start_at, created_source, auto_applied_contact_id, auto_applied_at IS NOT NULL AS auto,
   round(extract(epoch FROM revertible_until - auto_applied_at) / 3600)::int AS window_hours FROM crm.appointment WHERE shop_id = $1 ORDER BY created_at`, [shop]).then((r) => r.rows);
 const cards = () => admin.query("SELECT kind FROM crm.action_cards WHERE shop_id = $1 AND status = 'pending'", [shop]).then((r) => r.rows.map((c) => c.kind));
+/** 바로 반영 기록(#327 리뷰): [결과, 이유, 대상 예약]. */
+const autoEvents = () => admin.query(`SELECT result_code, reason_code, target_id FROM crm.event_log
+  WHERE shop_id = $1 AND event_type = 'appointment.auto_applied' ORDER BY recorded_at`, [shop]).then((r) => r.rows.map((e) => [e.result_code, e.reason_code, e.target_id]));
 const contact = (id) => admin.query('SELECT status, purge_due_at FROM crm.inbound_contact WHERE id = $1', [id]).then((r) => r.rows[0]);
 
 describe('통화 합의 바로 반영', () => {
@@ -68,18 +71,21 @@ describe('통화 합의 바로 반영', () => {
     assert.deepEqual([(await contact(id)).status, (await contact(id)).purge_due_at], ['structured', null]);
     const { rows: sms } = await admin.query("SELECT kind FROM crm.sms_messages WHERE shop_id = $1 AND kind <> 'pre_visit_auto'", [shop]);
     assert.deepEqual(sms, [], '확정 문자는 보내지 않는다');
+    assert.deepEqual(await autoEvents(), [['applied', null, made.id]], '넣은 예약을 기록에 남긴다');
   });
 
   it('스위치가 꺼져 있으면 지금처럼 등록 카드', async () => {
     await admin.query('UPDATE crm.shop SET call_agreed_auto_apply = false WHERE id = $1', [shop]);
     await judgeCall();
     assert.deepEqual([(await appointments()).length, await cards()], [0, ['booking_registration']]);
+    assert.deepEqual(await autoEvents(), [['skipped', 'switch_off', null]], '꺼져 있어도 판정 이유는 남긴다');
   });
 
   it('같은 시각에 다른 예약이 있으면 카드(겹침은 원장이 본다)', async () => {
     await admin.query(`INSERT INTO crm.appointment (shop_id, customer_id, start_at, duration_min, created_source) VALUES ($1, $2, $3, 60, 'web_manual')`, [shop, customer, at15]);
     await judgeCall();
     assert.deepEqual([(await appointments()).length, await cards()], [1, ['booking_registration']]);
+    assert.deepEqual(await autoEvents(), [['skipped', 'slot_warning', null]]);
   });
 
   it('명단에 없는 번호·합의 전·담당자 필수 매장은 카드', async () => {
@@ -93,5 +99,7 @@ describe('통화 합의 바로 반영', () => {
     await admin.query('UPDATE crm.shop SET require_staff_selection = true WHERE id = $1', [shop]);
     await judgeCall();
     assert.deepEqual([(await appointments()).length, await cards()], [0, ['booking_registration']], '담당자 필수');
+    assert.deepEqual((await autoEvents()).map(([result, reason]) => [result, reason]),
+      [['skipped', 'customer_not_matched'], ['skipped', 'not_agreed'], ['skipped', 'staff_required']], '카드로 내린 이유');
   });
 });

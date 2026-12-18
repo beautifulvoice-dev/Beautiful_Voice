@@ -64,26 +64,38 @@ interface Party { phone: string | null; customerId: string | null; receivedAt: s
  * ASSUMPTION: 매장이 담당자 필수(require_staff_selection)면 담당자를 정할 수 없어 카드로 내린다.
  */
 async function autoApply(client: PoolClient, shopId: string, judged: JudgedContact, ops: readonly CardOp[], phone: string | null): Promise<boolean> {
-  if (judged.contact.channel !== 'call' || phone === null) return false;
+  const first = ops.find((op) => op.op === 'create_registration');
+  // 통화에서 새 예약이 나온 경우만 바로 반영 후보다. 그 밖의 연락은 기록도 남기지 않는다.
+  if (judged.contact.channel !== 'call' || !first) return false;
+  const skip = async (reasonCode: string) => { await logAutoApply(client, shopId, judged, 'skipped', { reasonCode }); return false; };
+  if (phone === null) return skip('customer_not_matched');
   const { rows: [shop] } = await client.query<{ on: boolean; staff: boolean }>(
     'SELECT call_agreed_auto_apply AS on, require_staff_selection AS staff FROM crm.shop WHERE id = $1', [shopId]);
-  if (!shop?.on || shop.staff) return false;
+  if (shop?.staff) return skip('staff_required');
   const { rows: customers } = await client.query<{ id: string }>(
     'SELECT id FROM crm.customer WHERE shop_id = $1 AND phone = $2 AND active ORDER BY created_at LIMIT 2', [shopId, phone]);
-  const first = ops.find((op) => op.op === 'create_registration');
-  const agreement = first ? judged.actions.find((a) => a.key === first.actionKey)?.agreement ?? null : null;
-  const decision = decideAutoApply({ switchOn: true, channel: 'call', ops, agreement, phoneCustomers: customers.length, now: new Date() });
-  if (!decision.ok) return false;
+  const agreement = judged.actions.find((a) => a.key === first.actionKey)?.agreement ?? null;
+  // 스위치가 꺼져 있어도 판정은 해 두고 이유(switch_off)를 남긴다 — 켜면 무엇이 바로 들어갔을지 본다(#297 그림자 기록).
+  const decision = decideAutoApply({ switchOn: shop?.on === true, channel: 'call', ops, agreement, phoneCustomers: customers.length, now: new Date() });
+  if (!decision.ok) return skip(decision.blockers[0]!);
   const op = decision.registration;
   const { rows: [menu] } = op.menuId === null ? { rows: [] } : await client.query<{ duration: number | null; cleanup: number | null }>(
     'SELECT default_duration_min AS duration, default_cleanup_min AS cleanup FROM crm.menu WHERE shop_id = $1 AND id = $2', [shopId, op.menuId]);
   const durationMin = op.durationMin ?? menu?.duration ?? DEFAULT_DURATION_MIN;
   const cleanupMin = menu?.cleanup ?? 0;
-  if ((await slotWarnings(client, shopId, { start: op.startAt!, durationMin, staffId: null, cleanupMin })).length > 0) return false;
-  await appointments.create(client, shopId, {
+  if ((await slotWarnings(client, shopId, { start: op.startAt!, durationMin, staffId: null, cleanupMin })).length > 0) return skip('slot_warning');
+  const saved = await appointments.create(client, shopId, {
     customerId: customers[0]!.id, menuId: op.menuId, staffId: null, startAt: op.startAt!.toISOString(), durationMin, cleanupMin, memo: null,
   }, 'call', new Date(), { revertible: true, autoAppliedContactId: judged.contact.id });
+  await logAutoApply(client, shopId, judged, 'applied', { target: { kind: 'appointment', id: saved.id } });
   return true;
+}
+
+function logAutoApply(client: PoolClient, shopId: string, judged: JudgedContact, resultCode: 'applied' | 'skipped',
+  extra: { target?: { kind: 'appointment'; id: string }; reasonCode?: string }): Promise<string> {
+  return recordFlowEvent(client, shopId, judged.contact.traceId, { eventType: 'appointment.auto_applied', resultCode }, {
+    actor: 'agent', channel: judged.contact.channel, contactId: judged.contact.id, ruleVersion: judged.request.ruleVersion, ...extra,
+  });
 }
 
 async function apply(client: PoolClient, shopId: string, judged: JudgedContact, op: CardOp, party: Party): Promise<void> {
