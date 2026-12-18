@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { matchMenu, menuKey, planRoute, readCardWhen, type RouteInput } from '../src/routing.ts';
+import { CARD_TEXT_LIMITS, clip, matchMenu, menuKey, planRoute, readCardWhen, type RouteInput } from '../src/routing.ts';
 import type { ResolvedAction } from '../src/text-judgment.ts';
 import { fromLocal, readWhen } from '../src/when.ts';
 
@@ -95,6 +95,19 @@ describe('planRoute — 설계 6절 표', () => {
     const moved = planRoute(base({ openCards, actions: [action({ kind: 'booking_change', refersTo: 'c1', refersToId: ref, whenText: '화요일 2시', date: '2026-12-22', time: '14:00' })] })).ops[0];
     assert.equal(moved?.op, 'update_registration');
     assert.deepEqual(moved?.op === 'update_registration' && moved.startAt, at('2026-12-22T14:00'));
+  });
+
+  it('카드 칸 한도에 맞춰 자른다 — 요약 200·시술명 100·이름 50, 변경 요청 머리말을 붙여도(#321·#322 리뷰)', () => {
+    assert.equal(clip('  짧은 글 ', 10), '짧은 글');
+    assert.equal(clip('가'.repeat(12), 10), `${'가'.repeat(9)}…`);
+    const long = (n: number) => '가'.repeat(n);
+    const [op] = planRoute(base({ actions: [action({ kind: 'booking_change', date: '2026-12-24', time: '15:00',
+      summary: long(195), menuHint: long(150), nameHint: long(60) })] })).ops;
+    assert.ok(op?.op === 'create_registration');
+    assert.ok(op.summary.startsWith('기존 일정 변경 요청 · '));
+    assert.equal([...op.summary].length, CARD_TEXT_LIMITS.summary);
+    assert.equal([...op.menuText!].length, CARD_TEXT_LIMITS.menuText);
+    assert.equal([...op.nameHint!].length, CARD_TEXT_LIMITS.nameHint);
   });
 
   it('같은 시각 대기 카드가 이미 있으면 refersTo가 없어도 새로 만들지 않는다', () => {

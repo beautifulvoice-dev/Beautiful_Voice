@@ -92,6 +92,8 @@ export class JudgeWorker {
 
   private async handle(shopId: string, contactId: string): Promise<'judged' | 'closed' | 'retried' | 'failed' | 'lost'> {
     const prepared = await this.db.withShop(shopId, async (client) => {
+      // 25건을 차례로 처리하므로 집을 때 잡은 3분이 뒤쪽 줄에서는 모자랄 수 있다. 이 줄을 시작할 때 다시 3분을 잡는다(#321 리뷰).
+      if (!await this.renewLease(client, shopId, contactId)) return 'lost' as const;
       const loaded = await loadContext(client, shopId, contactId);
       if (!loaded) return null;
       const screened = loaded.screening === null ? null : screenContact(loaded.screening);
@@ -120,29 +122,34 @@ export class JudgeWorker {
     if (!parsed.ok) return this.fail(shopId, loaded.contact, 'format_invalid');
 
     const actions = resolveRefersTo(parsed.value, request.openItemMap);
-    return this.db.withShop(shopId, async (client) => {
-      if (!await this.stillLeased(client, shopId, contactId)) return 'lost' as const;
-      const structured = {
-        ruleVersion: request.ruleVersion, judgment: parsed.value,
-        summary: parsed.value.actions.length > 0 ? parsed.value.actions.map((a) => a.summary).join(' / ') : null,
-        contextIds: [...new Set([...request.contextIds, ...loaded.contact.bundleIds])], openItemMap: request.openItemMap,
-        model: { name: answer.model, fallback: answer.fallback, latencyMs: answer.latencyMs, inputTokens: answer.inputTokens, outputTokens: answer.outputTokens },
-      };
-      await client.query('UPDATE crm.inbound_contact SET structured = $3 WHERE shop_id = $1 AND id = $2', [shopId, contactId, structured]);
-      const routed = loaded.contact.channel === 'call' && !loaded.contact.hasPhone
-        ? { status: 'context' as const, filterReason: 'call_withheld_or_unmatched' as const }
-        : await this.route(client, shopId, { contact: loaded.contact, result: parsed.value, actions, request });
-      // 묶음의 나머지 말풍선도 대표가 붙은 대기 카드에 근거로 붙인다(붙은 연락은 말소되지 않는다, 058).
-      for (const memberId of loaded.contact.bundleIds.filter((id) => id !== contactId)) {
-        await client.query(`
-          UPDATE crm.action_cards SET contact_ids = contact_ids || $3::uuid
-           WHERE shop_id = $1 AND status = 'pending' AND $2 = ANY(contact_ids) AND NOT ($3 = ANY(contact_ids))`, [shopId, contactId, memberId]);
-      }
-      const purge = routed.status === 'structured' ? null : new Date(this.now().getTime() + 72 * HOUR);
-      await this.finish(client, shopId, contactId, { status: routed.status, filterReason: routed.filterReason, purgeDueAt: purge });
-      await this.log(client, shopId, loaded.contact, routed.status === 'structured' ? 'card' : 'no_card', routed.filterReason, request.ruleVersion, answer.latencyMs);
-      return 'judged' as const;
-    });
+    // 카드 쓰기(route)가 던지면 이 줄만 다시 시도로 돌린다 — 매장 전체가 멈추지 않게(#321 리뷰). 저장은 통째로 되돌려진다.
+    try {
+      return await this.db.withShop(shopId, async (client) => {
+        if (!await this.stillLeased(client, shopId, contactId)) return 'lost' as const;
+        const structured = {
+          ruleVersion: request.ruleVersion, judgment: parsed.value,
+          summary: parsed.value.actions.length > 0 ? parsed.value.actions.map((a) => a.summary).join(' / ') : null,
+          contextIds: [...new Set([...request.contextIds, ...loaded.contact.bundleIds])], openItemMap: request.openItemMap,
+          model: { name: answer.model, fallback: answer.fallback, latencyMs: answer.latencyMs, inputTokens: answer.inputTokens, outputTokens: answer.outputTokens },
+        };
+        await client.query('UPDATE crm.inbound_contact SET structured = $3 WHERE shop_id = $1 AND id = $2', [shopId, contactId, structured]);
+        const routed = loaded.contact.channel === 'call' && !loaded.contact.hasPhone
+          ? { status: 'context' as const, filterReason: 'call_withheld_or_unmatched' as const }
+          : await this.route(client, shopId, { contact: loaded.contact, result: parsed.value, actions, request });
+        // 묶음의 나머지 말풍선도 대표가 붙은 대기 카드에 근거로 붙인다(붙은 연락은 말소되지 않는다, 058).
+        for (const memberId of loaded.contact.bundleIds.filter((id) => id !== contactId)) {
+          await client.query(`
+            UPDATE crm.action_cards SET contact_ids = contact_ids || $3::uuid
+             WHERE shop_id = $1 AND status = 'pending' AND $2 = ANY(contact_ids) AND NOT ($3 = ANY(contact_ids))`, [shopId, contactId, memberId]);
+        }
+        const purge = routed.status === 'structured' ? null : new Date(this.now().getTime() + 72 * HOUR);
+        await this.finish(client, shopId, contactId, { status: routed.status, filterReason: routed.filterReason, purgeDueAt: purge });
+        await this.log(client, shopId, loaded.contact, routed.status === 'structured' ? 'card' : 'no_card', routed.filterReason, request.ruleVersion, answer.latencyMs);
+        return 'judged' as const;
+      });
+    } catch {
+      return this.fail(shopId, loaded.contact, 'route_error');
+    }
   }
 
   private async fail(shopId: string, contact: LoadedContact, code: string): Promise<'retried' | 'failed' | 'lost'> {
@@ -158,6 +165,15 @@ export class JudgeWorker {
       await this.log(client, shopId, contact, 'failed', code === 'missing_api_key' ? 'judge_unavailable' : `judge_${code}`);
       return last ? 'failed' as const : 'retried' as const;
     });
+  }
+
+  private async renewLease(client: PoolClient, shopId: string, contactId: string): Promise<boolean> {
+    const now = this.now();
+    const { rowCount } = await client.query(`
+      UPDATE crm.inbound_contact SET lease_until = $3::timestamptz + interval '${LEASE_MS / 1000} seconds'
+       WHERE shop_id = $1 AND id = $2 AND status = 'received' AND erased_at IS NULL AND lease_until IS NOT NULL AND lease_until >= $3`,
+    [shopId, contactId, now]);
+    return rowCount === 1;
   }
 
   private async stillLeased(client: PoolClient, shopId: string, contactId: string): Promise<boolean> {
