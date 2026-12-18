@@ -26,6 +26,9 @@ export const LEASE_MS = 3 * 60_000;
 export const MAX_TEXT_ATTEMPTS = 5;
 /** 통화는 받아쓰기와 판정을 합쳐 3회(DEC-203). */
 export const MAX_CALL_ATTEMPTS = 3;
+
+/** 집은 줄과 그때 받은 임대 값(lease_until 글자). 저장·실패 처리는 이 값이 그대로일 때만 한다(#325 리뷰). */
+export interface Lease { id: string; token: string }
 /** 몇 번째 실패 뒤 얼마 있다 다시 하나(DEC-203). */
 export const RETRY_DELAYS_MS = [3, 10, 30, 120, 360].map((min) => min * 60_000);
 const HOUR = 3_600_000;
@@ -56,7 +59,7 @@ export class JudgeWorker {
   async runShop(shopId: string): Promise<RunSummary> {
     const summary: RunSummary = { picked: 0, judged: 0, closed: 0, retried: 0, failed: 0, lost: 0 };
     await this.bundleKakao(shopId);
-    const ids = await this.db.withShop(shopId, async (client) => (await client.query<{ id: string }>(`
+    const ids: Lease[] = await this.db.withShop(shopId, async (client) => (await client.query<Lease>(`
       WITH picked AS MATERIALIZED (
         SELECT id FROM crm.inbound_contact
          WHERE shop_id = $1 AND erased_at IS NULL
@@ -66,14 +69,14 @@ export class JudgeWorker {
          ORDER BY occurred_at, id LIMIT ${PICK_LIMIT} FOR UPDATE SKIP LOCKED)
       UPDATE crm.inbound_contact c SET lease_until = $2::timestamptz + interval '${LEASE_MS / 1000} seconds'
         FROM picked WHERE c.shop_id = $1 AND c.id = picked.id
-      RETURNING c.id`, [shopId, this.now()])).rows.map((r) => r.id));
+      RETURNING c.id, c.lease_until::text AS token`, [shopId, this.now()])).rows);
     summary.picked = ids.length;
-    for (const id of ids) {
+    for (const lease of ids) {
       // 예상 못 한 오류(빈 글로 요청을 못 만듦 등)도 이 줄만 다시 시도로 돌리고 다음 줄로 간다 — 매장 판정이 멈추지 않게(#321 리뷰).
       try {
-        summary[await this.handle(shopId, id)] += 1;
+        summary[await this.handle(shopId, lease)] += 1;
       } catch {
-        summary[await this.failById(shopId, id, 'unexpected')] += 1;
+        summary[await this.failById(shopId, lease, 'unexpected')] += 1;
       }
     }
     return summary;
@@ -98,10 +101,11 @@ export class JudgeWorker {
     });
   }
 
-  private async handle(shopId: string, contactId: string): Promise<'judged' | 'closed' | 'retried' | 'failed' | 'lost'> {
+  private async handle(shopId: string, lease: Lease): Promise<'judged' | 'closed' | 'retried' | 'failed' | 'lost'> {
+    const contactId = lease.id;
     const prepared = await this.db.withShop(shopId, async (client) => {
       // 25건을 차례로 처리하므로 집을 때 잡은 3분이 뒤쪽 줄에서는 모자랄 수 있다. 이 줄을 시작할 때 다시 3분을 잡는다(#321 리뷰).
-      if (!await this.renewLease(client, shopId, contactId)) return 'lost' as const;
+      if (!await this.renewLease(client, shopId, lease)) return 'lost' as const;
       const loaded = await loadContext(client, shopId, contactId);
       if (!loaded) return null;
       // 공백·줄바꿈만 있는 글은 판정할 것이 없다. 모델에 보내지 않고 닫는다(앱 업로드는 길이 0만 막는다, #321 리뷰).
@@ -129,10 +133,10 @@ export class JudgeWorker {
       answer = await this.llm.complete(request);
     } catch (error) {
       if (!(error instanceof LlmUnavailableError)) throw error;
-      return this.fail(shopId, loaded.contact, error.code);
+      return this.fail(shopId, loaded.contact, error.code, lease);
     }
     const parsed = readTextJudgmentAnswer(answer.text, request);
-    if (!parsed.ok) return this.fail(shopId, loaded.contact, 'format_invalid');
+    if (!parsed.ok) return this.fail(shopId, loaded.contact, 'format_invalid', lease);
 
     const actions = resolveRefersTo(parsed.value, request.openItemMap);
     // 카드 쓰기(route)가 던지면 이 줄만 다시 시도로 돌린다 — 매장 전체가 멈추지 않게(#321 리뷰). 저장은 통째로 되돌려진다.
@@ -140,7 +144,7 @@ export class JudgeWorker {
       return await this.db.withShop(shopId, async (client) => {
         // 다른 쓰기(카드 수락·손 입력·앱 업로드)와 같은 순서로 잡는다: 매장 쓰기 잠금 → 연락 줄 → 카드 쓰기(#322 리뷰).
         await lockShopWrites(client, shopId);
-        if (!await this.stillLeased(client, shopId, contactId)) return 'lost' as const;
+        if (!await this.stillLeased(client, shopId, lease)) return 'lost' as const;
         const structured = {
           ruleVersion: request.ruleVersion, judgment: parsed.value,
           summary: parsed.value.actions.length > 0 ? parsed.value.actions.map((a) => a.summary).join(' / ') : null,
@@ -163,13 +167,13 @@ export class JudgeWorker {
         return 'judged' as const;
       });
     } catch {
-      return this.fail(shopId, loaded.contact, 'route_error');
+      return this.fail(shopId, loaded.contact, 'route_error', lease);
     }
   }
 
-  private async fail(shopId: string, contact: LoadedContact, code: string): Promise<'retried' | 'failed' | 'lost'> {
+  private async fail(shopId: string, contact: LoadedContact, code: string, lease: Lease): Promise<'retried' | 'failed' | 'lost'> {
     return this.db.withShop(shopId, async (client) => {
-      if (!await this.stillLeased(client, shopId, contact.id)) return 'lost' as const;
+      if (!await this.stillLeased(client, shopId, lease)) return 'lost' as const;
       const attempts = contact.judgeAttempts + 1;
       const last = attempts >= (contact.channel === 'call' ? MAX_CALL_ATTEMPTS : MAX_TEXT_ATTEMPTS);
       await client.query(`
@@ -183,26 +187,32 @@ export class JudgeWorker {
   }
 
   /** handle()이 어디서 던졌든 연락 줄만 다시 읽어 실패로 센다. 이미 끝났거나 남이 가져갔으면 lost. */
-  private async failById(shopId: string, contactId: string, code: string): Promise<'retried' | 'failed' | 'lost'> {
+  private async failById(shopId: string, lease: Lease, code: string): Promise<'retried' | 'failed' | 'lost'> {
     const contact = await this.db.withShop(shopId, async (client) => (await client.query<LoadedContact>(`
       SELECT id, trace_id AS "traceId", channel, direction, occurred_at AS "occurredAt", judge_attempts AS "judgeAttempts"
-        FROM crm.inbound_contact WHERE shop_id = $1 AND id = $2`, [shopId, contactId])).rows[0]);
-    return contact ? this.fail(shopId, contact, code) : 'lost';
+        FROM crm.inbound_contact WHERE shop_id = $1 AND id = $2`, [shopId, lease.id])).rows[0]);
+    return contact ? this.fail(shopId, contact, code, lease) : 'lost';
   }
 
-  private async renewLease(client: PoolClient, shopId: string, contactId: string): Promise<boolean> {
-    const now = this.now();
-    const { rowCount } = await client.query(`
-      UPDATE crm.inbound_contact SET lease_until = $3::timestamptz + interval '${LEASE_MS / 1000} seconds'
-       WHERE shop_id = $1 AND id = $2 AND status IN ('received', 'transcribed') AND erased_at IS NULL AND lease_until IS NOT NULL AND lease_until >= $3`,
-    [shopId, contactId, now]);
-    return rowCount === 1;
+  /** 내가 잡은 임대(집을 때 받은 lease_until 그대로)일 때만 3분 늘린다. 새 값을 lease에 적어 뒤 저장도 그 값으로 본다. */
+  private async renewLease(client: PoolClient, shopId: string, lease: Lease): Promise<boolean> {
+    const { rows: [renewed] } = await client.query<{ token: string }>(`
+      UPDATE crm.inbound_contact SET lease_until = $4::timestamptz + interval '${LEASE_MS / 1000} seconds'
+       WHERE shop_id = $1 AND id = $2 AND status IN ('received', 'transcribed') AND erased_at IS NULL AND lease_until = $3::timestamptz AND lease_until >= $4
+      RETURNING lease_until::text AS token`, [shopId, lease.id, lease.token, this.now()]);
+    if (!renewed) return false;
+    lease.token = renewed.token;
+    return true;
   }
 
-  private async stillLeased(client: PoolClient, shopId: string, contactId: string): Promise<boolean> {
+  /**
+   * 저장 직전에 아직 내 임대인지 본다. 살아 있는지만 보면, 내 임대가 끝난 뒤 다른 작업자가 다시 잡은 줄을
+   * 늦게 돌아온 내가 덮을 수 있다(#325 리뷰). 그래서 집을 때(또는 마지막으로 늘릴 때) 받은 값과 같아야 한다.
+   */
+  private async stillLeased(client: PoolClient, shopId: string, lease: Lease): Promise<boolean> {
     const { rowCount } = await client.query(`
       SELECT 1 FROM crm.inbound_contact WHERE shop_id = $1 AND id = $2 AND status IN ('received', 'transcribed') AND erased_at IS NULL
-         AND lease_until IS NOT NULL AND lease_until >= $3 FOR UPDATE`, [shopId, contactId, this.now()]);
+         AND lease_until = $3::timestamptz FOR UPDATE`, [shopId, lease.id, lease.token]);
     return rowCount === 1;
   }
 

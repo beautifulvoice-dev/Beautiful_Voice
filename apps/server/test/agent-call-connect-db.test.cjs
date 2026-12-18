@@ -121,6 +121,25 @@ describe('통화 연결', () => {
     assert.equal((await row(fine)).status, 'transcribed');
   });
 
+  it('#325 리뷰: 내 임대가 끝난 뒤 다른 작업자가 다시 잡은 통화는 늦게 돌아온 내가 결과를 쓰거나 임대를 지우지 않는다', async () => {
+    const done = await call();
+    const failed = await call({ minutesAgo: 4 });
+    // 받아쓰는 사이 A의 임대가 지나 B가 같은 통화를 다시 잡은 셈 — 임대 값이 B의 것으로 바뀐다.
+    const retake = (id) => admin.query("UPDATE crm.inbound_contact SET lease_until = now() + interval '7 minutes' WHERE id = $1 RETURNING lease_until::text AS t", [id]).then((r) => r.rows[0].t);
+    const taken = {};
+    const stt = { transcribe: async (input) => {
+      taken[input.contactId] = await retake(input.contactId);
+      if (input.contactId === failed) throw new TranscriberUnavailableError('timeout');
+      return { text: '손님: 내일 3시 예약돼요?', model: 'fake-stt' };
+    } };
+    const summary = await new TranscribeWorker(db, stt).runShop(shop);
+    assert.deepEqual([summary.picked, summary.transcribed, summary.retried, summary.lost], [2, 0, 0, 2]);
+    for (const id of [done, failed]) {
+      const r = await admin.query('SELECT status, transcript, judge_attempts, lease_until::text AS t FROM crm.inbound_contact WHERE id = $1', [id]).then((q) => q.rows[0]);
+      assert.deepEqual([r.status, r.transcript, r.judge_attempts, r.t], ['received', null, 0, taken[id]], 'B의 임대·상태는 그대로');
+    }
+  });
+
   it('번호 없는 통화는 판정만 하고 카드 없이 context·call_withheld_or_unmatched', async () => {
     const id = await call({ phone: null });
     await new TranscribeWorker(db, fakeTranscriber(['손님: 내일 3시 될까요?'])).runShop(shop);
