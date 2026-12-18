@@ -92,4 +92,12 @@ describe('카카오 묶음', () => {
     assert.equal(llm.requests.length, 0);
     assert.deepEqual((await rows(ids)).map((r) => [r.status, r.filter_reason]), ids.map(() => ['ignored', 'kakao_no_booking_clue']));
   });
+
+  it('공백 말풍선만 있는 묶음은 판정 요청을 만들지 않고 말풍선 모두 닫는다 — 오류로 멈추지 않는다(#324 리뷰)', async () => {
+    const ids = [await bubble(0, '  '), await bubble(4, '\n')];
+    const llm = fakeLlm();
+    const summary = await run(llm, 60);
+    assert.deepEqual([summary.closed, summary.retried, llm.requests.length], [1, 0, 0]);
+    assert.deepEqual((await rows(ids)).map((r) => [r.status, r.filter_reason]), ids.map(() => ['ignored', 'keyword_gate_no_llm']));
+  });
 });
