@@ -5,10 +5,20 @@
 // - key는 한 판정 안에서 항목을 나누는 이름이다. 카드 ID·중복 처리는 서버가 연락 ID와 함께 정한다.
 // - target은 변경·취소 대상을 찾을 단서만 담는다. 실제 예약 ID는 서버가 확인한다.
 // - 12/09에는 등록·문의만 카드로 잇고, 변경·취소는 형식만 열어 둔다(ST-M4-4).
+// - 12/18 맥락 칸 셋(에이전트 설계 4-4절): 어느 대기 카드·예정 예약 이야기인지(refersTo), 합의 단계(agreement),
+//   대화가 끝났는지(threadState). 모델은 서버가 붙여 준 짧은 이름(c1·b1)만 보고, 실제 ID는 서버가 바꿔 끼운다.
 // 형식이 어긋난 답은 판정 실패로 보고 재시도한다(ST-M4-33). 오류에는 칸 이름과 규칙 코드만 담아 손님 글이 로그에 새지 않는다.
 
 export const JUDGMENT_KINDS = ['booking_create', 'booking_change', 'booking_cancel', 'inquiry'] as const;
 export type JudgmentKind = (typeof JUDGMENT_KINDS)[number];
+
+/** 합의 단계. requested 손님이 원함 · proposed 원장이 제안하고 답을 기다림 · agreed 양쪽이 같은 시각에 합의 · declined 거절·없던 일. */
+export const JUDGMENT_AGREEMENTS = ['requested', 'proposed', 'agreed', 'declined'] as const;
+export type JudgmentAgreement = (typeof JUDGMENT_AGREEMENTS)[number];
+
+/** 대화 상태. open 답을 기다리는 중 · closed 합의나 거절로 끝남 · none 예약과 무관한 흐름. */
+export const THREAD_STATES = ['open', 'closed', 'none'] as const;
+export type ThreadState = (typeof THREAD_STATES)[number];
 
 export interface JudgmentTarget {
   whenText: string | null;
@@ -32,31 +42,47 @@ export interface JudgmentAction {
   menuHint: string | null;
   /** 변경·취소에만. 등록·문의는 null. */
   target: JudgmentTarget | null;
+  /** 요청에 붙은 대기 카드(c1…)·예정 예약(b1…)의 이름. 어느 것도 아니면 null. 실제 ID는 서버가 바꿔 끼운다. */
+  refersTo: string | null;
+  agreement: JudgmentAgreement;
 }
 
 export interface JudgmentResult {
   /** 지시문·규칙 판. 행동 기록 rule_version 칸과 같은 형식. */
   ruleVersion: string;
+  /** 대화 전체가 끝났는지. 예약 할 일이 있으면 none일 수 없다. */
+  threadState: ThreadState;
   actions: JudgmentAction[];
+}
+
+export interface JudgmentParseOptions {
+  /** 요청에 붙인 대기 카드·예정 예약 이름(c1·b1…). 주면 refersTo가 이 안에 있어야 한다. 안 주면 이름 형식만 본다. */
+  openItemKeys?: readonly string[];
 }
 
 export type JudgmentParse = { ok: true; value: JudgmentResult } | { ok: false; errors: string[] };
 
-const ACTION_FIELDS = ['key', 'kind', 'summary', 'nameHint', 'whenText', 'date', 'time', 'durationMin', 'menuHint', 'target'] as const;
+const ACTION_FIELDS = [
+  'key', 'kind', 'summary', 'nameHint', 'whenText', 'date', 'time', 'durationMin', 'menuHint', 'target', 'refersTo', 'agreement',
+] as const;
 const TARGET_FIELDS = ['whenText', 'date', 'time'] as const;
 const RULE_VERSION = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
 const KEY = /^[a-z0-9_-]{1,16}$/;
+/** c = 대기 카드, b = 예정 예약(booking). 서버가 요청마다 1부터 붙인다. */
+const OPEN_ITEM_KEY = /^[cb][1-9]\d?$/;
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 const MAX_ACTIONS = 10;
 const MAX_TEXT = 200;
 const MAX_DURATION_MIN = 24 * 60;
 
 /** 모델 답(JSON.parse 결과)을 검사한다. 통과하면 타입이 붙은 값을, 아니면 `칸:규칙` 목록을 돌려준다. */
-export function parseJudgmentResult(input: unknown): JudgmentParse {
+export function parseJudgmentResult(input: unknown, options: JudgmentParseOptions = {}): JudgmentParse {
   const errors: string[] = [];
   if (!isRecord(input)) return { ok: false, errors: ['$:type'] };
-  unknownFields(input, ['ruleVersion', 'actions'], '', errors);
+  unknownFields(input, ['ruleVersion', 'threadState', 'actions'], '', errors);
   if (typeof input.ruleVersion !== 'string' || !RULE_VERSION.test(input.ruleVersion)) errors.push('ruleVersion:format');
+  if (!(THREAD_STATES as readonly unknown[]).includes(input.threadState)) errors.push('threadState:enum');
+  else if (input.threadState === 'none' && Array.isArray(input.actions) && input.actions.length > 0) errors.push('threadState:none_with_actions');
   if (!Array.isArray(input.actions)) {
     errors.push('actions:type');
   } else if (input.actions.length > MAX_ACTIONS) {
@@ -66,7 +92,7 @@ export function parseJudgmentResult(input: unknown): JudgmentParse {
     input.actions.forEach((item, i) => {
       const at = `actions[${i}]`;
       if (!isRecord(item)) { errors.push(`${at}:type`); return; }
-      checkAction(item, at, errors);
+      checkAction(item, at, options, errors);
       if (keys.has(item.key)) errors.push(`${at}.key:duplicate`);
       keys.add(item.key);
     });
@@ -74,9 +100,15 @@ export function parseJudgmentResult(input: unknown): JudgmentParse {
   return errors.length === 0 ? { ok: true, value: input as unknown as JudgmentResult } : { ok: false, errors };
 }
 
-function checkAction(item: Record<string, unknown>, at: string, errors: string[]): void {
+function checkAction(item: Record<string, unknown>, at: string, options: JudgmentParseOptions, errors: string[]): void {
   unknownFields(item, ACTION_FIELDS, `${at}.`, errors);
   for (const field of ACTION_FIELDS) if (!(field in item)) errors.push(`${at}.${field}:required`);
+  if ('agreement' in item && !(JUDGMENT_AGREEMENTS as readonly unknown[]).includes(item.agreement)) errors.push(`${at}.agreement:enum`);
+  if ('refersTo' in item && item.refersTo !== null) {
+    if (typeof item.refersTo !== 'string' || !OPEN_ITEM_KEY.test(item.refersTo)) errors.push(`${at}.refersTo:format`);
+    // 목록 밖 이름은 모델이 지어낸 것이다. 형식 오류와 같이 판정 실패로 보고 다시 묻는다(설계 4-4절).
+    else if (options.openItemKeys && !options.openItemKeys.includes(item.refersTo)) errors.push(`${at}.refersTo:unknown_item`);
+  }
   if ('key' in item && (typeof item.key !== 'string' || !KEY.test(item.key))) errors.push(`${at}.key:format`);
   const kindKnown = (JUDGMENT_KINDS as readonly unknown[]).includes(item.kind);
   if ('kind' in item && !kindKnown) errors.push(`${at}.kind:enum`);
@@ -149,6 +181,7 @@ export const JUDGMENT_RESULT_JSON_SCHEMA = {
   type: 'object',
   properties: {
     ruleVersion: { type: 'string' },
+    threadState: { type: 'string', enum: [...THREAD_STATES] },
     actions: {
       type: 'array',
       items: {
@@ -164,12 +197,14 @@ export const JUDGMENT_RESULT_JSON_SCHEMA = {
           durationMin: { type: ['integer', 'null'] },
           menuHint: nullableString,
           target: targetSchema,
+          refersTo: nullableString,
+          agreement: { type: 'string', enum: [...JUDGMENT_AGREEMENTS] },
         },
         required: [...ACTION_FIELDS],
         additionalProperties: false,
       },
     },
   },
-  required: ['ruleVersion', 'actions'],
+  required: ['ruleVersion', 'threadState', 'actions'],
   additionalProperties: false,
 } as const;
