@@ -89,6 +89,13 @@ describe('메뉴 맞추기 5단계와 별칭', () => {
     }
   });
 
+  it('다른 켜진 메뉴 이름에도 들어 있는 흔한 낱말("관리")은 원장이 골라도 별칭으로 배우지 않는다(#330 리뷰)', async () => {
+    const card = await judge('관리');
+    assert.equal(card.payload.menuCheck, true);
+    assert.equal((await accept(card, slimming)).outcome, 'accepted', '수락은 그대로 된다');
+    assert.deepEqual(await aliases(), { [slimming]: [], [hydra]: [] }, '"수분 관리"에도 든 말이라 슬리밍 복부 별칭이 되지 않는다');
+  });
+
   it('메뉴 확인이 아닌 카드(① 글자가 같음)는 별칭을 남기지 않는다', async () => {
     const card = await judge('수분 관리');
     assert.deepEqual([card.payload.menuId, card.payload.menuCheck], [hydra, false]);
