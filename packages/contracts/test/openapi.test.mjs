@@ -408,7 +408,7 @@ test('S10 카드 동작: 보류 목록·치우기·실행 취소·다시 열기�
   assert.deepEqual(schemas.CardVersionRequest.required, ['cardVersion']);
   assert.equal(actions.paths['/api/actions/{id}/reopen'].post.responses['200'].content['application/json'].schema.$ref,
     '#/components/schemas/CompletionAction');
-  assert.deepEqual(schemas.CardActionConflict.allOf[1].properties.code.enum, ['VERSION_CONFLICT', 'INVALID_TRANSITION', 'UNDO_EXPIRED', 'CARD_EXPIRED', 'CARD_NOT_CLEAN', 'PHONE_IN_USE', 'TARGET_CHANGED']);
+  assert.deepEqual(schemas.CardActionConflict.allOf[1].properties.code.enum, ['VERSION_CONFLICT', 'INVALID_TRANSITION', 'UNDO_EXPIRED', 'CARD_EXPIRED', 'CARD_NOT_CLEAN', 'PHONE_IN_USE', 'TARGET_CHANGED', 'TARGET_CANCELLED']);
   assert.deepEqual(schemas.DismissedCompletion.properties.dismissReason.enum, ['user']);
   for (const s of ['CardVersionRequest', 'DismissRequest', 'ResolveBatchRequest']) assert.equal(schemas[s].additionalProperties, false, s);
   assert.deepEqual(schemas.ResolveBatchRequest.required, ['mode', 'dateScope']);
@@ -978,13 +978,15 @@ test('A6 변경·취소 카드: 같은 목록·같은 수락 주소, 대상은 �
   for (const reason of ['KIND', 'MENU_CHECK']) assert.ok(conflict.allOf[1].properties.details.properties.reasons.items.enum.includes(reason), reason);
   // 수락 막힘은 version이 아니라 시각·상태로 — 메모만 고친 예약은 막지 않는다(옵마 리뷰)
   const acceptDoc = actions.paths['/api/actions/{id}/accept'].post.description;
-  assert.match(acceptDoc, /시각\(startAt·durationMin\)이 바뀌었거나 예정 상태가 아니면\s+409 TARGET_CHANGED/);
-  assert.match(acceptDoc, /메모·담당자처럼 시각·상태 밖의 칸만 바뀐 것은 막지 않습니다/);
+  // D-158: 취소됐으면 치우기만, 손으로 바꿨으면 한 번 막고 새 판으로 다시 수락.
+  assert.match(acceptDoc, /예정이 아니면\(취소·되돌림\) 409 TARGET_CANCELLED/);
+  assert.match(acceptDoc, /details\.cardVersion으로 알려 줍니다/);
+  assert.match(acceptDoc, /메모만 고쳐도\) 409 TARGET_CHANGED/);
   assert.match(actions.paths['/api/actions/{id}/preview'].post.description, /targetAppointmentId가 없으면 422 REQUIRED/);
   assert.equal(s.BookingAcceptRequest.properties.targetAppointmentId.$ref, undefined, '$ref 옆 description은 3.0에서 무시돼 펼쳐 적는다');
   assert.match(conflict.description, /모르는 code·reason/);
   // 대상 고르기 422가 먼저, 잠금 안 대상 재확인 409가 마지막(리뷰 🟡2)
-  assert.match(actions.paths['/api/actions/{id}/accept'].post.description, /409 PHONE_IN_USE\n\s*→ \(변경·취소 카드\) 잠금 안에서 대상 예약을 다시 읽어 409 TARGET_CHANGED/);
+  assert.match(actions.paths['/api/actions/{id}/accept'].post.description, /409 PHONE_IN_USE\n\s*→ \(변경·취소 카드\) 잠금 안에서 대상 예약을 다시 읽어 409 TARGET_CANCELLED·TARGET_CHANGED/);
   assert.ok(s.AcceptValidationFailed.allOf[1].properties.details.properties.fields.items.properties.code.enum.includes('NOT_ALLOWED'));
   // 만료(D-144·D-157)
   assert.match(s.CardBase.properties.expiresAt.description, /취소 카드는 대상 예약 시각\(D-144\)/);
