@@ -171,7 +171,7 @@ export class JudgeWorker {
     const now = this.now();
     const { rowCount } = await client.query(`
       UPDATE crm.inbound_contact SET lease_until = $3::timestamptz + interval '${LEASE_MS / 1000} seconds'
-       WHERE shop_id = $1 AND id = $2 AND status = 'received' AND erased_at IS NULL AND lease_until IS NOT NULL AND lease_until >= $3`,
+       WHERE shop_id = $1 AND id = $2 AND status IN ('received', 'transcribed') AND erased_at IS NULL AND lease_until IS NOT NULL AND lease_until >= $3`,
     [shopId, contactId, now]);
     return rowCount === 1;
   }
