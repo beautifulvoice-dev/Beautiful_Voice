@@ -10,15 +10,15 @@ import { spacedCode } from '@/pages/settings/AppPairingPage';
 import { routes } from '@/routes';
 import { setTestWidth } from './setup';
 
-function renderPage(response: () => Promise<Response>) {
+function renderPage(response: () => Promise<Response>, session: { shopId: string; consent?: { version: string; text: string } } = { shopId: 'shop-1' }, path = '/settings/app-pairing') {
   // 연결 코드 주소만 응답을 돌려준다(다른 요청은 빈 성공).
   const fetchMock = vi.fn<(input: string, init: RequestInit) => Promise<Response>>((input) =>
     input === '/api/auth/app-pairing-codes' ? response() : Promise.resolve(Response.json({})));
   vi.stubGlobal('fetch', fetchMock);
   setTestWidth(1280);
-  const router = createMemoryRouter(routes, { initialEntries: ['/settings/app-pairing'] });
+  const router = createMemoryRouter(routes, { initialEntries: [path] });
   render(
-    <SessionLoaderProvider value={async () => ({ shopId: 'shop-1' })}>
+    <SessionLoaderProvider value={async () => session}>
       <SettingsApiProvider value={createMemorySettingsApi()}>
         <RouterProvider router={router} />
       </SettingsApiProvider>
@@ -63,6 +63,17 @@ describe('설정 > 폰 앱 연결', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('코드를 만들지 못했어요');
     expect(screen.queryByTestId('pairing-code')).toBeNull();
     expect(screen.getByRole('button', { name: '앱 연결 코드 만들기' })).toBeEnabled();
+  });
+
+  it('동의 전에도 연결 코드를 만들 수 있다(D-131) — 매장 화면은 열지 않는다', async () => {
+    const consent = { version: 'v1', text: '합성 동의 문구' };
+    renderPage(code('11112222'), { shopId: 'shop-1', consent }, '/');
+    await userEvent.click(await screen.findByRole('link', { name: /폰 앱에서 동의할게요/ }));
+    await userEvent.click(await screen.findByRole('button', { name: '앱 연결 코드 만들기' }));
+    expect(await screen.findByTestId('pairing-code')).toHaveTextContent('1111 2222');
+    expect(screen.queryByTestId('settings-nav')).toBeNull();
+    await userEvent.click(screen.getByRole('link', { name: '이용 동의로 돌아가기' }));
+    expect(await screen.findByText('합성 동의 문구')).toBeInTheDocument();
   });
 
   it('여덟 자리만 네 자리씩 띄운다', () => {
