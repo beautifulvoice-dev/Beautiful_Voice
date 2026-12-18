@@ -205,6 +205,82 @@ describe('실패는 예약 무관으로 닫지 않는다 (AC-AGT-8, DEC-203)', (
     assert.ok(logged.every((e) => e.result_code === 'failed' && e.reason_code === 'judge_format_invalid'));
   });
 
+  it('카드 쓰기가 던져도 그 연락만 다시 시도로 돌리고 같은 매장의 다른 연락은 계속 처리한다(#321 리뷰)', async () => {
+    const broken = await contact({ occurred_at: hoursAgo(2), raw_text: '합성 깨지는 글' });
+    const fine = await contact({ occurred_at: hoursAgo(1), raw_text: '내일 3시 예약 가능할까요' });
+    const throwing = async (client, shopId, judged) => {
+      if (judged.contact.id === broken) throw new Error('합성 카드 쓰기 실패');
+      return route(client, shopId, judged);
+    };
+    const llm = fakeLlm([
+      (r) => ({ ruleVersion: r.ruleVersion, threadState: 'open', actions: [action({})] }),
+      (r) => ({ ruleVersion: r.ruleVersion, threadState: 'open', actions: [action({})] }),
+    ]);
+    const summary = await new JudgeWorker(db, llm, throwing).runShop(shop);
+    assert.deepEqual([summary.picked, summary.retried, summary.judged], [2, 1, 1]);
+    const b = await row(broken);
+    assert.deepEqual([b.status, b.judge_attempts, b.lease_until, b.structured], ['received', 1, null, null], '저장은 되돌리고 다시 시도로');
+    assert.equal((await events(broken))[0].reason_code, 'judge_route_error');
+    assert.equal((await row(fine)).status, 'structured');
+  });
+
+  it('공백만 있는 등록 고객 글은 모델 없이 닫고, 같은 매장의 정상 글은 판정한다(#321 리뷰)', async () => {
+    const blank = await contact({ occurred_at: hoursAgo(2), raw_text: '  \n  ' });
+    const fine = await contact({ occurred_at: hoursAgo(1), raw_text: '내일 3시 예약 가능할까요' });
+    const llm = fakeLlm([(r) => ({ ruleVersion: r.ruleVersion, threadState: 'open', actions: [action({})] })]);
+    const summary = await worker(llm).runShop(shop);
+    assert.deepEqual([summary.picked, summary.closed, summary.judged, llm.requests.length], [2, 1, 1, 1], '모델은 정상 글에만');
+    const b = await row(blank);
+    assert.deepEqual([b.status, b.filter_reason, b.structured], ['ignored', 'keyword_gate_no_llm', null]);
+    assert.equal((await row(fine)).status, 'structured');
+  });
+
+  it('번호가 같은 숨긴 고객만 있으면 등록 고객이 아니다 — 예약 낱말 없는 글은 낱말 관문에서 닫는다(#321 리뷰)', async () => {
+    await admin.query('UPDATE crm.customer SET active = false, deactivated_at = now() WHERE id = $1', [customer]);
+    try {
+      const id = await contact({ raw_text: '합성 안부 인사예요' });
+      const llm = fakeLlm([]);
+      await worker(llm).runShop(shop);
+      assert.deepEqual([(await row(id)).filter_reason, llm.requests.length], ['keyword_gate_no_llm', 0]);
+    } finally {
+      await admin.query('UPDATE crm.customer SET active = true, deactivated_at = NULL WHERE id = $1', [customer]);
+    }
+  });
+
+  it('예상 못 한 오류도 그 연락만 다시 시도(judge_unexpected), 다음 연락은 계속 처리한다(#321 리뷰)', async () => {
+    // 다른 번호로 둬서 정상 글의 앞 대화에 섞이지 않게 한다(예약 낱말이 있어 관문은 지난다).
+    const broken = await contact({ occurred_at: hoursAgo(2), raw_text: '합성 깨지는 글 내일 예약', counterpart_phone: '01055550002' });
+    const fine = await contact({ occurred_at: hoursAgo(1), raw_text: '내일 3시 예약 가능할까요' });
+    // 집은 줄을 처리하는 순서는 정해져 있지 않다. 글로 골라 던진다.
+    const answer = (r) => {
+      if (r.user.includes('합성 깨지는 글')) throw new Error('합성 예상 못 한 오류');
+      return { ruleVersion: r.ruleVersion, threadState: 'open', actions: [action({})] };
+    };
+    const llm = fakeLlm([answer, answer]);
+    const summary = await worker(llm).runShop(shop);
+    assert.deepEqual([summary.picked, summary.retried, summary.judged], [2, 1, 1]);
+    const b = await row(broken);
+    assert.deepEqual([b.status, b.judge_attempts, b.lease_until], ['received', 1, null]);
+    assert.equal((await events(broken))[0].reason_code, 'judge_unexpected');
+    assert.equal((await row(fine)).status, 'structured');
+  });
+
+  it('줄을 처리하기 시작할 때 잠금을 다시 3분 잡는다 — 뒤쪽 줄도 모델 답을 버리지 않는다(#321 리뷰)', async () => {
+    let clock = Date.now();
+    const first = await contact({ occurred_at: hoursAgo(2), raw_text: '내일 3시 예약 가능할까요' });
+    const second = await contact({ occurred_at: hoursAgo(1), raw_text: '모레 4시도 돼요?' });
+    // 첫 줄의 모델이 2분 50초, 둘째 줄이 20초 걸린 셈 — 집을 때 잡은 3분만으로는 둘째 줄 저장 때 잠금이 끝나 있다.
+    const took = [170_000, 20_000];
+    const llm = { complete: async (request) => {
+      clock += took.shift();
+      return { text: JSON.stringify({ ruleVersion: request.ruleVersion, threadState: 'open', actions: [action({})] }),
+        model: 'fake-model', fallback: false, latencyMs: 1, inputTokens: 1, outputTokens: 1 };
+    } };
+    const summary = await new JudgeWorker(db, llm, route, () => new Date(clock)).runShop(shop);
+    assert.deepEqual([summary.judged, summary.lost], [2, 0]);
+    assert.deepEqual([(await row(first)).status, (await row(second)).status], ['structured', 'structured']);
+  });
+
   it('모델 키가 없으면 judge_unavailable로 남기고 다시 시도한다', async () => {
     const id = await contact({ raw_text: '토요일 예약 돼요?' });
     await worker(fakeLlm([new LlmUnavailableError('missing_api_key')])).runShop(shop);
