@@ -44,7 +44,9 @@ export class TranscribeWorker {
         RETURNING c.id, c.trace_id, c.file_key, c.duration_ms, c.judge_attempts`, [shopId, now, room])).rows;
     });
     summary.picked = rows.length;
-    for (const result of await Promise.all(rows.map((row) => this.handle(shopId, row)))) summary[result] += 1;
+    // 한 건이 예상 못 한 오류를 던져도 다른 건은 끝내고, 그 건은 시도 +1로 센다(3번째 failed) — 같은 줄을 3분마다 끝없이 집지 않게(#325 리뷰).
+    const results = await Promise.all(rows.map((row) => this.handle(shopId, row).catch(() => this.fail(shopId, row, 'unexpected'))));
+    for (const result of results) summary[result] += 1;
     return summary;
   }
 
