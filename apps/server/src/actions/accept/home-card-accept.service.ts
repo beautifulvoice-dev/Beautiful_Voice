@@ -5,7 +5,8 @@ import { toLocalParts, type CardFields } from '@bv/scheduling/card-acceptance';
 import type { PoolClient } from 'pg';
 import { AppointmentM1Service, slotWarnings, versionConflict } from '../../appointments-m1/appointment-m1.service';
 import { ApiError } from '../../common/api-error';
-import { recordCardOutcome } from '../../common/card-outcome';
+import { recordFlowEvent } from '../../common/action-log';
+import { recordCardOutcome, traceOf } from '../../common/card-outcome';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../../common/idempotent-write';
 import { lockShopWrites } from '../../common/shop-lock';
 import { isSourceChannel, type SourceChannel } from '../../common/source-channel';
@@ -232,7 +233,16 @@ export class HomeCardAcceptService {
   /** 고객(등록·되살리기·빈 번호 채우기) → 예약 등록(되돌리기 대상) → 확정 문자. 손 입력과 같은 도메인 쓰기다. */
   private async write(client: PoolClient, shopId: string, card: LockedCard, view: AcceptCard, plan: AcceptPlan, menu: MenuRow | null) {
     const source = sourceOf(card);
-    const { customer, action } = await this.settleCustomer(client, shopId, view, plan, source);
+    const { customer, action, renamedFrom } = await this.settleCustomer(client, shopId, view, plan, source);
+    if (renamedFrom !== undefined) {
+      // AC-AGT-17: 고친 기록은 카드 흐름(trace)에 잇는다 — 누가(원장)·언제·어느 고객을 몇 판에서 몇 판으로. 이름 값은 고객 판에 있다.
+      await recordFlowEvent(client, shopId, await traceOf(client, shopId, { cardId: card.id, ...contactOf(card) }),
+        { eventType: 'customer.renamed', resultCode: 'renamed' }, {
+          actor: 'owner', ...(card.contactId !== null && { channel: source }), target: { kind: 'customer', id: customer.id },
+          before: { kind: 'customer', id: customer.id, version: renamedFrom }, after: { kind: 'customer', id: customer.id, version: customer.version },
+          reasonCode: 'name_check',
+        });
+    }
     const { durationMin, cleanupMin } = slotOf(plan.startAt, plan.durationMin, menu);
     // ASSUMPTION: 지금 수락 계약(#229)에 담당자 칸이 없어 담당자 미지정으로 등록한다. 매장이 담당자 필수면 422 staffId REQUIRED가 된다.
     // 담당자 칸 추가는 v2.6.2 A7과 함께 A0(주드)과 정한다.
@@ -253,7 +263,7 @@ export class HomeCardAcceptService {
 
   private async settleCustomer(
     client: PoolClient, shopId: string, view: AcceptCard, plan: AcceptPlan, source: SourceChannel,
-  ): Promise<{ customer: CustomerRow; action: CustomerAction }> {
+  ): Promise<{ customer: CustomerRow; action: CustomerAction; renamedFrom?: number }> {
     let customer = view.customer.id !== null ? await readCustomer(client, shopId, 'id', view.customer.id)
       : plan.customerPhone !== null ? await readCustomer(client, shopId, 'phone', plan.customerPhone) : undefined;
     if (!customer) {
@@ -272,7 +282,9 @@ export class HomeCardAcceptService {
       const updated = await this.customers.update(client, shopId, customer.id, {
         version: customer.version, ...(revive && { active: true }), ...(fillPhone && { phone: plan.customerPhone }), ...(rename && { name: plan.renameTo }),
       });
+      const before = customer.version;
       customer = { id: updated.id, name: updated.name, phone: updated.phone, active: updated.active, version: updated.version };
+      if (rename) return { customer, action: revive ? 'revive' : 'existing', renamedFrom: before };
     }
     return { customer, action: revive ? 'revive' : 'existing' };
   }
