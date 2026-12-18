@@ -44,9 +44,11 @@ beforeEach(async () => {
 });
 
 async function cardFrom(label, channel = 'sms') {
+  // 카카오 말풍선은 조용한 시간이 지나 묶음이 닫혀야 판정한다(#324) — 한 시간 전에 받은 말풍선으로 둔다.
+  const occurredAt = channel === 'kakao' ? new Date(NOW.getTime() - 3_600_000) : NOW;
   await db.withShop(shop, (client) => client.query(`
     INSERT INTO crm.inbound_contact (shop_id, client_contact_id, channel, occurred_at, counterpart_phone, raw_text, direction, capture_path, is_saved_contact, dedupe_hmac, sender_label)
-    VALUES ($1, $2, $3, $4, $5, '합성 예약 문의 글', 'inbound', 'notification', true, $6, $7)`, [shop, randomUUID(), channel, NOW, PHONE, randomBytes(32), label]));
+    VALUES ($1, $2, $3, $4, $5, '합성 예약 문의 글', 'inbound', 'notification', true, $6, $7)`, [shop, randomUUID(), channel, occurredAt, PHONE, randomBytes(32), label]));
   const action = { key: 'a1', kind: 'booking_create', summary: '예약 요청', nameHint: null, whenText: null, date: null, time: null,
     durationMin: null, menuHint: null, target: null, refersTo: null, agreement: 'requested' };
   await new JudgeWorker(db, { complete: async (request) => ({ text: JSON.stringify({ ruleVersion: request.ruleVersion, threadState: 'open', actions: [action] }),
