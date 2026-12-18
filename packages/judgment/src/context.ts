@@ -2,7 +2,9 @@
 // - 같은 상대의 앞 연락(채널 가리지 않음, 번호가 같을 때만), 대기 카드, 예정 예약, 메뉴, 14일 달력을 붙인다.
 //   무엇을 모을지(72시간 + 카드·예약에 이어진 연락, 말소·격리·민감 제외)는 불러오는 쪽(context-loader)이 정한다.
 // - 대기 카드·예정 예약은 c1·b1 같은 짧은 이름으로만 보낸다. 실제 ID는 openItemMap에 남겨 서버가 바꿔 끼운다.
-// - 전화번호는 [연락처]로 가린다(S-R3). 고객 이름·고객 ID·매장 ID는 받을 칸이 없어 모델로 가지 않는다.
+// - 전화번호는 [연락처]로 가린다(S-R3). 고객 ID·매장 ID는 받을 칸이 없어 모델로 가지 않는다.
+//   우리가 보낸 확정·안내 문자에는 고객 이름이 들어 있으므로, 불러오는 쪽이 maskNames에 그 이름을 넣으면 [고객]으로 가린다.
+//   손님·원장이 직접 쓴 글의 이름은 그대로 둔다(이름 힌트를 읽어야 한다).
 // - 토큰 예산을 넘으면 ① 오래된 앞 연락부터 ② 통화 요약을 더 짧게 ③ 예정 예약 5→3건 순서로 줄인다.
 //   지금 연락 본문과 대기 카드는 자르지 않는다(설계 4-3절).
 import { localAnchor } from './call-judgment.ts';
@@ -21,6 +23,8 @@ export interface ThreadEntry {
   text: string | null;
   /** 앞 판정이 남긴 한 줄 요약(structured.summary). 통화는 전문 대신 이것만 보낸다. */
   summary: string | null;
+  /** 본문에서 [고객]으로 가릴 이름(우리가 보낸 문자의 받는 고객 이름). 없으면 가리지 않는다. */
+  maskNames?: readonly string[];
 }
 
 export interface OpenCard {
@@ -73,6 +77,13 @@ const CARD: Record<OpenCardKind, string> = { booking_registration: '등록', inq
 const WEEKDAY = ['일', '월', '화', '수', '목', '금', '토'];
 
 /** 한국 휴대폰·050·유선 번호 모양을 [연락처]로 바꾼다. 날짜(12/19)·시각(14:00)·금액은 건드리지 않는다. */
+/** 받은 이름을 [고객]으로 바꾼다. 긴 이름부터 바꿔 짧은 이름이 긴 이름 안을 먼저 바꾸지 않게 한다. */
+export function maskNames(text: string, names: readonly string[] = []): string {
+  return [...new Set(names.map((n) => n.trim()).filter((n) => n.length > 0))]
+    .sort((a, b) => b.length - a.length)
+    .reduce((out, name) => out.split(name).join('[고객]'), text);
+}
+
 export function maskPhones(text: string): string {
   return text.replace(/(?<!\d)(?:\+82[\s-]?)?0(?:1[016789]|50\d|[2-6]\d?|70)[\s.-]?\d{3,4}[\s.-]?\d{4}(?!\d)/g, '[연락처]');
 }
@@ -130,7 +141,7 @@ function threadLine(entry: ThreadEntry, timeZone: string, summaryLimit: number):
     const summary = entry.summary ?? '(요약 없음)';
     return `${head} 통화 요약: ${maskPhones(summary.length > summaryLimit ? `${summary.slice(0, summaryLimit)}…` : summary)}`;
   }
-  return `${head} ${maskPhones(entry.text)}`;
+  return `${head} ${maskPhones(maskNames(entry.text, entry.maskNames))}`;
 }
 
 function parts(at: Date, timeZone: string) {

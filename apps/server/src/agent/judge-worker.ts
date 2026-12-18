@@ -10,6 +10,7 @@ import { screenContact, type ScreeningFilterReason } from '@bv/judgment/screenin
 import { buildTextJudgmentRequest, readTextJudgmentAnswer, resolveRefersTo, type ResolvedAction, type TextJudgmentRequest } from '@bv/judgment/text';
 import type { PoolClient } from 'pg';
 import { recordFlowEvent } from '../common/action-log';
+import { lockShopWrites } from '../common/shop-lock';
 import type { DatabaseService } from '../database.service';
 import { loadContext, type LoadedContact } from './context-loader';
 import { LlmUnavailableError, type LlmAnswer, type LlmClient } from './llm-client';
@@ -55,15 +56,28 @@ export class JudgeWorker {
           ORDER BY occurred_at, id LIMIT ${PICK_LIMIT} FOR UPDATE SKIP LOCKED)
       RETURNING id`, [shopId, this.now()])).rows.map((r) => r.id));
     summary.picked = ids.length;
-    for (const id of ids) summary[await this.handle(shopId, id)] += 1;
+    for (const id of ids) {
+      // 예상 못 한 오류(빈 글로 요청을 못 만듦 등)도 이 줄만 다시 시도로 돌리고 다음 줄로 간다 — 매장 판정이 멈추지 않게(#321 리뷰).
+      try {
+        summary[await this.handle(shopId, id)] += 1;
+      } catch {
+        summary[await this.failById(shopId, id, 'unexpected')] += 1;
+      }
+    }
     return summary;
   }
 
   private async handle(shopId: string, contactId: string): Promise<'judged' | 'closed' | 'retried' | 'failed' | 'lost'> {
     const prepared = await this.db.withShop(shopId, async (client) => {
+      // 25건을 차례로 처리하므로 집을 때 잡은 3분이 뒤쪽 줄에서는 모자랄 수 있다. 이 줄을 시작할 때 다시 3분을 잡는다(#321 리뷰).
+      if (!await this.renewLease(client, shopId, contactId)) return 'lost' as const;
       const loaded = await loadContext(client, shopId, contactId);
       if (!loaded) return null;
-      const screened = screenContact(loaded.screening);
+      // 공백·줄바꿈만 있는 글은 판정할 것이 없다. 모델에 보내지 않고 닫는다(앱 업로드는 길이 0만 막는다, #321 리뷰).
+      // ASSUMPTION: 거름 사유 목록(056)에 빈 글 전용 코드가 없어 DB 동결 중에는 낱말 관문과 같은 keyword_gate_no_llm으로 닫는다.
+      const screened = loaded.bundle.current.text.trim() === ''
+        ? { action: 'close', status: 'ignored', filterReason: 'keyword_gate_no_llm' } as const
+        : screenContact(loaded.screening);
       if (screened.action === 'close') {
         const now = this.now();
         const purge = PURGE_NOW.includes(screened.filterReason) ? now : new Date(now.getTime() + 72 * HOUR);
@@ -89,21 +103,28 @@ export class JudgeWorker {
     if (!parsed.ok) return this.fail(shopId, loaded.contact, 'format_invalid');
 
     const actions = resolveRefersTo(parsed.value, request.openItemMap);
-    return this.db.withShop(shopId, async (client) => {
-      if (!await this.stillLeased(client, shopId, contactId)) return 'lost' as const;
-      const structured = {
-        ruleVersion: request.ruleVersion, judgment: parsed.value,
-        summary: parsed.value.actions.length > 0 ? parsed.value.actions.map((a) => a.summary).join(' / ') : null,
-        contextIds: request.contextIds, openItemMap: request.openItemMap,
-        model: { name: answer.model, fallback: answer.fallback, latencyMs: answer.latencyMs, inputTokens: answer.inputTokens, outputTokens: answer.outputTokens },
-      };
-      await client.query('UPDATE crm.inbound_contact SET structured = $3 WHERE shop_id = $1 AND id = $2', [shopId, contactId, structured]);
-      const routed = await this.route(client, shopId, { contact: loaded.contact, result: parsed.value, actions, request });
-      const purge = routed.status === 'structured' ? null : new Date(this.now().getTime() + 72 * HOUR);
-      await this.finish(client, shopId, contactId, { status: routed.status, filterReason: routed.filterReason, purgeDueAt: purge });
-      await this.log(client, shopId, loaded.contact, routed.status === 'structured' ? 'card' : 'no_card', routed.filterReason, request.ruleVersion, answer.latencyMs);
-      return 'judged' as const;
-    });
+    // 카드 쓰기(route)가 던지면 이 줄만 다시 시도로 돌린다 — 매장 전체가 멈추지 않게(#321 리뷰). 저장은 통째로 되돌려진다.
+    try {
+      return await this.db.withShop(shopId, async (client) => {
+        // 다른 쓰기(카드 수락·손 입력·앱 업로드)와 같은 순서로 잡는다: 매장 쓰기 잠금 → 연락 줄 → 카드 쓰기(#322 리뷰).
+        await lockShopWrites(client, shopId);
+        if (!await this.stillLeased(client, shopId, contactId)) return 'lost' as const;
+        const structured = {
+          ruleVersion: request.ruleVersion, judgment: parsed.value,
+          summary: parsed.value.actions.length > 0 ? parsed.value.actions.map((a) => a.summary).join(' / ') : null,
+          contextIds: request.contextIds, openItemMap: request.openItemMap,
+          model: { name: answer.model, fallback: answer.fallback, latencyMs: answer.latencyMs, inputTokens: answer.inputTokens, outputTokens: answer.outputTokens },
+        };
+        await client.query('UPDATE crm.inbound_contact SET structured = $3 WHERE shop_id = $1 AND id = $2', [shopId, contactId, structured]);
+        const routed = await this.route(client, shopId, { contact: loaded.contact, result: parsed.value, actions, request });
+        const purge = routed.status === 'structured' ? null : new Date(this.now().getTime() + 72 * HOUR);
+        await this.finish(client, shopId, contactId, { status: routed.status, filterReason: routed.filterReason, purgeDueAt: purge });
+        await this.log(client, shopId, loaded.contact, routed.status === 'structured' ? 'card' : 'no_card', routed.filterReason, request.ruleVersion, answer.latencyMs);
+        return 'judged' as const;
+      });
+    } catch {
+      return this.fail(shopId, loaded.contact, 'route_error');
+    }
   }
 
   private async fail(shopId: string, contact: LoadedContact, code: string): Promise<'retried' | 'failed' | 'lost'> {
@@ -119,6 +140,23 @@ export class JudgeWorker {
       await this.log(client, shopId, contact, 'failed', code === 'missing_api_key' ? 'judge_unavailable' : `judge_${code}`);
       return last ? 'failed' as const : 'retried' as const;
     });
+  }
+
+  /** handle()이 어디서 던졌든 연락 줄만 다시 읽어 실패로 센다. 이미 끝났거나 남이 가져갔으면 lost. */
+  private async failById(shopId: string, contactId: string, code: string): Promise<'retried' | 'failed' | 'lost'> {
+    const contact = await this.db.withShop(shopId, async (client) => (await client.query<LoadedContact>(`
+      SELECT id, trace_id AS "traceId", channel, direction, occurred_at AS "occurredAt", judge_attempts AS "judgeAttempts"
+        FROM crm.inbound_contact WHERE shop_id = $1 AND id = $2`, [shopId, contactId])).rows[0]);
+    return contact ? this.fail(shopId, contact, code) : 'lost';
+  }
+
+  private async renewLease(client: PoolClient, shopId: string, contactId: string): Promise<boolean> {
+    const now = this.now();
+    const { rowCount } = await client.query(`
+      UPDATE crm.inbound_contact SET lease_until = $3::timestamptz + interval '${LEASE_MS / 1000} seconds'
+       WHERE shop_id = $1 AND id = $2 AND status = 'received' AND erased_at IS NULL AND lease_until IS NOT NULL AND lease_until >= $3`,
+    [shopId, contactId, now]);
+    return rowCount === 1;
   }
 
   private async stillLeased(client: PoolClient, shopId: string, contactId: string): Promise<boolean> {
