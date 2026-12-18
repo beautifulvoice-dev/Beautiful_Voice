@@ -5,6 +5,7 @@ import { invalid, notFound, parseInstant, UUID, versionConflict, type FieldError
 import { ApiError } from '../common/api-error';
 import { lockShopWrites } from '../common/shop-lock';
 import type { SourceChannel } from '../common/source-channel';
+import { syncNaverTarget } from '../naver/naver-planner';
 import { findActiveBlock } from './block-queries';
 
 // 캘린더 차단 등록·제거(BEA-179, 설계 09 D1·D3·D6). 기존 예약과 겹쳐도 저장한다 — 겹침은 조회에서 blockedBy로 보인다(R50).
@@ -23,6 +24,7 @@ export class CalendarBlockService {
     for (const staffId of block.staffIds) {
       await client.query('INSERT INTO crm.calendar_block_staff (shop_id, block_id, staff_id) VALUES ($1, $2, $3)', [shopId, row!.id, staffId]);
     }
+    await syncNaverTarget(client, shopId, { kind: 'calendar_block', id: row!.id });
     return (await findActiveBlock(client, shopId, row!.id))!;
   }
 
@@ -65,6 +67,7 @@ export class CalendarBlockService {
     await client.query(
       'UPDATE crm.calendar_block SET start_at = $3, end_at = $4, all_staff = $5, memo = $6 WHERE shop_id = $1 AND id = $2',
       [shopId, id, start, end, allStaff, memo]);
+    await syncNaverTarget(client, shopId, { kind: 'calendar_block', id });
     if (!sameTargets) {
       const drop = current.filter((s) => !staffIds.includes(s));
       if (drop.length > 0) {
@@ -91,6 +94,7 @@ export class CalendarBlockService {
     if (row.version !== version) throw versionConflict(row.version);
     if (row.status === 'removed') throw blockNotFound();
     await client.query(`UPDATE crm.calendar_block SET status = 'removed' WHERE shop_id = $1 AND id = $2`, [shopId, id]);
+    await syncNaverTarget(client, shopId, { kind: 'calendar_block', id });
   }
 }
 
