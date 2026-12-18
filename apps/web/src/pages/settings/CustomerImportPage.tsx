@@ -10,6 +10,7 @@ import { csvInvalidText, issueText, problemRows, readCsvFile, STATUS_TEXT, TEMPL
 import { HttpError } from '@/lib/http';
 import { useRetryKey } from '@/lib/retryKey';
 import { ConfirmTitle } from '@/components/ConfirmTitle';
+import { LedgerMoveSwitch } from './LedgerMoveSwitch';
 
 type Step =
   | { kind: 'idle' }
@@ -25,6 +26,7 @@ export function CustomerImportPage() {
     <div className="flex flex-col gap-4 px-4 pt-6 pb-8 md:px-0 md:pt-0">
       <Link to="/settings" className="text-sm text-ink-soft md:hidden">‹ 설정</Link>
       <h1 className="text-xl font-semibold text-ink">고객 장부 가져오기 (CSV)</h1>
+      <LedgerMoveSwitch />
       <ImportView api={api} />
     </div>
   );
