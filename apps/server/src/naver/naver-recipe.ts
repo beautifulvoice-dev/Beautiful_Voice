@@ -246,13 +246,13 @@ async function syncSlots(ctx: RecipeContext, text: NaverScreenText, at: (n: numb
         const key = item.at.toISOString();
         // 이미 막혀 있다: 우리가 전에 막은 칸이면 그 표시를 잇고, 처음 보는 칸이면 원래 막혀 있던 칸이다.
         if (before === 'blocked') { held.push({ start: key, preExisting: previousByKey.get(key)?.preExisting ?? true }); continue; }
-        await press(ctx, text, item.at, text.blockButton, step, native);
-        changed.push({ at: item.at, to: 'blocked' });
-        held.push({ start: key, preExisting: false });
+        await press(ctx, text, item.at, text.blockButton, step, native, () => {
+          changed.push({ at: item.at, to: 'blocked' });
+          held.push({ start: key, preExisting: false });
+        });
       } else {
         if (before === 'open') continue;
-        await press(ctx, text, item.at, text.releaseButton, step, native);
-        changed.push({ at: item.at, to: 'open' });
+        await press(ctx, text, item.at, text.releaseButton, step, native, () => changed.push({ at: item.at, to: 'open' }));
       }
       pressed = true;
       if (await slotState(ctx, text, item.at, step, native) !== item.want) fail(step, 'verify_failed', true);
@@ -283,10 +283,14 @@ async function slotState(ctx: RecipeContext, text: NaverScreenText, at: Date, st
   return fail(step, 'target_not_found', false);
 }
 
-async function press(ctx: RecipeContext, text: NaverScreenText, at: Date, name: string, step: number, native: () => boolean): Promise<void> {
+/** 칸의 버튼을 누른다. clicked는 누른 바로 뒤(사후 검사 전)에 부른다 — 뒤에서 멈춰도 되돌리기가 그 칸을 안다(#315 Codex P2). */
+async function press(
+  ctx: RecipeContext, text: NaverScreenText, at: Date, name: string, step: number, native: () => boolean, clicked?: () => void,
+): Promise<void> {
   const button = (await slotRowAt(ctx, text, at, step, native)).getByRole('button', { name, exact: true });
   if (await button.count() !== 1) fail(step, 'target_not_found', false);
   await button.click();
+  clicked?.();
   await ctx.page.waitForTimeout(150);
   await guard(ctx.page, text, step, native);
 }
@@ -320,13 +324,14 @@ async function changeOrCancel(ctx: RecipeContext, text: NaverScreenText, at: (n:
 
   at(2);
   const rows = page.locator(text.row);
-  const byRef = job.naverBookingRef ? rows.filter({ hasText: job.naverBookingRef }) : null;
-  const found = byRef ?? rows.filter({ hasText: `${from.day} ${from.time}` });
+  // 번호가 있으면 번호 칸 전체가 같은 줄만(#314 Codex P2와 같음), 없으면 그날 그 시각의 확정 줄.
+  const ref = job.naverBookingRef?.trim() || null;
+  const byRef = ref !== null;
+  const found = byRef ? rows : rows.filter({ hasText: `${from.day} ${from.time}` });
   const candidates: Locator[] = [];
   for (let i = 0; i < await found.count(); i += 1) {
     const row = found.nth(i);
-    const status = await statusOf(row);
-    if (byRef || status === text.statusConfirmed) candidates.push(row);
+    if (byRef ? await refOf(row, text) === ref : await statusOf(row) === text.statusConfirmed) candidates.push(row);
   }
   if (candidates.length > 1) return fail(2, 'ambiguous', false);
   const row = candidates[0];

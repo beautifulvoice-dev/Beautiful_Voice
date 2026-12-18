@@ -16,7 +16,7 @@ const kst = (day, hhmm) => new Date(`${day}T${hhmm}:00+09:00`);
 /** rows: [{ ref, day, time, status }]. 화면이 줄을 그 자리에서 바꾼다. noApply면 눌러도 안 바뀐다. */
 async function run(job, { rows, noApply = false, popup = false }) {
   const html = `<!doctype html><meta charset="utf-8"><body><table>${rows.map((r, i) => `<tr data-row="booking" data-i="${i}">
-    <td>${r.ref}</td><td class="when">${r.day} ${r.time}</td><td data-col="status">${r.status}</td>
+    <td data-col="ref">${r.ref}</td><td class="when">${r.day} ${r.time}</td><td data-col="status">${r.status}</td>
     <td>${r.status === '확정' ? '<button class="chg">예약 변경</button><button class="cnl">예약 취소</button>' : ''}</td></tr>`).join('')}</table>
     ${popup ? '<div role="dialog">공지</div>' : ''}
     <div role="dialog" id="cancel" hidden><p>예약을 취소할까요?</p><button id="cok">확인</button></div>
@@ -50,6 +50,13 @@ test('취소: 번호로 찾은 확정 예약을 취소하고 화면에서 확인
     { rows: [confirmed('NB-1', '12:00'), confirmed('NB-2', '12:00')] });
   assert.deepEqual(r.outcome, { status: 'succeeded', result: 'applied' });
   assert.deepEqual(r.after, ['2027-01-10 12:00|확정', '2027-01-10 12:00|취소']);
+});
+
+test('취소: 번호는 칸 전체가 같을 때만 — NB-2는 NB-20 줄을 취소하지 않는다(#314 Codex P2)', { skip }, async () => {
+  const r = await run({ kind: 'cancel_booking', slotStartAt: kst('2027-01-10', '12:00'), naverBookingRef: 'NB-2' },
+    { rows: [confirmed('NB-20', '12:00')] });
+  assert.deepEqual(r.outcome, { status: 'failed', reason: 'target_not_found', retryable: true });
+  assert.deepEqual(r.after, ['2027-01-10 12:00|확정']);
 });
 
 test('취소: 이미 취소면 누르지 않는다, 번호 없이 같은 시각 확정이 둘이면 멈춘다', { skip }, async () => {

@@ -13,7 +13,7 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const TIME = /^\d{2}:\d{2}$/;
 
 function bookingsPage(state: FakeAdmin, day: string): string {
-  const rows = state.bookings.filter((b) => b.day === day).map((b) => `<tr data-row="booking"><td>${esc(b.ref)}</td>
+  const rows = state.bookings.filter((b) => b.day === day).map((b) => `<tr data-row="booking"><td data-col="ref">${esc(b.ref)}</td>
     <td class="when">${b.day} ${b.time}</td><td data-col="status">${b.status}</td><td>${
   b.status === '확정대기' ? `<button data-act="confirm" data-ref="${esc(b.ref)}">확정하기</button>`
     : b.status === '확정' ? `<button data-act="change" data-ref="${esc(b.ref)}">예약 변경</button><button data-act="cancel" data-ref="${esc(b.ref)}">예약 취소</button>` : ''}</td></tr>`).join('');
