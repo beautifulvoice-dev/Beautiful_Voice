@@ -35,7 +35,7 @@ const db = { withSystem: (run) => as('bv_system', run) };
 /** 가상 화면: 확정대기 한 줄, 또는 로그인 벽. 누르면 확정으로 바뀐다. */
 const screen = (ref, wall) => `<!doctype html><meta charset="utf-8"><body>${wall
   ? '<form><input type="password"><button>로그인</button></form>'
-  : `<table><tr data-row="booking"><td>${ref}</td><td>2027-01-05 12:00</td><td class="st">확정대기</td><td><button>확정하기</button></td></tr></table>`}
+  : `<table><tr data-row="booking"><td data-col="ref">${ref}</td><td>2027-01-05 12:00</td><td class="st">확정대기</td><td><button>확정하기</button></td></tr></table>`}
   <div role="dialog" id="ask" hidden><p>예약을 확정할까요?</p><button id="ok">확인</button></div>
   <script>
     document.querySelectorAll('[data-row] button').forEach((b) => b.onclick = () => { document.getElementById('ask').hidden = false; });
