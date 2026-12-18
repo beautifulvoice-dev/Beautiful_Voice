@@ -10,7 +10,7 @@ import type { SourceChannel } from '../common/source-channel';
 import type { DatabaseService } from '../database.service';
 
 export const EXPIRE_BATCH = 100;
-const HOME_KINDS = ['booking_registration', 'inquiry', 'booking_change', 'booking_cancel'] as const;
+export const HOME_KINDS = ['booking_registration', 'inquiry', 'booking_change', 'booking_cancel'] as const;
 type HomeKind = (typeof HOME_KINDS)[number];
 
 /** 매장 하나의 만료 카드를 닫는다. 닫은 장수. */
