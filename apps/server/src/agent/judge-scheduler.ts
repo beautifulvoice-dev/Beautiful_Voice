@@ -2,6 +2,7 @@ import { Injectable, Logger, type OnApplicationBootstrap, type OnModuleDestroy }
 import { DatabaseService } from '../database.service';
 import { expireCards } from './card-expirer';
 import { writeCards } from './card-writer';
+import { NaverWorker } from './naver-worker';
 import { JudgeWorker } from './judge-worker';
 import { LlmClient, llmTargetsFromEnv } from './llm-client';
 
@@ -18,6 +19,7 @@ export class JudgeScheduler implements OnApplicationBootstrap, OnModuleDestroy {
   private running = false;
   private stopping = false;
   private worker?: JudgeWorker;
+  private naver?: NaverWorker;
 
   constructor(private readonly db: DatabaseService) {}
 
@@ -28,6 +30,8 @@ export class JudgeScheduler implements OnApplicationBootstrap, OnModuleDestroy {
       throw new Error('Enabled agent judging requires BV_LLM_BASE_URL, BV_LLM_API_KEY, BV_LLM_MODEL and DATABASE_SYSTEM_URL');
     }
     this.worker = new JudgeWorker(this.db, llm, writeCards);
+    // ASSUMPTION: 네이버 알림(모델 안 씀)도 같은 스위치로 켠다. 따로 켜야 하면 스위치를 나눈다.
+    this.naver = new NaverWorker(this.db);
     this.timer = setInterval(() => { void this.tick(); }, TICK_MS).unref();
     void this.tick();
   }
@@ -48,6 +52,7 @@ export class JudgeScheduler implements OnApplicationBootstrap, OnModuleDestroy {
         if (this.stopping) break;
         try {
           await expireCards(this.db, shopId);
+          await this.naver?.runShop(shopId);
           await this.worker.runShop(shopId);
         } catch {
           // 매장 하나의 실패가 다른 매장을 막지 않는다. 손님 글은 로그에 넣지 않는다.

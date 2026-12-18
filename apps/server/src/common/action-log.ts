@@ -61,6 +61,8 @@ export type FlowEvent =
   | { eventType: 'sms.queued'; resultCode: 'queued' | 'skipped' }
   | { eventType: 'sms.result'; resultCode: 'sent' | 'failed' | 'skipped' }
   | { eventType: 'undo.applied'; resultCode: 'reverted' }
+  // A8 네이버 확정 자동 등록·네이버에서 끝난 취소 반영(N-R9·N-R10). 사유 naver_confirmed·naver_cancelled.
+  | { eventType: 'appointment.auto_applied'; resultCode: 'created' | 'cancelled' }
   | { eventType: 'naver.job_result'; resultCode: 'done' | 'failed' | 'stopped' }
   // D-138 지갑 거래 고치기·지움. 대상·전후 참조는 wallet_entry(값은 event_log wallet_revision 줄의 detail에 있다, 053).
   | { eventType: 'wallet.entry_edited'; resultCode: 'edited' }

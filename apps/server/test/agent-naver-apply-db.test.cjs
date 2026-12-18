@@ -1,0 +1,126 @@
+require('reflect-metadata');
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+const { after, before, beforeEach, describe, it } = require('node:test');
+const { Client } = require('pg');
+const { DatabaseService } = require('../dist/database.service.js');
+const { NaverWorker } = require('../dist/agent/naver-worker.js');
+
+// A8 네이버 알림 자동 등록(AC-NAV-1·3·8, N-R2·N-R3·N-R4·N-R6·N-R10·N-R11). 합성 매장·이름·시술만.
+const admin = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
+const db = new DatabaseService();
+const shop = randomUUID();
+const worker = new NaverWorker(db, Buffer.alloc(32, 3));
+let customer;
+
+before(async () => {
+  await admin.connect();
+  await db.onModuleInit();
+  await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, '합성 네이버 매장')", [shop]);
+  customer = (await admin.query("INSERT INTO crm.customer (shop_id, name, phone, created_source) VALUES ($1, '합성 기존손님', '01055500001', 'web_manual') RETURNING id", [shop])).rows[0].id;
+});
+beforeEach(async () => {
+  for (const t of ['action_cards', 'appointment']) await admin.query(`DELETE FROM crm.${t} WHERE shop_id = $1`, [shop]);
+  await admin.query('UPDATE crm.shop SET naver_confirmed_auto_apply = true WHERE id = $1', [shop]);
+});
+after(async () => {
+  try {
+    await db.onModuleDestroy();
+    for (const t of ['sms_messages', 'event_log', 'action_cards', 'appointment', 'inbound_contact', 'customer']) await admin.query(`DELETE FROM crm.${t} WHERE shop_id = $1`, [shop]);
+    await admin.query('DELETE FROM crm.shop WHERE id = $1', [shop]);
+  } finally {
+    await admin.end();
+  }
+});
+
+/** n일 뒤 15:00 KST(06:00Z). */
+function slot(days) {
+  const d = new Date(Date.now() + days * 86_400_000);
+  const start = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 6, 0));
+  const k = new Date(start.getTime() + 9 * 3_600_000);
+  const text = `${k.getUTCFullYear()}.${k.getUTCMonth() + 1}.${k.getUTCDate()}. 오후 3:00`;
+  return { start, text, short: `${k.getUTCMonth() + 1}월 ${k.getUTCDate()}일 오후 3:00` };
+}
+async function notify(text, label = '네이버 예약', at = new Date()) {
+  const { rows: [{ id }] } = await admin.query(`INSERT INTO crm.inbound_contact (shop_id, client_contact_id, channel, occurred_at, raw_text, sender_label, status)
+    VALUES ($1, $2, 'naver', $3, $4, $5, 'received') RETURNING id`, [shop, randomUUID(), at, text, label]);
+  return id;
+}
+const contact = (id) => admin.query('SELECT status, filter_reason, purge_due_at FROM crm.inbound_contact WHERE id = $1', [id]).then((r) => r.rows[0]);
+const appts = () => admin.query("SELECT id, status, customer_id, guest_name, created_source, auto_applied_contact_id, revertible_until > now() AS revertible FROM crm.appointment WHERE shop_id = $1 AND created_source = 'naver'", [shop]).then((r) => r.rows);
+const cards = (kind) => admin.query('SELECT id, status, dismiss_reason, appointment_id, payload FROM crm.action_cards WHERE shop_id = $1 AND kind = $2 ORDER BY created_at', [shop, kind]).then((r) => r.rows);
+
+describe('네이버 알림 작업자', () => {
+  it('확정 알림 → 고객 없이 이름만 가진 예약 + 손님 묻기 카드, 문자 없음, 모델 0', async () => {
+    const s = slot(3);
+    const id = await notify(`합성가나님, 젤네일, ${s.text}, 새로운 예약이 확정되었습니다.`);
+    assert.equal(await worker.runShop(shop), 1);
+    const [a] = await appts();
+    assert.deepEqual({ ...a, id: undefined }, { id: undefined, status: 'scheduled', customer_id: null, guest_name: '합성가나', created_source: 'naver', auto_applied_contact_id: id, revertible: true });
+    const [link] = await cards('customer_link');
+    assert.equal(link.appointment_id, a.id);
+    assert.equal((await contact(id)).status, 'structured');
+    const { rows: sms } = await admin.query('SELECT 1 FROM crm.sms_messages WHERE shop_id = $1 AND appointment_id = $2', [shop, a.id]);
+    assert.equal(sms.length, 0);
+  });
+
+  it('같은 확정이 앱 두 곳에서(이름 있는 것 + 이름 없는 것) 와도 예약은 한 건', async () => {
+    const s = slot(4);
+    await notify(`합성다라님, 커트, ${s.text}, 새로운 예약이 확정되었습니다.`);
+    const second = await notify(`합성다라님, 커트, ${s.text}, 새로운 예약이 확정되었습니다.`, '네이버');
+    const nameless = await notify(`[예약확정] ${s.short} 커트`, '스마트플레이스');
+    await worker.runShop(shop);
+    assert.equal((await appts()).length, 1);
+    assert.equal((await contact(second)).filter_reason, 'naver_duplicate');
+    assert.equal((await contact(nameless)).filter_reason, 'naver_duplicate');
+  });
+
+  it('대기 중인 같은 예약의 신청 카드는 대체(superseded)된다', async () => {
+    const s = slot(5);
+    await notify(`합성마바님, 젤네일, ${s.text}, 새로운 예약이 접수되었습니다.`, '예약신청');
+    await worker.runShop(shop);
+    const [request] = await cards('booking_registration');
+    assert.equal(request.status, 'pending');
+    await notify(`합성마바님, 젤네일, ${s.text}, 새로운 예약이 확정되었습니다.`);
+    await worker.runShop(shop);
+    const [closed] = await cards('booking_registration');
+    assert.deepEqual([closed.status, closed.dismiss_reason], ['dismissed', 'superseded']);
+    assert.equal((await appts()).length, 1);
+  });
+
+  it('기존 예약과 겹치면 넣지 않고 등록 카드, 스위치를 끄면 카드', async () => {
+    const s = slot(6);
+    await admin.query(`INSERT INTO crm.appointment (shop_id, customer_id, start_at, duration_min, created_source) VALUES ($1, $2, $3, 60, 'web_manual')`, [shop, customer, s.start]);
+    await notify(`합성사아님, 커트, ${s.text}, 새로운 예약이 확정되었습니다.`);
+    await worker.runShop(shop);
+    assert.equal((await appts()).length, 0);
+    assert.equal((await cards('booking_registration')).length, 1);
+
+    const t = slot(7);
+    await admin.query('UPDATE crm.shop SET naver_confirmed_auto_apply = false WHERE id = $1', [shop]);
+    await notify(`합성자차님, 커트, ${t.text}, 새로운 예약이 확정되었습니다.`);
+    await worker.runShop(shop);
+    assert.equal((await appts()).length, 0);
+    assert.equal((await cards('booking_registration')).length, 2);
+  });
+
+  it('네이버 취소 알림은 대상이 하나면 수락 없이 취소', async () => {
+    const s = slot(8);
+    await notify(`합성카타님, 커트, ${s.text}, 새로운 예약이 확정되었습니다.`);
+    await worker.runShop(shop);
+    const id = await notify(`합성카타님, 커트, ${s.text}, 예약이 취소되었습니다.`);
+    await worker.runShop(shop);
+    assert.equal((await appts())[0].status, 'cancelled');
+    assert.equal((await contact(id)).status, 'structured');
+  });
+
+  it('리포트는 ignored, 날짜 없는 알림은 context(72시간 뒤 말소)', async () => {
+    const report = await notify('주간리포트가 발행되었습니다.', '스마트플레이스');
+    const missed = await notify('부재중 콜이 있습니다.', '스마트플레이스');
+    await worker.runShop(shop);
+    assert.equal((await contact(report)).filter_reason, 'naver_non_booking');
+    const m = await contact(missed);
+    assert.deepEqual([m.status, m.filter_reason], ['context', 'naver_without_slot']);
+    assert.ok(m.purge_due_at);
+  });
+});
