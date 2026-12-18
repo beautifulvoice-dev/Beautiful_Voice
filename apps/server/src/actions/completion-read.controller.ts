@@ -32,7 +32,7 @@ export class CompletionReadController {
     const { shopId } = request.ownerSession;
     // 예약·문의 카드는 /accept/preview와 같은 처리다(지금 계약의 /preview 주소, 웹 #248이 쓴다). 문의 카드는 409 WRONG_KIND.
     const kind = await this.database.withShopSnapshot(shopId, (client) => homeCardKind(client, shopId, id));
-    if (kind === 'booking_registration' || kind === 'inquiry') return this.homeCards.preview(this.database, shopId, id, input);
+    if (kind === 'booking_registration' || kind === 'inquiry' || kind === 'booking_change' || kind === 'booking_cancel') return this.homeCards.preview(this.database, shopId, id, input);
     return this.database.withShopSnapshot(shopId, (client) => previewCompletionAction(client, shopId, id, input));
   }
 }

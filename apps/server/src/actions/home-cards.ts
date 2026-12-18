@@ -4,6 +4,7 @@ import type { PoolClient } from 'pg';
 import { slotWarnings } from '../appointments-m1/appointment-m1.service';
 import { ApiError } from '../common/api-error';
 import { UUID } from '../customers/customer.service';
+import { isChangeCancelKind, toChangeCancelHomeCard, type ChangeCancelPayload } from './change-cancel-cards';
 
 // S05 예약 등록·문의 카드(M5-F1·F2, 계약 #229). 완료 계열 카드와 같은 표(action_cards)에 두고,
 // 종류별 값은 payload에 담는다(050, ADR-0010). 목록 순서는 완료 계열 카드 다음, 카드가 생긴 순서다.
@@ -88,7 +89,7 @@ interface HomeRow {
   cardVersion: number;
   createdAt: string;
   expiresAt: string;
-  payload: HomeCardPayload;
+  payload: HomeCardPayload | ChangeCancelPayload;
   channel: string | null;
   customerId: string | null;
   customerName: string | null;
@@ -113,7 +114,7 @@ export async function listHomeCards(
     LEFT JOIN crm.inbound_contact ic ON ic.shop_id = c.shop_id AND ic.id = c.contact_id
     LEFT JOIN crm.customer u ON u.shop_id = c.shop_id AND u.id = c.customer_id
     LEFT JOIN crm.menu m ON m.shop_id = c.shop_id AND m.id = (c.payload->>'menuId')::uuid
-    WHERE c.shop_id = $1 AND c.status = 'pending' AND c.kind IN ('booking_registration', 'inquiry')
+    WHERE c.shop_id = $1 AND c.status = 'pending' AND c.kind IN ('booking_registration', 'inquiry', 'booking_change', 'booking_cancel')
       AND c.expires_at > clock_timestamp()
       AND ($2::timestamptz IS NULL OR (c.created_at, c.id) > ($2::timestamptz, $3::uuid))
     ORDER BY c.created_at, c.id LIMIT $4`,
@@ -124,7 +125,17 @@ export async function listHomeCards(
 }
 
 async function toHomeCard(client: PoolClient, shopId: string, row: HomeRow): Promise<HomeCard> {
-  const { payload } = row;
+  const { payload: stored } = row;
+  if (isChangeCancelKind(stored.kind)) {
+    // 변경·취소 카드의 손님은 늘 기존 고객(D-147).
+    const changeCancel = stored as ChangeCancelPayload;
+    return toChangeCancelHomeCard(client, shopId, changeCancel, {
+      id: row.id, status: 'pending', cardVersion: row.cardVersion, channel: toChannel(row.channel), receivedAt: changeCancel.receivedAt,
+      expiresAt: row.expiresAt, summary: changeCancel.summary,
+      customer: { id: row.customerId, name: row.customerName, phone: row.customerPhone ?? changeCancel.customerPhone, hidden: row.customerActive === false },
+    }, row.menuName);
+  }
+  const payload = stored as HomeCardPayload;
   const customer = row.customerId === null
     ? { id: null, name: payload.customerName, phone: payload.customerPhone, hidden: false }
     : { id: row.customerId, name: row.customerName, phone: row.customerPhone, hidden: row.customerActive === false };
