@@ -723,6 +723,26 @@ test('세션 확인·원장 동의도 공통 응답을 고를 수 있다 — 세
   for (const status of ['401', '403', '409', '503']) assert.deepEqual(consent.responses[status], { $ref: '#/components/responses/NegotiatedError' });
 });
 
+test('앱 연결 코드 로그인(설계 35): 코드는 웹 쿠키만, 세션 교환은 Bearer 없이 — 둘 다 늘 공통 응답, 매장 이름은 싣지 않는다', () => {
+  const auth = load('auth.openapi.yaml');
+  const pair = auth.paths['/api/auth/app-pairing-codes'].post;
+  assert.deepEqual(pair.security, [{ ownerSession: [] }]);
+  assert.deepEqual(pair.responses['201'].content['application/json'].schema.properties.data.properties.appPairingCode.required, ['code', 'expiresAt']);
+  const session = auth.paths['/api/auth/app-sessions'].post;
+  assert.deepEqual(session.security, [{}]);
+  const body = session.requestBody.content['application/json'].schema;
+  assert.deepEqual(body.required, ['code', 'installId', 'edition', 'appVersion', 'versionCode']);
+  const appSession = session.responses['201'].content['application/json'].schema.properties.data.properties.appSession;
+  assert.deepEqual(appSession.required, ['token', 'expiresAt', 'deviceId']);
+  assert.equal('shopName' in appSession.properties, false);
+  for (const op of [pair, session]) {
+    for (const [status, response] of Object.entries(op.responses)) {
+      if (status !== '201') assert.deepEqual(response, { $ref: '#/components/responses/EnvelopeError' }, status);
+    }
+  }
+  assert.ok(session.responses['429'] && session.responses['422']);
+});
+
 test('고객 메모는 주소에 있는 부모 고객 id를 응답에 다시 싣지 않는다', () => {
   const note = crm.components.schemas.CustomerNote;
   assert.deepEqual(note.required, ['id', 'content', 'createdAt']);

@@ -84,6 +84,21 @@ test('AppModule: 번호 합치기(POST merges)도 늘 공통 응답이라 깨진
   });
 });
 
+test('AppModule: 앱 연결 코드 로그인 두 주소는 깨진 JSON·너무 큰 본문에도 {success, data, error}로 답한다', async () => {
+  await withApp(AppModule, async (url) => {
+    const send = (path, body) => fetch(url + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+    for (const [path, body, status] of [
+      ['/api/auth/app-sessions', '{"code":', 400],
+      ['/api/auth/app-pairing-codes', '{"x":', 400],
+      ['/api/auth/app-sessions', JSON.stringify({ code: 'x'.repeat(200_000) }), 413],
+    ]) {
+      const response = await send(path, body);
+      const json = await response.json();
+      assert.deepEqual([response.status, json.success, json.data, typeof json.error.code], [status, false, null, 'string'], path);
+    }
+  });
+});
+
 // .cjs에서는 데코레이터 문법을 쓸 수 없어 함수로 직접 적용한다.
 class ThrowingController {
   domain() {

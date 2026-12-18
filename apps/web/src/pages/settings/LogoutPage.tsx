@@ -17,7 +17,7 @@ export function LogoutPage() {
     setPending(scope);
     setFailed(false);
     try {
-      await http.send('POST', '/api/auth/logout', { body: { scope } });
+      await http.send('POST', '/api/auth/logout', { body: { scope }, envelope: true });
       void navigate('/login', { replace: true });
     } catch {
       // 403(출처)·503·연결 끊김: 화면을 그대로 두고 다시 누르게 한다.

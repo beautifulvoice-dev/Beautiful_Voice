@@ -351,6 +351,7 @@ function CalendarScreen() {
             onOpenBlock={openBlock}
             staffName={staffName}
             phone={phone}
+            focusDate={date}
             onEmpty={canEnter && availabilityReady ? (d, minute, lane) => newEntry({ date: d, time: hhmm(minute), staffId: lane }) : undefined}
           />
         </>

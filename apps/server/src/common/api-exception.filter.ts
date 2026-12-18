@@ -46,6 +46,8 @@ const NEGOTIATED_JSON_INPUTS: readonly { method: string; path: RegExp }[] = [
   { method: 'POST', path: /^\/api\/customer-imports(?:\/preview)?\/?$/i },
   // 문자 양식 고치기(세션 주소만 있다)
   { method: 'PATCH', path: /^\/api\/sms-templates\/[^/]+\/?$/i },
+  // 로그아웃(웹은 공통 응답으로 부른다)
+  { method: 'POST', path: /^\/api\/auth\/logout\/?$/i },
   // 고객 비활성·수신 거부, 설정 3개(영업시간·매장 안내 정보·예약 규칙)
   { method: 'PUT', path: routes(`customers/${ID}/(?:active|sms-opt-out)`, 'settings/(?:business-hours|shop-info|appointment-rules)') },
   // 앱 수집 올리기(#297, 앱 Bearer만)
@@ -57,6 +59,8 @@ const ENVELOPE_JSON_INPUTS: typeof NEGOTIATED_JSON_INPUTS = [
   { method: 'PATCH', path: routes(`customers/${ID}/wallet/entries/${ID}`) },
   { method: 'PATCH', path: routes(`customers/${ID}/wallet/passes/${ID}`) },
   { method: 'POST', path: routes(`customers/${ID}/merges`) },
+  // 앱 연결 코드 로그인(auth.openapi.yaml): 깨진 JSON·너무 큰 본문도 {success, data, error}.
+  { method: 'POST', path: routes('auth/app-pairing-codes', 'auth/app-sessions') },
 ];
 
 function matches(inputs: typeof NEGOTIATED_JSON_INPUTS, { method, path }: HttpRequest): boolean {
