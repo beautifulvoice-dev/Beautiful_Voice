@@ -92,11 +92,14 @@ export async function loadContext(client: PoolClient, shopId: string, contactId:
        AND (x.occurred_at > $2::timestamptz - interval '${THREAD_HOURS} hours' OR x.id = ANY($5::uuid[]))
      ORDER BY x.occurred_at DESC LIMIT 12`, [shopId, row.occurred_at, phone, kakaoLabel, cardContactIds, row.id]);
 
-  const { rows: systemSms } = phone === null ? { rows: [] } : await client.query<{ id: string; at: Date; body: string }>(`
-    SELECT id, scheduled_at AS at, rendered_body AS body FROM crm.sms_messages
-     WHERE shop_id = $1 AND recipient_phone = $2 AND rendered_body IS NOT NULL AND status IN ('sending', 'sent', 'unknown')
-       AND scheduled_at <= $3 AND scheduled_at > $3::timestamptz - interval '${THREAD_HOURS} hours'
-     ORDER BY scheduled_at DESC LIMIT 12`, [shopId, phone, row.occurred_at]);
+  // 받는 고객 이름은 본문에서 [고객]으로 가려 모델에 보낸다(#319 리뷰, ThreadEntry.maskNames).
+  const { rows: systemSms } = phone === null ? { rows: [] } : await client.query<{ id: string; at: Date; body: string; customer_name: string | null }>(`
+    SELECT m.id, m.scheduled_at AS at, m.rendered_body AS body, c.name AS customer_name
+      FROM crm.sms_messages m
+      LEFT JOIN crm.customer c ON c.shop_id = m.shop_id AND c.id = m.customer_id
+     WHERE m.shop_id = $1 AND m.recipient_phone = $2 AND m.rendered_body IS NOT NULL AND m.status IN ('sending', 'sent', 'unknown')
+       AND m.scheduled_at <= $3 AND m.scheduled_at > $3::timestamptz - interval '${THREAD_HOURS} hours'
+     ORDER BY m.scheduled_at DESC LIMIT 12`, [shopId, phone, row.occurred_at]);
 
   const { rows: menus } = await client.query<{ name: string }>(`
     SELECT name FROM (SELECT name, created_at, id, 0 AS alias FROM crm.menu WHERE shop_id = $1 AND active
@@ -116,7 +119,9 @@ export async function loadContext(client: PoolClient, shopId: string, contactId:
       id: t.id, occurredAt: t.occurred_at, channel: t.channel, from: t.direction === 'outbound' ? 'owner' : 'customer',
       text: t.channel === 'call' ? null : t.raw_text, summary: t.summary,
     })),
-    ...systemSms.map((m): ThreadEntry => ({ id: m.id, occurredAt: m.at, channel: 'sms', from: 'system', text: m.body, summary: null })),
+    ...systemSms.map((m): ThreadEntry => ({
+      id: m.id, occurredAt: m.at, channel: 'sms', from: 'system', text: m.body, summary: null, maskNames: m.customer_name === null ? [] : [m.customer_name],
+    })),
   ];
   const openCards: OpenCard[] = cards.map((card) => ({
     id: card.id, kind: card.kind, startAt: card.start_at === null ? null : new Date(card.start_at), menuName: card.menu_name,
