@@ -128,9 +128,9 @@ test('앱 연결 코드: 지난 코드·틀린 코드·잘못된 길이는 아�
   assert.deepEqual(await redeem('NOSUCH99'), []);
   const short = await asRole('bv_provision', (c) => c.query("SELECT * FROM crm.redeem_app_pairing_code('\\x00'::bytea)"));
   assert.equal(short.rowCount, 0);
-  await assert.rejects(
-    database.withShop(shop, (client) => client.query('SELECT * FROM crm.redeem_app_pairing_code($1)', [sha('EXPIRED1')])),
-    { code: '42501' });
+  // 068: API 서버(bv_app)도 코드를 바꾼다(#298). 지난 코드는 bv_app으로 불러도 아무 줄도 없다.
+  const viaApp = await database.withShop(shop, (client) => client.query('SELECT * FROM crm.redeem_app_pairing_code($1)', [sha('EXPIRED1')]));
+  assert.equal(viaApp.rowCount, 0);
   await admin.query('UPDATE crm.shop_member SET pairing_code_hash = NULL, pairing_expires_at = NULL WHERE shop_id = $1', [shop]);
 });
 

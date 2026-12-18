@@ -125,13 +125,13 @@ describe('대체·완료·치우기', () => {
     expect(await code(cards.complete(cardId(205), 1, 'c3'))).toBe('ok');
     expect(await code(cards.dismiss(cardId(201), 1, 'd1'))).toBe('ok');
     expect(await code(cards.dismiss(cardId(206), 1, 'd2'))).toBe('ok');
-    expect(cards.pending().map(({ id }) => id)).toEqual([cardId(202), cardId(203), cardId(204)]);
+    expect(cards.pending().map(({ id }) => id)).toEqual([cardId(202), cardId(203), cardId(204), cardId(207), cardId(208)]);
   });
 
   it('가짜 홈 목록은 대기 카드를 완료 카드 앞에 붙인다', async () => {
     const { cards } = setup();
     const { items } = await createMockActions(() => cards.pending()).list();
-    expect(items.slice(0, 6).map(({ id }) => id)).toEqual(cards.pending().map(({ id }) => id));
-    expect(items.length).toBeGreaterThan(6);
+    expect(items.slice(0, 8).map(({ id }) => id)).toEqual(cards.pending().map(({ id }) => id));
+    expect(items.length).toBeGreaterThan(8);
   });
 });

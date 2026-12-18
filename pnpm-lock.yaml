@@ -32,6 +32,9 @@ importers:
       '@bv/customers':
         specifier: workspace:*
         version: link:../../packages/customers
+      '@bv/judgment':
+        specifier: workspace:*
+        version: link:../../packages/judgment
       '@bv/scheduling':
         specifier: workspace:*
         version: link:../../packages/scheduling
