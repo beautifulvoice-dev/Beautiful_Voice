@@ -5,6 +5,7 @@ import { JsonRepresentation } from '../../common/json-representation';
 import { OwnerSessionGuard, type OwnerSessionRequest, type OwnerSurface } from '../../common/owner-shop.guard';
 import { CustomerService } from '../../customers/customer.service';
 import { DatabaseService } from '../../database.service';
+import { linkCustomer } from '../customer-link';
 import { HomeCardAcceptService } from './home-card-accept.service';
 
 type Request = OwnerSessionRequest & WriteRequest & { ownerSurface?: OwnerSurface };
@@ -20,7 +21,7 @@ type Request = OwnerSessionRequest & WriteRequest & { ownerSurface?: OwnerSurfac
 export class HomeCardAcceptController {
   private readonly service: HomeCardAcceptService;
 
-  constructor(private readonly database: DatabaseService, appointments: AppointmentM1Service, customers: CustomerService) {
+  constructor(private readonly database: DatabaseService, private readonly appointments: AppointmentM1Service, private readonly customers: CustomerService) {
     this.service = new HomeCardAcceptService(appointments, customers);
   }
 
@@ -35,6 +36,12 @@ export class HomeCardAcceptController {
   @Post(':id/accept')
   accept(@Param('id') id: string, @Req() request: Request, @Res({ passthrough: true }) response: WriteResponse) {
     return this.service.accept(this.database, request.ownerSession.shopId, id, request, response);
+  }
+
+  /** 손님 묻기 카드 답(#297 나5). */
+  @Post(':id/link-customer')
+  link(@Param('id') id: string, @Req() request: Request, @Res({ passthrough: true }) response: WriteResponse) {
+    return linkCustomer(this.database, { appointments: this.appointments, customers: this.customers }, request.ownerSession.shopId, id, request, response);
   }
 
   @Post(':id/reply')
