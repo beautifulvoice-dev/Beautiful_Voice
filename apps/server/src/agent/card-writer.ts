@@ -82,6 +82,7 @@ async function apply(client: PoolClient, shopId: string, judged: JudgedContact, 
     }
     case 'add_reference':
       // #178 답(A): 손님이 거절하면 카드를 닫지 않고 "손님이 거절함" 표시(payload.customerDeclined)만 붙인다. 치우기는 원장.
+      // 카드 판(version)은 066 트리거가 올린다(contact_ids·payload가 바뀜). 거절 전 화면의 [수락]은 VERSION_CONFLICT로 막힌다(#336 리뷰).
       // ASSUMPTION: 한 번 붙은 표시는 뒤에 다시 동의해도 지우지 않는다(원장이 흐름을 보고 판단). 취소 요청 표시는 따로 두지 않는다(O4).
       await client.query(`
         UPDATE crm.action_cards SET contact_ids = contact_ids || $3::uuid,
