@@ -1,5 +1,5 @@
 import type {
-  AcceptSurface, BookingAccepted, BookingAcceptPreview, BookingChanges, BookingWarningItem, ConfirmationSmsPlan, InquiryReplied,
+  AcceptSurface, BookingAccepted, BookingAcceptPreview, BookingCancelAccepted, BookingCancelPreview, BookingChangeAccepted, BookingChangePreview, BookingChanges, BookingWarningItem, ConfirmationSmsPlan, InquiryReplied,
 } from '@bv/contracts';
 import { toLocalParts, type CardFields } from '@bv/scheduling/card-acceptance';
 import type { PoolClient } from 'pg';
@@ -17,6 +17,7 @@ import {
   type AcceptBody, type AcceptCard, type AcceptPlan,
 } from './booking-accept-rules';
 import { DEFAULT_DURATION_MIN, type HomeCardPayload } from '../home-cards';
+import { isChangeCancelKind, settleChangeCancel, type ChangeCancelPayload } from '../change-cancel-cards';
 import { learnMenuAlias } from './menu-alias';
 
 /*
@@ -36,7 +37,7 @@ interface LockedCard {
   contactId: string | null;
   contactChannel: string | null;
   customerId: string | null;
-  payload: HomeCardPayload;
+  payload: HomeCardPayload | ChangeCancelPayload;
 }
 
 interface CustomerRow { id: string; name: string; phone: string | null; active: boolean; version: number }
@@ -59,12 +60,41 @@ export class HomeCardAcceptService {
   }
 
   /** 저장 없이 수락 결과를 미리 본다. 같은 쓰기를 세이브포인트 안에서 해 보고 되돌린다 — 경고·고객·확정 문자 판정이 수락과 같다. */
-  preview(database: DatabaseService, shopId: string, cardId: string, input: unknown): Promise<BookingAcceptPreview> {
+  preview(database: DatabaseService, shopId: string, cardId: string, input: unknown): Promise<BookingAcceptPreview | BookingChangePreview | BookingCancelPreview> {
     const body = readAcceptBody(input, 'preview');
-    return database.withShop(shopId, (client) => this.previewCard(client, shopId, cardId, body));
+    return database.withShop(shopId, async (client) => isChangeCancelKind(await homeCardKind(client, shopId, cardId))
+      ? this.changeCancel(client, shopId, cardId, body, 'preview') as Promise<BookingChangePreview | BookingCancelPreview>
+      : this.previewCard(client, shopId, cardId, body));
   }
 
-  async acceptCard(client: PoolClient, shopId: string, cardId: string, body: AcceptBody): Promise<BookingAccepted> {
+  /**
+   * A6 변경·취소 카드. 잠금·버전·만료는 등록 카드와 같고, 대상 예약 판정·쓰기는 change-cancel-cards가 한다.
+   * 수락이면 카드를 처리됨으로 두고 결과를 남긴다(card_kind booking_change·booking_cancel, 대표 수락 숫자 밖).
+   */
+  private async changeCancel(client: PoolClient, shopId: string, cardId: string, body: AcceptBody, mode: 'accept' | 'preview') {
+    const card = await lockCard(client, shopId, cardId);
+    assertOpen(card, body.cardVersion);
+    const payload = card.payload as ChangeCancelPayload;
+    const timeZone = await shopTimeZone(client, shopId);
+    const settled = await settleChangeCancel(client, shopId, this.appointments, payload, card.version, body, mode, timeZone);
+    if ('preview' in settled) return settled.preview;
+    const { rows: [resolved] } = await client.query(`
+      UPDATE crm.action_cards SET status = 'resolved', resolved_at = clock_timestamp()
+       WHERE shop_id = $1 AND id = $2 AND status = 'pending' RETURNING version`, [shopId, card.id]);
+    if (!resolved) throw invalidTransition();
+    await recordCardOutcome(client, shopId, {
+      cardId: card.id, cardKind: payload.kind, actor: 'owner', ...contactOf(card), outcome: 'accepted',
+      seenVersion: body.cardVersion, initial: settled.seen, seen: settled.seen, final: settled.final,
+      finalRef: { kind: 'appointment', ...settled.finalRef }, acceptSurface: body.acceptSurface!,
+      elapsedMs: Math.max(0, Date.now() - card.createdAt.getTime()),
+    });
+    return settled.accepted;
+  }
+
+  async acceptCard(client: PoolClient, shopId: string, cardId: string, body: AcceptBody): Promise<BookingAccepted | BookingChangeAccepted | BookingCancelAccepted> {
+    if (isChangeCancelKind(await homeCardKind(client, shopId, cardId))) {
+      return this.changeCancel(client, shopId, cardId, body, 'accept') as Promise<BookingChangeAccepted | BookingCancelAccepted>;
+    }
     const { card, seen, view } = await this.openBooking(client, shopId, cardId, body);
     if (body.acceptSurface === 'notification') {
       const reasons = notCleanReasons(view, body.changes, await this.cardWarnings(client, shopId, view, body.changes));
