@@ -58,6 +58,8 @@ export type FlowEvent =
   | { eventType: 'card.accepted'; resultCode: 'as_is' | 'edited' }
   | { eventType: 'card.dismissed'; resultCode: 'dismissed' }
   | { eventType: 'card.expired'; resultCode: 'expired' }
+  // 통화 합의 바로 반영(M11): 넣었으면 applied(대상 = 넣은 예약), 못 넣었으면 skipped + 막은 이유 코드(#327 리뷰).
+  | { eventType: 'appointment.auto_applied'; resultCode: 'applied' | 'skipped' }
   | { eventType: 'sms.queued'; resultCode: 'queued' | 'skipped' }
   | { eventType: 'sms.result'; resultCode: 'sent' | 'failed' | 'skipped' }
   | { eventType: 'undo.applied'; resultCode: 'reverted' }

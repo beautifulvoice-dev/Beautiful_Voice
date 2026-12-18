@@ -157,7 +157,7 @@ export function planRoute(input: RouteInput): RoutePlan {
     }
   }
 
-  if (ops.length > 0) return { ops, status: 'structured', filterReason: null };
+  if (ops.length > 0) return { ops: ops.map(fitCard), status: 'structured', filterReason: null };
   if (input.actions.length === 0 && !input.knownCustomer) return { ops, status: 'ignored', filterReason: 'judged_non_booking' };
   return { ops, status: 'context', filterReason: null };
 
@@ -176,6 +176,27 @@ export function planRoute(input: RouteInput): RoutePlan {
     ops.push({ op: 'create_registration', actionKey: action.key, summary: changeRequest ? `기존 일정 변경 요청 · ${action.summary}` : action.summary,
       nameHint: action.nameHint, durationMin: action.durationMin, changeRequest, ...when, ...menu });
   }
+}
+
+/**
+ * 카드 칸 한도(서버 readPayload와 같다): 요약 200자, 적힌 시술명 100자, 손님 이름 50자.
+ * 판정 계약은 summary·menuHint를 200자까지 받고, 변경 요청 등록 카드는 요약 앞에 말을 붙인다 — 넘치면 카드 쓰기가 던져 그 연락이 멈췄다(#321·#322 리뷰).
+ */
+export const CARD_TEXT_LIMITS = { summary: 200, menuText: 100, nameHint: 50 } as const;
+
+/** 한도를 넘으면 끝을 "…"로 바꿔 한도 안에 맞춘다(글자 단위, 앞뒤 공백 정리). */
+export function clip(text: string, limit: number): string {
+  const trimmed = text.trim();
+  const chars = [...trimmed];
+  return chars.length <= limit ? trimmed : `${chars.slice(0, limit - 1).join('').trimEnd()}…`;
+}
+
+function fitCard(op: CardOp): CardOp {
+  const fitted = { ...op };
+  if ('summary' in fitted) fitted.summary = clip(fitted.summary, CARD_TEXT_LIMITS.summary);
+  if ('menuText' in fitted && fitted.menuText !== null) fitted.menuText = clip(fitted.menuText, CARD_TEXT_LIMITS.menuText);
+  if ('nameHint' in fitted && fitted.nameHint !== null) fitted.nameHint = clip(fitted.nameHint, CARD_TEXT_LIMITS.nameHint);
+  return fitted;
 }
 
 /** 모델 date·time과 서버가 다시 읽은 whenText를 견준다. 날짜나 시각 하나라도 서로 다르면 timeCheck. */
