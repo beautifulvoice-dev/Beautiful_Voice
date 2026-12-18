@@ -313,9 +313,8 @@ describe('집기', () => {
     const saved = await contact({ occurred_at: hoursAgo(2), raw_text: '내일 3시 될까요?' });
     const failing = await contact({ occurred_at: hoursAgo(1), raw_text: '모레 4시는요?' });
     const taken = {};
-    const order = [saved, failing]; // 오래된 글부터 집는다.
     const llm = { complete: async (request) => {
-      const id = order.shift();
+      const id = JSON.stringify(request).includes('모레') ? failing : saved;
       taken[id] = (await admin.query("UPDATE crm.inbound_contact SET lease_until = now() + interval '7 minutes' WHERE id = $1 RETURNING lease_until::text AS t", [id])).rows[0].t;
       if (id === failing) throw new LlmUnavailableError('timeout');
       return { text: JSON.stringify({ ruleVersion: request.ruleVersion, threadState: 'open', actions: [action({})] }), model: 'fake', fallback: false, latencyMs: 1, inputTokens: null, outputTokens: null };
