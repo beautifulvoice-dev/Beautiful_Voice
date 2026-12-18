@@ -94,6 +94,50 @@ paths:
         '403': { $ref: '#/components/responses/Error' }
         '422': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
+  /api/app/calls/recordings:
+    post:
+      operationId: uploadAppCallRecording
+      summary: 같은 통화에 녹음 붙이기(multipart, 50MB)
+      description: |
+        통화 줄(POST /api/app/calls로 올린 것)의 녹음 칸을 한 번만 채운다(049·056). 파일은 비공개 저장소(S3)에 두고 DB에는 키만 둔다.
+        통화 줄이 없으면 404 CALL_NOT_FOUND(앱은 통화를 먼저 올린다). 저장소가 없거나 실패하면 503 — 앱은 나중에 다시 올린다.
+        90일 보관 뒤 지우기와 말소 시 파일 지우기는 12/28 뒤 작업이다(D-06·D-76).
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [meta, audio]
+              properties:
+                meta: { $ref: '#/components/schemas/AppRecordingMeta' }
+                audio: { type: string, format: binary, description: 녹음 파일 1개, 1바이트~50MB }
+            encoding:
+              meta: { contentType: application/json }
+      responses:
+        '201':
+          description: 새로 붙임(accepted)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AppRecordingResponse' }
+            application/vnd.beautifulvoice.envelope+json:
+              schema: { $ref: '#/components/schemas/AppRecordingEnvelope' }
+        '200':
+          description: 붙이지 않음(duplicate · erased)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AppRecordingResponse' }
+            application/vnd.beautifulvoice.envelope+json:
+              schema: { $ref: '#/components/schemas/AppRecordingEnvelope' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' } # CALL_NOT_FOUND
+        '413': { $ref: '#/components/responses/Error' } # PAYLOAD_TOO_LARGE
+        '422': { $ref: '#/components/responses/Error' } # VALIDATION_FAILED · FILE_HASH_MISMATCH
+        '503': { $ref: '#/components/responses/Error' } # RECORDING_STORAGE_UNAVAILABLE · RECORDING_STORAGE_FAILED
+        default: { $ref: '#/components/responses/Error' }
   /api/app/heartbeat:
     post:
       operationId: sendAppHeartbeat
@@ -389,3 +433,26 @@ components:
                 downloadUrl: { type: string, format: uri }
         rcsStoreReadEnabled: { type: boolean, description: '채팅+ 저장소 읽기. 서버 설정 BV_APP_RCS_READ_SHOPS에 적힌 매장만 true' }
         overlayShadowEnabled: { type: boolean, description: '오버레이 그림자. 서버 설정 BV_APP_OVERLAY_SHADOW_SHOPS에 적힌 매장만 true' }
+    AppRecordingMeta:
+      type: object
+      additionalProperties: false
+      required: [clientContactId, fileSha256, mimeType, durationMs]
+      properties:
+        clientContactId: { $ref: '#/components/schemas/ClientContactId' }
+        fileSha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+        mimeType: { type: string, pattern: '^audio/[a-z0-9.+-]{1,40}$' }
+        durationMs: { type: integer, minimum: 0, maximum: 86400000 }
+    AppRecordingResponse:
+      type: object
+      additionalProperties: false
+      required: [result, contactId]
+      properties:
+        result: { type: string, enum: [accepted, duplicate, erased] }
+        contactId: { type: [string, 'null'], format: uuid }
+    AppRecordingEnvelope:
+      type: object
+      required: [success, data, error]
+      properties:
+        success: { const: true }
+        data: { type: object, required: [recording], properties: { recording: { $ref: '#/components/schemas/AppRecordingResponse' } } }
+        error: { type: 'null' }

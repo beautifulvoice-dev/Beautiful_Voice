@@ -1,13 +1,33 @@
-import type { AppCallResponse, AppContactsResponse, AppHeartbeatResponse, AppPolicy } from '@bv/contracts';
-import { Body, Controller, Get, Header, HttpCode, Post, Req, Res, UseGuards } from '@nestjs/common';
+import type { AppCallResponse, AppContactsResponse, AppHeartbeatResponse, AppPolicy, AppRecordingResponse } from '@bv/contracts';
+import {
+  Body, type CallHandler, Controller, type ExecutionContext, Get, Header, HttpCode, HttpException, Inject, Injectable, type NestInterceptor,
+  Post, Req, Res, UploadedFile, UseGuards, UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { catchError, throwError } from 'rxjs';
+import { ApiError } from '../common/api-error';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
 import { JsonRepresentation } from '../common/json-representation';
 import { AppSessionGuard, type OwnerSessionRequest } from '../common/owner-shop.guard';
 import { DatabaseService } from '../database.service';
 import { appPolicy, saveDiagnostics, saveHeartbeat } from './app-device';
+import { attachRecording, MAX_RECORDING_BYTES, parseRecording, type UploadedAudio } from './app-recording';
 import { parseCall, parseContacts, saveCall, saveContacts, shopDedupeKey } from './app-uplink';
+import { RECORDING_STORE, type RecordingStore } from './recording-store';
 
-type Request = OwnerSessionRequest & WriteRequest;
+type Request = OwnerSessionRequest & WriteRequest & { body?: Record<string, unknown> };
+
+/** multer가 거절한 녹음(50MB 넘음·칸 넘침)을 계약 코드로. 깨진 multipart는 그대로 400. */
+@Injectable()
+class RecordingLimitErrors implements NestInterceptor {
+  intercept(_context: ExecutionContext, next: CallHandler) {
+    return next.handle().pipe(catchError((error: unknown) => throwError(() => {
+      if (!(error instanceof HttpException)) return error;
+      if (error.getStatus() === 413) return new ApiError(413, 'PAYLOAD_TOO_LARGE', '녹음은 50MB까지 올릴 수 있어요.', { maxBytes: MAX_RECORDING_BYTES });
+      return /unexpected/iu.test(error.message) ? new ApiError(422, 'VALIDATION_FAILED', '올린 녹음의 모양을 확인해 주세요.', { fields: [{ field: 'audio', code: 'INVALID' }] }) : error;
+    })));
+  }
+}
 
 /**
  * 앱 수집 올리기와 기기 상태(#297 가4·가5·가7·가8·가9, app-uplink.openapi.yaml). 매장은 앱 Bearer가 정한다(ADR-0009).
@@ -17,7 +37,7 @@ type Request = OwnerSessionRequest & WriteRequest;
 @Controller('api/app')
 @UseGuards(AppSessionGuard)
 export class AppUplinkController {
-  constructor(private readonly database: DatabaseService) {}
+  constructor(private readonly database: DatabaseService, @Inject(RECORDING_STORE) private readonly recordings: RecordingStore) {}
 
   /** 늘 200(건마다 결과). 모양 검사(422)는 멱등 키를 잡기 전에 한다 — 틀린 요청이 키를 차지하지 않는다. */
   @Post('contacts')
@@ -38,6 +58,20 @@ export class AppUplinkController {
     return idempotentWrite(this.database, shopId, request, response, (result: AppCallResponse) => (result.result === 'accepted' ? 201 : 200),
       (client) => saveCall(client, shopId, sessionId ?? null, row));
   }
+  /**
+   * 같은 통화에 녹음 붙이기(multipart: meta JSON + audio). 새로 붙이면 201, 말소·이미 있음은 200, 통화 줄이 없으면 404.
+   * 파일은 메모리에서만 다루고 저장소(비공개 S3)에 쓴 뒤 버린다. 멱등 지문은 meta(파일 해시 포함)로 잡힌다.
+   */
+  @Post('calls/recordings')
+  @UseInterceptors(RecordingLimitErrors, FileInterceptor('audio', { limits: { fileSize: MAX_RECORDING_BYTES, files: 1, fields: 1 } }))
+  @JsonRepresentation((recording: AppRecordingResponse) => ({ recording }))
+  recording(@Req() request: Request, @UploadedFile() audio: UploadedAudio | undefined, @Res({ passthrough: true }) response: WriteResponse) {
+    const meta = parseRecording(request.body?.meta, audio);
+    const { shopId } = request.ownerSession;
+    return idempotentWrite(this.database, shopId, request, response, (r: AppRecordingResponse) => (r.result === 'accepted' ? 201 : 200),
+      (client) => attachRecording(client, this.recordings, shopId, meta, audio!.buffer));
+  }
+
   /** 기기 줄의 생존 신호를 바꾸고 대기 카드 수·지시를 돌려준다. 기기 줄이 없으면 404 APP_DEVICE_NOT_FOUND(다시 연결). */
   @Post('heartbeat')
   @JsonRepresentation((heartbeat: AppHeartbeatResponse) => ({ heartbeat }))
