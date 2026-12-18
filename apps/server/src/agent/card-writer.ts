@@ -18,10 +18,11 @@ import type { JudgedContact, RouteJudged } from './judge-worker';
 const DISMISSED_LOOKBACK_DAYS = 14;
 
 export const writeCards: RouteJudged = async (client, shopId, judged) => {
+  // 판정 작업자가 이미 잡았으면 같은 트랜잭션이라 바로 지나간다. 다른 호출부를 위해 남겨 둔다.
   await lockShopWrites(client, shopId);
   const { rows: [who] } = await client.query<{ phone: string | null; customer_id: string | null; received_at: Date; timezone: string }>(`
     SELECT c.counterpart_phone AS phone, c.received_at, s.timezone,
-           (SELECT u.id FROM crm.customer u WHERE u.shop_id = c.shop_id AND u.phone = c.counterpart_phone ORDER BY u.active DESC, u.created_at LIMIT 1) AS customer_id
+           (SELECT u.id FROM crm.customer u WHERE u.shop_id = c.shop_id AND u.phone = c.counterpart_phone AND u.active ORDER BY u.created_at LIMIT 1) AS customer_id
       FROM crm.inbound_contact c JOIN crm.shop s ON s.id = c.shop_id WHERE c.shop_id = $1 AND c.id = $2`, [shopId, judged.contact.id]);
   if (!who) throw new Error('judged contact disappeared');
   const phone = who.phone && who.phone !== '' ? who.phone : null;
@@ -82,6 +83,7 @@ async function apply(client: PoolClient, shopId: string, judged: JudgedContact, 
     }
     case 'add_reference':
       // #178 답(A): 손님이 거절하면 카드를 닫지 않고 "손님이 거절함" 표시(payload.customerDeclined)만 붙인다. 치우기는 원장.
+      // 카드 판(version)은 066 트리거가 올린다(contact_ids·payload가 바뀜). 거절 전 화면의 [수락]은 VERSION_CONFLICT로 막힌다(#336 리뷰).
       // ASSUMPTION: 한 번 붙은 표시는 뒤에 다시 동의해도 지우지 않는다(원장이 흐름을 보고 판단). 취소 요청 표시는 따로 두지 않는다(O4).
       await client.query(`
         UPDATE crm.action_cards SET contact_ids = contact_ids || $3::uuid,
