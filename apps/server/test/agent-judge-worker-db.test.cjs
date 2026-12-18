@@ -224,6 +224,41 @@ describe('실패는 예약 무관으로 닫지 않는다 (AC-AGT-8, DEC-203)', (
     assert.equal((await row(fine)).status, 'structured');
   });
 
+  it('공백만 있는 등록 고객 글은 모델 없이 닫고, 같은 매장의 정상 글은 판정한다(#321 리뷰)', async () => {
+    const blank = await contact({ occurred_at: hoursAgo(2), raw_text: '  \n  ' });
+    const fine = await contact({ occurred_at: hoursAgo(1), raw_text: '내일 3시 예약 가능할까요' });
+    const llm = fakeLlm([(r) => ({ ruleVersion: r.ruleVersion, threadState: 'open', actions: [action({})] })]);
+    const summary = await worker(llm).runShop(shop);
+    assert.deepEqual([summary.picked, summary.closed, summary.judged, llm.requests.length], [2, 1, 1, 1], '모델은 정상 글에만');
+    const b = await row(blank);
+    assert.deepEqual([b.status, b.filter_reason, b.structured], ['ignored', 'keyword_gate_no_llm', null]);
+    assert.equal((await row(fine)).status, 'structured');
+  });
+
+  it('번호가 같은 숨긴 고객만 있으면 등록 고객이 아니다 — 예약 낱말 없는 글은 낱말 관문에서 닫는다(#321 리뷰)', async () => {
+    await admin.query('UPDATE crm.customer SET active = false WHERE id = $1', [customer]);
+    try {
+      const id = await contact({ raw_text: '합성 안부 인사예요' });
+      const llm = fakeLlm([]);
+      await worker(llm).runShop(shop);
+      assert.deepEqual([(await row(id)).filter_reason, llm.requests.length], ['keyword_gate_no_llm', 0]);
+    } finally {
+      await admin.query('UPDATE crm.customer SET active = true WHERE id = $1', [customer]);
+    }
+  });
+
+  it('예상 못 한 오류도 그 연락만 다시 시도(judge_unexpected), 다음 연락은 계속 처리한다(#321 리뷰)', async () => {
+    const broken = await contact({ occurred_at: hoursAgo(2), raw_text: '합성 깨지는 글' });
+    const fine = await contact({ occurred_at: hoursAgo(1), raw_text: '내일 3시 예약 가능할까요' });
+    const llm = fakeLlm([new Error('합성 예상 못 한 오류'), (r) => ({ ruleVersion: r.ruleVersion, threadState: 'open', actions: [action({})] })]);
+    const summary = await worker(llm).runShop(shop);
+    assert.deepEqual([summary.picked, summary.retried, summary.judged], [2, 1, 1]);
+    const b = await row(broken);
+    assert.deepEqual([b.status, b.judge_attempts, b.lease_until], ['received', 1, null]);
+    assert.equal((await events(broken))[0].reason_code, 'judge_unexpected');
+    assert.equal((await row(fine)).status, 'structured');
+  });
+
   it('줄을 처리하기 시작할 때 잠금을 다시 3분 잡는다 — 뒤쪽 줄도 모델 답을 버리지 않는다(#321 리뷰)', async () => {
     let clock = Date.now();
     const first = await contact({ occurred_at: hoursAgo(2), raw_text: '내일 3시 예약 가능할까요' });
