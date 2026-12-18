@@ -83,12 +83,11 @@ test('연결: 동의 기록은 지우지 못하고, 쓰기 방식은 운영 명�
   assert.equal(seen.rowCount, 0, '다른 매장 연결은 보이지 않는다');
 });
 
-test('작업: 원장 요청은 요청 확정만 넣고, 같은 열쇠·같은 대상의 대기 작업은 하나', async () => {
+test('작업: 원장 쪽은 대기로만 넣고(070), 같은 열쇠·같은 대상의 대기 작업은 하나', async () => {
   const target = randomUUID();
   await job({ target });
   await assert.rejects(job({ target }), { code: '23505' });
   await assert.rejects(job({ target, key: `confirm_request:appointment:${target}:2` }), { code: '23505' });
-  await assert.rejects(job({ kind: 'block_time', target_kind: 'calendar_block' }), /row-level security/);
   await assert.rejects(asRole('bv_system', shop, (c) => c.query(
     `INSERT INTO crm.naver_job (shop_id, kind, target_kind, target_id, target_version, idempotency_key, slot_start_at,
        max_attempts, requested_at) VALUES ($1, 'cancel_booking', 'calendar_block', gen_random_uuid(), 1, 'k', now(), 4, now())`, [shop])),
