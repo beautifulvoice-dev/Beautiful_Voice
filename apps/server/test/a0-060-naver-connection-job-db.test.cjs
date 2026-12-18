@@ -83,7 +83,7 @@ test('연결: 동의 기록은 지우지 못하고, 쓰기 방식은 운영 명�
   assert.equal(seen.rowCount, 0, '다른 매장 연결은 보이지 않는다');
 });
 
-test('작업: 원장 쪽은 대기로만 넣고(069), 같은 열쇠·같은 대상의 대기 작업은 하나', async () => {
+test('작업: 원장 쪽은 대기로만 넣고(070), 같은 열쇠·같은 대상의 대기 작업은 하나', async () => {
   const target = randomUUID();
   await job({ target });
   await assert.rejects(job({ target }), { code: '23505' });

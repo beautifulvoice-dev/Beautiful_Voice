@@ -6,6 +6,7 @@ import type { PoolClient } from 'pg';
 // - 지금 상태: 이 대상의 마지막 성공·실행 중 막기 작업이 막은 시간(풀기면 없음).
 // - 둘이 다르면 막기·옮기기·풀기 하나를 넣고, 기다리던 작업은 대체(newer_state)한다. 같으면 아무것도 넣지 않는다.
 // 네이버에서 온 예약은 막지 않고, 캘린더에서 시간을 바꾸거나 취소하면 네이버에서도 바꾸거나 취소한다(change_booking·cancel_booking).
+//   되돌리기(voided)는 네이버를 건드리지 않는다(DEC-213).
 //   네이버가 아는 시각 = 이 예약의 마지막 성공·실행 중 확정·변경 작업의 시각, 없으면 바꾸기 직전 캘린더 시각(previousStart).
 //   예약 번호는 그 앞 작업(요청 확정)에 있던 번호를 잇는다. 손님 정보는 작업에 넣지 않는다(3-2-R1).
 // 네이버 연결이 없거나, 동의 전이거나, 쓰기 방식이 off면 작업을 만들지 않는다(AC-3-6-3).
@@ -67,13 +68,17 @@ export async function syncNaverTarget(client: PoolClient, shopId: string, target
      WHERE shop_id = $1 AND target_kind = $2 AND target_id = $3 AND status IN ('queued', 'blocked')`,
   [shopId, target.kind, target.id]);
 
-  if (same(want, have)) return;
-  // 이미 지난 시간만 바뀌면 네이버에서 할 일이 없다.
-  if ((want === null || want.end <= now) && (have === null || have.end <= now)) return;
+  // 지난 구간은 네이버에서 막거나 풀 대상이 아니다(#316 Codex P2). 둘 다 지금 시각이 든 칸부터로 자른다 —
+  // 미래 구간에서 과거로 옮기면 move_block이 아니라 release_block, 지난 구간끼리만 바뀌면 할 일이 없다.
+  const nowSlot = widen({ start: now, end: now }, connection.slot_minutes).start;
+  const future = (r: Range | null): Range | null => (r === null || r.end <= now ? null : { start: r.start < nowSlot ? nowSlot : r.start, end: r.end });
+  const wantAhead = future(want);
+  const haveAhead = future(have);
+  if (same(wantAhead, haveAhead)) return;
 
-  const kind = want && have ? 'move_block' : want ? 'block_time' : 'release_block';
-  const slot = want ?? have!;
-  const previous = kind === 'move_block' ? have : null;
+  const kind = wantAhead && haveAhead ? 'move_block' : wantAhead ? 'block_time' : 'release_block';
+  const slot = wantAhead ?? haveAhead!;
+  const previous = kind === 'move_block' ? haveAhead : null;
   await client.query(`
     INSERT INTO crm.naver_job (shop_id, kind, target_kind, target_id, target_version, idempotency_key,
       slot_start_at, slot_end_at, previous_slot_start_at, previous_slot_end_at, max_attempts, requested_at)
@@ -86,7 +91,7 @@ export async function syncNaverTarget(client: PoolClient, shopId: string, target
 interface Desired { version: number; range: Range | null; naver?: { status: string; start: Date } }
 
 /**
- * 네이버에서 온 예약(M9-R7·R9, D-63): 캘린더에서 시각을 바꾸면 change_booking, 취소·되돌리기면 cancel_booking.
+ * 네이버에서 온 예약(M9-R7·R9, D-63): 캘린더에서 시각을 바꾸면 change_booking, 취소면 cancel_booking(되돌리기는 그대로, DEC-213).
  * 완료·노쇼는 네이버에 할 일이 없다. 네이버가 아직 확정 전(요청 확정 작업이 기다리거나 도는 중)이면 그 작업이 끝난 뒤
  * 다음 저장에서 맞춘다. ASSUMPTION: 그 사이의 변경은 원장이 다시 저장하거나 후속 조치 카드로 본다.
  */
@@ -116,7 +121,11 @@ async function syncNaverBooking(
      WHERE shop_id = $1 AND target_kind = 'appointment' AND target_id = $2 AND status IN ('queued', 'blocked')
        AND kind IN ('change_booking', 'cancel_booking')`, [shopId, id]);
 
-  const cancelled = RELEASED_APPOINTMENT.includes(naver.status);
+  // 되돌리기(voided)는 네이버 예약을 그대로 둔다(DEC-213 — 원장이 네이버에서 직접 취소). 취소(cancelled)만 네이버에서도 취소한다.
+  // ASSUMPTION: 네이버 취소 알림으로 캘린더를 취소한 경우(#334 cancelFromNaver)도 작업이 생기지만, 실행기가 이미 취소된 것을 보고
+  // 누르지 않고 끝낸다(already_applied). 그 길이 머지되면 출처를 넘겨 작업을 만들지 않게 바꾼다.
+  if (naver.status === 'voided') return;
+  const cancelled = naver.status === 'cancelled';
   if (!cancelled && (naver.status !== 'scheduled' || naver.start.getTime() === naverStart.getTime())) return;
   if (naverStart <= now && (cancelled || naver.start <= now)) return;
   const kind = cancelled ? 'cancel_booking' : 'change_booking';

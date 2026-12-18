@@ -6,9 +6,9 @@ const { Client } = require('pg');
 const { DatabaseService } = require('../dist/database.service.js');
 const { AppointmentM1Service } = require('../dist/appointments-m1/appointment-m1.service.js');
 const { CalendarBlockService } = require('../dist/calendar-blocks/calendar-block.service.js');
-const { widen } = require('../dist/naver/naver-planner.js');
+const { syncNaverTarget, widen } = require('../dist/naver/naver-planner.js');
 
-// 네이버 작업 계획기(M9 3-2·M9-R6·R7·R11, 069). 손 입력 예약·관리 불가 시간을 저장하면 같은 트랜잭션에서 네이버 작업이 생긴다.
+// 네이버 작업 계획기(M9 3-2·M9-R6·R7·R11, 070). 손 입력 예약·관리 불가 시간을 저장하면 같은 트랜잭션에서 네이버 작업이 생긴다.
 // 합성 매장·손님만 쓴다. 시간은 늘 앞날(2027년)이라 "지난 시간"에 걸리지 않는다.
 const admin = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
 const db = new DatabaseService();
@@ -175,4 +175,29 @@ test('네이버에서 온 예약: 작업 기록이 없으면 바꾸기 직전 �
   const rows = await jobs(shopId);
   assert.deepEqual(rows.map((r) => [r.kind, iso(r.slot_start_at), iso(r.previous_slot_start_at)]),
     [['change_booking', '2027-01-12T04:00:00.000Z', '2027-01-12T03:00:00.000Z']]);
+});
+
+test('미래에 막은 예약을 지난 시각으로 옮기면 옮기기가 아니라 풀기(지난 구간은 막지 않는다, #316 Codex P2)', async () => {
+  const { shopId, customerId } = await shopWith();
+  const saved = await book(shopId, customerId, '2027-01-07T12:00:00+09:00');
+  await succeed(shopId);
+  const past = new Date(Date.now() - 3 * 86_400_000);
+  await db.withShop(shopId, (c) => appointments.update(c, shopId, saved.id, { version: saved.version, startAt: past.toISOString() }));
+  const rows = await jobs(shopId);
+  assert.deepEqual([rows[1].kind, iso(rows[1].slot_start_at), iso(rows[1].slot_end_at), rows[1].previous_slot_start_at],
+    ['release_block', '2027-01-07T03:00:00.000Z', '2027-01-07T04:00:00.000Z', null]);
+});
+
+test('네이버에서 온 예약을 되돌리면(voided) 네이버 예약은 그대로 둔다(DEC-213)', async () => {
+  const { shopId, customerId } = await shopWith();
+  const saved = await db.withShop(shopId, (c) => appointments.create(c, shopId,
+    { customerId, startAt: '2027-01-11T12:00:00+09:00', durationMin: 60 }, 'naver'));
+  await admin.query(`
+    INSERT INTO crm.naver_job (shop_id, kind, target_kind, target_id, target_version, idempotency_key, slot_start_at, naver_booking_ref,
+      max_attempts, requested_at, deadline_at, status, result_code, finished_at)
+    VALUES ($1, 'confirm_request', 'appointment', $2, 1, $3, '2027-01-11T03:00:00Z', 'NB-SYN-2', 2, now(), now(), 'succeeded', 'applied', now())`,
+  [shopId, saved.id, `confirm_request:appointment:${saved.id}:1`]);
+  await admin.query("UPDATE crm.appointment SET status = 'voided' WHERE shop_id = $1 AND id = $2", [shopId, saved.id]);
+  await db.withShop(shopId, (c) => syncNaverTarget(c, shopId, { kind: 'appointment', id: saved.id }));
+  assert.deepEqual((await jobs(shopId)).map((j) => j.kind), ['confirm_request'], '취소 작업을 만들지 않는다');
 });
