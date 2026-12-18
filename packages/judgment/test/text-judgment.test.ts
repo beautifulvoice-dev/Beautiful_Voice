@@ -2,7 +2,7 @@
 // 기준 예시(멘토링 자료 3-1): 대기 카드 c1(12/19 토 14:00 수분관리)이 있는 손님이 "그거 화요일 걸로 바꿀 수 있어요?"
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { CONTEXT_TOKEN_BUDGET, MAX_THREAD, maskPhones, serializeContext, type ContextBundle, type ThreadEntry } from '../src/context.ts';
+import { CONTEXT_TOKEN_BUDGET, MAX_THREAD, maskNames, maskPhones, serializeContext, type ContextBundle, type ThreadEntry } from '../src/context.ts';
 import { TEXT_RULE_VERSION, buildTextJudgmentRequest, readTextJudgmentAnswer, resolveRefersTo } from '../src/text-judgment.ts';
 
 const kst = (iso: string) => new Date(`${iso}+09:00`);
@@ -73,6 +73,18 @@ describe('번호 가림 (S-R3)', () => {
       thread: [{ id: 't', occurredAt: kst('2026-12-17T10:00:00'), channel: 'kakao', from: 'customer', text: '엄마 번호는 010 1111 2222', summary: null }],
     }));
     assert.ok(!/010/.test(text), text);
+  });
+  it('우리가 보낸 문자의 고객 이름은 [고객]으로 가리고, 손님이 쓴 이름은 둔다(#319 리뷰)', () => {
+    assert.equal(maskNames('김하늘 님, 김하늘님 예약 확정', ['김하늘', ' ']), '[고객] 님, [고객]님 예약 확정');
+    assert.equal(maskNames('이름 없음'), '이름 없음');
+    const { text } = serializeContext(bundle({
+      thread: [
+        { id: 's', occurredAt: kst('2026-12-17T09:00:00'), channel: 'sms', from: 'system', text: '[매장] 김하늘 님 12/19 14:00 예약 확정', summary: null, maskNames: ['김하늘'] },
+        { id: 'c', occurredAt: kst('2026-12-17T10:00:00'), channel: 'sms', from: 'customer', text: '김하늘인데 시간 바꿀 수 있나요', summary: null },
+      ],
+    }));
+    assert.ok(text.includes('[고객] 님 12/19 14:00 예약 확정'), text);
+    assert.ok(text.includes('김하늘인데 시간 바꿀 수 있나요'), text);
   });
 });
 
