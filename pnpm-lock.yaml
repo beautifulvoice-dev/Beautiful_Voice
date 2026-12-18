@@ -188,6 +188,9 @@ importers:
       '@bv/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@bv/scheduling':
+        specifier: workspace:*
+        version: link:../scheduling
     devDependencies:
       '@types/node':
         specifier: ^24.0.0

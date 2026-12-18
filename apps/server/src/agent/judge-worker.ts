@@ -10,6 +10,7 @@ import { screenContact, type ScreeningFilterReason } from '@bv/judgment/screenin
 import { buildTextJudgmentRequest, readTextJudgmentAnswer, resolveRefersTo, type ResolvedAction, type TextJudgmentRequest } from '@bv/judgment/text';
 import type { PoolClient } from 'pg';
 import { recordFlowEvent } from '../common/action-log';
+import { lockShopWrites } from '../common/shop-lock';
 import type { DatabaseService } from '../database.service';
 import { loadContext, type LoadedContact } from './context-loader';
 import { LlmUnavailableError, type LlmAnswer, type LlmClient } from './llm-client';
@@ -105,6 +106,8 @@ export class JudgeWorker {
     // 카드 쓰기(route)가 던지면 이 줄만 다시 시도로 돌린다 — 매장 전체가 멈추지 않게(#321 리뷰). 저장은 통째로 되돌려진다.
     try {
       return await this.db.withShop(shopId, async (client) => {
+        // 다른 쓰기(카드 수락·손 입력·앱 업로드)와 같은 순서로 잡는다: 매장 쓰기 잠금 → 연락 줄 → 카드 쓰기(#322 리뷰).
+        await lockShopWrites(client, shopId);
         if (!await this.stillLeased(client, shopId, contactId)) return 'lost' as const;
         const structured = {
           ruleVersion: request.ruleVersion, judgment: parsed.value,

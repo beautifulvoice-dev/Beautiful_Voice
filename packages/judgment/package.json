@@ -11,7 +11,9 @@
     "./call": "./src/call-judgment.ts",
     "./context": "./src/context.ts",
     "./screening": "./src/screening.ts",
-    "./text": "./src/text-judgment.ts"
+    "./text": "./src/text-judgment.ts",
+    "./routing": "./src/routing.ts",
+    "./when": "./src/when.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -19,7 +21,8 @@
     "eval:calls": "node eval/run-calls.ts"
   },
   "dependencies": {
-    "@bv/contracts": "workspace:*"
+    "@bv/contracts": "workspace:*",
+    "@bv/scheduling": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^24.0.0"
