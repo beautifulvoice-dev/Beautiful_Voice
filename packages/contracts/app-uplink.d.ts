@@ -68,3 +68,50 @@ export interface AppCallResponse {
   contactId: string | null;
   rejectCode?: AppUploadRejectCode;
 }
+
+// ── 생존 신호·수집 진단·정책(#297 가7·가8·가9) ──
+// 진단 칸은 운영자가 모든 매장 것을 읽는다. 숫자·참거짓·시각·영문 코드만 — 한글 문구·이름·번호·본문은 넣지 않는다.
+
+export type AppEdition = 'full' | 'play' | 'mini';
+
+/** POST /api/app/heartbeat — 15분마다, 권한·설정이 바뀐 때. */
+export interface AppHeartbeat {
+  appVersion: string;
+  versionCode: number;
+  edition: AppEdition;
+  osRelease: string | null;
+  permissions: {
+    notificationListener: boolean; smsRead: boolean; contacts: boolean; phoneState: boolean;
+    callScreeningRole: boolean; batteryOptimizationExempt: boolean; overlay: boolean;
+  };
+  capture: {
+    notificationEnabled: boolean; kakaoEnabled: boolean; recordingUploadEnabled: boolean;
+    lastNotificationAt: string | null; lastCallSyncAt: string | null; outboxBacklog: number;
+  };
+  smsInbox: { lastSweepAt: string | null; inbound24h: number; outbound24h: number; lastErrorCode: string | null };
+  rcs: {
+    storeState: 'unknown' | 'readable' | 'locked' | 'absent';
+    fallbackState: 'none' | 'guide_shown' | 'sms_pending' | 'sms_confirmed' | 'unverified';
+    readEnabled: boolean; lastReadAt: string | null; inbound24h: number; outbound24h: number; lastErrorCode: string | null;
+  };
+}
+
+/** 공통 응답(Accept)이면 data: { heartbeat: AppHeartbeatResponse }. */
+export interface AppHeartbeatResponse {
+  pendingCardCount: number;
+  advice: ('show_chat_plus_off_guide' | 'update_available' | 'relogin_required')[];
+}
+
+/** POST /api/app/diagnostics — 앞서 성공한 전송 이후의 증분. 그날(매장 날짜) 분류·사유마다 더한다. 같은 키 재전송은 다시 더하지 않는다. 성공은 204. */
+export interface AppDiagnostics {
+  day: string;
+  counts: { category: string; reasonCode: string; seen: number; dropped: number; sent: number }[];
+}
+
+/** GET /api/app/policy. 공통 응답(Accept)이면 data: { policy: AppPolicy }. */
+export interface AppPolicy {
+  minSupportedVersion: string;
+  latest: { version: string; versionCode: number; sha256: string; downloadUrl: string } | null;
+  rcsStoreReadEnabled: boolean;
+  overlayShadowEnabled: boolean;
+}

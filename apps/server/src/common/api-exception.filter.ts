@@ -51,7 +51,7 @@ const NEGOTIATED_JSON_INPUTS: readonly { method: string; path: RegExp }[] = [
   // 고객 비활성·수신 거부, 설정 3개(영업시간·매장 안내 정보·예약 규칙)
   { method: 'PUT', path: routes(`customers/${ID}/(?:active|sms-opt-out)`, 'settings/(?:business-hours|shop-info|appointment-rules)') },
   // 앱 수집 올리기(#297, 앱 Bearer만)
-  { method: 'POST', path: /^\/api\/app\/(?:contacts|calls)\/?$/i },
+  { method: 'POST', path: /^\/api\/app\/(?:contacts|calls|heartbeat|diagnostics)\/?$/i },
 ];
 
 // Accept와 상관없이 늘 공통 응답인 JSON 본문 쓰기 경로: 지갑 거래 고치기·지움, 횟수권 대표·지우기(wallet.openapi.yaml).
