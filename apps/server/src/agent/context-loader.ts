@@ -63,8 +63,9 @@ export async function loadContext(client: PoolClient, shopId: string, contactId:
   const kakaoLabel = phone === null && row.channel === 'kakao' ? row.sender_label : null;
   const sameParty = `(($3::text IS NOT NULL AND x.counterpart_phone = $3) OR ($4::text IS NOT NULL AND x.channel = 'kakao' AND x.counterpart_phone IS NULL AND x.sender_label = $4))`;
 
+  // 숨긴 고객은 등록 고객으로 보지 않는다 — 번호만 남은 숨긴 고객 때문에 낱말 관문을 건너뛰지 않게(#321 리뷰).
   const { rows: [customer] } = phone === null ? { rows: [] } : await client.query<{ id: string }>(
-    'SELECT id FROM crm.customer WHERE shop_id = $1 AND phone = $2 ORDER BY active DESC, created_at LIMIT 1', [shopId, phone]);
+    'SELECT id FROM crm.customer WHERE shop_id = $1 AND phone = $2 AND active ORDER BY created_at LIMIT 1', [shopId, phone]);
   const customerId = customer?.id ?? null;
 
   const { rows: cards } = await client.query<{ id: string; kind: OpenCardKind; start_at: string | null; menu_name: string | null; contact_ids: string[]; time_check: boolean; menu_check: boolean }>(`
