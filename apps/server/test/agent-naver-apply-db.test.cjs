@@ -66,9 +66,11 @@ describe('네이버 알림 작업자', () => {
 
   it('같은 확정이 앱 두 곳에서(이름 있는 것 + 이름 없는 것) 와도 예약은 한 건', async () => {
     const s = slot(4);
-    await notify(`합성다라님, 커트, ${s.text}, 새로운 예약이 확정되었습니다.`);
-    const second = await notify(`합성다라님, 커트, ${s.text}, 새로운 예약이 확정되었습니다.`, '네이버');
-    const nameless = await notify(`[예약확정] ${s.short} 커트`, '스마트플레이스');
+    // 받은 순서대로 처리한다 — 받은 시각이 같으면 ID 순이라 이름 없는 알림이 먼저 처리될 수 있어 시각을 벌린다.
+    const ago = (seconds) => new Date(Date.now() - seconds * 1000);
+    await notify(`합성다라님, 커트, ${s.text}, 새로운 예약이 확정되었습니다.`, '네이버 예약', ago(3));
+    const second = await notify(`합성다라님, 커트, ${s.text}, 새로운 예약이 확정되었습니다.`, '네이버', ago(2));
+    const nameless = await notify(`[예약확정] ${s.short} 커트`, '스마트플레이스', ago(1));
     await worker.runShop(shop);
     assert.equal((await appts()).length, 1);
     assert.equal((await contact(second)).filter_reason, 'naver_duplicate');
