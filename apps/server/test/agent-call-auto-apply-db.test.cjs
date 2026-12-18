@@ -41,10 +41,10 @@ beforeEach(async () => {
 });
 
 /** 받아쓰기가 끝난 통화 한 건을 넣고 판정 작업자를 한 번 돌린다. */
-async function judgeCall({ phone = KNOWN, agreement = 'agreed' } = {}) {
+async function judgeCall({ phone = KNOWN, agreement = 'agreed', minutesAgo = 3 } = {}) {
   const { rows: [{ id }] } = await admin.query(`INSERT INTO crm.inbound_contact (shop_id, client_contact_id, channel, occurred_at, counterpart_phone, file_key, duration_ms, direction, capture_path, transcript, status)
-    VALUES ($1, $2, 'call', now() - interval '3 minutes', $3, 'recordings/synthetic/a', 60000, 'inbound', 'recording', '손님: 내일 3시 돼요?\n원장: 네 내일 3시로 잡아 드릴게요.', 'transcribed') RETURNING id`,
-  [shop, randomUUID(), phone]);
+    VALUES ($1, $2, 'call', now() - make_interval(mins => $4), $3, 'recordings/synthetic/a', 60000, 'inbound', 'recording', '손님: 내일 3시 돼요?\n원장: 네 내일 3시로 잡아 드릴게요.', 'transcribed') RETURNING id`,
+  [shop, randomUUID(), phone, minutesAgo]);
   const action = { key: 'a1', kind: 'booking_create', summary: '통화로 내일 3시 예약', nameHint: null, whenText: '내일 3시', date: tomorrow,
     time: '15:00', durationMin: null, menuHint: null, target: null, refersTo: null, agreement };
   const llm = { complete: async (request) => ({ text: JSON.stringify({ ruleVersion: request.ruleVersion, threadState: 'closed', actions: [action] }),
@@ -86,6 +86,15 @@ describe('통화 합의 바로 반영', () => {
     await judgeCall();
     assert.deepEqual([(await appointments()).length, await cards()], [1, ['booking_registration']]);
     assert.deepEqual(await autoEvents(), [['skipped', 'slot_warning', null]]);
+  });
+
+  it('늦게 판정된 통화(끝나고 15분 넘음)·앱 시계가 빠른 통화는 카드로 내린다(ADR-0002 개정, #327 리뷰)', async () => {
+    await judgeCall({ minutesAgo: 30 });
+    assert.deepEqual([(await appointments()).length, await cards()], [0, ['booking_registration']], '30분 전 통화');
+    await admin.query('DELETE FROM crm.action_cards WHERE shop_id = $1', [shop]);
+    await judgeCall({ minutesAgo: -5 });
+    assert.deepEqual([(await appointments()).length, await cards()], [0, ['booking_registration']], '받은 시각보다 5분 뒤로 적힌 통화');
+    assert.deepEqual((await autoEvents()).map(([result, reason]) => [result, reason]), [['skipped', 'delayed'], ['skipped', 'clock_skew']]);
   });
 
   it('명단에 없는 번호·합의 전·담당자 필수 매장은 카드', async () => {
