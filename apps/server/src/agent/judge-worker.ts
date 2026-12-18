@@ -16,6 +16,7 @@ import { screenContact, type ScreeningFilterReason } from '@bv/judgment/screenin
 import { buildTextJudgmentRequest, readTextJudgmentAnswer, resolveRefersTo, type ResolvedAction, type TextJudgmentRequest } from '@bv/judgment/text';
 import type { PoolClient } from 'pg';
 import { recordFlowEvent } from '../common/action-log';
+import { lockShopWrites } from '../common/shop-lock';
 import type { DatabaseService } from '../database.service';
 import { loadContext, type LoadedContact } from './context-loader';
 import { LlmUnavailableError, type LlmAnswer, type LlmClient } from './llm-client';
@@ -67,7 +68,14 @@ export class JudgeWorker {
         FROM picked WHERE c.shop_id = $1 AND c.id = picked.id
       RETURNING c.id`, [shopId, this.now()])).rows.map((r) => r.id));
     summary.picked = ids.length;
-    for (const id of ids) summary[await this.handle(shopId, id)] += 1;
+    for (const id of ids) {
+      // 예상 못 한 오류(빈 글로 요청을 못 만듦 등)도 이 줄만 다시 시도로 돌리고 다음 줄로 간다 — 매장 판정이 멈추지 않게(#321 리뷰).
+      try {
+        summary[await this.handle(shopId, id)] += 1;
+      } catch {
+        summary[await this.failById(shopId, id, 'unexpected')] += 1;
+      }
+    }
     return summary;
   }
 
@@ -96,7 +104,12 @@ export class JudgeWorker {
       if (!await this.renewLease(client, shopId, contactId)) return 'lost' as const;
       const loaded = await loadContext(client, shopId, contactId);
       if (!loaded) return null;
-      const screened = loaded.screening === null ? null : screenContact(loaded.screening);
+      // 공백·줄바꿈만 있는 글은 판정할 것이 없다. 모델에 보내지 않고 닫는다(앱 업로드는 길이 0만 막는다, #321 리뷰).
+      // ASSUMPTION: 거름 사유 목록(056)에 빈 글 전용 코드가 없어 DB 동결 중에는 낱말 관문과 같은 keyword_gate_no_llm으로 닫는다.
+      // 통화(screening null)는 받아쓰기가 말소리 없음을 먼저 거른다.
+      const screened = loaded.screening === null ? null
+        : loaded.bundle.current.text.trim() === '' ? { action: 'close', status: 'ignored', filterReason: 'keyword_gate_no_llm' } as const
+          : screenContact(loaded.screening);
       if (screened?.action === 'close') {
         const now = this.now();
         const purge = PURGE_NOW.includes(screened.filterReason) ? now : new Date(now.getTime() + 72 * HOUR);
@@ -125,6 +138,8 @@ export class JudgeWorker {
     // 카드 쓰기(route)가 던지면 이 줄만 다시 시도로 돌린다 — 매장 전체가 멈추지 않게(#321 리뷰). 저장은 통째로 되돌려진다.
     try {
       return await this.db.withShop(shopId, async (client) => {
+        // 다른 쓰기(카드 수락·손 입력·앱 업로드)와 같은 순서로 잡는다: 매장 쓰기 잠금 → 연락 줄 → 카드 쓰기(#322 리뷰).
+        await lockShopWrites(client, shopId);
         if (!await this.stillLeased(client, shopId, contactId)) return 'lost' as const;
         const structured = {
           ruleVersion: request.ruleVersion, judgment: parsed.value,
@@ -165,6 +180,14 @@ export class JudgeWorker {
       await this.log(client, shopId, contact, 'failed', code === 'missing_api_key' ? 'judge_unavailable' : `judge_${code}`);
       return last ? 'failed' as const : 'retried' as const;
     });
+  }
+
+  /** handle()이 어디서 던졌든 연락 줄만 다시 읽어 실패로 센다. 이미 끝났거나 남이 가져갔으면 lost. */
+  private async failById(shopId: string, contactId: string, code: string): Promise<'retried' | 'failed' | 'lost'> {
+    const contact = await this.db.withShop(shopId, async (client) => (await client.query<LoadedContact>(`
+      SELECT id, trace_id AS "traceId", channel, direction, occurred_at AS "occurredAt", judge_attempts AS "judgeAttempts"
+        FROM crm.inbound_contact WHERE shop_id = $1 AND id = $2`, [shopId, contactId])).rows[0]);
+    return contact ? this.fail(shopId, contact, code) : 'lost';
   }
 
   private async renewLease(client: PoolClient, shopId: string, contactId: string): Promise<boolean> {
