@@ -4,12 +4,14 @@
 // - 해가 없는 날짜는 받은 시각에 가장 가까운 해로 읽고, 받은 날에서 180일 넘게 떨어지면 읽기 실패(N-R1, DEC-209)
 // - 날짜·시각이 없으면 no_slot(→ context + naver_without_slot). 꼴에 맞지 않으면 unknown(→ 모델 판정, 결과는 늘 카드)
 // ASSUMPTION: 변경·취소 문구는 실기기 확인 전(허브 ISS-262-03)이라 "예약이 변경/취소되었습니다" 꼴만 읽는다. 옛 시각은 읽지 않는다.
+// - 예약 번호("예약번호 1234567", "예약번호: 2026…")가 보이면 같이 읽는다. 실행기가 네이버 관리 화면에서 번호로 찾는다(#314·#315, #332 리뷰).
+// ASSUMPTION: 번호 꼴은 실기기 확인 전이라 "예약번호"(띄어쓰기·콜론 허용) 뒤 숫자·영문·하이픈 4~64자만 읽는다. 없으면 null(날짜·시각으로 찾음).
 // ASSUMPTION: 매장 시간대는 Asia/Seoul(+09:00, 서머타임 없음). 다른 시간대 매장은 아직 없다.
 
 export type NaverKind = 'request' | 'confirmed' | 'changed' | 'cancelled';
 
 export type NaverReading =
-  | { result: 'slot'; kind: NaverKind; name: string | null; menu: string | null; startAt: string }
+  | { result: 'slot'; kind: NaverKind; name: string | null; menu: string | null; startAt: string; bookingRef: string | null }
   | { result: 'no_slot' }
   | { result: 'unknown'; why: 'no_kind' | 'bad_date' | 'far_date' };
 
@@ -26,6 +28,7 @@ const KIND: [NaverKind, RegExp][] = [
 const FULL_DATE = /(\d{4})\s*[.\-/]\s*(\d{1,2})\s*[.\-/]\s*(\d{1,2})\.?/;
 const SHORT_DATE = /(\d{1,2})\s*월\s*(\d{1,2})\s*일/;
 const TIME = /(오전|오후)?\s*(\d{1,2})\s*:\s*(\d{2})/;
+const BOOKING_REF = /예약\s*번호\s*[:：]?\s*([A-Za-z0-9-]{4,64})/;
 
 export function readNaverNotification(label: string, text: string, receivedAt: Date): NaverReading {
   const whole = `${label} ${text}`;
@@ -44,7 +47,8 @@ export function readNaverNotification(label: string, text: string, receivedAt: D
   if (Math.abs(startMs - receivedAt.getTime()) > NAVER_DATE_LIMIT_DAYS * DAY_MS) return { result: 'unknown', why: 'far_date' };
 
   const { name, menu } = nameAndMenu(text, date.index);
-  return { result: 'slot', kind, name, menu, startAt: new Date(startMs).toISOString() };
+  const bookingRef = BOOKING_REF.exec(whole)?.[1] ?? null;
+  return { result: 'slot', kind, name, menu, startAt: new Date(startMs).toISOString(), bookingRef };
 }
 
 /** "○○○님, 시술, 날짜" 꼴에서 이름·시술. 꼴이 아니면 둘 다 null(이름 없는 알림, N-R2 짝짓기 대상). */

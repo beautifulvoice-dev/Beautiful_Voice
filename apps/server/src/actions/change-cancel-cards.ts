@@ -82,6 +82,21 @@ function cardTarget(a: LiveAppointment): CardTarget {
     menu: a.menuId !== null && a.menuName !== null ? { id: a.menuId, name: a.menuName } : null };
 }
 
+/**
+ * 변경 카드의 예약 길이: 원장이 정한 길이 → 카드(모델)가 정한 길이 → 메뉴를 바꿨으면 새 메뉴 기본 길이 → 지금 예약 길이(#323 리뷰).
+ * 60분 메뉴를 90분 메뉴로 바꿨는데 옛 60분으로 저장·겹침 검사하지 않게 한다.
+ */
+async function changeDuration(client: PoolClient, shopId: string, explicit: number | null, menuId: string | null,
+  target: Pick<LiveAppointment, 'durationMin' | 'menuId'>): Promise<number> {
+  if (explicit !== null) return explicit;
+  if (menuId !== null && menuId !== target.menuId) {
+    const { rows: [menu] } = await client.query<{ duration: number | null }>(
+      'SELECT default_duration_min AS duration FROM crm.menu WHERE shop_id = $1 AND id = $2', [shopId, menuId]);
+    if (menu?.duration != null) return menu.duration;
+  }
+  return target.durationMin;
+}
+
 /** 옮길 자리의 겹침·영업시간 경고. 옮기는 예약 자신과의 겹침은 뺀다. */
 async function moveWarnings(client: PoolClient, shopId: string, appointmentId: string, start: Date, durationMin: number): Promise<BookingWarningItem[]> {
   const SLOT = new Set(['OVERLAP_APPOINTMENT', 'OVERLAP_BLOCK', 'OUTSIDE_BUSINESS_HOURS', 'CLOSED_DAY']);
@@ -107,9 +122,9 @@ export async function toChangeCancelHomeCard(
     candidateTotal: card.target ? 1 : candidates.length, targetChanged,
   };
   if (payload.kind === 'booking_cancel') return { ...base, kind: 'booking_cancel', ...choice };
-  const durationMin = payload.durationMin ?? target?.durationMin ?? null;
   const warnings = target && payload.startAt !== null && payload.timeCheck === null && !targetChanged
-    ? await moveWarnings(client, shopId, target.id, new Date(payload.startAt), durationMin!) : [];
+    ? await moveWarnings(client, shopId, target.id, new Date(payload.startAt),
+      await changeDuration(client, shopId, payload.durationMin, payload.menuId, target)) : [];
   return {
     ...base, kind: 'booking_change', ...choice, startAt: payload.timeCheck ? null : payload.startAt, durationMin: payload.durationMin,
     menu: payload.menuId !== null && menuName !== null ? { id: payload.menuId, name: menuName } : null,
@@ -132,6 +147,8 @@ export type ChangeCancelResult = { accepted: BookingChangeAccepted | BookingCanc
 /**
  * 변경·취소 카드 수락(mode accept) 또는 미리 보기(preview: 같은 쓰기를 세이브포인트 안에서 해 보고 되돌림).
  * 카드 잠금·버전·만료는 호출부(home-card-accept)가 먼저 봤다. 카드 상태·결과 기록도 호출부가 한다.
+ * 잠금 순서: 호출부 lockCard()가 매장 쓰기 잠금 → 카드 줄을 잡은 뒤 여기서 대상 예약 줄을 잡는다. 손 수정(매장 잠금 → 예약 줄)과
+ * 같은 순서라 교착이 없다. 이 함수를 다른 곳에서 부르면 먼저 lockShopWrites()를 잡아야 한다(#323 리뷰).
  */
 export async function settleChangeCancel(
   client: PoolClient, shopId: string, appointments: AppointmentM1Service, payload: ChangeCancelPayload, cardVersion: number,
@@ -163,8 +180,8 @@ export async function settleChangeCancel(
         appointmentVersion: saved.version, confirmationSms }, finalRef: { id: target.id, version: saved.version }, seen: fields, final: fields };
   } else {
     const startAt = body.changes.startAt ?? card.startAt?.toISOString() ?? target.startAt.toISOString();
-    const durationMin = body.changes.durationMin ?? card.durationMin ?? target.durationMin;
     const menuId = body.changes.menuId ?? card.menuId ?? target.menuId;
+    const durationMin = await changeDuration(client, shopId, body.changes.durationMin ?? card.durationMin ?? null, menuId, target);
     const saved = await appointments.update(client, shopId, target.id, { version: target.version, startAt, durationMin, menuId, sendConfirmation: send });
     const warnings = (saved.warnings as { code: string; relatedIds: string[] }[]).filter((w) =>
       ['OVERLAP_APPOINTMENT', 'OVERLAP_BLOCK', 'OUTSIDE_BUSINESS_HOURS', 'CLOSED_DAY'].includes(w.code)) as BookingWarningItem[];

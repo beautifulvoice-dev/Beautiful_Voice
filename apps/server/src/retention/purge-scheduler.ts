@@ -1,6 +1,6 @@
 import { Injectable, Logger, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { DatabaseService } from '../database.service';
-import { PurgeWorker } from './purge-worker';
+import { PURGE_PICK_LIMIT, PurgeWorker } from './purge-worker';
 
 // 말소 작업자를 1분마다 돌린다. 판정 스위치(BV_AGENT_JUDGE_ENABLED)와 상관없이 켠다 — 받은 연락이 있으면 지우는 것도 돌아야 한다.
 // 한 차례가 가득 찼으면(200건) 바로 한 번 더 돈다. DATABASE_SYSTEM_URL이 없으면(로컬 화면 개발) 켜지 않는다.
@@ -34,8 +34,10 @@ export class PurgeScheduler implements OnApplicationBootstrap, OnModuleDestroy {
     this.running = true;
     try {
       for (let round = 0; round < 10 && !this.stopping; round += 1) {
-        const { erased, protected: kept } = await this.worker.runOnce();
-        if (erased + kept < 200) break;
+        const { erased, protected: kept, failed } = await this.worker.runOnce();
+        // 실패 수만 남긴다(연락 ID·본문은 넣지 않는다). 지운 것도 보호한 것도 없으면 같은 실패를 되풀이하지 않게 멈춘다.
+        if (failed > 0) this.logger.error(`Retention purge failed for ${failed} contact(s)`);
+        if (erased + kept + failed < PURGE_PICK_LIMIT || erased + kept === 0) break;
       }
     } catch {
       this.logger.error('Retention purge tick failed');
