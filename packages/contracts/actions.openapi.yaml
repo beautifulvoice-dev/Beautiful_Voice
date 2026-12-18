@@ -957,8 +957,9 @@ components:
         relatedIds: { type: array, items: { $ref: '#/components/schemas/Id' }, description: 겹치는 예약·차단 id. 영업시간·휴무는 빈 배열 }
     CardBase:
       type: object
-      required: [id, status, cardVersion, channel, receivedAt, expiresAt, summary, customer]
+      required: [id, status, cardVersion, channel, receivedAt, expiresAt, summary, customer, customerDeclined]
       properties:
+        customerDeclined: { type: boolean, description: '뒤 연락에서 손님이 거절함(#178). 카드는 닫히지 않고 원장이 치웁니다 — 판정이 틀려 예약 요청이 조용히 사라지지 않게' }
         id: { $ref: '#/components/schemas/Id' }
         status: { type: string, enum: [pending] }
         cardVersion: { $ref: '#/components/schemas/Version', description: 새 연락으로 카드가 바뀌면 오릅니다(M5-R4) }

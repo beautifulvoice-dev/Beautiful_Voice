@@ -300,6 +300,11 @@ interface CardBase {
   expiresAt: string;
   summary: string;
   customer: CardCustomer;
+  /**
+   * 이 카드에 붙은 뒤 연락에서 손님이 거절했다("손님이 거절함" 표시, #178). 카드는 닫히지 않고 원장이 치운다 —
+   * 판정이 틀려 예약 요청이 조용히 사라지지 않게.
+   */
+  customerDeclined: boolean;
 }
 
 export interface BookingCard extends CardBase {

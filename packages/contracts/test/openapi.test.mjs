@@ -869,7 +869,7 @@ test('S05 처음 보는 손님(customer.id null) 카드·미리 보기 응답이
   const at = '2026-12-12T05:00:00.000Z';
   const newCustomer = { id: null, name: null, phone: '01000000000', hidden: false };
   const card = {
-    id, status: 'pending', cardVersion: 1, channel: 'sms', receivedAt: at, expiresAt: at, summary: '예약 요청',
+    id, status: 'pending', cardVersion: 1, channel: 'sms', receivedAt: at, expiresAt: at, summary: '예약 요청', customerDeclined: false,
     customer: newCustomer,
     kind: 'booking_registration', quickAcceptable: false, startAt: at, durationMin: null, menu: null, menuCheck: false, menuText: null, timeCheck: null, warnings: [],
   };
@@ -921,7 +921,7 @@ test('A6 변경·취소 카드: 같은 목록·같은 수락 주소, 대상은 �
   const later = '2026-12-13T05:00:00.000Z';
   const target = { appointmentId: id(2), version: 4, startAt: at, durationMin: 60, menu: null };
   const base = {
-    id: id(1), status: 'pending', cardVersion: 1, channel: 'sms', receivedAt: at, expiresAt: at, summary: '예약 변경 요청',
+    id: id(1), status: 'pending', cardVersion: 1, channel: 'sms', receivedAt: at, expiresAt: at, summary: '예약 변경 요청', customerDeclined: false,
     customer: { id: id(3), name: '손님A', phone: '01000000000', hidden: false },
   };
   const change = ajv.compile(inline(s.BookingChangeCard));
