@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: Beautiful Voice 앱 수집 올리기 API (#297 가 묶음)
+  title: Beautiful Voice 앱 수집 올리기·기기 상태 API (#297 가 묶음)
   version: 0.1.0
   description: |
     안드로이드 앱(v2.6.2)이 폰에서 모은 문자·카카오톡·네이버 알림·통화를 정본 서버로 올린다. 받은 것은 crm.inbound_contact(049·056)에 한 줄씩 들어간다.
@@ -93,6 +93,130 @@ paths:
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '422': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/app/calls/recordings:
+    post:
+      operationId: uploadAppCallRecording
+      summary: 같은 통화에 녹음 붙이기(multipart, 50MB)
+      description: |
+        통화 줄(POST /api/app/calls로 올린 것)의 녹음 칸을 한 번만 채운다(049·056). 파일은 비공개 저장소(S3)에 두고 DB에는 키만 둔다.
+        통화 줄이 없으면 404 CALL_NOT_FOUND(앱은 통화를 먼저 올린다). 저장소가 없거나 실패하면 503 — 앱은 나중에 다시 올린다.
+        90일 보관 뒤 지우기와 말소 시 파일 지우기는 12/28 뒤 작업이다(D-06·D-76).
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [meta, audio]
+              properties:
+                meta: { $ref: '#/components/schemas/AppRecordingMeta' }
+                audio: { type: string, format: binary, description: 녹음 파일 1개, 1바이트~50MB }
+            encoding:
+              meta: { contentType: application/json }
+      responses:
+        '201':
+          description: 새로 붙임(accepted)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AppRecordingResponse' }
+            application/vnd.beautifulvoice.envelope+json:
+              schema: { $ref: '#/components/schemas/AppRecordingEnvelope' }
+        '200':
+          description: 붙이지 않음(duplicate · erased)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AppRecordingResponse' }
+            application/vnd.beautifulvoice.envelope+json:
+              schema: { $ref: '#/components/schemas/AppRecordingEnvelope' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' } # CALL_NOT_FOUND
+        '413': { $ref: '#/components/responses/Error' } # PAYLOAD_TOO_LARGE
+        '422': { $ref: '#/components/responses/Error' } # VALIDATION_FAILED · FILE_HASH_MISMATCH
+        '503': { $ref: '#/components/responses/Error' } # RECORDING_STORAGE_UNAVAILABLE · RECORDING_STORAGE_FAILED
+        default: { $ref: '#/components/responses/Error' }
+  /api/app/heartbeat:
+    post:
+      operationId: sendAppHeartbeat
+      summary: 생존 신호 — 15분마다, 권한·설정이 바뀐 때
+      description: |
+        이 앱 세션의 기기 줄(app_device, 057)의 생존 신호 칸을 지금 값으로 바꾼다. 연결 코드로 받은 앱 세션이어야 기기 줄이 있다 —
+        없으면 404 APP_DEVICE_NOT_FOUND이고 앱은 다시 연결한다.
+        값은 숫자·참거짓·시각·영문 코드만(057 crm.is_app_diagnostics). 한글 오류 문구·이름·번호는 422.
+        advice는 지금 update_available(정책의 latest.versionCode가 더 클 때)만 낸다.
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AppHeartbeat' }
+      responses:
+        '200':
+          description: 대기 카드 수와 지시
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AppHeartbeatResponse' }
+            application/vnd.beautifulvoice.envelope+json:
+              schema:
+                type: object
+                required: [success, data, error]
+                properties:
+                  success: { const: true }
+                  data: { type: object, required: [heartbeat], properties: { heartbeat: { $ref: '#/components/schemas/AppHeartbeatResponse' } } }
+                  error: { type: 'null' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' } # APP_DEVICE_NOT_FOUND
+        '422': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/app/diagnostics:
+    post:
+      operationId: sendAppDiagnostics
+      summary: 수집 진단 — 그날 분류·사유별 건수 증분(내용 없음)
+      description: |
+        counts는 앞서 성공한 전송 이후의 **증분**이다. capture_daily(057)의 그날(매장 날짜) 칸에 "분류:사유"마다 seen·dropped·sent를 더한다
+        (같은 요청 안의 같은 칸도 더함). 앱은 묶음을 고정하고 조각마다 다른 Idempotency-Key를 쓰며, 재시도는 같은 키·같은 본문이다 —
+        같은 키는 처음 결과를 돌려주고 다시 더하지 않는다. 같은 값이라도 새 키면 한 번 더 더한다.
+        매장 날짜로 14일 지난 날은 지운다. day가 달력에 없는 날이면 422(fields day INVALID), 14일보다 앞이거나 내일보다 뒤면 422(fields day OUT_OF_RANGE).
+        14일 치가 칸 한도(64KB)를 넘으면 422(fields counts TOO_MANY). 기기 줄이 없으면 404 APP_DEVICE_NOT_FOUND.
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AppDiagnostics' }
+      responses:
+        '204': { description: 반영함(본문 없음) }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/app/policy:
+    get:
+      operationId: getAppPolicy
+      summary: 설치 안내와 원격 스위치(서버 설정, 매장별 스위치는 기본 꺼짐)
+      responses:
+        '200':
+          description: 정책
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AppPolicy' }
+            application/vnd.beautifulvoice.envelope+json:
+              schema:
+                type: object
+                required: [success, data, error]
+                properties:
+                  success: { const: true }
+                  data: { type: object, required: [policy], properties: { policy: { $ref: '#/components/schemas/AppPolicy' } } }
+                  error: { type: 'null' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
@@ -205,4 +329,130 @@ components:
           required: [call]
           properties:
             call: { $ref: '#/components/schemas/AppCallResponse' }
+        error: { type: 'null' }
+    Count: { type: integer, minimum: 0, maximum: 1000000 }
+    Code: { type: [string, 'null'], pattern: '^[A-Za-z0-9_.:+-]{0,64}$', description: 영문 오류 코드만(한글 문구·숫자 9자리 이상 금지) }
+    Time: { type: [string, 'null'], format: date-time }
+    AppHeartbeat:
+      type: object
+      additionalProperties: false
+      required: [appVersion, versionCode, edition, osRelease, permissions, capture, smsInbox, rcs]
+      properties:
+        appVersion: { type: string, pattern: '^[0-9]+\.[0-9]+\.[0-9]+$' }
+        versionCode: { type: integer, minimum: 1 }
+        edition: { type: string, enum: [full, play, mini] }
+        osRelease: { type: [string, 'null'], minLength: 1, maxLength: 40 }
+        permissions:
+          type: object
+          additionalProperties: false
+          required: [notificationListener, smsRead, contacts, phoneState, callScreeningRole, batteryOptimizationExempt, overlay]
+          properties:
+            notificationListener: { type: boolean }
+            smsRead: { type: boolean }
+            contacts: { type: boolean }
+            phoneState: { type: boolean }
+            callScreeningRole: { type: boolean }
+            batteryOptimizationExempt: { type: boolean }
+            overlay: { type: boolean }
+        capture:
+          type: object
+          additionalProperties: false
+          required: [notificationEnabled, kakaoEnabled, recordingUploadEnabled, lastNotificationAt, lastCallSyncAt, outboxBacklog]
+          properties:
+            notificationEnabled: { type: boolean }
+            kakaoEnabled: { type: boolean }
+            recordingUploadEnabled: { type: boolean }
+            lastNotificationAt: { $ref: '#/components/schemas/Time' }
+            lastCallSyncAt: { $ref: '#/components/schemas/Time' }
+            outboxBacklog: { $ref: '#/components/schemas/Count' }
+        smsInbox:
+          type: object
+          additionalProperties: false
+          required: [lastSweepAt, inbound24h, outbound24h, lastErrorCode]
+          properties:
+            lastSweepAt: { $ref: '#/components/schemas/Time' }
+            inbound24h: { $ref: '#/components/schemas/Count' }
+            outbound24h: { $ref: '#/components/schemas/Count' }
+            lastErrorCode: { $ref: '#/components/schemas/Code' }
+        rcs:
+          type: object
+          additionalProperties: false
+          required: [storeState, fallbackState, readEnabled, lastReadAt, inbound24h, outbound24h, lastErrorCode]
+          properties:
+            storeState: { type: string, enum: [unknown, readable, locked, absent], description: app_device.rcs_store_state 칸 }
+            fallbackState: { type: string, enum: [none, guide_shown, sms_pending, sms_confirmed, unverified], description: app_device.rcs_fallback_state 칸 }
+            readEnabled: { type: boolean }
+            lastReadAt: { $ref: '#/components/schemas/Time' }
+            inbound24h: { $ref: '#/components/schemas/Count' }
+            outbound24h: { $ref: '#/components/schemas/Count' }
+            lastErrorCode: { $ref: '#/components/schemas/Code' }
+    AppHeartbeatResponse:
+      type: object
+      additionalProperties: false
+      required: [pendingCardCount, advice]
+      properties:
+        pendingCardCount: { type: integer, minimum: 0, description: 지금 대기 중인 홈 카드 수 }
+        advice: { type: array, items: { type: string, enum: [show_chat_plus_off_guide, update_available, relogin_required] } }
+    AppDiagnostics:
+      type: object
+      additionalProperties: false
+      required: [day, counts]
+      properties:
+        day: { type: string, format: date, description: 매장 시간대 날짜 YYYY-MM-DD(달력에 있는 날) }
+        counts:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            type: object
+            additionalProperties: false
+            required: [category, reasonCode, seen, dropped, sent]
+            properties:
+              category: { type: string, pattern: '^[A-Za-z0-9_.-]{1,40}$' }
+              reasonCode: { type: string, pattern: '^[A-Za-z0-9_.-]{1,38}$' }
+              seen: { $ref: '#/components/schemas/Count' }
+              dropped: { $ref: '#/components/schemas/Count' }
+              sent: { $ref: '#/components/schemas/Count' }
+    AppPolicy:
+      type: object
+      additionalProperties: false
+      required: [minSupportedVersion, latest, rcsStoreReadEnabled, overlayShadowEnabled]
+      properties:
+        minSupportedVersion: { type: string, pattern: '^[0-9]+\.[0-9]+\.[0-9]+$', description: '서버 설정 BV_APP_MIN_SUPPORTED_VERSION, 없으면 0.0.0' }
+        latest:
+          description: 내려받을 수 있는 판. 서버 설정(판·번호·sha256·https 주소)이 모두 있을 때만, 아니면 null
+          oneOf:
+            - type: 'null'
+            - type: object
+              additionalProperties: false
+              required: [version, versionCode, sha256, downloadUrl]
+              properties:
+                version: { type: string }
+                versionCode: { type: integer, minimum: 1 }
+                sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+                downloadUrl: { type: string, format: uri }
+        rcsStoreReadEnabled: { type: boolean, description: '채팅+ 저장소 읽기. 서버 설정 BV_APP_RCS_READ_SHOPS에 적힌 매장만 true' }
+        overlayShadowEnabled: { type: boolean, description: '오버레이 그림자. 서버 설정 BV_APP_OVERLAY_SHADOW_SHOPS에 적힌 매장만 true' }
+    AppRecordingMeta:
+      type: object
+      additionalProperties: false
+      required: [clientContactId, fileSha256, mimeType, durationMs]
+      properties:
+        clientContactId: { $ref: '#/components/schemas/ClientContactId' }
+        fileSha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+        mimeType: { type: string, pattern: '^audio/[a-z0-9.+-]{1,40}$' }
+        durationMs: { type: integer, minimum: 0, maximum: 86400000 }
+    AppRecordingResponse:
+      type: object
+      additionalProperties: false
+      required: [result, contactId]
+      properties:
+        result: { type: string, enum: [accepted, duplicate, erased] }
+        contactId: { type: [string, 'null'], format: uuid }
+    AppRecordingEnvelope:
+      type: object
+      required: [success, data, error]
+      properties:
+        success: { const: true }
+        data: { type: object, required: [recording], properties: { recording: { $ref: '#/components/schemas/AppRecordingResponse' } } }
         error: { type: 'null' }

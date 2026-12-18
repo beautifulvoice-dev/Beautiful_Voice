@@ -68,3 +68,69 @@ export interface AppCallResponse {
   contactId: string | null;
   rejectCode?: AppUploadRejectCode;
 }
+
+// ── 생존 신호·수집 진단·정책(#297 가7·가8·가9) ──
+// 진단 칸은 운영자가 모든 매장 것을 읽는다. 숫자·참거짓·시각·영문 코드만 — 한글 문구·이름·번호·본문은 넣지 않는다.
+
+export type AppEdition = 'full' | 'play' | 'mini';
+
+/** POST /api/app/heartbeat — 15분마다, 권한·설정이 바뀐 때. */
+export interface AppHeartbeat {
+  appVersion: string;
+  versionCode: number;
+  edition: AppEdition;
+  osRelease: string | null;
+  permissions: {
+    notificationListener: boolean; smsRead: boolean; contacts: boolean; phoneState: boolean;
+    callScreeningRole: boolean; batteryOptimizationExempt: boolean; overlay: boolean;
+  };
+  capture: {
+    notificationEnabled: boolean; kakaoEnabled: boolean; recordingUploadEnabled: boolean;
+    lastNotificationAt: string | null; lastCallSyncAt: string | null; outboxBacklog: number;
+  };
+  smsInbox: { lastSweepAt: string | null; inbound24h: number; outbound24h: number; lastErrorCode: string | null };
+  rcs: {
+    storeState: 'unknown' | 'readable' | 'locked' | 'absent';
+    fallbackState: 'none' | 'guide_shown' | 'sms_pending' | 'sms_confirmed' | 'unverified';
+    readEnabled: boolean; lastReadAt: string | null; inbound24h: number; outbound24h: number; lastErrorCode: string | null;
+  };
+}
+
+/** 공통 응답(Accept)이면 data: { heartbeat: AppHeartbeatResponse }. */
+export interface AppHeartbeatResponse {
+  pendingCardCount: number;
+  advice: ('show_chat_plus_off_guide' | 'update_available' | 'relogin_required')[];
+}
+
+/** POST /api/app/diagnostics — 앞서 성공한 전송 이후의 증분. 그날(매장 날짜) 분류·사유마다 더한다. 같은 키 재전송은 다시 더하지 않는다. 성공은 204. */
+export interface AppDiagnostics {
+  day: string;
+  counts: { category: string; reasonCode: string; seen: number; dropped: number; sent: number }[];
+}
+
+/** GET /api/app/policy. 공통 응답(Accept)이면 data: { policy: AppPolicy }. */
+export interface AppPolicy {
+  minSupportedVersion: string;
+  latest: { version: string; versionCode: number; sha256: string; downloadUrl: string } | null;
+  rcsStoreReadEnabled: boolean;
+  overlayShadowEnabled: boolean;
+}
+
+// ── 통화 녹음(#297 가6) ──
+
+/** POST /api/app/calls/recordings의 multipart `meta` 칸(JSON). `audio` 칸은 파일(50MB까지). */
+export interface AppRecordingMeta {
+  /** 같은 통화의 clientContactId. 통화를 먼저 올려야 한다(없으면 404 CALL_NOT_FOUND). */
+  clientContactId: string;
+  /** audio 파일의 sha256(소문자 16진수 64자). 서버가 다시 계산해 다르면 422 FILE_HASH_MISMATCH. */
+  fileSha256: string;
+  /** audio/로 시작하는 형식. */
+  mimeType: string;
+  durationMs: number;
+}
+
+/** 새로 붙이면 201 accepted, 이미 녹음이 있으면 200 duplicate, 말소된 통화면 200 erased. 공통 응답이면 data: { recording }. */
+export interface AppRecordingResponse {
+  result: 'accepted' | 'duplicate' | 'erased';
+  contactId: string | null;
+}
