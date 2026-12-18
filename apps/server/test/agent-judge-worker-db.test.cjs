@@ -236,21 +236,27 @@ describe('실패는 예약 무관으로 닫지 않는다 (AC-AGT-8, DEC-203)', (
   });
 
   it('번호가 같은 숨긴 고객만 있으면 등록 고객이 아니다 — 예약 낱말 없는 글은 낱말 관문에서 닫는다(#321 리뷰)', async () => {
-    await admin.query('UPDATE crm.customer SET active = false WHERE id = $1', [customer]);
+    await admin.query('UPDATE crm.customer SET active = false, deactivated_at = now() WHERE id = $1', [customer]);
     try {
       const id = await contact({ raw_text: '합성 안부 인사예요' });
       const llm = fakeLlm([]);
       await worker(llm).runShop(shop);
       assert.deepEqual([(await row(id)).filter_reason, llm.requests.length], ['keyword_gate_no_llm', 0]);
     } finally {
-      await admin.query('UPDATE crm.customer SET active = true WHERE id = $1', [customer]);
+      await admin.query('UPDATE crm.customer SET active = true, deactivated_at = NULL WHERE id = $1', [customer]);
     }
   });
 
   it('예상 못 한 오류도 그 연락만 다시 시도(judge_unexpected), 다음 연락은 계속 처리한다(#321 리뷰)', async () => {
-    const broken = await contact({ occurred_at: hoursAgo(2), raw_text: '합성 깨지는 글' });
+    // 다른 번호로 둬서 정상 글의 앞 대화에 섞이지 않게 한다(예약 낱말이 있어 관문은 지난다).
+    const broken = await contact({ occurred_at: hoursAgo(2), raw_text: '합성 깨지는 글 내일 예약', counterpart_phone: '01055550002' });
     const fine = await contact({ occurred_at: hoursAgo(1), raw_text: '내일 3시 예약 가능할까요' });
-    const llm = fakeLlm([new Error('합성 예상 못 한 오류'), (r) => ({ ruleVersion: r.ruleVersion, threadState: 'open', actions: [action({})] })]);
+    // 집은 줄을 처리하는 순서는 정해져 있지 않다. 글로 골라 던진다.
+    const answer = (r) => {
+      if (r.user.includes('합성 깨지는 글')) throw new Error('합성 예상 못 한 오류');
+      return { ruleVersion: r.ruleVersion, threadState: 'open', actions: [action({})] };
+    };
+    const llm = fakeLlm([answer, answer]);
     const summary = await worker(llm).runShop(shop);
     assert.deepEqual([summary.picked, summary.retried, summary.judged], [2, 1, 1]);
     const b = await row(broken);
