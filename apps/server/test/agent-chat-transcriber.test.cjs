@@ -1,0 +1,80 @@
+const assert = require('node:assert/strict');
+const { describe, it } = require('node:test');
+const { ChatTranscriber, audioFormat, sttTargetFromEnv, STT_TIMEOUT_MS, NO_SPEECH } = require('../dist/agent/chat-transcriber.js');
+const { TranscriberUnavailableError } = require('../dist/agent/transcriber.js');
+
+// A11 받아쓰기 공급자(D-175). 실제 공급자·저장소는 부르지 않는다(가짜 fetch·가짜 저장소). 녹음은 합성 바이트다.
+const target = { baseUrl: 'https://stt.invalid/v1', apiKey: 'test-key-stt', model: 'stt-model' };
+const input = { shopId: 'shop', contactId: 'contact', fileKey: 'recordings/shop/contact/abc.m4a', durationMs: 60_000 };
+const audio = Buffer.from('synthetic-audio-bytes');
+const reader = (over = {}) => ({ get: async (key) => { reader.lastKey = key; return { data: audio, mimeType: 'audio/mp4', ...over }; } });
+const answer = (content, status = 200) => new Response(JSON.stringify({ choices: [{ message: { content } }] }),
+  { status, headers: { 'content-type': 'application/json' } });
+function fakeFetch(response) {
+  const calls = [];
+  const impl = async (url, init) => {
+    calls.push({ url, body: JSON.parse(init.body), auth: init.headers.authorization, signal: init.signal });
+    if (response instanceof Error) throw response;
+    return response;
+  };
+  return { impl, calls };
+}
+const code = (promise) => promise.then(() => null, (e) => { assert.ok(e instanceof TranscriberUnavailableError, String(e)); return e.code; });
+
+describe('ChatTranscriber', () => {
+  it('저장소의 녹음을 input_audio(base64·형식)로 온도 0에 보내고 받아쓴 글을 돌려준다', async () => {
+    const { impl, calls } = fakeFetch(answer('  원장: 네 피부관리실입니다\n손님: 토요일 3시 30분 되나요  '));
+    const result = await new ChatTranscriber(target, reader(), impl).transcribe(input);
+    assert.deepEqual(result, { text: '원장: 네 피부관리실입니다\n손님: 토요일 3시 30분 되나요', model: 'stt-model' });
+    assert.equal(reader.lastKey, input.fileKey);
+    assert.equal(calls[0].url, 'https://stt.invalid/v1/chat/completions');
+    assert.equal(calls[0].auth, 'Bearer test-key-stt');
+    assert.equal(calls[0].body.model, 'stt-model');
+    assert.equal(calls[0].body.temperature, 0);
+    const [prompt, sound] = calls[0].body.messages[0].content;
+    assert.equal(prompt.type, 'text');
+    assert.match(prompt.text, /\[NO_SPEECH\]/);
+    assert.deepEqual(sound, { type: 'input_audio', input_audio: { data: audio.toString('base64'), format: 'm4a' } });
+    assert.ok(calls[0].signal, '시간 제한이 있다');
+    assert.ok(STT_TIMEOUT_MS < 180_000, '판정 임대(3분) 안에 끝난다');
+  });
+
+  it('말소리 없음 표식·빈 답은 null(call_no_speech), 표식 뒤에 글이 붙으면 글만', async () => {
+    for (const content of [NO_SPEECH, ` ${NO_SPEECH} `, '   ']) {
+      const { impl } = fakeFetch(answer(content));
+      assert.equal((await new ChatTranscriber(target, reader(), impl).transcribe(input)).text, null);
+    }
+    const { impl } = fakeFetch(answer(`${NO_SPEECH} 여보세요`));
+    assert.equal((await new ChatTranscriber(target, reader(), impl).transcribe(input)).text, '여보세요');
+  });
+
+  it('일시 실패는 코드만: 설정 없음·녹음 못 읽음·빈 녹음·연결 실패·시간 초과·5xx·429·이상한 답', async () => {
+    assert.equal(await code(new ChatTranscriber(null, reader(), fakeFetch(answer('x')).impl).transcribe(input)), 'missing_api_key');
+    assert.equal(await code(new ChatTranscriber(target, { get: async () => { throw new Error('NoSuchKey'); } }, fakeFetch(answer('x')).impl).transcribe(input)), 'file_unavailable');
+    assert.equal(await code(new ChatTranscriber(target, reader({ data: Buffer.alloc(0) }), fakeFetch(answer('x')).impl).transcribe(input)), 'file_unavailable');
+    assert.equal(await code(new ChatTranscriber(target, reader(), fakeFetch(new TypeError('fetch failed')).impl).transcribe(input)), 'provider_error');
+    const timeout = Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+    assert.equal(await code(new ChatTranscriber(target, reader(), fakeFetch(timeout).impl).transcribe(input)), 'timeout');
+    for (const status of [500, 429, 400]) {
+      assert.equal(await code(new ChatTranscriber(target, reader(), fakeFetch(answer('x', status)).impl).transcribe(input)), 'provider_error');
+    }
+    const odd = new Response('not json', { status: 200 });
+    assert.equal(await code(new ChatTranscriber(target, reader(), fakeFetch(odd).impl).transcribe(input)), 'provider_error');
+  });
+
+  it('형식: 저장소 MIME → input_audio.format', () => {
+    assert.equal(audioFormat('audio/mpeg'), 'mp3');
+    assert.equal(audioFormat('audio/wav'), 'wav');
+    assert.equal(audioFormat('audio/mp4; codecs=mp4a.40.2'), 'm4a');
+    assert.equal(audioFormat('audio/amr'), 'amr');
+    assert.equal(audioFormat('audio/opus'), 'opus');
+    assert.equal(audioFormat(null), 'm4a');
+  });
+
+  it('설정: BV_STT_*가 먼저, 비면 BV_LLM_* 값, 하나라도 없으면 null', () => {
+    const llm = { BV_LLM_BASE_URL: 'https://llm.invalid/v1/', BV_LLM_API_KEY: 'llm-key', BV_LLM_MODEL: 'llm-model' };
+    assert.deepEqual(sttTargetFromEnv(llm), { baseUrl: 'https://llm.invalid/v1', apiKey: 'llm-key', model: 'llm-model' });
+    assert.deepEqual(sttTargetFromEnv({ ...llm, BV_STT_MODEL: 'stt-model' }), { baseUrl: 'https://llm.invalid/v1', apiKey: 'llm-key', model: 'stt-model' });
+    assert.equal(sttTargetFromEnv({ BV_STT_BASE_URL: 'https://stt.invalid', BV_STT_MODEL: 'm' }), null);
+  });
+});
