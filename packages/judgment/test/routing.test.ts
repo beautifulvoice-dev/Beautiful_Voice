@@ -1,0 +1,153 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { CARD_TEXT_LIMITS, clip, matchMenu, planRoute, readCardWhen, type RouteInput } from '../src/routing.ts';
+import type { ResolvedAction } from '../src/text-judgment.ts';
+import { fromLocal, readWhen } from '../src/when.ts';
+
+// 기준: 2026-12-17(목) 20:05 서울. 글·이름은 합성.
+const TZ = 'Asia/Seoul';
+const NOW = new Date('2026-12-17T20:05:00+09:00');
+const at = (local: string) => new Date(`${local}:00+09:00`);
+
+describe('readWhen — 서버가 날짜 다시 읽기', () => {
+  const cases: [string, string | null, string | null][] = [
+    ['내일 오후 3시', '2026-12-18', '15:00'],
+    ['내일모레 2시 반', '2026-12-19', '14:30'],
+    ['토요일 11시', '2026-12-19', '11:00'],
+    ['다음주 화요일 오후 3시', '2026-12-22', '15:00'],
+    ['이번주 금요일', '2026-12-18', null],
+    ['목요일', null, null],
+    ['12월 24일 저녁 7시', '2026-12-24', '19:00'],
+    ['1/3 10:30', '2027-01-03', '10:30'],
+    ['20일 4시', '2026-12-20', '16:00'],
+    ['15일', '2027-01-15', null],
+    ['3일 뒤 오전 10시', '2026-12-20', '10:00'],
+    ['아무 때나', null, null],
+  ];
+  for (const [text, date, time] of cases) {
+    it(`${text} → ${date} ${time}`, () => assert.deepEqual(readWhen(text, NOW, TZ), { date, time }));
+  }
+  it('현지 시각 ↔ UTC', () => {
+    assert.equal(fromLocal('2026-12-19', '14:00', TZ).toISOString(), '2026-12-19T05:00:00.000Z');
+    assert.equal(fromLocal('2026-07-01', '09:00', 'America/New_York').toISOString(), '2026-07-01T13:00:00.000Z');
+  });
+});
+
+describe('readCardWhen — 모델 값과 견주기', () => {
+  it('같으면 그 시각, 다르면 timeCheck(둘 다 보여 줌, D-157)', () => {
+    assert.deepEqual(readCardWhen({ whenText: '토요일 2시', date: '2026-12-19', time: '14:00' }, { receivedAt: NOW, timeZone: TZ }),
+      { startAt: at('2026-12-19T14:00'), timeCheck: null });
+    assert.deepEqual(readCardWhen({ whenText: '다음주 화요일 3시', date: '2026-12-15', time: '15:00' }, { receivedAt: NOW, timeZone: TZ }),
+      { startAt: null, timeCheck: { ruleStartAt: at('2026-12-22T15:00'), modelStartAt: at('2026-12-15T15:00') } });
+  });
+  it('규칙이 못 읽으면 모델 값 그대로, 날짜만 있으면 시각 없음', () => {
+    assert.deepEqual(readCardWhen({ whenText: '그때 그 시간', date: '2026-12-19', time: '14:00' }, { receivedAt: NOW, timeZone: TZ }).startAt, at('2026-12-19T14:00'));
+    assert.deepEqual(readCardWhen({ whenText: '토요일', date: '2026-12-19', time: null }, { receivedAt: NOW, timeZone: TZ }), { startAt: null, timeCheck: null });
+  });
+});
+
+describe('matchMenu', () => {
+  const menus = [{ id: 'm1', name: '수분관리', aliases: ['수분'] }, { id: 'm2', name: '윤곽관리', aliases: [] }];
+  it('이름·별칭 같음 → 메뉴, 품음 → 메뉴 확인, 없음 → 적힌 이름만', () => {
+    assert.deepEqual(matchMenu('수분 관리', menus), { menuId: 'm1', menuText: '수분 관리', menuCheck: false });
+    assert.deepEqual(matchMenu('윤곽관리 30분 코스', menus), { menuId: 'm2', menuText: '윤곽관리 30분 코스', menuCheck: true });
+    assert.deepEqual(matchMenu('왁싱', menus), { menuId: null, menuText: '왁싱', menuCheck: true });
+    assert.deepEqual(matchMenu(null, menus), { menuId: null, menuText: null, menuCheck: false });
+  });
+});
+
+const action = (fields: Partial<ResolvedAction>): ResolvedAction => ({
+  key: 'a1', kind: 'booking_create', summary: '문자로 예약 요청', nameHint: null, whenText: null, date: null, time: null,
+  durationMin: null, menuHint: null, target: null, refersTo: null, agreement: 'requested', refersToId: null, ...fields,
+});
+const base = (fields: Partial<RouteInput>): RouteInput => ({
+  timeZone: TZ, receivedAt: NOW, knownCustomer: true, actions: [], openCards: [], dismissedStarts: [], appointments: [], menus: [], ...fields,
+});
+const appt = (id: string, local: string) => ({ id, version: 3, startAt: at(local), durationMin: 60, status: 'scheduled', menuId: null });
+const opsOf = (input: RouteInput) => planRoute(input).ops.map((op) => op.op);
+
+describe('planRoute — 설계 6절 표', () => {
+  it('할 일이 없으면 등록 고객은 맥락, 모르는 번호는 예약 무관(K-R8)', () => {
+    assert.deepEqual(planRoute(base({})), { ops: [], status: 'context', filterReason: null });
+    assert.deepEqual(planRoute(base({ knownCustomer: false })), { ops: [], status: 'ignored', filterReason: 'judged_non_booking' });
+  });
+
+  it('새 예약: 후보 시각마다 등록 카드(K-R1), 같은 시각 둘은 한 장, 원장이 치운 시각은 다시 만들지 않음(K-R6)', () => {
+    const plan = planRoute(base({
+      dismissedStarts: [at('2026-12-20T11:00')],
+      actions: [
+        action({ key: 'a1', date: '2026-12-19', time: '14:00' }),
+        action({ key: 'a2', date: '2026-12-19', time: '15:00' }),
+        action({ key: 'a3', date: '2026-12-19', time: '14:00' }),
+        action({ key: 'a4', date: '2026-12-20', time: '11:00' }),
+      ],
+    }));
+    assert.deepEqual(plan.ops.map((op) => op.op === 'create_registration' && [op.actionKey, op.startAt?.toISOString()]),
+      [['a1', '2026-12-19T05:00:00.000Z'], ['a2', '2026-12-19T06:00:00.000Z']]);
+    assert.equal(plan.status, 'structured');
+  });
+
+  it('대기 등록 카드 c1을 가리키면: 시각이 다르면 고치고, 같으면 근거만 더한다(K-R3)', () => {
+    const openCards = [{ id: 'card-1', kind: 'booking_registration' as const, startAt: at('2026-12-19T14:00') }];
+    const ref = { kind: 'card' as const, id: 'card-1' };
+    assert.deepEqual(planRoute(base({ openCards, actions: [action({ refersTo: 'c1', refersToId: ref, date: '2026-12-19', time: '14:00' })] })).ops,
+      [{ op: 'add_reference', cardId: 'card-1', note: 'same' }]);
+    const moved = planRoute(base({ openCards, actions: [action({ kind: 'booking_change', refersTo: 'c1', refersToId: ref, whenText: '화요일 2시', date: '2026-12-22', time: '14:00' })] })).ops[0];
+    assert.equal(moved?.op, 'update_registration');
+    assert.deepEqual(moved?.op === 'update_registration' && moved.startAt, at('2026-12-22T14:00'));
+  });
+
+  it('카드 칸 한도에 맞춰 자른다 — 요약 200·시술명 100·이름 50, 변경 요청 머리말을 붙여도(#321·#322 리뷰)', () => {
+    assert.equal(clip('  짧은 글 ', 10), '짧은 글');
+    assert.equal(clip('가'.repeat(12), 10), `${'가'.repeat(9)}…`);
+    const long = (n: number) => '가'.repeat(n);
+    const [op] = planRoute(base({ actions: [action({ kind: 'booking_change', date: '2026-12-24', time: '15:00',
+      summary: long(195), menuHint: long(150), nameHint: long(60) })] })).ops;
+    assert.ok(op?.op === 'create_registration');
+    assert.ok(op.summary.startsWith('기존 일정 변경 요청 · '));
+    assert.equal([...op.summary].length, CARD_TEXT_LIMITS.summary);
+    assert.equal([...op.menuText!].length, CARD_TEXT_LIMITS.menuText);
+    assert.equal([...op.nameHint!].length, CARD_TEXT_LIMITS.nameHint);
+  });
+
+  it('같은 시각 대기 카드가 이미 있으면 refersTo가 없어도 새로 만들지 않는다', () => {
+    const openCards = [{ id: 'card-1', kind: 'booking_registration' as const, startAt: at('2026-12-19T14:00') }];
+    assert.deepEqual(opsOf(base({ openCards, actions: [action({ date: '2026-12-19', time: '14:00' })] })), ['add_reference']);
+  });
+
+  it('변경·취소: b1이면 그 예약, 없으면 날짜로 찾고 여럿이면 후보, 하나도 없으면 변경은 등록 카드 + 변경 요청(AC-AGT-13)', () => {
+    const appointments = [appt('ap-1', '2026-12-23T11:00'), appt('ap-2', '2026-12-26T11:00')];
+    const toB1 = planRoute(base({ appointments, actions: [action({ kind: 'booking_cancel', refersTo: 'b1', refersToId: { kind: 'appointment', id: 'ap-2' } })] })).ops[0];
+    assert.deepEqual(toB1?.op === 'create_cancel' && toB1.target?.id, 'ap-2');
+    const byDate = planRoute(base({ appointments, actions: [action({ kind: 'booking_change', date: '2026-12-24', time: '15:00', target: { whenText: '23일', date: '2026-12-23', time: null } })] })).ops[0];
+    assert.deepEqual(byDate?.op === 'create_change' && [byDate.target?.id, byDate.startAt?.toISOString()], ['ap-1', '2026-12-24T06:00:00.000Z']);
+    const many = planRoute(base({ appointments, actions: [action({ kind: 'booking_cancel' })] })).ops[0];
+    assert.deepEqual(many?.op === 'create_cancel' && [many.target, many.candidates.map((c) => c.id)], [null, ['ap-1', 'ap-2']]);
+    const none = planRoute(base({ actions: [action({ kind: 'booking_change', date: '2026-12-24', time: '15:00' })] })).ops[0];
+    assert.deepEqual(none?.op === 'create_registration' && [none.changeRequest, none.summary], [true, '기존 일정 변경 요청 · 문자로 예약 요청']);
+  });
+
+  it('취소인데 대상 예약이 없으면 대기 등록 카드에 참조(닫지 않음), 그것도 없으면 문의 카드(D-146)', () => {
+    const openCards = [{ id: 'card-1', kind: 'booking_registration' as const, startAt: at('2026-12-19T14:00') }];
+    assert.deepEqual(planRoute(base({ openCards, actions: [action({ kind: 'booking_cancel' })] })).ops, [{ op: 'add_reference', cardId: 'card-1', note: 'cancel_requested' }]);
+    assert.deepEqual(opsOf(base({ actions: [action({ kind: 'booking_cancel' })] })), ['create_inquiry']);
+  });
+
+  it('문의 뒤 예약 카드가 생기면 문의는 대체(K-R4), 대기 문의가 있으면 새 문의는 그 카드에 참조', () => {
+    const openCards = [{ id: 'inq-1', kind: 'inquiry' as const, startAt: null }];
+    assert.deepEqual(opsOf(base({ openCards, actions: [action({ date: '2026-12-19', time: '14:00' })] })), ['create_registration', 'supersede_inquiry']);
+    assert.deepEqual(planRoute(base({ openCards, actions: [action({ kind: 'inquiry' })] })).ops, [{ op: 'add_reference', cardId: 'inq-1', note: 'same' }]);
+  });
+
+  it('원장 제안(proposed)은 카드 없이 맥락, 손님 거절(declined)은 대기 카드에 참조만', () => {
+    const openCards = [{ id: 'card-1', kind: 'booking_registration' as const, startAt: at('2026-12-19T14:00') }];
+    assert.deepEqual(planRoute(base({ actions: [action({ agreement: 'proposed', date: '2026-12-19', time: '14:00' })] })).status, 'context');
+    assert.deepEqual(planRoute(base({ openCards, actions: [action({ agreement: 'declined', refersTo: 'c1', refersToId: { kind: 'card', id: 'card-1' } })] })).ops,
+      [{ op: 'add_reference', cardId: 'card-1', note: 'declined' }]);
+  });
+
+  it('모델과 규칙의 날짜가 다르면 카드는 timeCheck로 만든다', () => {
+    const [op] = planRoute(base({ actions: [action({ whenText: '다음주 화요일 3시', date: '2026-12-15', time: '15:00' })] })).ops;
+    assert.ok(op?.op === 'create_registration' && op.startAt === null && op.timeCheck?.ruleStartAt?.getTime() === at('2026-12-22T15:00').getTime());
+  });
+});
