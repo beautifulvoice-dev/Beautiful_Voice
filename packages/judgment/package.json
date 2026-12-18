@@ -13,12 +13,14 @@
     "./screening": "./src/screening.ts",
     "./text": "./src/text-judgment.ts",
     "./routing": "./src/routing.ts",
-    "./when": "./src/when.ts"
+    "./when": "./src/when.ts",
+    "./bundle": "./src/bundle.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --test test/*.test.ts",
-    "eval:calls": "node eval/run-calls.ts"
+    "eval:calls": "node eval/run-calls.ts",
+    "eval:texts": "node eval/run-texts.ts"
   },
   "dependencies": {
     "@bv/contracts": "workspace:*",

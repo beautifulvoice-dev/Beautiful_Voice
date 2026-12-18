@@ -60,6 +60,19 @@ describe('카드 만료', () => {
     assert.equal(await expireCards(db, shop), 0);
   });
 
+  it('#326 리뷰: 그 매장에 판정 중인 연락이 있으면 일괄 만료를 미루고, 판정이 끝난 뒤 첫 차례에 닫는다', async () => {
+    const expired = await card(-1);
+    const judging = await contact();
+    // 다른 작업자가 이 글을 판정하는 중(임대가 살아 있음) — 대기 카드를 고치려는 후속 연락일 수 있다.
+    await admin.query("UPDATE crm.inbound_contact SET lease_until = now() + interval '2 minutes' WHERE id = $1", [judging]);
+    assert.equal(await expireCards(db, shop), 0);
+    assert.deepEqual(await state(expired), { status: 'pending', dismiss_reason: null });
+    // 판정이 끝나면(임대가 풀림) 다음 차례에 닫는다.
+    await admin.query('UPDATE crm.inbound_contact SET lease_until = NULL WHERE id = $1', [judging]);
+    assert.equal(await expireCards(db, shop), 1);
+    assert.deepEqual(await state(expired), { status: 'dismissed', dismiss_reason: 'expired' });
+  });
+
   it('판정을 꺼 둔 서버에서도 스케줄러가 만료만 돌린다(#326 리뷰)', async (t) => {
     if (!process.env.DATABASE_SYSTEM_URL?.trim()) return t.skip('DATABASE_SYSTEM_URL 없음');
     const saved = process.env.BV_AGENT_JUDGE_ENABLED;
