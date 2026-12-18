@@ -45,7 +45,9 @@ async function judgeCall({ phone = KNOWN, agreement = 'agreed', minutesAgo = 3 }
   const { rows: [{ id }] } = await admin.query(`INSERT INTO crm.inbound_contact (shop_id, client_contact_id, channel, occurred_at, counterpart_phone, file_key, duration_ms, direction, capture_path, transcript, status)
     VALUES ($1, $2, 'call', now() - make_interval(mins => $4), $3, 'recordings/synthetic/a', 60000, 'inbound', 'recording', '손님: 내일 3시 돼요?\n원장: 네 내일 3시로 잡아 드릴게요.', 'transcribed') RETURNING id`,
   [shop, randomUUID(), phone, minutesAgo]);
-  const action = { key: 'a1', kind: 'booking_create', summary: '통화로 내일 3시 예약', nameHint: null, whenText: '내일 3시', date: tomorrow,
+  // "내일"은 통화 시각 기준이다 — 한국 자정 무렵에 돌면 30분 전 통화의 내일이 지금의 내일과 다르다(CI 15시 UTC = 0시 KST).
+  const callTomorrow = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date(Date.now() - minutesAgo * 60_000 + DAY));
+  const action = { key: 'a1', kind: 'booking_create', summary: '통화로 내일 3시 예약', nameHint: null, whenText: '내일 3시', date: callTomorrow,
     time: '15:00', durationMin: null, menuHint: null, target: null, refersTo: null, agreement };
   const llm = { complete: async (request) => ({ text: JSON.stringify({ ruleVersion: request.ruleVersion, threadState: 'closed', actions: [action] }),
     model: 'fake', fallback: false, latencyMs: 1, inputTokens: null, outputTokens: null }) };
