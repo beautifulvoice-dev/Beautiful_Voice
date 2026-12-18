@@ -116,13 +116,24 @@ export class NaverWorker {
          WHERE a.shop_id = $1 AND a.created_source = 'naver' AND a.auto_applied_at IS NOT NULL AND a.status NOT IN ('voided', 'cancelled')
            AND a.start_at = $2 AND c.occurred_at BETWEEN $3::timestamptz - ${PAIR_WINDOW} AND $3::timestamptz + ${PAIR_WINDOW}`,
       [shopId, slot.startAt, contact.occurredAt]);
-      return rowCount ? duplicate : this.registrationCard(client, shopId, contact, slot, 'naver_confirmed_no_name');
+      if (rowCount) return duplicate;
+      // 자동 반영 OFF 등으로 같은 예약이 이미 대기 카드로 떠 있으면(이름 있는 알림이 먼저 온 경우) 카드를 또 만들지 않는다.
+      const { rowCount: carded } = await client.query(`
+        SELECT 1 FROM crm.action_cards a JOIN crm.inbound_contact c ON c.shop_id = a.shop_id AND c.id = a.contact_id
+         WHERE a.shop_id = $1 AND a.status = 'pending' AND a.kind = 'booking_registration' AND c.channel = 'naver' AND c.id <> $4
+           AND a.payload->>'startAt' IS NOT NULL AND (a.payload->>'startAt')::timestamptz = $2::timestamptz
+           AND c.occurred_at BETWEEN $3::timestamptz - ${PAIR_WINDOW} AND $3::timestamptz + ${PAIR_WINDOW}`,
+      [shopId, slot.startAt, contact.occurredAt, contact.id]);
+      return carded ? duplicate : this.registrationCard(client, shopId, contact, slot, 'naver_confirmed_no_name');
     }
     const { rows: [shop] } = await client.query<{ on: boolean }>('SELECT naver_confirmed_auto_apply AS on FROM crm.shop WHERE id = $1', [shopId]);
     const key = naverBookingKey(this.secret, shopId, slot.name, slot.startAt, slot.menu);
     if (!shop?.on) {
       const { rowCount } = await client.query(`SELECT 1 FROM crm.appointment WHERE shop_id = $1 AND naver_booking_key = $2 AND status NOT IN ('voided', 'cancelled')`, [shopId, key]);
-      return rowCount ? duplicate : this.registrationCard(client, shopId, contact, slot, 'naver_switch_off');
+      if (rowCount) return duplicate;
+      // 같은 예약의 대기 카드(이름 없는 확정이 먼저 온 것·같은 이름의 신청)는 이름 있는 카드 한 장으로 바꾼다(N-R3과 같은 대체).
+      await this.supersedeRequests(client, shopId, slot, contact.occurredAt);
+      return this.registrationCard(client, shopId, contact, slot, 'naver_switch_off');
     }
     const menu = await this.menuOf(client, shopId, slot.menu);
     const saved = await this.appointments.createNaverGuest(client, shopId, {
@@ -214,16 +225,20 @@ export class NaverWorker {
     return { status: 'structured', filterReason: null, code };
   }
 
-  /** N-R3: 같은 예약(같은 시작 시각, 이름이 같거나 없음)의 대기 네이버 등록 카드를 닫는다(superseded, 행위자 agent). */
-  private async supersedeRequests(client: PoolClient, shopId: string, slot: Slot): Promise<void> {
+  /**
+   * N-R3: 같은 예약(같은 시작 시각, 이름이 같거나 없음)의 대기 네이버 등록 카드를 닫는다(superseded, 행위자 agent).
+   * near를 주면 이름 없는 카드는 그 시각 5분 안에 받은 것만 같은 예약으로 본다(카드로만 남는 자동 반영 OFF 경로).
+   */
+  private async supersedeRequests(client: PoolClient, shopId: string, slot: Slot, near: Date | null = null): Promise<void> {
     const { rows } = await client.query<{ id: string; contact_id: string }>(`
       UPDATE crm.action_cards a SET status = 'dismissed', dismiss_reason = 'superseded', resolved_at = clock_timestamp()
         FROM crm.inbound_contact c
        WHERE a.shop_id = $1 AND a.status = 'pending' AND a.kind = 'booking_registration'
          AND c.shop_id = a.shop_id AND c.id = a.contact_id AND c.channel = 'naver'
          AND a.payload->>'startAt' IS NOT NULL AND (a.payload->>'startAt')::timestamptz = $2::timestamptz
-         AND (a.payload->>'customerName' IS NULL OR a.payload->>'customerName' = $3)
-      RETURNING a.id, a.contact_id`, [shopId, slot.startAt, slot.name]);
+         AND (a.payload->>'customerName' = $3 OR (a.payload->>'customerName' IS NULL
+              AND ($4::timestamptz IS NULL OR c.occurred_at BETWEEN $4::timestamptz - ${PAIR_WINDOW} AND $4::timestamptz + ${PAIR_WINDOW})))
+      RETURNING a.id, a.contact_id`, [shopId, slot.startAt, slot.name, near]);
     for (const old of rows) {
       await recordCardOutcome(client, shopId, { cardId: old.id, cardKind: 'booking', outcome: 'superseded', actor: 'agent', contactId: old.contact_id, channel: 'naver' });
     }
