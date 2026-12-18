@@ -136,8 +136,9 @@ function whenOf(op: CardWhen): { startAt: string | null; timeCheck: { ruleStartA
   return { startAt: iso(op.startAt), timeCheck: op.timeCheck && { ruleStartAt: iso(op.timeCheck.ruleStartAt), modelStartAt: iso(op.timeCheck.modelStartAt) } };
 }
 
-function log(client: PoolClient, shopId: string, judged: JudgedContact,
+async function log(client: PoolClient, shopId: string, judged: JudgedContact,
   event: { eventType: 'card.created'; resultCode: 'created' }, cardId: string): Promise<string> {
+  await judged.recordJudgment?.();
   return recordFlowEvent(client, shopId, judged.contact.traceId, event, {
     actor: 'agent', channel: judged.contact.channel, contactId: judged.contact.id, target: { kind: 'action_card', id: cardId }, ruleVersion: judged.request.ruleVersion,
   });

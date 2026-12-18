@@ -57,6 +57,8 @@ export function naverKeySecretFromEnv(env: NodeJS.ProcessEnv = process.env): Buf
 
 export class NaverWorker {
   private readonly appointments = new AppointmentM1Service();
+  /** 이번 처리에서 판정 사건을 이미 남긴 연락. 처리를 시작할 때 비운다(트랜잭션이 되돌려지면 사건도 없다). */
+  private readonly logged = new Set<string>();
 
   constructor(
     private readonly db: DatabaseService,
@@ -76,6 +78,7 @@ export class NaverWorker {
   }
 
   private async handle(client: PoolClient, shopId: string, contactId: string): Promise<boolean> {
+    this.logged.delete(contactId);
     const { rowCount } = await client.query(`
       SELECT 1 FROM crm.inbound_contact WHERE shop_id = $1 AND id = $2 AND status = 'received' AND channel = 'naver' AND erased_at IS NULL
          FOR UPDATE SKIP LOCKED`, [shopId, contactId]);
@@ -130,6 +133,7 @@ export class NaverWorker {
 
     await this.supersedeRequests(client, shopId, slot);
     await this.customerLinkCard(client, shopId, contact, saved.id, slot);
+    await this.judged(client, shopId, contact, 'card', 'naver_confirmed');
     await recordFlowEvent(client, shopId, contact.traceId, { eventType: 'appointment.auto_applied', resultCode: 'created' }, {
       actor: 'agent', channel: 'naver', contactId: contact.id, target: { kind: 'appointment', id: saved.id }, reasonCode: 'naver_confirmed',
     });
@@ -146,6 +150,7 @@ export class NaverWorker {
        ORDER BY id LIMIT 2`, [shopId, slot.startAt, key, slot.name]);
     if (rows.length === 1) {
       await this.appointments.cancelFromNaver(client, shopId, rows[0]!.id, rows[0]!.version);
+      await this.judged(client, shopId, contact, 'card', 'naver_cancelled');
       await recordFlowEvent(client, shopId, contact.traceId, { eventType: 'appointment.auto_applied', resultCode: 'cancelled' }, {
         actor: 'agent', channel: 'naver', contactId: contact.id, target: { kind: 'appointment', id: rows[0]!.id }, reasonCode: 'naver_cancelled',
       });
@@ -195,7 +200,7 @@ export class NaverWorker {
       VALUES ($1, $2, $3, $4, $5, 0, clock_timestamp(), $6, $7)
       ON CONFLICT (shop_id, contact_id, (coalesce(payload->>'actionKey', ''))) WHERE contact_id IS NOT NULL AND status = 'pending' DO NOTHING
       RETURNING id`, [shopId, kind, contact.id, payload, expires, one?.appointmentId ?? null, one?.version ?? null]);
-    if (card) await this.cardCreated(client, shopId, contact, card.id);
+    if (card) await this.cardCreated(client, shopId, contact, card.id, `naver_${kind}`);
     return { status: 'structured', filterReason: null, code: `naver_${kind}` };
   }
 
@@ -207,7 +212,7 @@ export class NaverWorker {
       menuId: menu?.menuId ?? null, menuText: menu?.menuText ?? null, menuCheck: menu?.menuCheck ?? false, timeCheck: null,
     };
     const card = await createHomeCard(client, shopId, { contactId: contact.id, payload });
-    if (card.created) await this.cardCreated(client, shopId, contact, card.id);
+    if (card.created) await this.cardCreated(client, shopId, contact, card.id, code);
     return { status: 'structured', filterReason: null, code };
   }
 
@@ -243,7 +248,7 @@ export class NaverWorker {
       kind: 'customer_link', summary: '네이버 예약이 캘린더에 들어갔어요. 누구인지 골라 주세요', receivedAt: contact.occurredAt.toISOString(),
       candidateCustomerIds: candidates.map((c) => c.id),
     }]);
-    await this.cardCreated(client, shopId, contact, card!.id);
+    await this.cardCreated(client, shopId, contact, card!.id, 'naver_confirmed');
   }
 
   private async menuOf(client: PoolClient, shopId: string, text: string | null) {
@@ -254,7 +259,8 @@ export class NaverWorker {
     return { ...matched, durationMin: duration ?? DEFAULT_DURATION_MIN };
   }
 
-  private cardCreated(client: PoolClient, shopId: string, contact: LoadedContact, cardId: string) {
+  private async cardCreated(client: PoolClient, shopId: string, contact: LoadedContact, cardId: string, code: string) {
+    await this.judged(client, shopId, contact, 'card', code);
     return recordFlowEvent(client, shopId, contact.traceId, { eventType: 'card.created', resultCode: 'created' }, {
       actor: 'agent', channel: 'naver', contactId: contact.id, target: { kind: 'action_card', id: cardId },
     });
@@ -267,8 +273,19 @@ export class NaverWorker {
        WHERE shop_id = $1 AND id = $2 AND status = 'received'`,
     // 카드·예약이 된 알림은 카드가 닫힐 때까지 지우지 않는다(판정 작업자와 같음). 나머지는 판정 뒤 72시간(DEC-214).
     [shopId, contact.id, end.status, end.filterReason, now, end.status === 'structured' ? null : new Date(now.getTime() + 72 * HOUR)]);
-    await recordFlowEvent(client, shopId, contact.traceId, { eventType: 'judgment.completed', resultCode: end.status === 'structured' ? 'card' : 'no_card' }, {
-      actor: 'agent', channel: 'naver', contactId: contact.id, target: { kind: 'contact', id: contact.id }, reasonCode: end.code, ruleVersion: 'naver-rules-1',
+    await this.judged(client, shopId, contact, end.status === 'structured' ? 'card' : 'no_card', end.code);
+    this.logged.delete(contact.id);
+  }
+
+  /**
+   * 판정 사건(judgment.completed)은 그 연락의 카드·자동 반영 사건보다 먼저 한 번만 남긴다 — 기록이 받음 → 판정 → 카드 순서로 읽힌다(A10 L-R2).
+   * 카드를 쓰는 곳이 쓰기 직전에 부르고, 아무 사건도 없던 길은 finish가 부른다.
+   */
+  private async judged(client: PoolClient, shopId: string, contact: LoadedContact, resultCode: 'card' | 'no_card', code: string): Promise<void> {
+    if (this.logged.has(contact.id)) return;
+    this.logged.add(contact.id);
+    await recordFlowEvent(client, shopId, contact.traceId, { eventType: 'judgment.completed', resultCode }, {
+      actor: 'agent', channel: 'naver', contactId: contact.id, target: { kind: 'contact', id: contact.id }, reasonCode: code, ruleVersion: 'naver-rules-1',
     });
   }
 }

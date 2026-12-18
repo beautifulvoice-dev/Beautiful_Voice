@@ -28,6 +28,11 @@ export interface JudgedContact {
   result: JudgmentResult;
   actions: ResolvedAction[];
   request: TextJudgmentRequest;
+  /**
+   * 카드 사건을 남기기 직전에 부른다 — 판정 사건(judgment.completed)을 먼저 남겨 기록이 받음 → 판정 → 카드 순서로 읽힌다(A10 L-R2).
+   * 두 번 불러도 한 번만 남는다. 부르지 않은 길(카드 사건 없음)은 작업자가 끝에 남긴다.
+   */
+  recordJudgment?: () => Promise<void>;
 }
 
 /** 카드 길 정하기(A6). 같은 매장 트랜잭션 안에서 카드를 만들거나 고치고, 연락의 마지막 상태를 돌려준다. */
@@ -100,10 +105,16 @@ export class JudgeWorker {
         model: { name: answer.model, fallback: answer.fallback, latencyMs: answer.latencyMs, inputTokens: answer.inputTokens, outputTokens: answer.outputTokens },
       };
       await client.query('UPDATE crm.inbound_contact SET structured = $3 WHERE shop_id = $1 AND id = $2', [shopId, contactId, structured]);
-      const routed = await this.route(client, shopId, { contact: loaded.contact, result: parsed.value, actions, request });
+      let logged = false;
+      const recordJudgment = async (resultCode: 'card' | 'no_card' = 'card', reasonCode: string | null = null) => {
+        if (logged) return;
+        logged = true;
+        await this.log(client, shopId, loaded.contact, resultCode, reasonCode, request.ruleVersion, answer.latencyMs);
+      };
+      const routed = await this.route(client, shopId, { contact: loaded.contact, result: parsed.value, actions, request, recordJudgment: () => recordJudgment() });
       const purge = routed.status === 'structured' ? null : new Date(this.now().getTime() + 72 * HOUR);
       await this.finish(client, shopId, contactId, { status: routed.status, filterReason: routed.filterReason, purgeDueAt: purge });
-      await this.log(client, shopId, loaded.contact, routed.status === 'structured' ? 'card' : 'no_card', routed.filterReason, request.ruleVersion, answer.latencyMs);
+      await recordJudgment(routed.status === 'structured' ? 'card' : 'no_card', routed.filterReason);
       return 'judged' as const;
     });
   }

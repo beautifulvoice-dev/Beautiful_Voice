@@ -76,10 +76,10 @@ test('1판 14시 → 2판 15시, 2판을 보고 15시로 수락: 본 판 기준 
   assert.equal(row.contact_id, input.contactId);
   assert.equal(row.channel, 'sms');
 
-  // 같은 트랜잭션에서 행동 기록도 남는다. trace는 받은 연락 ID.
+  // 같은 트랜잭션에서 행동 기록도 남는다. trace는 받은 연락의 trace_id(A10 — 판정·카드 생성과 한 줄).
   const { rows: [event] } = await admin.query(`
     SELECT event_type, result_code, actor, target_id, before_ref, after_ref, accept_surface, elapsed_ms FROM crm.event_log
-    WHERE shop_id = $1 AND trace_id = $2`, [shop, input.contactId]);
+    WHERE shop_id = $1 AND trace_id = (SELECT trace_id FROM crm.inbound_contact WHERE id = $2)`, [shop, input.contactId]);
   assert.deepEqual(event, {
     event_type: 'card.accepted', result_code: 'as_is', actor: 'owner', target_id: input.cardId,
     before_ref: { kind: 'action_card', id: input.cardId, version: 2 }, after_ref: input.finalRef,

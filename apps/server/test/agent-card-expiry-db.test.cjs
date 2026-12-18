@@ -55,7 +55,8 @@ describe('카드 만료', () => {
     assert.deepEqual(await state(expired), { status: 'dismissed', dismiss_reason: 'expired' });
     assert.deepEqual(await state(alive), { status: 'pending', dismiss_reason: null });
     assert.deepEqual(await outcome(expired), { outcome: 'expired', card_kind: 'booking', contact_id: from });
-    assert.deepEqual((await events(expired)).map((e) => [e.event_type, e.trace_id]), [['card.expired', from]], '받은 연락에서 시작한 흐름에 붙는다');
+    const { rows: [{ trace_id: fromTrace }] } = await admin.query('SELECT trace_id FROM crm.inbound_contact WHERE id = $1', [from]);
+    assert.deepEqual((await events(expired)).map((e) => [e.event_type, e.trace_id]), [['card.expired', fromTrace]], '받은 연락의 trace에 붙는다(A10)');
     assert.equal(await expireCards(db, shop), 0);
   });
 
