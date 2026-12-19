@@ -248,11 +248,15 @@ export function matchMenu(hint: string | null, menus: readonly RouteMenu[]): Car
   const within = menus.filter((m) => [m.name, ...m.aliases].some((n) => long(n) && wanted.length > 1
     && (wanted.includes(menuKey(n)) || menuKey(n).includes(wanted))));
   if (within.length === 1) return guess(within[0]!);
-  const words = (n: string) => n.normalize('NFKC').toLowerCase().split(/[\s\p{P}\p{S}]+/u).filter((w) => w.length > 1);
+  // 첫 낱말은 한 글자를 빼기 전에 고른다 — "등 관리"의 첫 낱말은 "등"(한 글자라 ⑤에 안 씀)이지 "관리"가 아니다(dev 12/20, "얼굴 관리" → 등 관리 추천 버그).
+  const tokens = (n: string) => n.normalize('NFKC').toLowerCase().split(/[\s\p{P}\p{S}]+/u).filter((w) => w !== '');
+  const firstOf = (n: string) => { const w = tokens(n)[0]; return w !== undefined && w.length > 1 ? w : undefined; };
+  const words = (n: string) => tokens(n).filter((w) => w.length > 1);
   const mine = words(text);
+  const myFirst = firstOf(text);
   const first = menus.filter((m) => {
-    const theirs = words(m.name);
-    return (mine[0] !== undefined && theirs.includes(mine[0])) || (theirs[0] !== undefined && mine.includes(theirs[0]));
+    const theirFirst = firstOf(m.name);
+    return (myFirst !== undefined && words(m.name).includes(myFirst)) || (theirFirst !== undefined && mine.includes(theirFirst));
   });
   if (first.length === 1) return guess(first[0]!);
   return { menuId: null, menuText: text, menuCheck: true };
