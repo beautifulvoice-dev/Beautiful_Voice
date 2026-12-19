@@ -44,7 +44,7 @@ beforeEach(async () => {
 });
 
 /** 연락 한 건(통화는 받아쓰기가 끝난 채)을 넣고 판정 작업자를 한 번 돌린다. */
-async function judge({ channel = 'call', date = yesterday }) {
+async function judge({ channel = 'call', date = yesterday, agreement = 'agreed' }) {
   const call = channel === 'call';
   await admin.query(`INSERT INTO crm.inbound_contact (shop_id, client_contact_id, channel, occurred_at, counterpart_phone, file_key, duration_ms,
       direction, capture_path, transcript, raw_text, status)
@@ -52,7 +52,7 @@ async function judge({ channel = 'call', date = yesterday }) {
   [shop, randomUUID(), channel, PHONE, call ? 'recordings/synthetic/b' : null, call ? 60000 : null, call ? 'recording' : 'notification',
     call ? '손님: 어제 3시 돼요?\n원장: 네 3시로 잡을게요.' : null, call ? null : '3시로 예약할게요', call ? 'transcribed' : 'received']);
   const action = { key: 'a1', kind: 'booking_create', summary: '3시 예약', nameHint: null, whenText: '3시', date, time: '15:00',
-    durationMin: null, menuHint: null, target: null, refersTo: null, agreement: 'agreed' };
+    durationMin: null, menuHint: null, target: null, refersTo: null, agreement };
   const llm = { complete: async (request) => ({ text: JSON.stringify({ ruleVersion: request.ruleVersion, threadState: 'closed', actions: [action] }),
     model: 'fake', fallback: false, latencyMs: 1, inputTokens: null, outputTokens: null }) };
   assert.equal((await new JudgeWorker(db, llm, writeCards).runShop(shop)).judged, 1);
@@ -91,6 +91,15 @@ describe('다녀간 예약 카드', () => {
     assert.equal((await judge({ date: tomorrow })).payload.pastVisit, undefined);
     await admin.query('DELETE FROM crm.action_cards WHERE shop_id = $1', [shop]);
     assert.equal((await judge({ channel: 'sms' })).payload.pastVisit, undefined);
+    await admin.query('UPDATE crm.shop SET call_agreed_auto_apply = true WHERE id = $1', [shop]);
+  });
+
+  it('합의 전 통화(요청만)은 지난 시각이어도 다녀간 예약 표시를 붙이지 않는다(D-174, #328 리뷰)', async () => {
+    await admin.query('UPDATE crm.shop SET call_agreed_auto_apply = false WHERE id = $1', [shop]);
+    // 제안(proposed)은 카드를 만들지 않는다(routing) — 요청만 한 통화로 본다.
+    const card = await judge({ agreement: 'requested' });
+    assert.equal(card.payload.pastVisit, undefined);
+    assert.equal(card.payload.startAt, new Date(`${yesterday}T15:00:00+09:00`).toISOString(), '같은 지난 시각');
     await admin.query('UPDATE crm.shop SET call_agreed_auto_apply = true WHERE id = $1', [shop]);
   });
 });
