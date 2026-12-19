@@ -73,11 +73,11 @@ async function judge(text, actions) {
 }
 const b1 = (request) => Object.keys(request.openItemMap).find((k) => k.startsWith('b'));
 const homeCards = () => db.withShop(shop, (client) => listHomeCards(client, shop, null, 50));
-const accept = (cardId, body) => {
+const accept = (cardId, body, database = db) => {
   const response = { headers: {}, status(code) { this.statusCode = code; }, setHeader(name, value) { this.headers[name] = value; } };
   const request = { method: 'POST', url: `/api/actions/${cardId}/accept`, headers: { 'idempotency-key': randomUUID() },
     body: { cardVersion: 1, changes: {}, acceptSurface: 'app', ...body }, ownerSurface: 'app' };
-  return service.accept(db, shop, cardId, request, response);
+  return service.accept(database, shop, cardId, request, response);
 };
 const preview = (cardId, body = {}) => service.preview(db, shop, cardId, { cardVersion: 1, changes: {}, ...body });
 const row = (table, id) => admin.query(`SELECT * FROM crm.${table} WHERE id = $1`, [id]).then((r) => r.rows[0]);
@@ -155,6 +155,40 @@ describe('변경 카드', () => {
     assert.equal(done.startAt, seoul(next.date, '14:00').toISOString());
     assert.equal((await row('action_cards', card.id)).status, 'resolved');
   });
+
+  for (const cancelled of [false, true]) {
+    it(`D-158: 수락 오류와 카드 갱신 사이에 예약을 다시 바꿈 (취소: ${cancelled})`, async () => {
+      const appointmentId = await appointment(inDays(10, '15:00'));
+      const next = local(inDays(11, '14:00'));
+      await judge('그 예약 다음날로 바꿔 주세요', (r) => [action({ refersTo: b1(r), date: next.date, time: '14:00' })]);
+      const [card] = await homeCards();
+      await admin.query("UPDATE crm.appointment SET memo = '합성 메모' WHERE id = $1", [appointmentId]);
+      const latestStart = inDays(10, '16:00');
+      let transactions = 0;
+      const database = {
+        async withShop(shopId, callback) {
+          if (++transactions === 2) {
+            if (cancelled) await admin.query("UPDATE crm.appointment SET status = 'cancelled' WHERE id = $1", [appointmentId]);
+            else await admin.query('UPDATE crm.appointment SET start_at = $2 WHERE id = $1', [appointmentId, latestStart]);
+          }
+          return db.withShop(shopId, callback);
+        },
+      };
+      if (cancelled) {
+        await rejects(accept(card.id, {}, database), 409, 'TARGET_CANCELLED');
+        assert.equal((await row('action_cards', card.id)).version, card.cardVersion);
+      } else {
+        const error = await accept(card.id, {}, database).catch((err) => err);
+        assert.equal(error.code, 'TARGET_CHANGED');
+        const saved = await row('action_cards', card.id);
+        assert.equal(error.details.cardVersion, saved.version);
+        assert.equal(error.details.target.version, saved.payload.target.version);
+        assert.equal(error.details.target.startAt, latestStart.toISOString());
+        assert.equal(saved.payload.target.startAt, latestStart.toISOString());
+        assert.equal((await accept(card.id, { cardVersion: saved.version })).previousStartAt, latestStart.toISOString());
+      }
+    });
+  }
 
   it('D-158: 대상 예약이 이미 취소됐으면 409 TARGET_CANCELLED — 카드는 그대로(치우기만)', async () => {
     const appointmentId = await appointment(inDays(12, '11:00'));
