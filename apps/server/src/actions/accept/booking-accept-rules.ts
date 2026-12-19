@@ -26,6 +26,8 @@ export interface AcceptCard {
   menuId: string | null;
   menuText: string | null;
   menuCheck: boolean;
+  /** 상담만, 매장에 상담 메뉴 없음(C-R2). */
+  consult?: boolean;
   timeCheck: { ruleStartAt: string | null; modelStartAt: string | null } | null;
   customer: { id: string | null; name: string | null; phone: string | null };
 }
@@ -173,7 +175,9 @@ export function planAcceptance(card: AcceptCard, body: AcceptBody): AcceptPlan {
 
   const menuId = changes.menuId ?? card.menuId;
   const keepMenuText = menuId === null && card.menuText !== null;
-  const memo = [changes.memo?.trim() || null, keepMenuText ? `연락에 적힌 시술명: ${card.menuText}` : null]
+  // C-R2: 상담 메뉴가 없어 비운 상담 예약은 메모에 "상담"(원장이 메뉴를 고르면 남기지 않는다).
+  const consult = menuId === null && card.consult === true ? '상담' : null;
+  const memo = [changes.memo?.trim() || null, consult, keepMenuText ? `연락에 적힌 시술명: ${card.menuText}` : null]
     .filter((line): line is string => line !== null).join('\n') || null;
   return {
     startAt: startAt!, durationMin: changes.durationMin ?? card.durationMin, menuId,

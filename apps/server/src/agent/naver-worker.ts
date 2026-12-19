@@ -74,26 +74,36 @@ export class NaverWorker {
        WHERE shop_id = $1 AND status = 'received' AND channel = 'naver' AND erased_at IS NULL
        ORDER BY occurred_at, id LIMIT ${NAVER_PICK_LIMIT}`, [shopId])).rows.map((r) => r.id));
     let done = 0;
-    for (const id of ids) if (await this.db.withShop(shopId, (client) => this.handle(client, shopId, id))) done += 1;
+    for (const id of ids) {
+      const handled = await this.db.withShop(shopId, async (client) => {
+        try {
+          return await this.handle(client, shopId, id);
+        } finally {
+          this.logged.delete(id);
+        }
+      });
+      if (handled) done += 1;
+    }
     return done;
   }
 
   private async handle(client: PoolClient, shopId: string, contactId: string): Promise<boolean> {
     // 다른 쓰기(카드 수락·손 입력·판정 저장)와 같은 순서로 잡는다: 매장 쓰기 잠금 → 연락 줄 → 예약·카드 쓰기(#334 리뷰, #322와 같음).
     await lockShopWrites(client, shopId);
-    this.logged.delete(contactId);
     const { rowCount } = await client.query(`
       SELECT 1 FROM crm.inbound_contact WHERE shop_id = $1 AND id = $2 AND status = 'received' AND channel = 'naver' AND erased_at IS NULL
          FOR UPDATE SKIP LOCKED`, [shopId, contactId]);
     if (!rowCount) return false;
     const loaded = await loadContext(client, shopId, contactId);
-    if (!loaded) return false;
-    const screened = screenContact(loaded.screening);
+    // 선별 입력이 없는 건 통화뿐(#325, 녹음은 선별하지 않음). 여기는 네이버만 집으니 없으면 건드리지 않는다.
+    if (!loaded || loaded.screening === null) return false;
+    const { screening } = loaded;
+    const screened = screenContact(screening);
     if (screened.action === 'close') {
       await this.finish(client, shopId, loaded.contact, { status: screened.status, filterReason: screened.filterReason, code: screened.filterReason });
       return true;
     }
-    const reading = readNaverNotification(loaded.screening.senderLabel ?? '', loaded.screening.text, loaded.contact.occurredAt);
+    const reading = readNaverNotification(screening.senderLabel ?? '', screening.text, loaded.contact.occurredAt);
     await this.finish(client, shopId, loaded.contact, await this.route(client, shopId, loaded.contact, reading));
     return true;
   }
@@ -292,7 +302,6 @@ export class NaverWorker {
     // 카드·예약이 된 알림은 카드가 닫힐 때까지 지우지 않는다(판정 작업자와 같음). 나머지는 판정 뒤 72시간(DEC-214).
     [shopId, contact.id, end.status, end.filterReason, now, end.status === 'structured' ? null : new Date(now.getTime() + 72 * HOUR)]);
     await this.judged(client, shopId, contact, end.status === 'structured' ? 'card' : 'no_card', end.code);
-    this.logged.delete(contact.id);
   }
 
   /**

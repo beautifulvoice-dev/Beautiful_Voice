@@ -31,6 +31,23 @@ describe('네이버 알림 규칙 읽기', () => {
     assert.equal(spaced.result === 'slot' && spaced.bookingRef, 'A-98765');
     const short = readNaverNotification('', '[예약확정] 12월 21일 (월) 오후 06:00 예약번호 12', at);
     assert.equal(short.result === 'slot' && short.bookingRef, null, '4자보다 짧으면 번호로 보지 않음');
+    const long = readNaverNotification('', `[예약확정] 12월 21일 (월) 오후 06:00 예약번호 ${'1'.repeat(65)}`, at);
+    assert.equal(long.result === 'slot' && long.bookingRef, null, '64자를 넘으면 앞부분만 잘라 쓰지 않음');
+    const max = readNaverNotification('', `[예약확정] 12월 21일 (월) 오후 06:00 예약번호 ${'1'.repeat(64)}`, at);
+    assert.equal(max.result === 'slot' && max.bookingRef, '1'.repeat(64));
+  });
+
+  it('시술 이름의 "예약확정" 글자로 상태를 정하지 않는다 — 제목·상태 문장만(#332 리뷰)', () => {
+    const r = readNaverNotification('예약신청', '가나다님, 예약확정 케어, 2026.12.20.(일) 오전 10:30, 새로운 예약이 접수되었습니다.', at);
+    assert.deepEqual(r.result === 'slot' && [r.kind, r.menu], ['request', '예약확정 케어']);
+    // 상태 문장이 없으면 제목 표식, 본문 중간 표식은 무시.
+    const noSentence = readNaverNotification('예약신청', '가나다님, 예약확정 케어, 2026.12.20.(일) 오전 10:30', at);
+    assert.equal(noSentence.result === 'slot' && noSentence.kind, 'request');
+    // 제목·맨 앞 표식·상태 문장이 다 없고 본문 중간에만 있으면 종류를 모름(→ 모델 판정, 결과는 늘 카드).
+    assert.deepEqual(readNaverNotification('네이버 예약', '가나다님, 예약확정 케어, 2026.12.20.(일) 오전 10:30', at), { result: 'unknown', why: 'no_kind' });
+    // 상태 문장이 제목보다 앞선다.
+    const both = readNaverNotification('예약신청', '가나다님, 커트, 2026.12.20.(일) 오전 10:30, 예약이 확정되었습니다.', at);
+    assert.equal(both.result === 'slot' && both.kind, 'confirmed');
   });
 
   it('받은 날에서 180일 넘게 떨어지면 읽기 실패(#111-10)', () => {
