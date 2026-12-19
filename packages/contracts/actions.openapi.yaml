@@ -978,9 +978,10 @@ components:
       allOf:
         - { $ref: '#/components/schemas/CardBase' }
         - type: object
-          required: [kind, startAt, durationMin, menu, menuCheck, menuText, timeCheck, warnings, quickAcceptable]
+          required: [kind, startAt, durationMin, menu, menuCheck, menuText, timeCheck, warnings, quickAcceptable, pastVisit]
           properties:
             kind: { type: string, enum: [booking_registration] }
+            pastVisit: { type: boolean, description: '"다녀간 예약"(AC-AGT-23) — 통화로 합의한 시각이 이미 지났습니다. expiresAt은 받은 뒤 48시간, 수락하면 지난 예약으로 기록하고 확정 문자는 보내지 않습니다(confirmationSms.reason turned_off). quickAcceptable은 false' }
             quickAcceptable: { type: boolean, description: '폰 알림에서 바로 [수락]을 보여 줘도 되는지(서버 판정, 목록 시점). 수락 때 다시 판정합니다' }
             menuCheck: { type: boolean, description: '"메뉴 확인" 표시(D-155) — 포함·첫 낱말로 맞췄거나 못 맞춘 메뉴. 깨끗한 카드가 아닙니다(CARD_NOT_CLEAN MENU_CHECK)' }
             menuText: { type: string, nullable: true, description: '연락에 적힌 시술명 그대로(D-155). menu가 null이고 menuCheck면 이 이름으로 "메뉴 확인"을 보여 줍니다. 시술명이 없으면 null(빈 칸)' }

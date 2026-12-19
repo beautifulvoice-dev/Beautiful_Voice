@@ -316,6 +316,8 @@ export interface BookingCard extends CardBase {
   menuCheck: boolean;
   /** 연락에 적힌 시술명 그대로(D-155). 시술명이 없으면 null. */
   menuText: string | null;
+  /** "다녀간 예약"(AC-AGT-23) — 통화로 합의한 시각이 이미 지났다. 받은 뒤 48시간 만료, 수락하면 문자 없이 기록. */
+  pastVisit: boolean;
 }
 
 export interface InquiryCard extends CardBase {

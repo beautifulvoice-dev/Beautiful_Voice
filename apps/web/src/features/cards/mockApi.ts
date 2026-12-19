@@ -19,7 +19,7 @@ export function seedHomeCards(today = shopDate(Date.now())): HomeCard[] {
   const received = at(0, '09:00');
   const booking = (n: number, fields: Partial<BookingCard>): BookingCard => ({
     id: id(n), kind: 'booking_registration', status: 'pending', cardVersion: 1, channel: 'sms', receivedAt: received,
-    expiresAt: at(2, '09:00'), quickAcceptable: false, menuCheck: false, menuText: null,
+    expiresAt: at(2, '09:00'), quickAcceptable: false, menuCheck: false, menuText: null, pastVisit: false,
     summary: '예약하고 싶어요', customer: { id: null, name: null, phone: null, hidden: false }, startAt: null, durationMin: null,
     menu: null, timeCheck: null, warnings: [], ...fields,
   });
