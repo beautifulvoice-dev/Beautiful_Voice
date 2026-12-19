@@ -3,18 +3,24 @@
 import type { BookingAcceptRequest, CardVersionRequest, DismissRequest } from '@bv/contracts';
 import { createHttpCalendarApi } from '@/features/calendar/httpApi';
 import { isRecord, sessionPath, type Http } from '@/lib/http';
-import type { BookingAcceptResult, BookingPreview, CardsApi } from './api';
+import type { CardAcceptResult, CardPreview, CardsApi } from './api';
 
 /** 수락됨이 아닌 본문이면 던진다 — lib/http가 결과 모름(NetworkError)으로 바꿔 홈이 같은 키로 [다시 확인]한다. */
 function accepted(data: unknown) {
-  if (!isRecord(data) || data.outcome !== 'accepted' || typeof data.startAt !== 'string' || !Array.isArray(data.warnings) || !isRecord(data.confirmationSms)) {
-    throw new Error('공통 응답 data가 수락 결과가 아니다');
+  if (isRecord(data) && data.outcome === 'accepted' && isRecord(data.confirmationSms)) {
+    if (data.kind === 'booking_cancel') return data;
+    if (typeof data.startAt === 'string' && Array.isArray(data.warnings) &&
+      (data.kind === 'booking_registration' || (data.kind === 'booking_change' && typeof data.previousStartAt === 'string'))) return data;
   }
-  return data;
+  throw new Error('공통 응답 data가 수락 결과가 아니다');
 }
 
 function previewed(data: unknown) {
-  if (isRecord(data) && Array.isArray(data.blanks) && Array.isArray(data.warnings) && isRecord(data.confirmationSms)) return data;
+  if (isRecord(data) && isRecord(data.confirmationSms)) {
+    if (data.kind === 'booking_registration' && Array.isArray(data.blanks) && Array.isArray(data.warnings)) return data;
+    if (isRecord(data.target) && (data.kind === 'booking_cancel' ||
+      (data.kind === 'booking_change' && typeof data.startAt === 'string' && Array.isArray(data.warnings)))) return data;
+  }
   throw new Error('공통 응답 data가 수락 미리 보기가 아니다');
 }
 
@@ -23,11 +29,11 @@ export function createHttpCardsApi(http: Http): CardsApi {
     http.send<T>('POST', sessionPath('actions', id, action), { body, envelope, idempotencyKey: key });
   return {
     // 읽기 전용이라 Idempotency-Key 없이 보낸다(계약 preview).
-    preview: (id, request) => http.send<BookingPreview>('POST', sessionPath('actions', id, 'preview'), { body: request, envelope: previewed }),
+    preview: (id, request) => http.send<CardPreview>('POST', sessionPath('actions', id, 'preview'), { body: request, envelope: previewed }),
     menus: () => createHttpCalendarApi(http).menus(),
     accept(id, request, key) {
       const body: BookingAcceptRequest = { ...request, acceptSurface: 'web' };
-      return post<BookingAcceptResult>(id, 'accept', body, key, accepted);
+      return post<CardAcceptResult>(id, 'accept', body, key, accepted);
     },
     async complete(id, cardVersion, key) {
       const body: CardVersionRequest = { cardVersion };
