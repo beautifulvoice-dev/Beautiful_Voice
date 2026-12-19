@@ -3,6 +3,8 @@ import { Controller, Get, Module } from '@nestjs/common';
 import { APP_FILTER } from '@nestjs/core';
 import { AppAuthController } from './app-auth/app-auth.controller';
 import { CompletionDismissController } from './actions/completion-dismiss.controller';
+import { AppUplinkController } from './app-uplink/app-uplink.controller';
+import { RECORDING_STORE, recordingStoreFromEnv } from './app-uplink/recording-store';
 import { CompletionReadController } from './actions/completion-read.controller';
 import { CompletionResolveController } from './actions/completion-resolve.controller';
 import { HomeCardAcceptController } from './actions/accept/home-card-accept.controller';
@@ -48,11 +50,12 @@ class HealthController {
 }
 
 @Module({
-  controllers: [HealthController, ActionTraceController, OwnerAuthController, AppAuthController, SettingsController, CatalogController, CustomerController, CustomerMergeController, AppointmentM1Controller, CustomerAppointmentController, CalendarBlockController, WalletController, CompletionReadController, CompletionResolveController, CompletionDismissController, HomeCardAcceptController, SmsTemplateController, CustomerImportController, ContactImportController, LedgerImportController],
+  controllers: [HealthController, ActionTraceController, OwnerAuthController, AppAuthController, SettingsController, CatalogController, CustomerController, CustomerMergeController, AppointmentM1Controller, CustomerAppointmentController, CalendarBlockController, WalletController, CompletionReadController, CompletionResolveController, CompletionDismissController, HomeCardAcceptController, SmsTemplateController, CustomerImportController, ContactImportController, LedgerImportController, AppUplinkController],
   providers: [
     DatabaseService, SettingsService, CatalogService, CustomerService, CustomerNoteService, CustomerSmsSync, CustomerMergeService, AppointmentM1Service, CalendarBlockService, WalletService, SmsTemplateService, CustomerImportService, ContactImportService,
     CompletionPromotionScheduler, SmsDispatchScheduler, JudgeScheduler,
     { provide: LEDGER_READER, useClass: HttpLedgerReader },
+    { provide: RECORDING_STORE, useFactory: () => recordingStoreFromEnv() },
     { provide: APP_FILTER, useClass: ApiExceptionFilter },
   ],
 })
