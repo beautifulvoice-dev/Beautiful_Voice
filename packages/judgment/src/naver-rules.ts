@@ -5,7 +5,9 @@
 // - 날짜·시각이 없으면 no_slot(→ context + naver_without_slot). 꼴에 맞지 않으면 unknown(→ 모델 판정, 결과는 늘 카드)
 // ASSUMPTION: 변경·취소 문구는 실기기 확인 전(허브 ISS-262-03)이라 "예약이 변경/취소되었습니다" 꼴만 읽는다. 옛 시각은 읽지 않는다.
 // - 예약 번호("예약번호 1234567", "예약번호: 2026…")가 보이면 같이 읽는다. 실행기가 네이버 관리 화면에서 번호로 찾는다(#314·#315, #332 리뷰).
-// ASSUMPTION: 번호 꼴은 실기기 확인 전이라 "예약번호"(띄어쓰기·콜론 허용) 뒤 숫자·영문·하이픈 4~64자만 읽는다. 없으면 null(날짜·시각으로 찾음).
+// ASSUMPTION: 번호 꼴은 실기기 확인 전이라 "예약번호"(띄어쓰기·콜론 허용) 뒤 숫자·영문·하이픈 덩어리를 다 읽고, 4~64자일 때만 쓴다. 아니면 null(날짜·시각으로 찾음).
+// - 상태(신청·확정·변경·취소)는 정해진 자리에서만 읽는다(#332 리뷰): ① 시각 뒤의 상태 문장("예약이 확정되었습니다") ② 본문 맨 앞 [예약확정] 표식
+//   ③ 제목의 표식. 시술 이름 같은 본문 중간의 "예약확정" 글자로는 정하지 않는다 — 신청이 확정으로 읽혀 승인 전 예약이 생기지 않게.
 // ASSUMPTION: 매장 시간대는 Asia/Seoul(+09:00, 서머타임 없음). 다른 시간대 매장은 아직 없다.
 
 export type NaverKind = 'request' | 'confirmed' | 'changed' | 'cancelled';
@@ -19,22 +21,24 @@ export const NAVER_DATE_LIMIT_DAYS = 180;
 const DAY_MS = 86_400_000;
 const KST_MS = 9 * 3_600_000;
 
-const KIND: [NaverKind, RegExp][] = [
-  ['confirmed', /예약확정|예약이\s*확정되었습니다/],
-  ['cancelled', /예약취소|예약이\s*취소되었습니다/],
-  ['changed', /예약변경|예약이\s*변경되었습니다/],
-  ['request', /예약신청|예약이\s*접수되었습니다/],
-];
+const MARKS: Record<string, NaverKind> = { 예약확정: 'confirmed', 예약취소: 'cancelled', 예약변경: 'changed', 예약신청: 'request' };
+const SENTENCES: Record<string, NaverKind> = { 확정: 'confirmed', 취소: 'cancelled', 변경: 'changed', 접수: 'request' };
+const SENTENCE = /예약이\s*(확정|취소|변경|접수)되었습니다/;
+const LEAD_MARK = /^\s*\[\s*(예약확정|예약취소|예약변경|예약신청)\s*\]/;
+const LABEL_MARK = /예약확정|예약취소|예약변경|예약신청/;
 const FULL_DATE = /(\d{4})\s*[.\-/]\s*(\d{1,2})\s*[.\-/]\s*(\d{1,2})\.?/;
 const SHORT_DATE = /(\d{1,2})\s*월\s*(\d{1,2})\s*일/;
 const TIME = /(오전|오후)?\s*(\d{1,2})\s*:\s*(\d{2})/;
-const BOOKING_REF = /예약\s*번호\s*[:：]?\s*([A-Za-z0-9-]{4,64})/;
+const BOOKING_REF = /예약\s*번호\s*[:：]?\s*([A-Za-z0-9-]+)/;
 
 export function readNaverNotification(label: string, text: string, receivedAt: Date): NaverReading {
   const whole = `${label} ${text}`;
-  const kind = KIND.find(([, pattern]) => pattern.test(whole))?.[0];
   const date = FULL_DATE.exec(text) ?? SHORT_DATE.exec(text);
-  const time = date ? TIME.exec(text.slice(date.index + date[0].length)) : null;
+  const afterDate = date ? date.index + date[0].length : 0;
+  const time = date ? TIME.exec(text.slice(afterDate)) : null;
+  // 시각을 못 찾으면 상태 문장은 본문 어디서든 본다(결과는 bad_date·no_slot이라 예약을 만들지 않는다).
+  const tail = time ? text.slice(afterDate + time.index + time[0].length) : text;
+  const kind = readKind(label, text, tail);
   if (!date || !time) return kind ? { result: 'unknown', why: 'bad_date' } : { result: 'no_slot' };
   if (!kind) return { result: 'unknown', why: 'no_kind' };
 
@@ -47,8 +51,17 @@ export function readNaverNotification(label: string, text: string, receivedAt: D
   if (Math.abs(startMs - receivedAt.getTime()) > NAVER_DATE_LIMIT_DAYS * DAY_MS) return { result: 'unknown', why: 'far_date' };
 
   const { name, menu } = nameAndMenu(text, date.index);
-  const bookingRef = BOOKING_REF.exec(whole)?.[1] ?? null;
+  const ref = BOOKING_REF.exec(whole)?.[1];
+  const bookingRef = ref && ref.length >= 4 && ref.length <= 64 ? ref : null;
   return { result: 'slot', kind, name, menu, startAt: new Date(startMs).toISOString(), bookingRef };
+}
+
+/** 상태: 시각 뒤 상태 문장 → 본문 맨 앞 [표식] → 제목 표식. 본문 중간(시술 이름 등)의 표식 글자는 보지 않는다. */
+function readKind(label: string, text: string, tail: string): NaverKind | undefined {
+  const sentence = SENTENCE.exec(tail)?.[1];
+  if (sentence) return SENTENCES[sentence];
+  const lead = LEAD_MARK.exec(text)?.[1] ?? LABEL_MARK.exec(label)?.[0];
+  return lead ? MARKS[lead] : undefined;
 }
 
 /** "○○○님, 시술, 날짜" 꼴에서 이름·시술. 꼴이 아니면 둘 다 null(이름 없는 알림, N-R2 짝짓기 대상). */

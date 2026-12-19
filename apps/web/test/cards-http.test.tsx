@@ -36,7 +36,7 @@ function serve(handler: (request: Sent) => Response | Error, preview: () => Resp
 const base = { status: 'pending', channel: 'sms', receivedAt: '2026-12-09T00:00:00Z', expiresAt: '2026-12-10T06:00:00Z', customerDeclined: false } as const;
 const booking: BookingCard = { ...base, id: 'b1', kind: 'booking_registration', cardVersion: 2, summary: '내일 오후 3시에 예약하고 싶어요',
   customer: { id: null, name: '고객K', phone: '01000000201', hidden: false }, startAt: '2026-12-10T06:00:00Z', durationMin: null,
-  menu: { id: 'm1', name: '수분 관리' }, timeCheck: null, warnings: [], quickAcceptable: false, menuCheck: false, menuText: null };
+  menu: { id: 'm1', name: '수분 관리' }, timeCheck: null, warnings: [], quickAcceptable: false, menuCheck: false, menuText: null, pastVisit: false };
 const inquiry: InquiryCard = { ...base, id: 'q1', kind: 'inquiry', cardVersion: 1, summary: '토요일 오후 되나요',
   customer: { id: null, name: '고객N', phone: '01000000205', hidden: false }, askedStartAt: null, suggestedReply: 'other_time' };
 const accepted: BookingAccepted = { kind: 'booking_registration', outcome: 'accepted', result: 'as_is', editedFields: [], appointmentId: 'a1', appointmentVersion: 1, customerId: 'c1',
