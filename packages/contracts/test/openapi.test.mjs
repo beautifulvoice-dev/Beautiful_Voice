@@ -16,7 +16,7 @@ const ops = (doc) =>
   );
 
 test('모든 $ref가 풀린다', () => {
-  for (const f of ['crm.openapi.yaml', 'auth.openapi.yaml', 'actions.openapi.yaml', 'wallet.openapi.yaml', 'sms.openapi.yaml', 'imports.openapi.yaml', 'contact-imports.openapi.yaml', 'ledger-import.openapi.yaml', 'ops-logs.openapi.yaml']) {
+  for (const f of ['crm.openapi.yaml', 'auth.openapi.yaml', 'actions.openapi.yaml', 'wallet.openapi.yaml', 'sms.openapi.yaml', 'imports.openapi.yaml', 'contact-imports.openapi.yaml', 'ledger-import.openapi.yaml', 'ops-logs.openapi.yaml', 'app-uplink.openapi.yaml']) {
     const doc = load(f);
     const refs = [];
     (function walk(o) {
@@ -211,8 +211,8 @@ test('설정 6개(영업시간·매장 정보·예약 규칙 GET·PUT)와 휴무
     'put /api/settings/business-hours': ['businessHours'],
     'get /api/settings/shop-info': ['shopInfo'],
     'put /api/settings/shop-info': ['shopInfo'],
-    'get /api/settings/appointment-rules': ['requireStaffSelection'],
-    'put /api/settings/appointment-rules': ['requireStaffSelection'],
+    'get /api/settings/appointment-rules': ['requireStaffSelection', 'ledgerMoveUntil'],
+    'put /api/settings/appointment-rules': ['requireStaffSelection', 'ledgerMoveUntil'],
     'get /api/closures': ['closures'],
     'post /api/closures': ['closure'],
     'get /api/menus': ['menus'],

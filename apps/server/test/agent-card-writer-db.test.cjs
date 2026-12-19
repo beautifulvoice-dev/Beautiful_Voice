@@ -100,6 +100,8 @@ describe('카드 쓰기 — 설계 6절', () => {
     assert.deepEqual([old.status, old.dismiss_reason], ['dismissed', 'superseded']);
     assert.equal(await events('card.created'), 2);
     assert.equal(await events('card.superseded'), 1);
+    const { rows: [result] } = await admin.query('SELECT outcome, card_kind FROM crm.card_outcomes WHERE card_id = $1', [inquiry]);
+    assert.deepEqual([result.outcome, result.card_kind], ['superseded', 'inquiry'], '대체도 결과로 남는다(분모 밖)');
   });
 
   it('b1 예정 예약 취소 → 그 예약을 대상으로 취소 카드(target_appointment_id·본 버전)', async () => {

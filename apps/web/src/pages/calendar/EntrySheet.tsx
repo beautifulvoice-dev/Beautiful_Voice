@@ -361,7 +361,10 @@ function AppointmentForm({
   /** 새 손님(이름만 적음)의 전화번호(선택, AC-M6-15·D-114). 비우면 번호 없는 고객으로 등록한다. */
   const [newPhone, setNewPhone] = useState('');
   /** 확정 문자 스위치(M7-F2): 새 예약은 등록 확정 문자(D-34 기본 켬), 바꾸기는 시작 시각을 옮길 때 변경 문자(D-79). */
-  const [sendConfirmation, setSendConfirmation] = useState(true);
+  const [sendChoice, setSendConfirmation] = useState<boolean | null>(null);
+  // 예약장 옮기는 중이면 새 예약은 꺼진 채 연다(D-173). 규칙을 읽기 전에는 저장할 수 없다(ready).
+  const ledgerMoving = start.editId === undefined && rules.status === 'ok' && !!rules.data.ledgerMoveUntil && Date.parse(rules.data.ledgerMoveUntil) > Date.now();
+  const sendConfirmation = sendChoice ?? !ledgerMoving;
   const [error, setError] = useState<string | null>(null);
   // 고객·예약은 서로 다른 키. 응답을 못 받으면 같은 내용·같은 키로 다시(설계 05 D5·06 D2).
   const customerKey = useRetryKey();

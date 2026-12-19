@@ -9,6 +9,7 @@ import { SessionLoaderProvider } from '@/features/auth/session';
 import { CustomerImportApiProvider, createHttpCustomerImportApi, type CustomerImportApi } from '@/features/customerImports/api';
 import { readCsvFile, TEMPLATE_CSV } from '@/features/customerImports/model';
 import { createHttp, HttpError, NetworkError, type Http } from '@/lib/http';
+import { createMemorySettingsApi, SettingsApiProvider } from '@/features/settings/api';
 import { routes } from '@/routes';
 import { setTestWidth } from './setup';
 
@@ -35,9 +36,11 @@ function renderAt(api: CustomerImportApi, path = '/settings/customer-import') {
   const router = createMemoryRouter(routes, { initialEntries: [path] });
   render(
     <SessionLoaderProvider value={async () => ({ shopId: 'shop-1' })}>
-      <CustomerImportApiProvider value={api}>
-        <RouterProvider router={router} />
-      </CustomerImportApiProvider>
+      <SettingsApiProvider value={createMemorySettingsApi()}>
+        <CustomerImportApiProvider value={api}>
+          <RouterProvider router={router} />
+        </CustomerImportApiProvider>
+      </SettingsApiProvider>
     </SessionLoaderProvider>,
   );
   return router;
