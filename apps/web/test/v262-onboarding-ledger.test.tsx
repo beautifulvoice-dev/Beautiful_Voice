@@ -9,6 +9,7 @@ import { SessionLoaderProvider } from '@/features/auth/session';
 import { CustomerImportApiProvider, type CustomerImportApi } from '@/features/customerImports/api';
 import { createHttpLedgerImportApi, LedgerImportApiProvider, type LedgerImportApi } from '@/features/ledgerImport/api';
 import { createHttp, HttpError } from '@/lib/http';
+import { createMemorySettingsApi, SettingsApiProvider } from '@/features/settings/api';
 import { routes } from '@/routes';
 
 beforeAll(() => {
@@ -39,11 +40,13 @@ function renderPage(ledger: LedgerImportApi) {
   const importApi = { preview: vi.fn<CustomerImportApi['preview']>(), run: vi.fn<CustomerImportApi['run']>(async () => job) };
   render(
     <SessionLoaderProvider value={async () => ({ shopId: 'shop-1' })}>
-      <CustomerImportApiProvider value={importApi}>
-        <LedgerImportApiProvider value={ledger}>
-          <RouterProvider router={createMemoryRouter(routes, { initialEntries: ['/settings/ledger-import'] })} />
-        </LedgerImportApiProvider>
-      </CustomerImportApiProvider>
+      <SettingsApiProvider value={createMemorySettingsApi()}>
+        <CustomerImportApiProvider value={importApi}>
+          <LedgerImportApiProvider value={ledger}>
+            <RouterProvider router={createMemoryRouter(routes, { initialEntries: ['/settings/ledger-import'] })} />
+          </LedgerImportApiProvider>
+        </CustomerImportApiProvider>
+      </SettingsApiProvider>
     </SessionLoaderProvider>,
   );
   return importApi;

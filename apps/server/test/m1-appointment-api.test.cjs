@@ -236,7 +236,7 @@ test('담당자 필수 설정이 예약보다 먼저 잠금을 기다리면 뒤�
     await blocker.query('COMMIT');
 
     const [rule, reservation] = await Promise.all(requests);
-    assert.deepEqual([rule.status, rule.body], [200, { requireStaffSelection: true }]);
+    assert.deepEqual([rule.status, rule.body], [200, { requireStaffSelection: true, ledgerMoveUntil: null }]);
     assert.deepEqual([reservation.status, reservation.body.details.fields], [422, [{ field: 'staffId', code: 'REQUIRED' }]]);
   } finally {
     await blocker.query('ROLLBACK').catch(() => {});

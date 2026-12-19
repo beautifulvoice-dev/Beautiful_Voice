@@ -45,6 +45,8 @@ function useEntries(): Entry[] {
     { title: '종이 장부 가져오기 (사진)', to: '/settings/ledger-import', detail: '기존 종이 장부 사진을 읽어 표로 고친 뒤 반영' },
     // ASSUMPTION: 그 밖의 항목은 자리만(AI 반영 방식 M5·마이크 Phase 1 연동·내 정보) — 이번 범위 밖, 다음 스프린트.
     ...['AI 반영 방식', '마이크', '내 정보'].map((title) => ({ title })),
+    // 폰 앱 연결 코드(#297 가1). 서버는 #298.
+    { title: '폰 앱 연결', to: '/settings/app-pairing', detail: '원장 폰의 앱을 연결 코드로 연결' },
     // 로그아웃·모든 기기 로그아웃(ST-M2-34, U-2-R3: 웹 설정).
     { title: '로그아웃', to: '/settings/logout' },
   ];
