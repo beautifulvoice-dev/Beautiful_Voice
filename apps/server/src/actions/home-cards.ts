@@ -89,6 +89,7 @@ export function expiresAt(payload: HomeCardPayload): string {
 interface HomeRow {
   id: string;
   cardVersion: number;
+  customerDeclined: boolean;
   createdAt: string;
   expiresAt: string;
   payload: HomeCardPayload | ChangeCancelPayload;
@@ -107,7 +108,7 @@ export async function listHomeCards(
   client: PoolClient, shopId: string, after: { at: string; id: string } | null, limit: number,
 ): Promise<(HomeCard & { createdAt: string })[]> {
   const { rows } = await client.query<HomeRow>(`
-    SELECT c.id, c.version AS "cardVersion", c.payload,
+    SELECT c.id, c.version AS "cardVersion", c.payload, coalesce((c.payload->>'customerDeclined')::boolean, false) AS "customerDeclined",
       to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",
       to_char(c.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "expiresAt",
       ic.channel, u.id AS "customerId", u.name AS "customerName", u.phone AS "customerPhone", u.active AS "customerActive",
@@ -133,7 +134,7 @@ async function toHomeCard(client: PoolClient, shopId: string, row: HomeRow): Pro
     const changeCancel = stored as ChangeCancelPayload;
     return toChangeCancelHomeCard(client, shopId, changeCancel, {
       id: row.id, status: 'pending', cardVersion: row.cardVersion, channel: toChannel(row.channel), receivedAt: changeCancel.receivedAt,
-      expiresAt: row.expiresAt, summary: changeCancel.summary,
+      expiresAt: row.expiresAt, summary: changeCancel.summary, customerDeclined: row.customerDeclined,
       customer: { id: row.customerId, name: row.customerName, phone: row.customerPhone ?? changeCancel.customerPhone, hidden: row.customerActive === false },
     }, row.menuName);
   }
@@ -143,7 +144,7 @@ async function toHomeCard(client: PoolClient, shopId: string, row: HomeRow): Pro
     : { id: row.customerId, name: row.customerName, phone: row.customerPhone, hidden: row.customerActive === false };
   const base = {
     id: row.id, status: 'pending' as const, cardVersion: row.cardVersion, channel: toChannel(row.channel),
-    receivedAt: payload.receivedAt, expiresAt: row.expiresAt, summary: payload.summary, customer,
+    receivedAt: payload.receivedAt, expiresAt: row.expiresAt, summary: payload.summary, customer, customerDeclined: row.customerDeclined,
   };
   if (payload.kind === 'inquiry') {
     // M5-R10: 물어본 시각에 겹침·영업시간 경고가 없으면 "가능해요", 아니면(시각을 모르면 포함) "다른 시간".
