@@ -10,7 +10,7 @@ const OTHER_MENU = '00000000-0000-4000-8000-00000000000b';
 const CUSTOMER = '00000000-0000-4000-8000-0000000000c1';
 const START = '2027-03-02T05:00:00.000Z'; // 서울 14:00
 const card = (values = {}) => ({
-  startAt: START, durationMin: null, menuId: MENU, menuText: null, menuCheck: false, timeCheck: null,
+  startAt: START, durationMin: null, menuId: MENU, menuText: null, menuCheck: false, timeCheck: null, nameMismatch: null,
   customer: { id: null, name: '합성 손님', phone: '01011112222' }, ...values,
 });
 const body = (values = {}) => ({ cardVersion: 1, changes: {}, clearedBlanks: [], acceptSurface: 'web', ...values });
