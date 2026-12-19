@@ -19,6 +19,8 @@ export type HomeCardPayload =
     timeCheck: { ruleStartAt: string | null; modelStartAt: string | null } | null;
     /** "다녀간 예약"(AC-AGT-23, DEC-217) — 통화로 합의한 시각이 판정 때 이미 지났다. 없으면 false. */
     pastVisit?: boolean;
+    /** 상담만인데 매장에 상담 메뉴가 없다(C-R2) — 메뉴는 비고 수락하면 메모에 "상담". 없으면 false. */
+    consult?: boolean;
   }
   | {
     kind: 'inquiry'; summary: string; receivedAt: string; customerName: string | null; customerPhone: string | null;
@@ -214,6 +216,7 @@ export function readPayload(raw: HomeCardPayload): HomeCardPayload {
   if (raw.menuText !== null && !isText(raw.menuText, 100)) throw badCard('menuText');
   if (typeof raw.menuCheck !== 'boolean') throw badCard('menuCheck');
   if (raw.pastVisit !== undefined && typeof raw.pastVisit !== 'boolean') throw badCard('pastVisit');
+  if (raw.consult !== undefined && typeof raw.consult !== 'boolean') throw badCard('consult');
   const tc = raw.timeCheck;
   if (tc !== null && !(tc && isInstantOrNull(tc.ruleStartAt) && isInstantOrNull(tc.modelStartAt) && (tc.ruleStartAt ?? tc.modelStartAt) !== null)) {
     throw badCard('timeCheck');
@@ -227,6 +230,8 @@ export function readPayload(raw: HomeCardPayload): HomeCardPayload {
     timeCheck: tc === null ? null : { ruleStartAt: canon(tc.ruleStartAt), modelStartAt: canon(tc.modelStartAt) },
     // 다녀간 예약은 시각이 정해진 카드만(시각 확인 카드는 원장이 고를 때까지 다녀갔는지 모른다).
     ...(raw.pastVisit === true && tc === null && raw.startAt !== null && { pastVisit: true }),
+    // 상담 표시는 메뉴도 시술명도 비었을 때만 뜻이 있다(다른 메뉴가 잡히면 지운다).
+    ...(raw.consult === true && raw.menuId === null && menuText === null && { consult: true }),
   };
 }
 
