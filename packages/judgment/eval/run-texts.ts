@@ -6,7 +6,7 @@
 // 결과는 eval/out/(또는 --out <폴더>)에 JSON으로 남는다 → eval:report로 HTML 리포트.
 import { buildTextJudgmentRequest, readTextJudgmentAnswer } from '../src/text-judgment.ts';
 import { scoreText } from './score.ts';
-import { outDir, writeRecord, type CaseRun } from './results.ts';
+import { labelArg, outDir, writeRecord, type CaseRun } from './results.ts';
 import { failText, readSuite, suitePath } from './suite-file.ts';
 import { caseBundle, summarize, type TextSuite } from './text-cases.ts';
 
@@ -73,7 +73,7 @@ console.log(`형식 오류 ${pct(s.formatErrors, s.cases)} (통과선 2%)`);
 console.log(`답이 흔들린 사례 ${s.flips}/${suite.cases.length} (통과선 5%)`);
 console.log(`응답 p95 ${s.p95Ms ?? '-'}ms (통과선 10,000ms)`);
 const saved = writeRecord(out, {
-  suite: 'texts', model: model!, withContext, external: source.external, startedAt,
+  suite: 'texts', label: labelArg(args), model: model!, withContext, external: source.external, startedAt,
   cases: suite.cases.map((c) => ({ id: c.id, tag: source.external ? null : c.tag })), runs,
 });
 console.log(`결과 ${saved} — HTML 리포트: pnpm --filter @bv/judgment eval:report`);

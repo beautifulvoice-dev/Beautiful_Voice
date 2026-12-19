@@ -23,7 +23,7 @@ export interface RecordSummary {
 const ratio = (a: number, b: number) => (b === 0 ? null : a / b);
 
 export function recordLabel(r: EvalRecord): string {
-  return `${r.model} · ${r.suite === 'texts' ? '글' : '통화'} · 맥락 ${r.withContext ? '있음' : '없음'} · ${r.runs.length}번`;
+  return `${r.label ?? (r.suite === 'texts' ? '글' : '통화')} · ${r.model} · 맥락 ${r.withContext ? '있음' : '없음'} · ${r.runs.length}번`;
 }
 
 export function summarizeRecord(r: EvalRecord): RecordSummary {
@@ -103,10 +103,10 @@ function summaryTable(records: readonly EvalRecord[]): string {
     <tbody>${rows}</tbody></table>`;
 }
 
-function caseTable(records: readonly EvalRecord[]): string {
+function caseTable(records: readonly EvalRecord[], all: readonly EvalRecord[] = records): string {
   const ids: { id: string; tag: string | null }[] = [];
   for (const r of records) for (const c of r.cases) if (!ids.some((x) => x.id === c.id)) ids.push(c);
-  const head = records.map((r, i) => `<th title="${esc(recordLabel(r))}">실행 ${i + 1}</th>`).join('');
+  const head = records.map((r) => `<th title="${esc(recordLabel(r))}">실행 ${all.indexOf(r) + 1}</th>`).join('');
   const rows = ids.map(({ id, tag }) => {
     const cells = records.map((r) => {
       const c = caseResult(r, id);
@@ -133,39 +133,61 @@ function fieldBars(records: readonly EvalRecord[]): string {
   }).join('\n');
 }
 
-/** 결과 파일들 → HTML 문서 한 장. */
+const SUITES = [['texts', '글 판정'], ['calls', '통화 판정']] as const;
+
+/** 결과 파일들 → HTML 문서 한 장. 테마는 실험 관리 리포트 꼴(왼쪽 목차·청록 머리글·회색 표). */
 export function buildReport(records: readonly EvalRecord[], generatedAt: Date = new Date()): string {
   const external = records.some((r) => r.external);
+  const groups = SUITES.map(([suite, title]) => ({ suite, title, list: records.filter((r) => r.suite === suite) })).filter((g) => g.list.length > 0);
+  const toc = [['summary', '요약'], ...groups.map((g) => [`cases-${g.suite}`, `사례별 결과 · ${g.title}`]), ['fields', '어디서 틀렸나']]
+    .map(([id, name]) => `<li><a href="#${id}" target="_self">${esc(name!)}</a></li>`).join('');
+  const runList = records.map((r, i) => `<li>실행 ${i + 1} — ${esc(recordLabel(r))}</li>`).join('');
   return `<!DOCTYPE html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>에이전트 판정 평가 리포트</title>
 <style>
-  :root { --ink:#1f2328; --soft:#59636e; --line:#d8dee4; --pass:#1a7f37; --pass-bg:#dafbe1; --fail:#cf222e; --fail-bg:#ffebe9; --part-bg:#fff8c5; --na-bg:#f6f8fa; }
-  body { font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; color: var(--ink); margin: 0; padding: 24px; max-width: 1200px; }
-  h1 { font-size: 22px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 32px 0 8px; } h3 { font-size: 14px; margin: 16px 0 6px; }
-  small, .muted { color: var(--soft); font-weight: normal; }
-  .scroll { overflow-x: auto; } table { border-collapse: collapse; width: 100%; min-width: 720px; }
-  .summary th[scope=row], .cases th[scope=row] { min-width: 220px; } th, td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
-  thead th { background: var(--na-bg); font-size: 13px; }
-  .badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-weight: 600; }
-  .badge.pass { background: var(--pass-bg); color: var(--pass); } .badge.fail { background: var(--fail-bg); color: var(--fail); } .badge.na { background: var(--na-bg); color: var(--soft); }
-  .cell { text-align: center; font-weight: 600; white-space: nowrap; } .cell.pass { background: var(--pass-bg); } .cell.fail { background: var(--fail-bg); }
-  .cell.part { background: var(--part-bg); } .cell.na { background: var(--na-bg); color: var(--soft); }
-  .why { font-size: 11px; font-weight: normal; color: var(--soft); white-space: normal; }
-  .flip { font-size: 11px; color: var(--fail); } .tag { color: var(--soft); font-weight: normal; }
-  .bar-row { display: grid; grid-template-columns: 140px 1fr 40px; gap: 8px; align-items: center; margin: 3px 0; }
-  .bar { background: var(--na-bg); height: 12px; border-radius: 6px; overflow: hidden; } .bar span { display: block; height: 100%; background: var(--fail); }
-  .bar-n { text-align: right; color: var(--soft); } .note { background: var(--na-bg); padding: 8px 12px; border-radius: 6px; }
+  :root { --teal:#2882a0; --teal-ink:#147391; --teal-dark:#004664; --teal-bg:#cde6eb; --hover:#a3d0dc; --grid:#464646; --head:#dcdcdc; --zebra:#f0f0f0;
+    --pass:#1a7f37; --pass-bg:#dafbe1; --fail:#cf222e; --fail-bg:#ffebe9; --part-bg:#fff4c2; --soft:#5a5a5a; }
+  body { margin: 0; color: #000; background: #fff; font: 15px/1.45 'Segoe UI', 'Apple SD Gothic Neo', 'Noto Sans KR', Helvetica, sans-serif; }
+  #left { position: fixed; top: 0; left: 0; bottom: 0; width: 15em; background: var(--zebra); border-right: 1px solid var(--teal); padding: 0.8em; box-sizing: border-box; overflow-y: auto; }
+  #left h4 { margin: 0 0 6px; color: var(--teal-ink); border-bottom: 1px solid var(--teal); padding: 0 0 3px; font-size: 14px; }
+  #left ul { list-style: none; padding: 0 0 0 0.4em; margin: 0 0 14px; font-size: 12px; } #left li { margin: 3px 0; }
+  #left a { color: #000; text-decoration: none; } #left a:hover { text-decoration: underline; }
+  #content { margin-left: 15em; padding: 1em 1.4em 3em; }
+  h1 { color: var(--teal-dark); background: var(--teal-bg); border: 2px solid var(--teal); font-size: 21px; padding: 2px 8px; margin: 0 0 8px; }
+  h2 { color: var(--teal-ink); font-size: 19px; border-left: 8px solid var(--teal); border-bottom: 1px solid var(--teal); padding: 0 6px; margin: 28px 0 10px; }
+  h3 { color: var(--teal-ink); font-size: 16px; border-left: 4px solid var(--teal); border-bottom: 1px solid var(--teal); padding: 1px 6px 0; margin: 18px 0 8px; }
+  small, .muted { color: var(--soft); font-weight: normal; font-size: 12px; }
+  .note { border-left: 10px solid #ffb900; border-bottom: 1px solid #ffb900; background: #fff09b; padding: 4px 8px; font-size: 13px; }
+  .scroll { overflow-x: auto; padding: 0 12px 12px 0; }
+  table { border-collapse: collapse; border: 1px solid var(--grid); font-size: 10pt; box-shadow: 8px 8px 6px -6px #777; }
+  th, td { border: 1px solid var(--grid); padding: 3px 7px; text-align: left; vertical-align: top; }
+  thead th { background: var(--head); color: #1e1e1e; } tbody tr:nth-child(even) { background: var(--zebra); } tbody tr:hover { background: var(--hover); }
+  tbody th[scope=row] { font-weight: normal; min-width: 200px; }
+  .badge { display: inline-block; padding: 0 6px; font-weight: 600; } .badge.pass { color: var(--pass); } .badge.fail { color: var(--fail); } .badge.na { color: var(--soft); }
+  .badge.pass::before { content: "✓ "; } .badge.fail::before { content: "✗ "; }
+  td.cell { text-align: center; font-weight: 600; white-space: nowrap; } tbody tr td.cell.pass { background: var(--pass-bg); } tbody tr td.cell.fail { background: var(--fail-bg); }
+  tbody tr td.cell.part { background: var(--part-bg); } td.cell.na { color: var(--soft); }
+  .why { font-size: 11px; font-weight: normal; color: var(--soft); white-space: normal; } .flip { font-size: 11px; color: var(--fail); } .tag { color: var(--soft); }
+  .bar-row { display: grid; grid-template-columns: 150px minmax(120px, 420px) 40px; gap: 8px; align-items: center; margin: 2px 0; font-size: 13px; }
+  .bar { background: var(--zebra); border: 1px solid #bbb; height: 12px; } .bar span { display: block; height: 100%; background: var(--teal); }
+  .bar-n { text-align: right; color: var(--soft); }
+  footer { font-size: 11px; font-weight: bold; text-align: center; color: var(--soft); margin-top: 30px; }
+  @media (max-width: 800px) { #left { position: static; width: auto; border-right: 0; border-bottom: 1px solid var(--teal); } #content { margin-left: 0; } }
 </style></head><body>
+<div id="left"><h4>목차</h4><ul>${toc}</ul><h4>실행</h4><ul>${runList}</ul></div>
+<div id="content">
 <h1>에이전트 판정 평가 리포트</h1>
 <p class="muted">만든 시각 ${esc(kst(generatedAt))} · 실행 ${records.length}개 · 통과선은 설계 5-1</p>
-<p class="note">사례 id·${external ? '' : '태그·'}틀린 칸 이름·걸린 시간만 담았어요. 손님 글과 모델 답은 없어요.${external ? ' 실제(가명) 자료 결과가 있어 태그는 빼고 id만 보여요.' : ''}</p>
-<h2>요약</h2>
+<p class="note">사례 id·${external ? '' : '태그·'}틀린 칸 이름·걸린 시간만 담았어요. 손님 글과 모델 답은 없어요.${external ? ' 실제(가명) 자료 결과는 태그를 빼고 id만 보여요.' : ''}</p>
+<h2 id="summary">요약</h2>
 <div class="scroll">${summaryTable(records)}</div>
-<h2>사례별 결과 <small>맞은 횟수/돌린 횟수 · 칸에 마우스를 올리면 틀린 칸</small></h2>
-<div class="scroll">${caseTable(records)}</div>
-<h2>어디서 틀렸나 <small>틀린 칸 종류별 횟수</small></h2>
+${groups.map((g) => `<h2 id="cases-${g.suite}">사례별 결과 · ${g.title} <small>맞은 횟수/돌린 횟수 · 칸에 마우스를 올리면 틀린 칸</small></h2>
+<div class="scroll">${caseTable(g.list, records)}</div>`).join('\n')}
+<h2 id="fields">어디서 틀렸나 <small>틀린 칸 종류별 횟수</small></h2>
 ${fieldBars(records)}
+<footer>Beautiful Voice · 에이전트 판정 평가</footer>
+</div>
 </body></html>
 `;
 }

@@ -27,7 +27,8 @@ describe('평가 리포트', () => {
     assert.equal(s.formatErrors, 1 / 6);
     assert.equal(s.flips, 2, 't02(종류 틀림 → 형식 오류)·t03(정답 → refersTo 틀림)');
     assert.equal(s.p95Ms, 11000);
-    assert.equal(s.label, 'model-a · 글 · 맥락 있음 · 2번');
+    assert.equal(s.label, '글 · model-a · 맥락 있음 · 2번');
+    assert.equal(summarizeRecord(record({ label: '합성 글' })).label, '합성 글 · model-a · 맥락 있음 · 2번');
   });
 
   it('사례별: 맞은 횟수와 틀린 칸, 흔들림', () => {
@@ -51,13 +52,15 @@ describe('평가 리포트', () => {
     assert.ok(!html.includes('<script>') && html.includes('model-b&lt;script&gt;'));
     assert.ok(!html.includes('<b>합성</b>') && html.includes('&lt;b&gt;합성&lt;/b&gt;'));
     assert.match(html, /흔들림/);
+    assert.match(html, /<div id="left"><h4>목차<\/h4>/);
+    assert.ok(!html.includes('id="cases-calls"'), '통화 결과가 없으면 통화 절도 없음');
     assert.match(html, /<code>t09<\/code>.*?<td class="cell na">–<\/td><td class="cell pass"/s, '한쪽에만 있는 사례는 다른 쪽 칸이 빈칸');
   });
 
   it('실제(가명) 결과는 태그 없이 id만, 안내 문구도 바뀐다', () => {
     const html = buildReport([record({ external: true, cases: [{ id: 'r01', tag: null }],
       runs: [[{ id: 'r01', wrong: [], refersToWrong: null, ms: 1 }]] })]);
-    assert.match(html, /태그는 빼고 id만/);
+    assert.match(html, /태그를 빼고 id만/);
     assert.match(html, /<code>r01<\/code><\/th>/);
   });
 

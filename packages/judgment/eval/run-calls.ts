@@ -6,7 +6,7 @@
 // 결과는 eval/out/(또는 --out <폴더>)에 JSON으로 남는다 → eval:report로 HTML 리포트.
 import { buildCallJudgmentRequest, readJudgmentAnswer } from '../src/call-judgment.ts';
 import { scoreCall, type ExpectedAction } from './score.ts';
-import { outDir, writeRecord, type CaseRun } from './results.ts';
+import { labelArg, outDir, writeRecord, type CaseRun } from './results.ts';
 import { failText, readSuite, suitePath } from './suite-file.ts';
 
 interface EvalCall { id: string; tag: string; transcript: string[]; expect: ExpectedAction[] }
@@ -61,7 +61,7 @@ for (const call of suite.calls) {
 }
 console.log(`\n${model}: ${correct}/${suite.calls.length}`);
 const saved = writeRecord(out, {
-  suite: 'calls', model: model!, withContext: true, external: source.external, startedAt: runStartedAt,
+  suite: 'calls', label: labelArg(args), model: model!, withContext: true, external: source.external, startedAt: runStartedAt,
   cases: suite.calls.map((c) => ({ id: c.id, tag: source.external ? null : c.tag })), runs: [run],
 });
 console.log(`결과 ${saved} — HTML 리포트: pnpm --filter @bv/judgment eval:report`);

@@ -16,6 +16,8 @@ export interface CaseRun {
 
 export interface EvalRecord {
   suite: 'texts' | 'calls';
+  /** 리포트에 보일 세트 이름(예: "합성 글", "실제 통화"). --label로 준다. 없으면 "글"·"통화". */
+  label?: string;
   model: string;
   withContext: boolean;
   /** 실제(가명) 파일로 잰 결과인지. 그러면 cases의 tag는 null이다. */
@@ -35,6 +37,15 @@ export function outDir(args: readonly string[]): string {
   const given = args[at + 1];
   if (!given || given.startsWith('--')) throw new Error('--out 뒤에 폴더 경로를 주세요.');
   return given;
+}
+
+/** --label <이름>. 없으면 undefined. */
+export function labelArg(args: readonly string[]): string | undefined {
+  const at = args.indexOf('--label');
+  if (at < 0) return undefined;
+  const given = args[at + 1];
+  if (!given || given.startsWith('--')) throw new Error('--label 뒤에 이름을 주세요.');
+  return given.slice(0, 40);
 }
 
 /** 결과를 JSON으로 저장하고 경로를 돌려준다. 파일 이름은 묶음·모델·시각. */
