@@ -14,8 +14,10 @@
     "./text": "./src/text-judgment.ts",
     "./routing": "./src/routing.ts",
     "./when": "./src/when.ts",
+    "./naver-rules": "./src/naver-rules.ts",
     "./bundle": "./src/bundle.ts",
-    "./transcript": "./src/transcript.ts"
+    "./transcript": "./src/transcript.ts",
+    "./auto-apply": "./src/auto-apply.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

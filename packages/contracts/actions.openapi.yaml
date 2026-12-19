@@ -155,13 +155,44 @@ paths:
             application/vnd.beautifulvoice.envelope+json:
               schema: { $ref: '#/components/schemas/JsonFailure' }
         default: { $ref: '#/components/responses/NegotiatedError' }
+  /api/auto-applied:
+    get:
+      operationId: listAutoApplied
+      summary: 최근 자동 반영 — 수락 없이 들어간 네이버 예약과 네이버에서 끝난 취소 반영(최근 7일, #297 나4)
+      description: |
+        반영 시각(appliedAt) 내림차순·같으면 줄 id 내림차순. since는 이 시각 이후만(7일보다 앞이면 7일 전부터). 형식이 틀리면 422 since INVALID_VALUE.
+        원장이 수락해 생긴 예약은 넣지 않습니다(GET /api/appointments?revertible=true).
+      parameters:
+        - { in: query, name: since, schema: { type: string, format: date-time } }
+        - { in: query, name: cursor, schema: { type: string } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        '200':
+          description: 목록
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/AutoAppliedPage' } }
+            application/vnd.beautifulvoice.envelope+json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/JsonSuccess' }
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [autoApplied, nextCursor]
+                        properties:
+                          autoApplied: { type: array, items: { $ref: '#/components/schemas/AutoAppliedItem' } }
+                          nextCursor: { type: string, nullable: true }
+        default: { $ref: '#/components/responses/NegotiatedError' }
   /api/undo/{id}:
     parameters:
       - { in: path, name: id, required: true, schema: { $ref: '#/components/schemas/Id' }, description: Tier 1 자동 반영 원복 기록 ID(undoId) }
     post:
       operationId: undoTier1Action
-      summary: AI가 바로 반영한 일(Tier 1) 되돌리기 — 계약만 동결, 서버 구현은 AI 자동 반영과 함께(Sprint 2)
+      summary: AI가 바로 반영한 일(Tier 1) 되돌리기 — 지금은 네이버 자동 등록 예약(undoId = 예약 id, #297 나4)
       description: |
+        판정은 PATCH status voided와 같습니다: 이미 되돌림 ALREADY_UNDONE · 대상 아님 NOT_REVERTIBLE · 그사이 바뀜 TARGET_CHANGED · 24시간 지남 EXPIRED.
+        네이버에서는 취소하지 않습니다(naverStillBooked true). 대기 중인 손님 묻기 카드는 닫습니다.
         본문은 없습니다. 원복할 내용·버전은 서버 기록으로 검사합니다. 예약 원복 때 연결된 scheduled 사전 안내 문자도 함께 취소합니다.
         그사이 후속 변경·문자 송신 확보 등으로 안전하게 되돌릴 수 없으면 아무것도 바꾸지 않고 409 UNDO_BLOCKED입니다.
       parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
@@ -861,10 +892,33 @@ components:
         excludedInstrumentChanged: 1
     UndoResult:
       type: object
-      required: [undoId, outcome]
+      required: [undoId, outcome, naverStillBooked]
       properties:
         undoId: { $ref: '#/components/schemas/Id' }
         outcome: { type: string, enum: [undone] }
+        naverStillBooked: { type: boolean, description: 네이버 자동 등록을 되돌렸으면 true — 캘린더에서만 무효이고 네이버 예약은 그대로(DEC-213) }
+    AutoAppliedItem:
+      type: object
+      required: [undoId, appointmentId, appointmentVersion, kind, customerName, customerLinked, startAt, previousStartAt, menuName, appliedAt, revertibleUntil, customerLinkCardId]
+      properties:
+        undoId: { allOf: [{ $ref: '#/components/schemas/Id' }], nullable: true, description: 'POST /api/undo/{id}에 넣는 값. 취소 반영 줄은 null' }
+        appointmentId: { $ref: '#/components/schemas/Id' }
+        appointmentVersion: { $ref: '#/components/schemas/Version' }
+        kind: { type: string, enum: [naver_confirmed, naver_cancelled] }
+        customerName: { type: string, nullable: true, description: 고객을 정했으면 고객 이름, 아니면 알림 속 이름 }
+        customerLinked: { type: boolean }
+        startAt: { type: string, format: date-time }
+        previousStartAt: { type: string, format: date-time, nullable: true, description: 지금은 늘 null(변경은 카드로 묻는다) }
+        menuName: { type: string, nullable: true }
+        appliedAt: { type: string, format: date-time }
+        revertibleUntil: { type: string, format: date-time, nullable: true, description: 이 시각 전까지 되돌릴 수 있음. 지났거나 예정이 아니거나 취소 반영이면 null }
+        customerLinkCardId: { allOf: [{ $ref: '#/components/schemas/Id' }], nullable: true, description: 대기 중인 손님 묻기 카드 }
+    AutoAppliedPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/AutoAppliedItem' } }
+        nextCursor: { type: string, nullable: true }
     UndoBlocked:
       allOf:
         - { $ref: '#/components/schemas/Error' }
@@ -875,7 +929,7 @@ components:
               type: object
               required: [reason]
               properties:
-                reason: { type: string, enum: [TARGET_CHANGED, SMS_CLAIMED, ALREADY_UNDONE] }
+                reason: { type: string, enum: [TARGET_CHANGED, SMS_CLAIMED, ALREADY_UNDONE, NOT_REVERTIBLE, EXPIRED] }
       example: { code: UNDO_BLOCKED, message: 그사이 내용이 바뀌어 되돌릴 수 없어요., details: { reason: TARGET_CHANGED } }
     # ── S05 예약·문의 카드(M5-F1·F2·F5·F6·F11). 웹 가정(apps/web features/cards/api.ts)과 같은 모양 ──
     CardChannel:
@@ -924,9 +978,10 @@ components:
       allOf:
         - { $ref: '#/components/schemas/CardBase' }
         - type: object
-          required: [kind, startAt, durationMin, menu, menuCheck, menuText, timeCheck, warnings, quickAcceptable]
+          required: [kind, startAt, durationMin, menu, menuCheck, menuText, timeCheck, warnings, quickAcceptable, pastVisit]
           properties:
             kind: { type: string, enum: [booking_registration] }
+            pastVisit: { type: boolean, description: '"다녀간 예약"(AC-AGT-23) — 통화로 합의한 시각이 이미 지났습니다. expiresAt은 받은 뒤 48시간, 수락하면 지난 예약으로 기록하고 확정 문자는 보내지 않습니다(confirmationSms.reason turned_off). quickAcceptable은 false' }
             quickAcceptable: { type: boolean, description: '폰 알림에서 바로 [수락]을 보여 줘도 되는지(서버 판정, 목록 시점). 수락 때 다시 판정합니다' }
             menuCheck: { type: boolean, description: '"메뉴 확인" 표시(D-155) — 포함·첫 낱말로 맞췄거나 못 맞춘 메뉴. 깨끗한 카드가 아닙니다(CARD_NOT_CLEAN MENU_CHECK)' }
             menuText: { type: string, nullable: true, description: '연락에 적힌 시술명 그대로(D-155). menu가 null이고 menuCheck면 이 이름으로 "메뉴 확인"을 보여 줍니다. 시술명이 없으면 null(빈 칸)' }

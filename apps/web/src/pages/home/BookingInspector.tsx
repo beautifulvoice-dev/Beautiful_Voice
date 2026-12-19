@@ -31,13 +31,13 @@ function useMinuteClock(): number {
   return now;
 }
 
-/** 홈 목록의 예약·문의 카드 한 줄. */
 
 export function CustomerDeclinedBadge({ card }: { card: HomeCard }) {
   if (!('customerDeclined' in card) || card.customerDeclined !== true) return null;
   return <Badge.Root tone="critical" variant="weak" size="medium"><Badge.Label>손님이 거절함</Badge.Label></Badge.Root>;
 }
 
+/** 홈 목록의 예약·문의 카드 한 줄. */
 export function HomeCardRow({ card }: { card: HomeCard }) {
   const status = card.kind !== 'booking_registration' ? card.summary
     : card.timeCheck ? '날짜를 확인해 주세요'

@@ -149,7 +149,7 @@ export function ChangeCancelInspector({ card, api, pending, conflict, onAccept, 
                   </label>}
                 </section>}
                 <label className="flex min-h-11 items-center gap-2 text-sm">
-                  <input type="checkbox" checked={sendSms} onChange={(event) => setSendSms(event.target.checked)} /> 확정 문자 보내기
+                  <input type="checkbox" checked={sendSms} onChange={(event) => setSendSms(event.target.checked)} /> {change ? '확정 문자 보내기' : '취소 문자 보내기'}
                 </label>
                 {nextAt && warnings.length > 0 && <ul className="text-sm">{warnings.map((warning) =>
                   <li key={warning.code}>{warningText(warning, { data: { appointments: [], blocks: [], businessHours: null }, startAt: nextAt })}</li>)}</ul>}

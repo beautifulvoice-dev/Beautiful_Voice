@@ -132,6 +132,30 @@ export class AppointmentM1Service {
   ): Promise<AppointmentSaved> {
     if (!UUID.test(id)) throw appointmentNotFound();
     const { version, status } = readStatusInput(input, options.revert !== undefined);
+    const warnings = await this.applyStatus(client, shopId, id, version, status, options);
+    return saved(await this.find(client, shopId, id), warnings);
+  }
+
+  /**
+   * A8 네이버에서 끝난 취소 반영(N-R10). setStatus와 같은 전이·사전 안내 정리를 하되, 응답 모양(고객 있는 예약)을 만들지 않는다 —
+   * 손님을 아직 못 정한 네이버 예약(customer_id 없음)도 취소할 수 있게.
+   */
+  async cancelFromNaver(client: PoolClient, shopId: string, id: string, version: number): Promise<void> {
+    await this.applyStatus(client, shopId, id, version, 'cancelled', {});
+  }
+
+  /**
+   * #297 나4 자동 반영 되돌리기(POST /api/undo/{id}). PATCH status voided와 같은 판정(UNDO_BLOCKED)·문자 정리(settleSms).
+   * 응답 모양을 만들지 않아 손님을 못 정한 네이버 예약도 되돌린다.
+   */
+  async revertAutoApplied(client: PoolClient, shopId: string, id: string, version: number, settleSms: SettleRevertSms): Promise<BookingWarning[]> {
+    return this.applyStatus(client, shopId, id, version, 'voided', { revert: { settleSms } });
+  }
+
+  private async applyStatus(
+    client: PoolClient, shopId: string, id: string, version: number, status: AppointmentStatus,
+    options: { revert?: { settleSms: SettleRevertSms } },
+  ): Promise<BookingWarning[]> {
     await lockShopWrites(client, shopId);
     const cardId = status !== 'scheduled' ? await lockPendingCompletion(client, shopId, id) : undefined;
     const current = await loadCurrent(client, shopId, id, true);
@@ -157,19 +181,20 @@ export class AppointmentM1Service {
     // 사전 안내는 완료면 취소, 그 밖(되돌리기 포함)이면 지금 상태로 다시 맞춘다(#135, §5.3-3).
     if (status !== 'completed') await syncPreVisit(client, shopId, id);
     else await cancelPreVisit(client, shopId, id);
-    return saved(await this.find(client, shopId, id), warnings);
+    return warnings;
   }
 
   /**
    * source는 서버가 정한 출처(M12-R8, 설계 22 D8). 만든 뒤에는 바꾸지 않는다(D3).
    * revertible: 카드 수락·바로 반영 경로만 켠다 — 등록 때 DB 시각 + 24시간을 되돌리기 기한으로 남긴다(D-118, 설계 24 D4).
+   * autoAppliedContactId: 수락 없이 넣는 바로 반영(M11)의 근거 연락. auto_applied_at을 함께 채운다 — 출처·고객·되돌리기 조건은 DB가 지킨다(059·067).
    * 본문에 sendConfirmation이 있으면(손 입력, M7-F2·D-34) 같은 트랜잭션에서 등록 확정 문자를 잡거나 건너뛴 이유를 남긴다.
    * 사전 안내를 먼저 맞춰야 "사전 안내가 30분 안에 나감"(M7-R4)을 본다. 카드 수락 경로는 본문 없이 엔진을 직접 부른다.
    * ASSUMPTION: 본문에 sendConfirmation이 없으면 확정 문자를 만들지 않는다 — 스위치를 모르는 옛 화면·앱이 갑자기 문자를 보내지 않게.
    */
   async create(
     client: PoolClient, shopId: string, input: unknown, source: SourceChannel, aiAppliedAt: Date | null = null,
-    options: { revertible?: boolean } = {},
+    options: { revertible?: boolean; autoAppliedContactId?: string } = {},
   ): Promise<AppointmentSaved> {
     const { values, sendConfirmation } = readInput(input, 'create');
     // 업무 조회 전에 매장 쓰기 잠금 — 차단 등록과 순서를 맞춘다(Q3). 이후 조회는 먼저 커밋된 예약·차단을 본다.
@@ -179,17 +204,50 @@ export class AppointmentM1Service {
     const { rows: [row] } = await client.query<{ id: string }>(
       `INSERT INTO crm.appointment
          (shop_id, customer_id, menu_id, staff_id, start_at, duration_min, cleanup_min, memo, menu_name_snapshot, created_source,
-          revertible_until)
+          revertible_until, auto_applied_at, auto_applied_contact_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (SELECT m.name FROM crm.menu m WHERE m.shop_id = $1 AND m.id = $3), $9,
-               CASE WHEN $10::boolean THEN clock_timestamp() + interval '24 hours' END)
+               CASE WHEN $10::boolean THEN clock_timestamp() + interval '24 hours' END,
+               CASE WHEN $11::uuid IS NOT NULL THEN clock_timestamp() END, $11::uuid)
        RETURNING id`,
       [shopId, next.customerId, next.menuId, next.staffId, next.start, next.durationMin, next.cleanupMin, next.memo, source,
-        options.revertible === true]);
+        options.revertible === true, options.autoAppliedContactId ?? null]);
     await syncPreVisit(client, shopId, row!.id, aiAppliedAt);
     await syncNaverTarget(client, shopId, { kind: 'appointment', id: row!.id });
     const confirmationSms = sendConfirmation === null ? undefined
       : await planBookingConfirmation(client, shopId, row!.id, { send: sendConfirmation, aiAppliedAt });
     return saved(await this.find(client, shopId, row!.id), warnings, confirmationSms);
+  }
+
+  /**
+   * A8 네이버 확정 자동 등록(N-R4·N-R6·N-R8, 059). 고객 없이 알림 속 이름(guest_name)만 가진 예약을 넣는다.
+   * 손 입력과 같은 매장 쓰기 잠금·겹침 판정. 예약·차단과 겹치면 넣지 않는다(→ 카드). 영업시간 밖·휴무는 넣고 경고(DEC-212).
+   * 확정 문자·사전 안내는 없다(N-R7 — 손님이 정해져 번호가 생길 때 잡는다). 24시간 되돌리기(N-R8).
+   * 같은 열쇠의 살아 있는 예약이 있으면 넣지 않는다(059 UNIQUE, 겹침 판정보다 먼저).
+   */
+  async createNaverGuest(
+    client: PoolClient, shopId: string,
+    input: { start: Date; durationMin: number; menuId: string | null; guestName: string; bookingKey: Buffer; contactId: string },
+  ): Promise<{ status: 'created'; id: string; warnings: BookingWarning[] } | { status: 'duplicate' | 'overlap' | 'staff_required' }> {
+    await lockShopWrites(client, shopId);
+    const { rowCount: dup } = await client.query(`
+      SELECT 1 FROM crm.appointment WHERE shop_id = $1 AND naver_booking_key = $2 AND status NOT IN ('voided', 'cancelled')`,
+    [shopId, input.bookingKey]);
+    if (dup) return { status: 'duplicate' };
+    const { rows: [shop] } = await client.query<{ require_staff_selection: boolean }>(
+      'SELECT require_staff_selection FROM crm.shop WHERE id = $1', [shopId]);
+    if (shop?.require_staff_selection) return { status: 'staff_required' };
+    const next: Fields = { customerId: '', menuId: input.menuId, staffId: null, start: input.start, durationMin: input.durationMin, cleanupMin: 0, memo: null };
+    const warnings = await judge(client, shopId, next, { hours: true, overlap: true });
+    if (warnings.some((w) => w.code === 'OVERLAP_APPOINTMENT' || w.code === 'OVERLAP_BLOCK')) return { status: 'overlap' };
+    const { rows: [row] } = await client.query<{ id: string }>(
+      `INSERT INTO crm.appointment
+         (shop_id, customer_id, menu_id, staff_id, start_at, duration_min, cleanup_min, memo, menu_name_snapshot, created_source,
+          revertible_until, naver_booking_key, auto_applied_at, auto_applied_contact_id, guest_name)
+       VALUES ($1, NULL, $2, NULL, $3, $4, 0, NULL, (SELECT m.name FROM crm.menu m WHERE m.shop_id = $1 AND m.id = $2), 'naver',
+               clock_timestamp() + interval '24 hours', $5, clock_timestamp(), $6, $7)
+       RETURNING id`,
+      [shopId, input.menuId, input.start, input.durationMin, input.bookingKey, input.contactId, input.guestName]);
+    return { status: 'created', id: row!.id, warnings };
   }
 
   /**

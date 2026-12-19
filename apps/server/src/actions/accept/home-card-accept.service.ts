@@ -223,8 +223,10 @@ export class HomeCardAcceptService {
       customerId: customer.id, menuId: plan.menuId, staffId: null, startAt: plan.startAt, durationMin, cleanupMin, memo: plan.memo,
     }, source, null, { revertible: true });
     // 원장이 확인한 카드라 AI 바로 반영의 10분 늦춤(D-35)은 걸지 않는다. 밤이면 08:00(S5-R4).
+    // 다녀간 예약은 기록으로만 남기고 문자를 보내지 않는다(AC-AGT-23) — 스위치와 상관없이 turned_off.
+    const pastVisit = (card.payload as { pastVisit?: boolean }).pastVisit === true;
     const confirmationSms = await planBookingConfirmation(client, shopId, saved.id, {
-      send: plan.sendConfirmation, omitCustomerName: plan.nameCleared,
+      send: plan.sendConfirmation && !pastVisit, omitCustomerName: plan.nameCleared,
     });
     return {
       appointmentId: saved.id, appointmentVersion: saved.version, customerId: customer.id,

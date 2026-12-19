@@ -233,11 +233,37 @@ export interface ResolveBatchResult {
 export interface UndoResult {
   undoId: string;
   outcome: 'undone';
+  /** 네이버 자동 등록을 되돌렸으면 true — 캘린더에서만 무효이고 네이버 예약은 그대로다(DEC-213). 화면이 안내한다. */
+  naverStillBooked: boolean;
 }
 
 export type UndoBlocked = ErrorResponse<'UNDO_BLOCKED'> & {
-  details: { reason: 'TARGET_CHANGED' | 'SMS_CLAIMED' | 'ALREADY_UNDONE' };
+  /** NOT_REVERTIBLE 대상 아님 · EXPIRED 24시간 지남(PATCH status voided와 같은 판정) */
+  details: { reason: 'TARGET_CHANGED' | 'SMS_CLAIMED' | 'ALREADY_UNDONE' | 'NOT_REVERTIBLE' | 'EXPIRED' };
 };
+
+/** GET /api/auto-applied — 수락 없이 들어간 네이버 예약·네이버에서 끝난 취소 반영(최근 7일, 반영 시각 내림차순, #297 나4). */
+export interface AutoAppliedItem {
+  /** POST /api/undo/{id}에 넣는 값. 취소 반영 줄은 되돌릴 수 없어 null(D-162). */
+  undoId: string | null;
+  appointmentId: string;
+  appointmentVersion: number;
+  kind: 'naver_confirmed' | 'naver_cancelled';
+  /** 고객을 정했으면 고객 이름, 아니면 알림 속 이름. */
+  customerName: string | null;
+  customerLinked: boolean;
+  startAt: string;
+  /** 변경 반영 자리. 지금은 늘 null(변경은 카드로 묻는다). */
+  previousStartAt: string | null;
+  menuName: string | null;
+  appliedAt: string;
+  /** 이 시각 전까지 되돌릴 수 있다. 지났거나 예정 상태가 아니거나 취소 반영이면 null. */
+  revertibleUntil: string | null;
+  /** 누구인지 묻는 카드(customer_link)가 대기 중이면 그 카드 id. */
+  customerLinkCardId: string | null;
+}
+
+export type AutoAppliedPage = Page<AutoAppliedItem>;
 
 // ── S05 예약·문의 카드(M5-F1·F2·F5·F6·F11). 웹 가정(apps/web features/cards/api.ts)과 같은 모양 ──
 
@@ -290,6 +316,8 @@ export interface BookingCard extends CardBase {
   menuCheck: boolean;
   /** 연락에 적힌 시술명 그대로(D-155). 시술명이 없으면 null. */
   menuText: string | null;
+  /** "다녀간 예약"(AC-AGT-23) — 통화로 합의한 시각이 이미 지났다. 받은 뒤 48시간 만료, 수락하면 문자 없이 기록. */
+  pastVisit: boolean;
 }
 
 export interface InquiryCard extends CardBase {
