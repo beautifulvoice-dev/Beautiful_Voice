@@ -308,4 +308,22 @@ describe('집기', () => {
     assert.equal((await worker(llm).runShop(shop)).lost, 1);
     assert.equal((await row(id)).structured, null);
   });
+
+  it('#325 리뷰: 모델을 부르는 사이 내 임대가 끝나 다른 작업자가 다시 잡으면, 늦게 돌아온 나는 저장도 실패 처리도 하지 않는다', async () => {
+    const saved = await contact({ occurred_at: hoursAgo(2), raw_text: '내일 3시 될까요?' });
+    const failing = await contact({ occurred_at: hoursAgo(1), raw_text: '모레 4시는요?' });
+    const taken = {};
+    const llm = { complete: async (request) => {
+      const id = JSON.stringify(request).includes('모레') ? failing : saved;
+      taken[id] = (await admin.query("UPDATE crm.inbound_contact SET lease_until = now() + interval '7 minutes' WHERE id = $1 RETURNING lease_until::text AS t", [id])).rows[0].t;
+      if (id === failing) throw new LlmUnavailableError('timeout');
+      return { text: JSON.stringify({ ruleVersion: request.ruleVersion, threadState: 'open', actions: [action({})] }), model: 'fake', fallback: false, latencyMs: 1, inputTokens: null, outputTokens: null };
+    } };
+    const summary = await worker(llm).runShop(shop);
+    assert.deepEqual([summary.picked, summary.judged, summary.retried, summary.lost], [2, 0, 0, 2]);
+    for (const id of [saved, failing]) {
+      const r = (await admin.query('SELECT status, structured, judge_attempts, lease_until::text AS t FROM crm.inbound_contact WHERE id = $1', [id])).rows[0];
+      assert.deepEqual([r.status, r.structured, r.judge_attempts, r.t], ['received', null, 0, taken[id]], 'B의 임대·상태는 그대로');
+    }
+  });
 });

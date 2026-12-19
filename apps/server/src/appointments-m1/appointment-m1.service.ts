@@ -8,6 +8,7 @@ import type { Closure, Interval, ShopHours } from '@bv/scheduling/booking';
 import { appointmentWarnings, CLEANUP_RANGE, DURATION_RANGE, minutesWithin, occupancyOf, type OccupyingAppointment } from '@bv/scheduling/warnings';
 import { Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
+import { syncNaverTarget } from '../naver/naver-planner';
 import { activeBlocksIn, blockedByOf } from '../calendar-blocks/block-queries';
 import { ApiError } from '../common/api-error';
 import { readCalendarRange } from '../common/calendar-range';
@@ -171,6 +172,7 @@ export class AppointmentM1Service {
     const warnings = change.needsOverlapCheck
       ? await judge(client, shopId, toFields(current), { hours: false, overlap: true, excludeId: id }) : [];
     await client.query('UPDATE crm.appointment SET status = $3 WHERE shop_id = $1 AND id = $2', [shopId, id, status]);
+    await syncNaverTarget(client, shopId, { kind: 'appointment', id }, { previousStart: current.start_at });
     if (cardId && current.status === 'scheduled') await dismissPendingCompletion(client, shopId, cardId, 'status_changed');
     // 관리 완료에서 벗어나면 승인 카드·회차·대기 사후 문자를 정산하고, 남은 차감·이미 나간 문자를 경고로 알린다(§5.3).
     if (current.status === 'completed') warnings.push(...await revertCompletedCycle(client, shopId, id));
@@ -185,13 +187,14 @@ export class AppointmentM1Service {
   /**
    * source는 서버가 정한 출처(M12-R8, 설계 22 D8). 만든 뒤에는 바꾸지 않는다(D3).
    * revertible: 카드 수락·바로 반영 경로만 켠다 — 등록 때 DB 시각 + 24시간을 되돌리기 기한으로 남긴다(D-118, 설계 24 D4).
+   * autoAppliedContactId: 수락 없이 넣는 바로 반영(M11)의 근거 연락. auto_applied_at을 함께 채운다 — 출처·고객·되돌리기 조건은 DB가 지킨다(059·067).
    * 본문에 sendConfirmation이 있으면(손 입력, M7-F2·D-34) 같은 트랜잭션에서 등록 확정 문자를 잡거나 건너뛴 이유를 남긴다.
    * 사전 안내를 먼저 맞춰야 "사전 안내가 30분 안에 나감"(M7-R4)을 본다. 카드 수락 경로는 본문 없이 엔진을 직접 부른다.
    * ASSUMPTION: 본문에 sendConfirmation이 없으면 확정 문자를 만들지 않는다 — 스위치를 모르는 옛 화면·앱이 갑자기 문자를 보내지 않게.
    */
   async create(
     client: PoolClient, shopId: string, input: unknown, source: SourceChannel, aiAppliedAt: Date | null = null,
-    options: { revertible?: boolean } = {},
+    options: { revertible?: boolean; autoAppliedContactId?: string } = {},
   ): Promise<AppointmentSaved> {
     const { values, sendConfirmation } = readInput(input, 'create');
     // 업무 조회 전에 매장 쓰기 잠금 — 차단 등록과 순서를 맞춘다(Q3). 이후 조회는 먼저 커밋된 예약·차단을 본다.
@@ -201,13 +204,15 @@ export class AppointmentM1Service {
     const { rows: [row] } = await client.query<{ id: string }>(
       `INSERT INTO crm.appointment
          (shop_id, customer_id, menu_id, staff_id, start_at, duration_min, cleanup_min, memo, menu_name_snapshot, created_source,
-          revertible_until)
+          revertible_until, auto_applied_at, auto_applied_contact_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (SELECT m.name FROM crm.menu m WHERE m.shop_id = $1 AND m.id = $3), $9,
-               CASE WHEN $10::boolean THEN clock_timestamp() + interval '24 hours' END)
+               CASE WHEN $10::boolean THEN clock_timestamp() + interval '24 hours' END,
+               CASE WHEN $11::uuid IS NOT NULL THEN clock_timestamp() END, $11::uuid)
        RETURNING id`,
       [shopId, next.customerId, next.menuId, next.staffId, next.start, next.durationMin, next.cleanupMin, next.memo, source,
-        options.revertible === true]);
+        options.revertible === true, options.autoAppliedContactId ?? null]);
     await syncPreVisit(client, shopId, row!.id, aiAppliedAt);
+    await syncNaverTarget(client, shopId, { kind: 'appointment', id: row!.id });
     const confirmationSms = sendConfirmation === null ? undefined
       : await planBookingConfirmation(client, shopId, row!.id, { send: sendConfirmation, aiAppliedAt });
     return saved(await this.find(client, shopId, row!.id), warnings, confirmationSms);
@@ -269,6 +274,7 @@ export class AppointmentM1Service {
       await client.query(
         `UPDATE crm.appointment SET ${columns.join(', ')} WHERE shop_id = $1 AND id = $2`,
         [shopId, id, ...changed.map((k) => after[k])]);
+      await syncNaverTarget(client, shopId, { kind: 'appointment', id }, { previousStart: current.start_at });
       if (cardId && changed.some((field) => COMPLETION_FIELDS.includes(field))) {
         await dismissPendingCompletion(client, shopId, cardId, 'rescheduled');
       }

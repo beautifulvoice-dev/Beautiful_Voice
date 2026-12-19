@@ -80,7 +80,7 @@ export function createHttpSettingsApi(http: Http): SettingsApi {
     putShopInfo: (info, o) => mapped(http.send<ShopInfo>('PUT', settings('shop-info'), { envelope: shopInfoData, body: info, ...key(o) })),
     getAppointmentRules: () => mapped(http.get<AppointmentRules>(settings('appointment-rules'), { envelope: rulesData })),
     saveAppointmentRules: (rules, o) =>
-      mapped(http.send<AppointmentRules>('PUT', settings('appointment-rules'), { envelope: rulesData, body: { requireStaffSelection: rules.requireStaffSelection }, ...key(o) })),
+      mapped(http.send<AppointmentRules>('PUT', settings('appointment-rules'), { envelope: rulesData, body: rules, ...key(o) })),
     async listClosures() {
       return (await mapped(http.get<{ items: Closure[] }>(sessionPath('closures'), { envelope: listOf('closures') }))).items;
     },
