@@ -64,6 +64,8 @@ export class JudgeWorker {
         SELECT id FROM crm.inbound_contact
          WHERE shop_id = $1 AND erased_at IS NULL
            AND ((status = 'received' AND channel IN ('sms', 'kakao', 'naver_talktalk')) OR (status = 'transcribed' AND channel = 'call'))
+           -- 첫 수신 뒤 72시간이 지난 글은 말소 대상이다 — 지워지기 전이라도 모델에 보내지 않는다(AC-PRV-4).
+           AND received_at > $2::timestamptz - interval '72 hours'
            AND (lease_until IS NULL OR lease_until < $2) AND (next_attempt_at IS NULL OR next_attempt_at <= $2)
            AND (channel <> 'kakao' OR direction = 'outbound' OR bundle_id = id)
          ORDER BY occurred_at, id LIMIT ${PICK_LIMIT} FOR UPDATE SKIP LOCKED)
@@ -212,7 +214,7 @@ export class JudgeWorker {
   private async stillLeased(client: PoolClient, shopId: string, lease: Lease): Promise<boolean> {
     const { rowCount } = await client.query(`
       SELECT 1 FROM crm.inbound_contact WHERE shop_id = $1 AND id = $2 AND status IN ('received', 'transcribed') AND erased_at IS NULL
-         AND lease_until = $3::timestamptz FOR UPDATE`, [shopId, lease.id, lease.token]);
+         AND received_at > $4::timestamptz - interval '72 hours' AND lease_until = $3::timestamptz FOR UPDATE`, [shopId, lease.id, lease.token, this.now()]);
     return rowCount === 1;
   }
 
