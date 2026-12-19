@@ -41,10 +41,10 @@ beforeEach(async () => {
 });
 
 /** 받아쓰기가 끝난 통화 한 건을 넣고 판정 작업자를 한 번 돌린다. */
-async function judgeCall({ phone = KNOWN, agreement = 'agreed', minutesAgo = 3 } = {}) {
-  const { rows: [{ id }] } = await admin.query(`INSERT INTO crm.inbound_contact (shop_id, client_contact_id, channel, occurred_at, counterpart_phone, file_key, duration_ms, direction, capture_path, transcript, status)
-    VALUES ($1, $2, 'call', now() - make_interval(mins => $4), $3, 'recordings/synthetic/a', 60000, 'inbound', 'recording', '손님: 내일 3시 돼요?\n원장: 네 내일 3시로 잡아 드릴게요.', 'transcribed') RETURNING id`,
-  [shop, randomUUID(), phone, minutesAgo]);
+async function judgeCall({ phone = KNOWN, agreement = 'agreed', minutesAgo = 3, confidence = 0.95 } = {}) {
+  const { rows: [{ id }] } = await admin.query(`INSERT INTO crm.inbound_contact (shop_id, client_contact_id, channel, occurred_at, counterpart_phone, file_key, duration_ms, direction, capture_path, transcript, transcript_confidence, status)
+    VALUES ($1, $2, 'call', now() - make_interval(mins => $4), $3, 'recordings/synthetic/a', 60000, 'inbound', 'recording', '손님: 내일 3시 돼요?\n원장: 네 내일 3시로 잡아 드릴게요.', $5, 'transcribed') RETURNING id`,
+  [shop, randomUUID(), phone, minutesAgo, confidence]);
   // "내일"은 통화 시각 기준이다 — 한국 자정 무렵에 돌면 30분 전 통화의 내일이 지금의 내일과 다르다(CI 15시 UTC = 0시 KST).
   const callTomorrow = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date(Date.now() - minutesAgo * 60_000 + DAY));
   const action = { key: 'a1', kind: 'booking_create', summary: '통화로 내일 3시 예약', nameHint: null, whenText: '내일 3시', date: callTomorrow,
@@ -97,6 +97,15 @@ describe('통화 합의 바로 반영', () => {
     await judgeCall({ minutesAgo: -5 });
     assert.deepEqual([(await appointments()).length, await cards()], [0, ['booking_registration']], '받은 시각보다 5분 뒤로 적힌 통화');
     assert.deepEqual((await autoEvents()).map(([result, reason]) => [result, reason]), [['skipped', 'delayed'], ['skipped', 'clock_skew']]);
+  });
+
+  it('받아쓰기 신뢰도가 없거나 기준 미만이면 예약 없이 등록 카드(ADR-0002, #327 리뷰)', async () => {
+    await judgeCall({ confidence: null });
+    assert.deepEqual([(await appointments()).length, await cards()], [0, ['booking_registration']], '신뢰도 없음');
+    await admin.query('DELETE FROM crm.action_cards WHERE shop_id = $1', [shop]);
+    await judgeCall({ confidence: 0.5 });
+    assert.deepEqual([(await appointments()).length, await cards()], [0, ['booking_registration']], '기준 미만');
+    assert.deepEqual((await autoEvents()).map(([result, reason]) => [result, reason]), [['skipped', 'low_confidence'], ['skipped', 'low_confidence']]);
   });
 
   it('명단에 없는 번호·합의 전·담당자 필수 매장은 카드', async () => {

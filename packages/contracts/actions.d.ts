@@ -151,6 +151,8 @@ export interface CardVersionRequest {
 
 export interface DismissRequest extends CardVersionRequest {
   mode: 'soft';
+  /** 홈 카드(등록·문의·변경·취소)를 치운 이유(A7, #111-5). 완료 카드에는 보내지 않는다(422 NOT_ALLOWED). */
+  reason?: 'already_handled' | 'wrong_content' | 'not_booking';
 }
 
 export interface DismissingResult {
