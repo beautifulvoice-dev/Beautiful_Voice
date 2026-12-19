@@ -18,6 +18,7 @@ import {
 } from './booking-accept-rules';
 import { DEFAULT_DURATION_MIN, type HomeCardPayload } from '../home-cards';
 import { isChangeCancelKind, settleChangeCancel, type ChangeCancelPayload } from '../change-cancel-cards';
+import { learnMenuAlias } from './menu-alias';
 
 /*
  * S05 예약 등록 카드 수락(M5-F2)·미리 보기, 문의 카드 완료(M5-R10). 계약 actions.openapi.yaml /accept·/preview·/reply.
@@ -223,6 +224,9 @@ export class HomeCardAcceptService {
       customerId: customer.id, menuId: plan.menuId, staffId: null, startAt: plan.startAt, durationMin, cleanupMin, memo: plan.memo,
     }, source, null, { revertible: true });
     // 원장이 확인한 카드라 AI 바로 반영의 10분 늦춤(D-35)은 걸지 않는다. 밤이면 08:00(S5-R4).
+    // M4-R13: "메뉴 확인" 카드에서 원장이 고른 메뉴를 적힌 시술명의 별칭으로 기억한다(미리 보기는 저장점에서 되돌린다).
+    const written = card.payload as { menuCheck?: boolean; menuText?: string | null };
+    if (written.menuCheck && written.menuText && plan.menuId !== null) await learnMenuAlias(client, shopId, plan.menuId, written.menuText);
     // 다녀간 예약은 기록으로만 남기고 문자를 보내지 않는다(AC-AGT-23) — 스위치와 상관없이 turned_off.
     const pastVisit = (card.payload as { pastVisit?: boolean }).pastVisit === true;
     const confirmationSms = await planBookingConfirmation(client, shopId, saved.id, {
