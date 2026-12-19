@@ -71,10 +71,26 @@ describe('ChatTranscriber', () => {
     assert.equal(audioFormat(null), 'm4a');
   });
 
-  it('설정: BV_STT_*가 먼저, 비면 BV_LLM_* 값, 하나라도 없으면 null', () => {
+  it('설정: BV_STT_* 셋이 한 묶음, 셋 다 비면 BV_LLM_* 묶음, 일부만 채우면 null(섞지 않음)', () => {
     const llm = { BV_LLM_BASE_URL: 'https://llm.invalid/v1/', BV_LLM_API_KEY: 'llm-key', BV_LLM_MODEL: 'llm-model' };
+    const stt = { BV_STT_BASE_URL: 'https://stt.invalid/v1', BV_STT_API_KEY: 'stt-key', BV_STT_MODEL: 'stt-model' };
     assert.deepEqual(sttTargetFromEnv(llm), { baseUrl: 'https://llm.invalid/v1', apiKey: 'llm-key', model: 'llm-model' });
-    assert.deepEqual(sttTargetFromEnv({ ...llm, BV_STT_MODEL: 'stt-model' }), { baseUrl: 'https://llm.invalid/v1', apiKey: 'llm-key', model: 'stt-model' });
-    assert.equal(sttTargetFromEnv({ BV_STT_BASE_URL: 'https://stt.invalid', BV_STT_MODEL: 'm' }), null);
+    assert.deepEqual(sttTargetFromEnv({ ...llm, ...stt }), { baseUrl: 'https://stt.invalid/v1', apiKey: 'stt-key', model: 'stt-model' });
+    assert.deepEqual(sttTargetFromEnv({ ...llm, BV_STT_BASE_URL: ' ', BV_STT_API_KEY: '', BV_STT_MODEL: '' }), sttTargetFromEnv(llm));
+    // 일부만 채우면 판정 값으로 메우지 않고 끈다.
+    assert.equal(sttTargetFromEnv({ ...llm, BV_STT_BASE_URL: 'https://stt.invalid/v1' }), null);
+    assert.equal(sttTargetFromEnv({ ...llm, BV_STT_MODEL: 'stt-model' }), null);
+    assert.equal(sttTargetFromEnv({ ...llm, BV_STT_BASE_URL: 'https://stt.invalid/v1', BV_STT_MODEL: 'stt-model' }), null);
+    assert.equal(sttTargetFromEnv({}), null);
+  });
+
+  it('주소만 바꾸면 받아쓰기 요청을 만들지 않는다 — 판정 키로 새 주소에 녹음을 보내지 않음', () => {
+    const env = { BV_LLM_BASE_URL: 'https://llm.invalid/v1', BV_LLM_API_KEY: 'llm-key', BV_LLM_MODEL: 'llm-model', BV_STT_BASE_URL: 'https://stt.invalid/v1' };
+    const { impl, calls } = fakeFetch(answer('안녕하세요'));
+    const sttTarget = sttTargetFromEnv(env);
+    // 스케줄러는 null이면 ChatTranscriber를 만들지 않는다(받아쓰기 끔). 요청은 하나도 나가지 않는다.
+    const made = sttTarget ? new ChatTranscriber(sttTarget, reader(), impl) : null;
+    assert.equal(made, null);
+    assert.equal(calls.length, 0);
   });
 });

@@ -21,12 +21,14 @@ const PROMPT = [
 
 export interface SttTarget { baseUrl: string; apiKey: string; model: string }
 
-/** BV_STT_BASE_URL·BV_STT_API_KEY·BV_STT_MODEL. 비어 있으면 판정 모델(BV_LLM_*) 값을 쓴다(파일럿과 같은 방식). 하나라도 없으면 null. */
+/**
+ * 받아쓰기 주소·키·모델은 한 묶음이다(#346 리뷰, D-175). BV_STT_BASE_URL·BV_STT_API_KEY·BV_STT_MODEL 셋이 다 있으면 그것을,
+ * 셋 다 비었으면 판정 모델(BV_LLM_*) 묶음을 쓴다. 일부만 채웠으면 null(받아쓰기 끔) — 새 주소에 판정 키·모델을 섞어 녹음을 보내지 않게.
+ */
 export function sttTargetFromEnv(env: NodeJS.ProcessEnv = process.env): SttTarget | null {
-  const pick = (name: string) => env[`BV_STT_${name}`]?.trim() || env[`BV_LLM_${name}`]?.trim() || '';
-  const baseUrl = pick('BASE_URL');
-  const apiKey = pick('API_KEY');
-  const model = pick('MODEL');
+  const read = (prefix: string) => ['BASE_URL', 'API_KEY', 'MODEL'].map((name) => env[`${prefix}_${name}`]?.trim() ?? '');
+  const stt = read('BV_STT');
+  const [baseUrl, apiKey, model] = stt.some(Boolean) ? stt : read('BV_LLM');
   return baseUrl && apiKey && model ? { baseUrl: baseUrl.replace(/\/$/, ''), apiKey, model } : null;
 }
 
