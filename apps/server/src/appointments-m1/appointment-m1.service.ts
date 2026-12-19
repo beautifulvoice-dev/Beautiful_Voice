@@ -132,6 +132,22 @@ export class AppointmentM1Service {
   ): Promise<AppointmentSaved> {
     if (!UUID.test(id)) throw appointmentNotFound();
     const { version, status } = readStatusInput(input, options.revert !== undefined);
+    const warnings = await this.applyStatus(client, shopId, id, version, status, options);
+    return saved(await this.find(client, shopId, id), warnings);
+  }
+
+  /**
+   * A8 네이버에서 끝난 취소 반영(N-R10). setStatus와 같은 전이·사전 안내 정리를 하되, 응답 모양(고객 있는 예약)을 만들지 않는다 —
+   * 손님을 아직 못 정한 네이버 예약(customer_id 없음)도 취소할 수 있게.
+   */
+  async cancelFromNaver(client: PoolClient, shopId: string, id: string, version: number): Promise<void> {
+    await this.applyStatus(client, shopId, id, version, 'cancelled', {});
+  }
+
+  private async applyStatus(
+    client: PoolClient, shopId: string, id: string, version: number, status: AppointmentStatus,
+    options: { revert?: { settleSms: SettleRevertSms } },
+  ): Promise<BookingWarning[]> {
     await lockShopWrites(client, shopId);
     const cardId = status !== 'scheduled' ? await lockPendingCompletion(client, shopId, id) : undefined;
     const current = await loadCurrent(client, shopId, id, true);
@@ -157,7 +173,7 @@ export class AppointmentM1Service {
     // 사전 안내는 완료면 취소, 그 밖(되돌리기 포함)이면 지금 상태로 다시 맞춘다(#135, §5.3-3).
     if (status !== 'completed') await syncPreVisit(client, shopId, id);
     else await cancelPreVisit(client, shopId, id);
-    return saved(await this.find(client, shopId, id), warnings);
+    return warnings;
   }
 
   /**
@@ -192,6 +208,38 @@ export class AppointmentM1Service {
     const confirmationSms = sendConfirmation === null ? undefined
       : await planBookingConfirmation(client, shopId, row!.id, { send: sendConfirmation, aiAppliedAt });
     return saved(await this.find(client, shopId, row!.id), warnings, confirmationSms);
+  }
+
+  /**
+   * A8 네이버 확정 자동 등록(N-R4·N-R6·N-R8, 059). 고객 없이 알림 속 이름(guest_name)만 가진 예약을 넣는다.
+   * 손 입력과 같은 매장 쓰기 잠금·겹침 판정. 예약·차단과 겹치면 넣지 않는다(→ 카드). 영업시간 밖·휴무는 넣고 경고(DEC-212).
+   * 확정 문자·사전 안내는 없다(N-R7 — 손님이 정해져 번호가 생길 때 잡는다). 24시간 되돌리기(N-R8).
+   * 같은 열쇠의 살아 있는 예약이 있으면 넣지 않는다(059 UNIQUE, 겹침 판정보다 먼저).
+   */
+  async createNaverGuest(
+    client: PoolClient, shopId: string,
+    input: { start: Date; durationMin: number; menuId: string | null; guestName: string; bookingKey: Buffer; contactId: string },
+  ): Promise<{ status: 'created'; id: string; warnings: BookingWarning[] } | { status: 'duplicate' | 'overlap' | 'staff_required' }> {
+    await lockShopWrites(client, shopId);
+    const { rowCount: dup } = await client.query(`
+      SELECT 1 FROM crm.appointment WHERE shop_id = $1 AND naver_booking_key = $2 AND status NOT IN ('voided', 'cancelled')`,
+    [shopId, input.bookingKey]);
+    if (dup) return { status: 'duplicate' };
+    const { rows: [shop] } = await client.query<{ require_staff_selection: boolean }>(
+      'SELECT require_staff_selection FROM crm.shop WHERE id = $1', [shopId]);
+    if (shop?.require_staff_selection) return { status: 'staff_required' };
+    const next: Fields = { customerId: '', menuId: input.menuId, staffId: null, start: input.start, durationMin: input.durationMin, cleanupMin: 0, memo: null };
+    const warnings = await judge(client, shopId, next, { hours: true, overlap: true });
+    if (warnings.some((w) => w.code === 'OVERLAP_APPOINTMENT' || w.code === 'OVERLAP_BLOCK')) return { status: 'overlap' };
+    const { rows: [row] } = await client.query<{ id: string }>(
+      `INSERT INTO crm.appointment
+         (shop_id, customer_id, menu_id, staff_id, start_at, duration_min, cleanup_min, memo, menu_name_snapshot, created_source,
+          revertible_until, naver_booking_key, auto_applied_at, auto_applied_contact_id, guest_name)
+       VALUES ($1, NULL, $2, NULL, $3, $4, 0, NULL, (SELECT m.name FROM crm.menu m WHERE m.shop_id = $1 AND m.id = $2), 'naver',
+               clock_timestamp() + interval '24 hours', $5, clock_timestamp(), $6, $7)
+       RETURNING id`,
+      [shopId, input.menuId, input.start, input.durationMin, input.bookingKey, input.contactId, input.guestName]);
+    return { status: 'created', id: row!.id, warnings };
   }
 
   /**

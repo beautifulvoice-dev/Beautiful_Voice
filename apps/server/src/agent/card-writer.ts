@@ -67,9 +67,11 @@ interface Party { phone: string | null; customerId: string | null; receivedAt: s
  * 등록 카드에 표시만 달고, 만료는 받은 뒤 48시간·수락하면 문자 없이 기록(home-cards·수락).
  * ASSUMPTION: 기준은 받은 시각이 아니라 판정 시각 — 받은 직후라도 판정이 늦어 지난 시각이면 보통 카드는 곧바로 만료되기 때문.
  * ASSUMPTION: 통화만. 글로 지난 시각을 말한 것은 날짜 읽기 실수일 수 있어 지금처럼 보통 카드다.
+ * D-174: 그 항목이 합의(agreed)된 통화만. 요청만 한 통화는 지난 시각이어도 보통 카드다(#328 리뷰).
  */
 function pastVisitOf(judged: JudgedContact, op: Extract<CardOp, { op: 'create_registration' }>): { pastVisit?: true } {
-  return judged.contact.channel === 'call' && op.timeCheck === null && op.startAt !== null && op.startAt.getTime() <= Date.now()
+  const agreed = judged.actions.find((a) => a.key === op.actionKey)?.agreement === 'agreed';
+  return judged.contact.channel === 'call' && agreed && op.timeCheck === null && op.startAt !== null && op.startAt.getTime() <= Date.now()
     ? { pastVisit: true } : {};
 }
 
