@@ -103,6 +103,7 @@ describe('변경 카드', () => {
     assert.deepEqual([shown.kind, shown.result, shown.startAt, shown.target.appointmentId], ['booking_change', 'as_is', card.startAt, appointmentId]);
     assert.equal((await row('appointment', appointmentId)).start_at.toISOString(), before.toISOString(), '미리 보기는 되돌린다');
 
+    await rejects(accept(card.id, { nameCheck: { choice: 'keep' } }), 422, 'VALIDATION_FAILED');
     const done = await accept(card.id);
     assert.deepEqual([done.kind, done.result, done.previousStartAt, done.startAt], ['booking_change', 'as_is', before.toISOString(), card.startAt]);
     assert.equal((await row('appointment', appointmentId)).start_at.toISOString(), card.startAt);

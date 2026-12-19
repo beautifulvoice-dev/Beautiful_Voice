@@ -394,10 +394,10 @@ paths:
             application/vnd.beautifulvoice.envelope+json: { schema: { allOf: [{ $ref: '#/components/schemas/JsonSuccess' }, { properties: { data: { $ref: '#/components/schemas/BookingCardAccepted' } } }] } }
         '409': { $ref: '#/components/responses/CardConflict' }
         '422':
-          description: 빈 칸 확인 누락(BLANKS_UNCONFIRMED), 입력 오류(VALIDATION_FAILED), 같은 키 다른 본문(IDEMPOTENCY_KEY_REUSED). 카드는 그대로입니다
+          description: 빈 칸 확인 누락(BLANKS_UNCONFIRMED), 이름 확인 누락(NAME_UNCONFIRMED, #105), 입력 오류(VALIDATION_FAILED), 같은 키 다른 본문(IDEMPOTENCY_KEY_REUSED). 카드는 그대로입니다
           content:
             application/json:
-              schema: { oneOf: [{ $ref: '#/components/schemas/BlanksUnconfirmed' }, { $ref: '#/components/schemas/AcceptValidationFailed' }, { $ref: '#/components/schemas/IdempotencyKeyReused' }] }
+              schema: { oneOf: [{ $ref: '#/components/schemas/BlanksUnconfirmed' }, { $ref: '#/components/schemas/NameUnconfirmed' }, { $ref: '#/components/schemas/AcceptValidationFailed' }, { $ref: '#/components/schemas/IdempotencyKeyReused' }] }
             application/vnd.beautifulvoice.envelope+json:
               schema: { allOf: [{ $ref: '#/components/schemas/JsonFailure' }, { properties: { error: { oneOf: [{ $ref: '#/components/schemas/BlanksUnconfirmed' }, { $ref: '#/components/schemas/AcceptValidationFailed' }, { $ref: '#/components/schemas/IdempotencyKeyReused' }] } } }] }
         default: { $ref: '#/components/responses/NegotiatedError' }
@@ -927,8 +927,8 @@ components:
                   type: array
                   description: |
                     CARD_NOT_CLEAN일 때 깨끗하지 않은 이유. WARNINGS 겹침·영업시간 경고, BLANKS 메뉴 말고 빈 칸, TIME_CHECK 날짜 후보 둘,
-                    CHANGES 바꾼 칸(카드 메뉴가 빈 칸일 때 menuId 하나는 제외), MENU_CHECK 메뉴 확인 표시(D-155), KIND 알림에서 바로 수락하지 않는 카드 종류(변경·취소)
-                  items: { type: string, enum: [WARNINGS, BLANKS, TIME_CHECK, CHANGES, MENU_CHECK, KIND] }
+                    CHANGES 바꾼 칸(카드 메뉴가 빈 칸일 때 menuId 하나는 제외), MENU_CHECK 메뉴 확인 표시(D-155), NAME_CHECK 이름 확인 표시(#105), KIND 알림에서 바로 수락하지 않는 카드 종류(변경·취소)
+                  items: { type: string, enum: [WARNINGS, BLANKS, TIME_CHECK, CHANGES, MENU_CHECK, NAME_CHECK, KIND] }
       example: { code: UNDO_EXPIRED, message: 이미 치웠어요, details: {} }
     BatchSkipReason:
       type: string
@@ -1064,7 +1064,7 @@ components:
       allOf:
         - { $ref: '#/components/schemas/CardBase' }
         - type: object
-          required: [kind, startAt, durationMin, menu, menuCheck, menuText, timeCheck, warnings, quickAcceptable, pastVisit]
+          required: [kind, startAt, durationMin, menu, menuCheck, menuText, timeCheck, warnings, quickAcceptable, pastVisit, nameMismatch]
           properties:
             kind: { type: string, enum: [booking_registration] }
             pastVisit: { type: boolean, description: '"다녀간 예약"(AC-AGT-23) — 통화로 합의한 시각이 이미 지났습니다. expiresAt은 받은 뒤 48시간, 수락하면 지난 예약으로 기록하고 확정 문자는 보내지 않습니다(confirmationSms.reason turned_off). quickAcceptable은 false' }
@@ -1088,6 +1088,14 @@ components:
                 ruleStartAt: { type: string, format: date-time, nullable: true }
                 modelStartAt: { type: string, format: date-time, nullable: true }
             warnings: { type: array, items: { $ref: '#/components/schemas/BookingWarningItem' }, description: 지금 시각 기준 겹침·영업시간 경고 }
+            nameMismatch:
+              type: object
+              nullable: true
+              description: '"이름 확인"(#105) — 번호는 명단 고객과 같은데 폰 연락처 이름이 다릅니다. 수락할 때 nameCheck로 한 번 고릅니다. 깨끗한 카드가 아닙니다(CARD_NOT_CLEAN NAME_CHECK)'
+              required: [rosterName, contactName]
+              properties:
+                rosterName: { type: string }
+                contactName: { type: string }
     InquiryCard:
       allOf:
         - { $ref: '#/components/schemas/CardBase' }
@@ -1198,6 +1206,27 @@ components:
           uniqueItems: true
           description: 원장이 "비우기"로 확인한 빈 칸. 남은 빈 칸이 모두 있어야 합니다(M5-R17)
           items: { $ref: '#/components/schemas/BlankField' }
+        nameCheck:
+          description: '카드에 nameMismatch가 있으면 필수(없으면 422 NAME_UNCONFIRMED). keep은 명단 이름 그대로(다시 묻지 않음), rename은 고객 이름을 name으로 고칩니다(고객 이름 고치기와 같은 검사·기록). 이름 확인이 없는 카드에 보내면 422 NOT_ALLOWED'
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [choice]
+              properties: { choice: { type: string, enum: [keep] } }
+            - type: object
+              additionalProperties: false
+              required: [choice, name]
+              properties: { choice: { type: string, enum: [rename] }, name: { type: string } }
+    NameUnconfirmed:
+      allOf:
+        - { $ref: '#/components/schemas/Error' }
+        - type: object
+          properties:
+            code: { type: string, enum: [NAME_UNCONFIRMED] }
+            details:
+              type: object
+              required: [rosterName, contactName]
+              properties: { rosterName: { type: string }, contactName: { type: string } }
     BlankField: { type: string, enum: [customerName, customerPhone, menu] }
     BlanksUnconfirmed:
       allOf:
