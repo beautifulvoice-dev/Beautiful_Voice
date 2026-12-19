@@ -211,15 +211,36 @@ test('같은 키라도 쿼리(예: 삭제의 version)가 다르면 다른 요청
 
 test('예약 규칙(S3): 담당자 필수는 처음 꺼짐, 저장하면 그대로 읽힌다, 잘못된 값·모르는 칸은 422, 다른 매장은 404', async () => {
   const rules = `${A}/settings/appointment-rules`;
-  assert.deepEqual((await call('GET', rules)).body, { requireStaffSelection: false });
+  assert.deepEqual((await call('GET', rules)).body, { requireStaffSelection: false, ledgerMoveUntil: null });
   const on = await call('PUT', rules, { body: { requireStaffSelection: true } });
-  assert.deepEqual([on.status, on.body], [200, { requireStaffSelection: true }]);
-  assert.deepEqual((await call('GET', rules)).body, { requireStaffSelection: true });
+  assert.deepEqual([on.status, on.body], [200, { requireStaffSelection: true, ledgerMoveUntil: null }]);
+  assert.deepEqual((await call('GET', rules)).body, { requireStaffSelection: true, ledgerMoveUntil: null });
   const bad = await call('PUT', rules, { body: { requireStaffSelection: 'yes', version: 1 } });
   assert.deepEqual([bad.status, bad.body.details.fields], [422, [
     { field: 'version', code: 'UNKNOWN_FIELD' }, { field: 'requireStaffSelection', code: 'INVALID_BOOLEAN' }]]);
   assert.equal((await call('PUT', rules, { body: {} })).body.details.fields[0].code, 'REQUIRED');
-  assert.deepEqual((await call('GET', rules, { cookie: ownerB })).body, { requireStaffSelection: false }, '다른 매장 규칙은 그대로');
+  assert.deepEqual((await call('GET', rules, { cookie: ownerB })).body, { requireStaffSelection: false, ledgerMoveUntil: null }, '다른 매장 규칙은 그대로');
   assert.equal((await call('PUT', rules, { body: { requireStaffSelection: false }, key: null })).status, 400, 'Idempotency-Key 필수');
   assert.equal((await call('PUT', rules, { body: { requireStaffSelection: false } })).body.requireStaffSelection, false);
+});
+
+test('예약장 옮기는 중(D-173): 켜면 7일 뒤 꺼지는 시각, 다시 켜도 그대로, 7일 지나면 꺼짐, 끄면 null, 담당자 필수는 그대로', async () => {
+  const rules = `${A}/settings/appointment-rules`;
+  await call('PUT', rules, { body: { requireStaffSelection: true } });
+  const before = Date.now();
+  const on = await call('PUT', rules, { body: { ledgerMove: true } });
+  assert.equal(on.status, 200);
+  assert.equal(on.body.requireStaffSelection, true, '빠진 칸은 그대로');
+  const until = Date.parse(on.body.ledgerMoveUntil);
+  assert.ok(Math.abs(until - before - 7 * 86_400_000) < 60_000, '켠 시각 + 7일');
+  assert.equal((await call('PUT', rules, { body: { ledgerMove: true } })).body.ledgerMoveUntil, on.body.ledgerMoveUntil, '다시 켜도 늘지 않음');
+  assert.equal((await call('PUT', rules, { body: { ledgerMove: 'yes' } })).body.details.fields[0].code, 'INVALID_BOOLEAN');
+  // 켠 지 8일 된 매장: 꺼진 것으로 읽히고, 다시 켜면 지금부터 7일.
+  await admin.query("UPDATE crm.shop SET ledger_move_started_at = now() - interval '8 days' WHERE id = $1", [shopA]);
+  assert.equal((await call('GET', rules)).body.ledgerMoveUntil, null);
+  const again = await call('PUT', rules, { body: { ledgerMove: true } });
+  assert.ok(Date.parse(again.body.ledgerMoveUntil) - before > 6 * 86_400_000);
+  const off = await call('PUT', rules, { body: { ledgerMove: false } });
+  assert.deepEqual(off.body, { requireStaffSelection: true, ledgerMoveUntil: null });
+  await call('PUT', rules, { body: { requireStaffSelection: false } });
 });

@@ -159,7 +159,8 @@ export function createHttpCalendarApi(http: Http): CalendarApi {
     },
     async appointmentRules() {
       const r = await http.get<AppointmentRules>(path('settings', 'appointment-rules'), { envelope: rulesData });
-      return { requireStaffSelection: r.requireStaffSelection };
+      // 옛 서버는 ledgerMoveUntil을 주지 않는다 — 꺼짐으로 읽는다.
+      return { requireStaffSelection: r.requireStaffSelection, ledgerMoveUntil: r.ledgerMoveUntil ?? null };
     },
     async previewWarnings(input) {
       // 읽기 전용이라 Idempotency-Key 없이 보낸다(계약 preview-warnings).
