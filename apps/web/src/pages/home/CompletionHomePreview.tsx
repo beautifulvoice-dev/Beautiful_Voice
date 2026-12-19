@@ -1,9 +1,9 @@
-import type { ActionCard, CompletionAction, CompletionPreviewRequest, CompletionResolveRequest, CompletionWalletOverride } from '@bv/contracts';
+import type { ActionCard, CompletionAction, CompletionPreviewRequest, CompletionResolveRequest, CompletionWalletOverride, CustomerLinkCard } from '@bv/contracts';
 import type { CompletionPlan } from '@bv/contracts';
 import { ActionButton, AlertDialog, Badge, Field, Select, TextField } from '@seed-design/react';
 import { Check, ChevronDown, ChevronLeft } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { EmptyState, ErrorState } from '@/components/states/DataState';
 import { deductionText, expectedDeduction, followUpTitle, type ActionsApi } from '@/features/actions/api';
 import { formatPhone } from '@/features/customers/model';
@@ -20,6 +20,7 @@ import { useIsPhone } from '@/lib/useLayout';
 import { useLoad } from '@/lib/useLoad';
 import { cn } from '@/lib/utils';
 import { BookingInspector, HomeCardRow, type PendingAccept } from './BookingInspector';
+import { CustomerLinkInspector, CustomerLinkRow, linkCustomer } from './CustomerLinkInspector';
 import { FollowUpInspector } from './FollowUpInspector';
 import { InquiryInspector } from './InquiryInspector';
 import { RecentBookingsBanner } from './RecentBookings';
@@ -53,8 +54,8 @@ const fieldButton = 'flex h-11 w-full items-center justify-between gap-2 rounded
 const sourceOf = (plan: CompletionPlan) => plan.needsChoice ? undefined
   : plan.instrument === 'pass' ? (plan.passId ? `pass:${plan.passId}` : undefined) : plan.instrument;
 
-export function CompletionHomePreview({ api: supplied, cards: suppliedCards, contacts, recent }: {
-  api?: ActionsApi; cards?: CardsApi | null; contacts?: ContactsApi | null; recent?: RevertApi | null;
+export function CompletionHomePreview({ api: supplied, cards: suppliedCards, contacts, recent, sendCustomerLink }: {
+  api?: ActionsApi; cards?: CardsApi | null; contacts?: ContactsApi | null; recent?: RevertApi | null; sendCustomerLink?: typeof linkCustomer;
 }) {
   // 실제·가짜는 다른 창구처럼 apiMode로 고른다. 테스트는 api를 주입한다.
   const api = useActionsApi(supplied);
@@ -94,6 +95,8 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
     reload();
   };
   const [selected, select] = useState<string>();
+  const [search, setSearch] = useSearchParams();
+  const requestedCard = search.get('card');
   const [notice, notify] = useState<Notice>();
   // [치우기] 3초 실행 취소(S3-R3): 화면에서만 먼저 빼고 3초가 지나야 서버에 보낸다 — 취소하면 아무것도 바뀌지 않는다.
   // 카드마다 따로 센다: 다른 카드를 치워도 앞 카드의 3초와 [실행 취소]는 그대로다.
@@ -122,11 +125,21 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
   };
   // 완료 카드 + S6-12 보완 카드([빈칸 채우기]·[다시 보내기]·병합 선택) + 예약·문의 카드(F01). 모르는 종류는 건너뛴다.
   const cards = state.status === 'ok'
-    ? state.data.items.filter((item): item is ActionCard | HomeCard => !hidden.includes(item.id) && (isHomeCard(item) ? !!cardsApi
-      : item.kind === 'completion_cycle' || item.kind === 'sms_follow_up' || item.kind === 'choice')) : [];
+    ? state.data.items.filter((item): item is ActionCard | HomeCard | CustomerLinkCard => !hidden.includes(item.id) && (isHomeCard(item) ? !!cardsApi
+      : item.kind === 'completion_cycle' || item.kind === 'sms_follow_up' || item.kind === 'choice' || item.kind === 'customer_link')) : [];
   // 그리지 못한 카드(웹이 모르는 종류)는 장수만 알린다 — 안 보인 채 만료되지 않게(v2.6.2 AC-WEB-1, DEC-025).
   const unshown = state.status === 'ok' ? state.data.items.filter(({ id }) => !hidden.includes(id)).length - cards.length : 0;
   const card = cards.find(({ id }) => id === selected);
+  const foundRequested = !!requestedCard && cards.some(({ id, kind }) => id === requestedCard && kind === 'customer_link');
+  useEffect(() => {
+    if (!foundRequested || !requestedCard) return;
+    select(requestedCard);
+    setSearch((query) => {
+      const next = new URLSearchParams(query);
+      next.delete('card');
+      return next;
+    }, { replace: true });
+  }, [foundRequested, requestedCard, setSearch]);
   // 열어 둔 카드가 다른 기기에서 처리돼 새 목록에서 빠졌다 — 상세가 말없이 사라지지 않게 안내한다(입력값은 버린다).
   const gone = selected !== undefined && state.status === 'ok' && !card;
   // 예약·문의 카드는 목록에서 빠졌다고 "처리됨"이라 하지 않는다 — 대체·만료·내 수락일 수 있다(설계 20 §4-1 5번).
@@ -324,7 +337,7 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
                 <li key={item.id}>
                   <button type="button" id={`completion-card-${item.id}`} aria-expanded={item.id === selected} onClick={() => { select(item.id); selectedHome.current = isHomeCard(item); notify(undefined); }}
                     className={`block min-h-20 w-full px-4 py-3 text-left ${item.id === selected ? 'bg-brand-weak ring-1 ring-inset ring-brand-line' : 'hover:bg-neutral-weak'}`}>
-                    {isHomeCard(item) ? <HomeCardRow card={item} /> : <>
+                    {isHomeCard(item) ? <HomeCardRow card={item} /> : item.kind === 'customer_link' ? <CustomerLinkRow card={item} /> : <>
                     <span className="flex flex-wrap items-center gap-x-2 text-sm">
                       <strong className="text-base">{item.customerName}</strong> {item.menuName}
                       <time dateTime={item.appointmentStartAt} className="tabular-nums text-ink-soft">{date.format(new Date(item.appointmentStartAt))}</time>
@@ -362,6 +375,11 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
             ? <BookingInspector key={`${card.id}:${card.cardVersion}:${reask}`} card={card} pending={pendingAccepts[card.id]} api={cardsApi!}
               onAccept={(body) => acceptCard(card, body)} onRetry={() => { const entry = pendingAccepts[card.id]; if (entry) void sendAccept(entry); }} onDismiss={() => dismissCard(card)} />
             : card.kind === 'inquiry' ? <InquiryInspector key={`${card.id}:${card.cardVersion}`} card={card} onOpened={() => completeInquiry(card)} onDismiss={() => dismissCard(card)} />
+            : card.kind === 'customer_link' ? <CustomerLinkInspector key={`${card.id}:${card.cardVersion}`} card={card} send={sendCustomerLink}
+              onChanged={refreshList} onFinished={(text, alert) => {
+                setHidden((ids) => [...ids, card.id]);
+                report({ text, alert }, true);
+              }} />
             : card.kind === 'completion_cycle' ? <Inspector key={card.id} api={api} card={card} report={report} onDismiss={dismissCard} />
             : <FollowUpInspector key={card.id} api={api} card={card} report={report} />)}
         {gone && (
