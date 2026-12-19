@@ -44,7 +44,7 @@ export function caseBundle(suite: TextSuite, item: TextCase, withContext = true)
 export interface RunSummary { cases: number; correct: number; refersToRight: number; refersToTotal: number; formatErrors: number; flips: number; p95Ms: number | null }
 
 export function summarize(
-  suite: TextSuite, runs: readonly (readonly { id: string; wrong: string[] | null; refersToWrong: boolean | null; ms: number }[])[],
+  suite: { cases: readonly { id: string }[] }, runs: readonly (readonly { id: string; wrong: string[] | null; refersToWrong: boolean | null; ms: number }[])[],
 ): RunSummary {
   const all = runs.flat();
   const sorted = all.map((r) => r.ms).sort((a, b) => a - b);

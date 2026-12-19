@@ -3,8 +3,10 @@
 // 서버와 같은 환경 변수 이름(BV_LLM_*)을 쓴다. OpenAI 호환 /chat/completions, 온도 0.1(설계 5-1).
 // 구조화 출력을 못 받는 모델은 BV_LLM_STRUCTURED=0(지시문에 스키마를 붙임).
 // 기본은 합성 세트. 가명 처리한 실제 파일은 --file <저장소 밖 경로>(설계 8절, 12/19 PM). 화면엔 정오답·틀린 칸 이름만.
+// 결과는 eval/out/(또는 --out <폴더>)에 JSON으로 남는다 → eval:report로 HTML 리포트.
 import { buildTextJudgmentRequest, readTextJudgmentAnswer } from '../src/text-judgment.ts';
 import { scoreText } from './score.ts';
+import { outDir, writeRecord, type CaseRun } from './results.ts';
 import { failText, readSuite, suitePath } from './suite-file.ts';
 import { caseBundle, summarize, type TextSuite } from './text-cases.ts';
 
@@ -14,7 +16,10 @@ if (!base || !key || !model) {
   process.exit(2);
 }
 const args = process.argv.slice(2);
-const suite = readSuite<TextSuite>(suitePath(args, new URL('./texts.json', import.meta.url)).path);
+const source = suitePath(args, new URL('./texts.json', import.meta.url));
+const suite = readSuite<TextSuite>(source.path);
+const out = outDir(args);
+const startedAt = new Date().toISOString();
 const runsArg = args.indexOf('--runs');
 const runCount = runsArg >= 0 ? Math.max(1, Number(args[runsArg + 1]) || 1) : 3;
 const withContext = !args.includes('--no-context');
@@ -35,9 +40,9 @@ async function ask(system: string, user: string, schema: unknown): Promise<strin
   return data.choices?.[0]?.message?.content ?? '';
 }
 
-const runs = [];
+const runs: CaseRun[][] = [];
 for (let n = 1; n <= runCount; n += 1) {
-  const run = [];
+  const run: CaseRun[] = [];
   for (const item of suite.cases) {
     const request = buildTextJudgmentRequest(caseBundle(suite, item, withContext));
     const started = Date.now();
@@ -67,3 +72,8 @@ console.log(`refersTo 정확도 ${pct(s.refersToRight, s.refersToTotal)} (통과
 console.log(`형식 오류 ${pct(s.formatErrors, s.cases)} (통과선 2%)`);
 console.log(`답이 흔들린 사례 ${s.flips}/${suite.cases.length} (통과선 5%)`);
 console.log(`응답 p95 ${s.p95Ms ?? '-'}ms (통과선 10,000ms)`);
+const saved = writeRecord(out, {
+  suite: 'texts', model: model!, withContext, external: source.external, startedAt,
+  cases: suite.cases.map((c) => ({ id: c.id, tag: source.external ? null : c.tag })), runs,
+});
+console.log(`결과 ${saved} — HTML 리포트: pnpm --filter @bv/judgment eval:report`);

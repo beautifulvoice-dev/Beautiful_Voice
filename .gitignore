@@ -16,6 +16,8 @@ CLAUDE.local.md
 *.mp3
 *.webm
 data/private/
+# 평가 실행 결과·리포트(packages/judgment/eval/out) — 실행할 때마다 생기고, 실제 자료 결과가 섞일 수 있다
+packages/judgment/eval/out/
 
 # OS·에디터
 .DS_Store
