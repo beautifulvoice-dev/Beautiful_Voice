@@ -21,13 +21,13 @@ export function seedHomeCards(today = shopDate(Date.now())): HomeCard[] {
     id: id(n), kind: 'booking_registration', status: 'pending', cardVersion: 1, channel: 'sms', receivedAt: received,
     expiresAt: at(2, '09:00'), quickAcceptable: false, menuCheck: false, menuText: null, pastVisit: false,
     summary: '예약하고 싶어요', customer: { id: null, name: null, phone: null, hidden: false }, startAt: null, durationMin: null,
-    menu: null, timeCheck: null, warnings: [], ...fields,
+    menu: null, timeCheck: null, warnings: [], customerDeclined: false, ...fields,
   });
   const inquiry = (n: number, fields: Partial<InquiryCard>): InquiryCard => ({
     id: id(n), kind: 'inquiry', status: 'pending', cardVersion: 1, channel: 'sms', receivedAt: received,
     expiresAt: at(2, '09:00'),
     summary: '시간 되는지 물어봤어요', customer: { id: null, name: null, phone: null, hidden: false }, askedStartAt: null,
-    suggestedReply: 'available', ...fields,
+    suggestedReply: 'available', customerDeclined: false, ...fields,
   });
   return [
     booking(201, { summary: '내일 오후 3시에 예약하고 싶어요', customer: { id: id(301), name: '고객K', phone: '01000000201', hidden: false }, startAt: at(1, '15:00'),

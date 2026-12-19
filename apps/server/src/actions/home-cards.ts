@@ -1,4 +1,4 @@
-import type { BookingCard, BookingWarningItem, CardChannel, HomeCard, InquiryCard } from '@bv/contracts';
+import type { BookingCard, BookingWarningItem, CardChannel, CustomerLinkCard, HomeCard, InquiryCard } from '@bv/contracts';
 import { normalizePhone } from '@bv/customers';
 import type { PoolClient } from 'pg';
 import { slotWarnings } from '../appointments-m1/appointment-m1.service';
@@ -19,6 +19,8 @@ export type HomeCardPayload =
     timeCheck: { ruleStartAt: string | null; modelStartAt: string | null } | null;
     /** "다녀간 예약"(AC-AGT-23, DEC-217) — 통화로 합의한 시각이 판정 때 이미 지났다. 없으면 false. */
     pastVisit?: boolean;
+    /** 상담만인데 매장에 상담 메뉴가 없다(C-R2) — 메뉴는 비고 수락하면 메모에 "상담". 없으면 false. */
+    consult?: boolean;
   }
   | {
     kind: 'inquiry'; summary: string; receivedAt: string; customerName: string | null; customerPhone: string | null;
@@ -86,7 +88,11 @@ export function expiresAt(payload: HomeCardPayload): string {
 
 interface HomeRow {
   id: string;
+  appointmentId: string | null;
+  guestName: string | null;
+  appointmentStartAt: string | null;
   cardVersion: number;
+  customerDeclined: boolean;
   createdAt: string;
   expiresAt: string;
   payload: HomeCardPayload | ChangeCancelPayload;
@@ -103,18 +109,23 @@ interface HomeRow {
 /** 대기 목록의 예약·문의 카드. after는 (생긴 시각, id) 커서 — 만료가 지난 카드는 내려가지 않는다. */
 export async function listHomeCards(
   client: PoolClient, shopId: string, after: { at: string; id: string } | null, limit: number,
-): Promise<(HomeCard & { createdAt: string })[]> {
+): Promise<((HomeCard | CustomerLinkCard) & { createdAt: string })[]> {
   const { rows } = await client.query<HomeRow>(`
-    SELECT c.id, c.version AS "cardVersion", c.payload,
+    SELECT c.id, c.version AS "cardVersion", c.payload, coalesce((c.payload->>'customerDeclined')::boolean, false) AS "customerDeclined",
       to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",
       to_char(c.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "expiresAt",
       ic.channel, u.id AS "customerId", u.name AS "customerName", u.phone AS "customerPhone", u.active AS "customerActive",
-      m.name AS "menuName", m.default_duration_min AS "menuDurationMin", m.default_cleanup_min AS "menuCleanupMin"
+      m.name AS "menuName", m.default_duration_min AS "menuDurationMin", m.default_cleanup_min AS "menuCleanupMin",
+      c.appointment_id AS "appointmentId", ap.guest_name AS "guestName",
+      to_char(ap.start_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "appointmentStartAt"
     FROM crm.action_cards c
     LEFT JOIN crm.inbound_contact ic ON ic.shop_id = c.shop_id AND ic.id = c.contact_id
     LEFT JOIN crm.customer u ON u.shop_id = c.shop_id AND u.id = c.customer_id
     LEFT JOIN crm.menu m ON m.shop_id = c.shop_id AND m.id = (c.payload->>'menuId')::uuid
-    WHERE c.shop_id = $1 AND c.status = 'pending' AND c.kind IN ('booking_registration', 'inquiry', 'booking_change', 'booking_cancel')
+    LEFT JOIN crm.appointment ap ON ap.shop_id = c.shop_id AND ap.id = c.appointment_id
+    WHERE c.shop_id = $1 AND c.status = 'pending' AND c.kind IN ('booking_registration', 'inquiry', 'booking_change', 'booking_cancel', 'customer_link')
+      -- 손님 묻기 카드는 예약이 아직 손님 없이 예정일 때만(다른 길로 손님을 정했거나 되돌렸으면 뺀다).
+      AND (c.kind <> 'customer_link' OR (ap.customer_id IS NULL AND ap.status = 'scheduled'))
       AND c.expires_at > clock_timestamp()
       AND ($2::timestamptz IS NULL OR (c.created_at, c.id) > ($2::timestamptz, $3::uuid))
     ORDER BY c.created_at, c.id LIMIT $4`,
@@ -124,14 +135,15 @@ export async function listHomeCards(
   return cards;
 }
 
-async function toHomeCard(client: PoolClient, shopId: string, row: HomeRow): Promise<HomeCard> {
+async function toHomeCard(client: PoolClient, shopId: string, row: HomeRow): Promise<HomeCard | CustomerLinkCard> {
   const { payload: stored } = row;
+  if ((stored as { kind: string }).kind === 'customer_link') return toCustomerLinkCard(client, shopId, row);
   if (isChangeCancelKind(stored.kind)) {
     // 변경·취소 카드의 손님은 늘 기존 고객(D-147).
     const changeCancel = stored as ChangeCancelPayload;
     return toChangeCancelHomeCard(client, shopId, changeCancel, {
       id: row.id, status: 'pending', cardVersion: row.cardVersion, channel: toChannel(row.channel), receivedAt: changeCancel.receivedAt,
-      expiresAt: row.expiresAt, summary: changeCancel.summary,
+      expiresAt: row.expiresAt, summary: changeCancel.summary, customerDeclined: row.customerDeclined,
       customer: { id: row.customerId, name: row.customerName, phone: row.customerPhone ?? changeCancel.customerPhone, hidden: row.customerActive === false },
     }, row.menuName);
   }
@@ -141,7 +153,7 @@ async function toHomeCard(client: PoolClient, shopId: string, row: HomeRow): Pro
     : { id: row.customerId, name: row.customerName, phone: row.customerPhone, hidden: row.customerActive === false };
   const base = {
     id: row.id, status: 'pending' as const, cardVersion: row.cardVersion, channel: toChannel(row.channel),
-    receivedAt: payload.receivedAt, expiresAt: row.expiresAt, summary: payload.summary, customer,
+    receivedAt: payload.receivedAt, expiresAt: row.expiresAt, summary: payload.summary, customer, customerDeclined: row.customerDeclined,
   };
   if (payload.kind === 'inquiry') {
     // M5-R10: 물어본 시각에 겹침·영업시간 경고가 없으면 "가능해요", 아니면(시각을 모르면 포함) "다른 시간".
@@ -214,6 +226,7 @@ export function readPayload(raw: HomeCardPayload): HomeCardPayload {
   if (raw.menuText !== null && !isText(raw.menuText, 100)) throw badCard('menuText');
   if (typeof raw.menuCheck !== 'boolean') throw badCard('menuCheck');
   if (raw.pastVisit !== undefined && typeof raw.pastVisit !== 'boolean') throw badCard('pastVisit');
+  if (raw.consult !== undefined && typeof raw.consult !== 'boolean') throw badCard('consult');
   const tc = raw.timeCheck;
   if (tc !== null && !(tc && isInstantOrNull(tc.ruleStartAt) && isInstantOrNull(tc.modelStartAt) && (tc.ruleStartAt ?? tc.modelStartAt) !== null)) {
     throw badCard('timeCheck');
@@ -227,9 +240,23 @@ export function readPayload(raw: HomeCardPayload): HomeCardPayload {
     timeCheck: tc === null ? null : { ruleStartAt: canon(tc.ruleStartAt), modelStartAt: canon(tc.modelStartAt) },
     // 다녀간 예약은 시각이 정해진 카드만(시각 확인 카드는 원장이 고를 때까지 다녀갔는지 모른다).
     ...(raw.pastVisit === true && tc === null && raw.startAt !== null && { pastVisit: true }),
+    // 상담 표시는 메뉴도 시술명도 비었을 때만 뜻이 있다(다른 메뉴가 잡히면 지운다).
+    ...(raw.consult === true && raw.menuId === null && menuText === null && { consult: true }),
   };
 }
 
 function badCard(field: string): ApiError<'VALIDATION_FAILED'> {
   return new ApiError(422, 'VALIDATION_FAILED', '카드 내용을 확인해 주세요.', { fields: [{ field, code: 'INVALID' }] });
+}
+
+/** 손님 묻기 카드(A8 N-R6). 후보는 만들 때 고른 같은 이름의 고객 가운데 지금도 숨기지 않은 고객(최대 5). */
+async function toCustomerLinkCard(client: PoolClient, shopId: string, row: HomeRow): Promise<CustomerLinkCard> {
+  const payload = row.payload as unknown as { summary: string; receivedAt: string; candidateCustomerIds?: string[] };
+  const { rows: candidates } = await client.query<{ id: string; name: string; phoneTail: string | null }>(`
+    SELECT id, name, right(phone, 4) AS "phoneTail" FROM crm.customer
+     WHERE shop_id = $1 AND id = ANY($2::uuid[]) AND active ORDER BY name, id LIMIT 5`, [shopId, payload.candidateCustomerIds ?? []]);
+  return {
+    id: row.id, kind: 'customer_link', status: 'pending', cardVersion: row.cardVersion, summary: payload.summary, receivedAt: payload.receivedAt,
+    appointmentId: row.appointmentId!, guestName: row.guestName!, startAt: row.appointmentStartAt!, candidates, expiresAt: row.expiresAt,
+  };
 }

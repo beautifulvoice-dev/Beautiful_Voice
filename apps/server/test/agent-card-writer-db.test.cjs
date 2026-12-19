@@ -6,6 +6,11 @@ const { Client } = require('pg');
 const { DatabaseService } = require('../dist/database.service.js');
 const { JudgeWorker } = require('../dist/agent/judge-worker.js');
 const { writeCards } = require('../dist/agent/card-writer.js');
+const { listHomeCards } = require('../dist/actions/home-cards.js');
+const { AppointmentM1Service } = require('../dist/appointments-m1/appointment-m1.service.js');
+const { CustomerService } = require('../dist/customers/customer.service.js');
+const { CustomerSmsSync } = require('../dist/customers/customer-sms-sync.js');
+const { HomeCardAcceptService } = require('../dist/actions/accept/home-card-accept.service.js');
 
 // A6 카드 쓰기. 판정 작업자 + 실제 카드 쓰기, 모델만 가짜. 매장·손님·번호·글은 합성.
 // 받은 시각을 2026-12-17(목) 20:05 서울로 고정해 날짜가 흔들리지 않게 한다.
@@ -138,5 +143,25 @@ describe('카드 쓰기 — 설계 6절', () => {
     const [made] = await cards();
     assert.equal(made.payload.startAt, null);
     assert.deepEqual(made.payload.timeCheck, { ruleStartAt: '2026-12-22T06:00:00.000Z', modelStartAt: '2026-12-15T06:00:00.000Z' });
+  });
+
+  it('#178: 손님이 거절하면 카드를 닫지 않고 "손님이 거절함" 표시만 붙인다(목록 customerDeclined)', async () => {
+    const first = await contact(KNOWN, '토요일 2시 수분관리 될까요?', new Date(NOW.getTime() - 3_600_000));
+    await admin.query("UPDATE crm.inbound_contact SET status = 'structured', judged_at = now() WHERE id = $1", [first]);
+    const c1 = await card({ kind: 'booking_registration', customer, contactId: first, payload: registration(at('2026-12-19T14:00').toISOString()) });
+    const before = await db.withShop(shop, (client) => listHomeCards(client, shop, null, 10));
+    assert.equal(before[0].customerDeclined, false);
+    const now = await contact(KNOWN, '아 그날은 안 될 것 같아요');
+    await run([action({ refersTo: 'c1', agreement: 'declined', summary: '손님이 거절' })]);
+    const [only] = await cards();
+    assert.deepEqual([only.id, only.status, only.payload.customerDeclined], [c1, 'pending', true]);
+    assert.deepEqual(only.contact_ids, [first, now]);
+    const listed = await db.withShop(shop, (client) => listHomeCards(client, shop, null, 10));
+    assert.equal(listed[0].customerDeclined, true);
+    // #336 리뷰: 표시가 붙으면 카드 판이 오른다(066 action_cards_next_version). 거절 전 화면이 쥔 판으로는 수락·미리 보기가 막힌다.
+    assert.ok(listed[0].cardVersion > before[0].cardVersion, `${before[0].cardVersion} → ${listed[0].cardVersion}`);
+    const accept = new HomeCardAcceptService(new AppointmentM1Service(), new CustomerService(new CustomerSmsSync()));
+    await assert.rejects(accept.preview(db, shop, c1, { cardVersion: before[0].cardVersion, changes: {} }),
+      (error) => { assert.equal(error.status, 409); assert.equal(error.code, 'VERSION_CONFLICT'); return true; });
   });
 });
