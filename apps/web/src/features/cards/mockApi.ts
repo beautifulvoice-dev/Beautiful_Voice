@@ -112,10 +112,11 @@ export function createMockCards(calendar: () => Pick<CalendarApi, 'createAppoint
     },
   };
 
-  async function acceptOnce(cardId: string, { cardVersion, changes, clearedBlanks = [] }: Parameters<MockCards['accept']>[1]): Promise<BookingAcceptResult> {
+  async function acceptOnce(cardId: string, { cardVersion, changes, clearedBlanks = [], nameCheck }: Parameters<MockCards['accept']>[1]): Promise<BookingAcceptResult> {
     const card = booking(cardId, cardVersion);
+    if (card.nameMismatch && !nameCheck) throw new HttpError(422, 'NAME_UNCONFIRMED', card.nameMismatch);
     // 서버처럼 필수 칸과 시간 확인을 다시 본다(설계 20 Q2·Q3).
-    const name = changes.customerName ?? card.customer.name;
+    const name = nameCheck?.choice === 'rename' ? nameCheck.name : changes.customerName ?? card.customer.name;
     const phone = changes.customerPhone ?? card.customer.phone;
     const startAt = changes.startAt ?? card.startAt;
     if (!startAt || (!name && !phone)) throw new HttpError(422, 'VALIDATION_FAILED');

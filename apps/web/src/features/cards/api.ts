@@ -68,9 +68,14 @@ export const expiringText = (expiresAt: string, now = Date.now()) => {
   return left > 0 && left < 2 * 60 * 60 * 1000 ? `곧 사라져요 · ${sentAt.format(new Date(expiresAt))}까지` : null;
 };
 
+export function hasFieldError({ details }: HttpError, field: string): boolean {
+  return Array.isArray(details.fields) && details.fields.some((item) => item?.field === field);
+}
+
 /** 수락 422(카드는 그대로) → 원장에게 보일 안내. VALIDATION_FAILED는 details.fields[{ field, code }](api-rules R5). */
 export function acceptRejectText({ code, details }: HttpError): string {
   if (code === 'BLANKS_UNCONFIRMED') return '비어 있는 칸을 다시 확인해 주세요.';
+  if (code === 'NAME_UNCONFIRMED') return '명단 이름과 폰 연락처 이름이 달라요. 사용할 이름을 골라 주세요.';
   const fields = Array.isArray(details.fields) ? (details.fields as { field?: unknown; code?: unknown }[]) : [];
   if (fields.some((f) => f?.code === 'CUSTOMER_LOCKED')) return '명단에 있는 손님의 이름·번호는 고객 화면에서 고쳐 주세요.';
   if (fields.some((f) => f?.field === 'startAt' && f.code === 'REQUIRED')) return '날짜·시각을 골라 주세요.';
