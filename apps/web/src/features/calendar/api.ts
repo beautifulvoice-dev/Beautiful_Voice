@@ -105,8 +105,8 @@ export interface CalendarApi {
   range(from: string, to: string): Promise<CalendarData>;
   readonly reads?: CalendarReads;
   menus(): Promise<Menu[]>;
-  /** 예약 규칙(settings/appointment-rules). 켜면 새 예약·시간·담당자 변경에 담당자 필수. */
-  appointmentRules(): Promise<{ requireStaffSelection: boolean }>;
+  /** 예약 규칙(settings/appointment-rules). 켜면 새 예약·시간·담당자 변경에 담당자 필수. ledgerMoveUntil이 있으면 예약장 옮기는 중(D-173). */
+  appointmentRules(): Promise<{ requireStaffSelection: boolean; ledgerMoveUntil?: string | null }>;
   /** 저장 전 경고 미리 보기(읽기 전용). 실패는 던진다 — 화면은 미리 보기 없이도 저장할 수 있다. */
   previewWarnings(input: WarningPreview): Promise<BookingWarning[]>;
   createAppointment(input: NewAppointment, options?: CalendarWriteOptions): Promise<SaveResult<SavedAppointment>>;
@@ -158,7 +158,7 @@ export function toWarningInputs(data: Pick<CalendarData, 'appointments' | 'block
 export function createMemoryCalendarApi(
   seed: CalendarSeed = seedDesignScene(),
   menus: readonly Menu[] = SCENE_MENUS,
-  rules: { requireStaffSelection: boolean } = { requireStaffSelection: false },
+  rules: { requireStaffSelection: boolean; ledgerMoveUntil?: string | null } = { requireStaffSelection: false },
 ): CalendarApi {
   const store = {
     staff: seed.staff.map((s) => ({ ...s })),

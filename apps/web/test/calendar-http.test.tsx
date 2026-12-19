@@ -287,7 +287,7 @@ describe('예약 바꾸기(W2 바꾸기)', () => {
     const body = { appointmentId: 'a1', version: 2, startAt: '2026-12-01T06:00:00.000Z' };
     expect(await api.previewWarnings(body)).toEqual(warnings);
     expect(sent[0]).toMatchObject({ method: 'POST', body, key: undefined });
-    expect(await api.appointmentRules()).toEqual({ requireStaffSelection: true });
+    expect(await api.appointmentRules()).toEqual({ requireStaffSelection: true, ledgerMoveUntil: null });
   });
 });
 

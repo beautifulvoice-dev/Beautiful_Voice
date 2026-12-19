@@ -16,7 +16,7 @@ import {
 } from '@/features/calendar/model';
 import { useSwipe } from '@/lib/useSwipe';
 import { cn } from '@/lib/utils';
-import { cleanupClass, KIND_CLASS, OVERLAP_CLASS, STATUS_TONE } from './styles';
+import { CARD_FRAME, CARD_FRAME_CRITICAL, cleanupClass, KIND_CLASS, OVERLAP_CLASS, STATUS_TONE } from './styles';
 
 const WEEKDAY = ['월', '화', '수', '목', '금', '토', '일'];
 
@@ -174,6 +174,7 @@ export function MonthView({ days, month, data, today, onOpen, onOpenBlock, phone
                             : a.status === 'no_show'
                               ? 'bg-cal-noshow text-cal-noshow-text'
                               : KIND_CLASS.care,
+                          (overlap || a.status === 'no_show') && ['relative', CARD_FRAME, CARD_FRAME_CRITICAL],
                           overlap && OVERLAP_CLASS,
                         )}
                       >
@@ -183,7 +184,7 @@ export function MonthView({ days, month, data, today, onOpen, onOpenBlock, phone
                             data-kind="cleanup"
                             data-status={a.status}
                             title={`정리 ${a.cleanupMin}분 · ${shopTime(Date.parse(a.startAt) + (a.durationMin + a.cleanupMin) * 60_000)}까지`}
-                            className={cn('mr-1 inline-block h-2 w-2.5 rounded-r-sm align-middle', cleanupClass(a.status))}
+                            className={cn('mr-1 inline-block h-2 w-2.5 rounded-r-sm align-middle', cleanupClass(a.status, overlap))}
                           >
                             <span className="sr-only">정리 {a.cleanupMin}분</span>
                           </span>

@@ -18,6 +18,10 @@ export type HomeCardPayload =
     /** 연락에 적힌 시술명 그대로와 "메뉴 확인" 표시(D-155). 메뉴를 포함·첫 낱말로 맞췄거나 못 맞췄으면 menuCheck. */
     menuText: string | null; menuCheck: boolean;
     timeCheck: { ruleStartAt: string | null; modelStartAt: string | null } | null;
+    /** "다녀간 예약"(AC-AGT-23, DEC-217) — 통화로 합의한 시각이 판정 때 이미 지났다. 없으면 false. */
+    pastVisit?: boolean;
+    /** 상담만인데 매장에 상담 메뉴가 없다(C-R2) — 메뉴는 비고 수락하면 메모에 "상담". 없으면 false. */
+    consult?: boolean;
   }
   | {
     kind: 'inquiry'; summary: string; receivedAt: string; customerName: string | null; customerPhone: string | null;
@@ -75,7 +79,7 @@ export async function createHomeCard(client: PoolClient, shopId: string, input: 
  */
 export function expiresAt(payload: HomeCardPayload): string {
   const received = Date.parse(payload.receivedAt);
-  if (payload.kind === 'inquiry') return new Date(received + INQUIRY_TTL_MS).toISOString();
+  if (payload.kind === 'inquiry' || payload.pastVisit) return new Date(received + INQUIRY_TTL_MS).toISOString();
   const candidates = payload.timeCheck
     ? [payload.timeCheck.ruleStartAt, payload.timeCheck.modelStartAt].filter((v): v is string => v !== null)
     : payload.startAt === null ? [] : [payload.startAt];
@@ -173,10 +177,11 @@ async function toHomeCard(client: PoolClient, shopId: string, row: HomeRow): Pro
   const card: BookingCard = {
     ...base, kind: 'booking_registration', nameMismatch, startAt: payload.startAt, durationMin: payload.durationMin,
     menu: payload.menuId !== null && row.menuName !== null ? { id: payload.menuId, name: row.menuName } : null,
-    menuCheck: payload.menuCheck, menuText: payload.menuText, timeCheck: payload.timeCheck, warnings,
+    menuCheck: payload.menuCheck, menuText: payload.menuText, timeCheck: payload.timeCheck, warnings, pastVisit: payload.pastVisit === true,
     // ST-M5-12·13: 경고 없음, 메뉴 말고 빈 칸 없음, 메뉴 확인 없음(D-155), 날짜 후보 하나. 수락 때 잠금 안에서 다시 판정한다.
     // ASSUMPTION: 숨긴 고객의 카드는 "되살린다" 안내(M5-R6)를 봐야 해서 바로 수락에서 뺀다.
-    quickAcceptable: warnings.length === 0 && payload.timeCheck === null && payload.startAt !== null && !payload.menuCheck
+    // ASSUMPTION: 다녀간 예약은 기록 카드라 폰 알림 [수락]에서 뺀다(카드에서 [다녀간 예약으로 기록]).
+    quickAcceptable: payload.pastVisit !== true && warnings.length === 0 && payload.timeCheck === null && payload.startAt !== null && !payload.menuCheck
       && customer.name !== null && customer.phone !== null && !customer.hidden && nameMismatch === null,
   };
   return card;
@@ -224,6 +229,8 @@ export function readPayload(raw: HomeCardPayload): HomeCardPayload {
   if (raw.menuId !== null && !(typeof raw.menuId === 'string' && UUID.test(raw.menuId))) throw badCard('menuId');
   if (raw.menuText !== null && !isText(raw.menuText, 100)) throw badCard('menuText');
   if (typeof raw.menuCheck !== 'boolean') throw badCard('menuCheck');
+  if (raw.pastVisit !== undefined && typeof raw.pastVisit !== 'boolean') throw badCard('pastVisit');
+  if (raw.consult !== undefined && typeof raw.consult !== 'boolean') throw badCard('consult');
   const tc = raw.timeCheck;
   if (tc !== null && !(tc && isInstantOrNull(tc.ruleStartAt) && isInstantOrNull(tc.modelStartAt) && (tc.ruleStartAt ?? tc.modelStartAt) !== null)) {
     throw badCard('timeCheck');
@@ -235,6 +242,10 @@ export function readPayload(raw: HomeCardPayload): HomeCardPayload {
     // D-163·D-164: 못 맞춘 시술명(메뉴 없음 + 적힌 이름)은 보낸 쪽 표시와 상관없이 "메뉴 확인" 대상이다.
     menuCheck: raw.menuCheck || (raw.menuId === null && menuText !== null),
     timeCheck: tc === null ? null : { ruleStartAt: canon(tc.ruleStartAt), modelStartAt: canon(tc.modelStartAt) },
+    // 다녀간 예약은 시각이 정해진 카드만(시각 확인 카드는 원장이 고를 때까지 다녀갔는지 모른다).
+    ...(raw.pastVisit === true && tc === null && raw.startAt !== null && { pastVisit: true }),
+    // 상담 표시는 메뉴도 시술명도 비었을 때만 뜻이 있다(다른 메뉴가 잡히면 지운다).
+    ...(raw.consult === true && raw.menuId === null && menuText === null && { consult: true }),
   };
 }
 
