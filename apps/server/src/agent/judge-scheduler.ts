@@ -6,11 +6,24 @@ import { JudgeWorker } from './judge-worker';
 import { LlmClient, llmTargetsFromEnv } from './llm-client';
 
 // 판정 작업자를 10초마다 돌린다(설계 7절 "작업자가 집기 10초"). 기본은 꺼짐 — BV_AGENT_JUDGE_ENABLED=true이고 모델이 설정돼 있어야 켠다.
-// ASSUMPTION: 판정 모델 ZDR(D4) 확인 전에는 합성 자료가 든 dev 매장에서만 켠다. 이 스케줄러는 그것을 막지 않는다.
+// D-175: 판정·받아쓰기 공급자의 무보존·학습 제외(ZDR)를 확인하기 전에는 합성 자료만 보낸다. dev에는 거울 앱이 실제 매장 자료를 올리므로
+// 판정을 켜려면 판정할 매장을 BV_AGENT_JUDGE_SHOP_IDS(쉼표로 나눈 매장 id)로 정해야 한다. 모든 매장은 BV_AGENT_JUDGE_ALL_SHOPS=true일 때만
+// (ZDR 확인 뒤). 목록 밖 매장의 글은 received로 남고(72시간 뒤 말소), 만료는 모든 매장에 돈다.
 // 같은 차례에 만료 시각이 지난 대기 카드를 먼저 닫는다(card-expirer).
 // 판정을 꺼 둔 서버에서도 만료는 돈다 — DATABASE_SYSTEM_URL만 있으면 만료만 10초마다 본다(완료 카드 승격 스케줄러와 같은 조건, #326 리뷰).
 // 집을 매장은 bv_system으로 고른다(received 글이 있거나 만료할 카드가 있는 매장). 판정·카드 쓰기는 매장마다 bv_app + RLS.
 const TICK_MS = 10_000;
+
+/** 판정할 매장 범위. null = 모든 매장(BV_AGENT_JUDGE_ALL_SHOPS=true). 둘 다 없으면 던진다 — 실수로 실제 매장 글을 보내지 않게. */
+export function judgeShopsFromEnv(env: NodeJS.ProcessEnv = process.env): ReadonlySet<string> | null {
+  if (env.BV_AGENT_JUDGE_ALL_SHOPS === 'true') return null;
+  const ids = (env.BV_AGENT_JUDGE_SHOP_IDS ?? '').split(',').map((id) => id.trim().toLowerCase()).filter(Boolean);
+  const bad = ids.filter((id) => !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id));
+  if (ids.length === 0 || bad.length > 0) {
+    throw new Error('Enabled agent judging requires BV_AGENT_JUDGE_SHOP_IDS (comma-separated shop UUIDs) or BV_AGENT_JUDGE_ALL_SHOPS=true (D-175)');
+  }
+  return new Set(ids);
+}
 
 @Injectable()
 export class JudgeScheduler implements OnApplicationBootstrap, OnModuleDestroy {
@@ -19,6 +32,7 @@ export class JudgeScheduler implements OnApplicationBootstrap, OnModuleDestroy {
   private running = false;
   private stopping = false;
   private worker?: JudgeWorker;
+  private judgeShops: ReadonlySet<string> | null = null;
 
   constructor(private readonly db: DatabaseService) {}
 
@@ -28,6 +42,7 @@ export class JudgeScheduler implements OnApplicationBootstrap, OnModuleDestroy {
       if (!llm.configured || !process.env.DATABASE_SYSTEM_URL?.trim()) {
         throw new Error('Enabled agent judging requires BV_LLM_BASE_URL, BV_LLM_API_KEY, BV_LLM_MODEL and DATABASE_SYSTEM_URL');
       }
+      this.judgeShops = judgeShopsFromEnv();
       this.worker = new JudgeWorker(this.db, llm, writeCards);
     } else if (!process.env.DATABASE_SYSTEM_URL?.trim()) {
       return; // 만료할 매장을 고르려면 bv_system이 있어야 한다.
@@ -55,7 +70,7 @@ export class JudgeScheduler implements OnApplicationBootstrap, OnModuleDestroy {
         if (this.stopping) break;
         try {
           await expireCards(this.db, shopId);
-          if (this.worker) await this.worker.runShop(shopId);
+          if (this.worker && (this.judgeShops === null || this.judgeShops.has(shopId))) await this.worker.runShop(shopId);
         } catch {
           // 매장 하나의 실패가 다른 매장을 막지 않는다. 손님 글은 로그에 넣지 않는다.
           this.logger.error('Agent judging failed for a shop');
