@@ -19,6 +19,7 @@ const whenText = (iso: string) => when.format(new Date(iso));
 
 /** "메뉴 확인"(D-155): 추천으로 넣은 메뉴이거나, 못 맞춰 연락에 적힌 이름만 있는 메뉴. 뒤쪽은 서버가 표시를 빠뜨려도 같게 그린다. */
 const needsMenuCheck = (card: BookingCard) => card.menuCheck || (!card.menu && !!card.menuText);
+const PAST_VISIT = <Badge.Root tone="neutral" variant="weak" size="medium"><Badge.Label>다녀간 예약</Badge.Label></Badge.Root>;
 const MENU_CHECK = <Badge.Root tone="warning" variant="weak" size="medium"><Badge.Label>메뉴 확인</Badge.Label></Badge.Root>;
 
 /** 1분마다 바뀌는 지금 시각 — 열어 둔 홈에서도 "곧 사라져요" 표식이 기준을 넘으면 붙고 만료되면 빠진다. */
@@ -51,6 +52,7 @@ export function HomeCardRow({ card }: { card: HomeCard }) {
         {card.kind === 'booking_registration' && card.timeCheck && (
           <Badge.Root tone="warning" variant="weak" size="medium"><Badge.Label>시간 확인</Badge.Label></Badge.Root>
         )}
+        {card.kind === 'booking_registration' && card.pastVisit && PAST_VISIT}
         {card.kind === 'booking_registration' && needsMenuCheck(card) && MENU_CHECK}
         {expiring && <Badge.Root tone="critical" variant="weak" size="medium"><Badge.Label>{expiring}</Badge.Label></Badge.Root>}
       </span>
@@ -162,6 +164,10 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
       <div className="space-y-4 p-4">
         <p className="text-sm text-ink-soft">{channelText(card.channel)} · {whenText(card.receivedAt)} 받음</p>
         <p className="text-sm">{card.summary}</p>
+        {card.pastVisit && <div className="space-y-1">
+          {PAST_VISIT}
+          <p className="text-sm text-ink-soft">수락하면 지난 예약으로 기록하고 확정 문자는 보내지 않아요.</p>
+        </div>}
         <fieldset disabled={!!pending} className="space-y-4">
           {/* 명단 손님에 붙은 카드는 값이 있는 이름·번호를 못 고친다(계약 422 CUSTOMER_LOCKED) — 고객 화면에서 고친다. 빈 칸은 채울 수 있다. */}
           {blank('customerName') ? (
@@ -175,7 +181,7 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
             </Blank>
           ) : <Slot label="전화번호" value={card.customer.phone && formatPhone(card.customer.phone)} input={phone} onInput={setPhone} locked={!!card.customer.id} type="tel" />}
           {!finalName && !finalPhone && <p className="text-sm text-ink-soft">이름이나 번호 중 하나는 [수정]으로 채워야 수락돼요.</p>}
-          {sms && <p className="text-sm text-ink-soft">{sms}</p>}
+          {!card.pastVisit && sms && <p className="text-sm text-ink-soft">{sms}</p>}
           <section className="space-y-2">
             <h3 className="text-sm font-semibold">날짜·시각</h3>
             {card.timeCheck ? (
