@@ -60,11 +60,20 @@ export type ShopInfoInput = Omit<ShopInfo, 'ownerContactPhone'> & { ownerContact
 
 /**
  * 예약 규칙(GET/PUT settings/appointment-rules, S3 rev.3.1 §3.2). 매장당 한 행.
- * ASSUMPTION: shop-info처럼 version 없이 통째로 바꾼다 — 설정 버전 저장 방식은 리더 확인 뒤 더한다.
+ * ASSUMPTION: shop-info처럼 version 없이 바꾼다 — 설정 버전 저장 방식은 리더 확인 뒤 더한다.
  */
 export interface AppointmentRules {
   /** 켜면 새 예약·시간·담당자 변경에서 담당자 필수. 기존 미지정 예약의 메모 수정은 허용. */
   requireStaffSelection: boolean;
+  /** "예약장 옮기는 중"(D-173)이 꺼지는 시각(켠 시각 + 7일). 꺼져 있으면 null. 켜진 동안 손 입력 "예약 추가"의 확정 문자 스위치는 꺼진 채 열린다. */
+  ledgerMoveUntil: string | null;
+}
+
+/** PUT settings/appointment-rules 본문. 빠진 칸은 지금 값 유지. */
+export interface AppointmentRulesInput {
+  requireStaffSelection?: boolean;
+  /** 켜기·끄기(D-173). 이미 켜져 있을 때 다시 켜도 꺼지는 시각은 그대로다. */
+  ledgerMove?: boolean;
 }
 
 export type ClosureInput =

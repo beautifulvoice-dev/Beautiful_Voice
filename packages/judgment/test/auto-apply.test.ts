@@ -13,7 +13,7 @@ const input = (fields: Partial<AutoApplyInput> = {}): AutoApplyInput => ({
   switchOn: true, channel: 'call', ops: [reg()], agreement: 'agreed', phoneCustomers: 1, now: NOW,
   // 5분 전에 끝난 2분 통화, 앱 시각과 서버가 받은 시각이 같음.
   callEndedAt: new Date(NOW.getTime() - 5 * 60_000), occurredAt: new Date(NOW.getTime() - 7 * 60_000),
-  receivedAt: new Date(NOW.getTime() - 7 * 60_000), ...fields,
+  receivedAt: new Date(NOW.getTime() - 7 * 60_000), transcriptConfidence: 0.95, ...fields,
 });
 const blockers = (fields: Partial<AutoApplyInput>) => {
   const decision = decideAutoApply(input(fields));
@@ -48,6 +48,12 @@ describe('통화 합의 바로 반영 조건 (#297 4절)', () => {
     assert.equal(decideAutoApply(input({ callEndedAt: ago(15) })).ok, true, '딱 15분은 된다');
     assert.deepEqual(blockers({ occurredAt: ago(4), receivedAt: ago(7) }), ['clock_skew'], '앱 시각이 받은 시각보다 3분 뒤');
     assert.equal(decideAutoApply(input({ occurredAt: ago(5), receivedAt: ago(7) })).ok, true, '딱 2분은 된다');
+  });
+  it('받아쓰기 신뢰도가 없거나 기준 미만이면 카드(ADR-0002, #327 리뷰) — 기준값은 바로 반영', () => {
+    assert.deepEqual(blockers({ transcriptConfidence: null }), ['low_confidence'], '공급자가 신뢰도를 주지 않음');
+    assert.deepEqual(blockers({ transcriptConfidence: 0.89 }), ['low_confidence']);
+    assert.deepEqual(blockers({ transcriptConfidence: Number.NaN }), ['low_confidence']);
+    assert.deepEqual(blockers({ transcriptConfidence: 0.9 }), []);
   });
   it('메뉴를 말하지 않은 통화(메뉴 없음)는 막지 않는다', () => {
     assert.equal(decideAutoApply(input({ ops: [reg({ menuId: null, menuText: null })] })).ok, true);

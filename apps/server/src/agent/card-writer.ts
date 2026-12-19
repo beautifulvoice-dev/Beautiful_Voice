@@ -11,6 +11,8 @@ import { type ChangeCancelPayload } from '../actions/change-cancel-cards';
 import { createHomeCard, DEFAULT_DURATION_MIN, expiresAt, readPayload, type HomeCardPayload } from '../actions/home-cards';
 import { AppointmentM1Service, slotWarnings } from '../appointments-m1/appointment-m1.service';
 import { recordFlowEvent } from '../common/action-log';
+import { recordCardOutcome } from '../common/card-outcome';
+import type { SourceChannel } from '../common/source-channel';
 import { lockShopWrites } from '../common/shop-lock';
 import type { JudgedContact, RouteJudged } from './judge-worker';
 
@@ -88,14 +90,16 @@ async function autoApply(client: PoolClient, shopId: string, judged: JudgedConta
   const { rows: customers } = await client.query<{ id: string }>(
     'SELECT id FROM crm.customer WHERE shop_id = $1 AND phone = $2 AND active ORDER BY created_at LIMIT 2', [shopId, phone]);
   // 지연·시계 어긋남 판정용 시각(#327 리뷰). 통화 끝 = 앱이 적은 시각 + 길이, 받은 시각은 서버 시계.
-  const { rows: [times] } = await client.query<{ occurred_at: Date; received_at: Date; ended_at: Date }>(`
-    SELECT occurred_at, received_at, occurred_at + make_interval(secs => coalesce(duration_ms, 0) / 1000.0) AS ended_at
+  // 받아쓰기 신뢰도도 같이 읽는다 — 없거나 기준 미만이면 카드(ADR-0002, #327 리뷰).
+  const { rows: [times] } = await client.query<{ occurred_at: Date; received_at: Date; ended_at: Date; confidence: number | null }>(`
+    SELECT occurred_at, received_at, occurred_at + make_interval(secs => coalesce(duration_ms, 0) / 1000.0) AS ended_at,
+           transcript_confidence AS confidence
       FROM crm.inbound_contact WHERE shop_id = $1 AND id = $2`, [shopId, judged.contact.id]);
   const agreement = judged.actions.find((a) => a.key === first.actionKey)?.agreement ?? null;
   // 스위치가 꺼져 있어도 판정은 해 두고 이유(switch_off)를 남긴다 — 켜면 무엇이 바로 들어갔을지 본다(#297 그림자 기록).
   const decision = decideAutoApply({
     switchOn: shop?.on === true, channel: 'call', ops, agreement, phoneCustomers: customers.length, now: new Date(),
-    callEndedAt: times!.ended_at, occurredAt: times!.occurred_at, receivedAt: times!.received_at,
+    callEndedAt: times!.ended_at, occurredAt: times!.occurred_at, receivedAt: times!.received_at, transcriptConfidence: times!.confidence,
   });
   if (!decision.ok) return skip(decision.blockers[0]!);
   const op = decision.registration;
@@ -182,7 +186,14 @@ async function apply(client: PoolClient, shopId: string, judged: JudgedContact, 
       const { rowCount } = await client.query(`
         UPDATE crm.action_cards SET status = 'dismissed', dismiss_reason = 'superseded', resolved_at = clock_timestamp()
          WHERE shop_id = $1 AND id = $2 AND status = 'pending' AND kind = 'inquiry'`, [shopId, op.cardId]);
-      if (rowCount) await log(client, shopId, judged, { eventType: 'card.superseded', resultCode: 'superseded' }, op.cardId);
+      // 대체도 결과로 남긴다(분모 밖, ST-M12-22). 사건 card.superseded는 recordCardOutcome이 남긴다.
+      if (rowCount) {
+        const { rows: [old] } = await client.query<{ contact_id: string | null; channel: SourceChannel | null }>(`
+          SELECT a.contact_id, c.channel FROM crm.action_cards a LEFT JOIN crm.inbound_contact c ON c.shop_id = a.shop_id AND c.id = a.contact_id
+           WHERE a.shop_id = $1 AND a.id = $2`, [shopId, op.cardId]);
+        await recordCardOutcome(client, shopId, { cardId: op.cardId, cardKind: 'inquiry', outcome: 'superseded', actor: 'agent',
+          ...(old?.contact_id && old.channel ? { contactId: old.contact_id, channel: old.channel } : {}) });
+      }
     }
   }
 }
@@ -198,7 +209,7 @@ function whenOf(op: CardWhen): { startAt: string | null; timeCheck: { ruleStartA
 }
 
 function log(client: PoolClient, shopId: string, judged: JudgedContact,
-  event: { eventType: 'card.created'; resultCode: 'created' } | { eventType: 'card.superseded'; resultCode: 'superseded' }, cardId: string): Promise<string> {
+  event: { eventType: 'card.created'; resultCode: 'created' }, cardId: string): Promise<string> {
   return recordFlowEvent(client, shopId, judged.contact.traceId, event, {
     actor: 'agent', channel: judged.contact.channel, contactId: judged.contact.id, target: { kind: 'action_card', id: cardId }, ruleVersion: judged.request.ruleVersion,
   });
