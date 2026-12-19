@@ -17,7 +17,7 @@ import {
   type AcceptBody, type AcceptCard, type AcceptPlan,
 } from './booking-accept-rules';
 import { DEFAULT_DURATION_MIN, type HomeCardPayload } from '../home-cards';
-import { isChangeCancelKind, settleChangeCancel, type ChangeCancelPayload } from '../change-cancel-cards';
+import { isChangeCancelKind, refreshCardTarget, settleChangeCancel, TargetChangedError, type ChangeCancelPayload } from '../change-cancel-cards';
 import { learnMenuAlias } from './menu-alias';
 
 /*
@@ -50,7 +50,13 @@ export class HomeCardAcceptService {
 
   accept(database: DatabaseService, shopId: string, cardId: string, request: WriteRequest, response: WriteResponse) {
     const body = readAcceptBody(request.body, 'accept');
-    return idempotentWrite(database, shopId, request, response, 200, (client) => this.acceptCard(client, shopId, cardId, body));
+    return idempotentWrite(database, shopId, request, response, 200, (client) => this.acceptCard(client, shopId, cardId, body))
+      .catch(async (error: unknown) => {
+        // D-158: 수락 트랜잭션은 되돌려졌다. 카드의 대상 스냅샷만 따로 고쳐 새 판을 알려 준다 — 원장이 보고 다시 수락하면 통과.
+        if (!(error instanceof TargetChangedError)) throw error;
+        const refreshed = await database.withShop(shopId, (client) => refreshCardTarget(client, shopId, cardId, body.cardVersion, error.target.appointmentId));
+        throw refreshed ? new TargetChangedError(refreshed.target, refreshed.cardVersion) : error;
+      });
   }
 
   reply(database: DatabaseService, shopId: string, cardId: string, request: WriteRequest & { ownerSurface?: 'web' | 'app' }, response: WriteResponse) {
