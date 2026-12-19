@@ -92,7 +92,7 @@ async function autoApply(client: PoolClient, shopId: string, judged: JudgedConta
   const { rows: customers } = await client.query<{ id: string }>(
     'SELECT id FROM crm.customer WHERE shop_id = $1 AND phone = $2 AND active ORDER BY created_at LIMIT 2', [shopId, phone]);
   // 지연·시계 어긋남 판정용 시각(#327 리뷰). 통화 끝 = 앱이 적은 시각 + 길이, 받은 시각은 서버 시계.
-  // 받아쓰기 신뢰도도 같이 읽는다 — 없거나 기준 미만이면 카드(ADR-0002, #327 리뷰).
+  // 받아쓰기 신뢰도도 같이 읽는다 — 숫자가 있고 기준 미만이면 카드, 없으면(null) 구조 조건만 본다(#187 C).
   const { rows: [times] } = await client.query<{ occurred_at: Date; received_at: Date; ended_at: Date; confidence: number | null }>(`
     SELECT occurred_at, received_at, occurred_at + make_interval(secs => coalesce(duration_ms, 0) / 1000.0) AS ended_at,
            transcript_confidence AS confidence

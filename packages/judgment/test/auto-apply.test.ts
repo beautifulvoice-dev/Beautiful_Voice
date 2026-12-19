@@ -50,7 +50,7 @@ describe('통화 합의 바로 반영 조건 (#297 4절)', () => {
     assert.equal(decideAutoApply(input({ occurredAt: ago(5), receivedAt: ago(7) })).ok, true, '딱 2분은 된다');
   });
   it('받아쓰기 신뢰도가 없거나 기준 미만이면 카드(ADR-0002, #327 리뷰) — 기준값은 바로 반영', () => {
-    assert.deepEqual(blockers({ transcriptConfidence: null }), ['low_confidence'], '공급자가 신뢰도를 주지 않음');
+    assert.deepEqual(blockers({ transcriptConfidence: null }), [], '공급자가 신뢰도를 주지 않으면 구조 조건만 본다(#187 C)');
     assert.deepEqual(blockers({ transcriptConfidence: 0.89 }), ['low_confidence']);
     assert.deepEqual(blockers({ transcriptConfidence: Number.NaN }), ['low_confidence']);
     assert.deepEqual(blockers({ transcriptConfidence: 0.9 }), []);
