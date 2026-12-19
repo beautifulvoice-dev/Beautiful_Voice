@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { CARD_TEXT_LIMITS, clip, matchMenu, planRoute, readCardWhen, type RouteInput } from '../src/routing.ts';
+import { CARD_TEXT_LIMITS, clip, matchMenu, menuKey, planRoute, readCardWhen, type RouteInput } from '../src/routing.ts';
 import type { ResolvedAction } from '../src/text-judgment.ts';
 import { fromLocal, readWhen } from '../src/when.ts';
 
@@ -167,5 +167,36 @@ describe('상담만 메뉴 (C-R2, AC-AGT-20)', () => {
   });
   it('"상담 후 복부 관리"처럼 시술이 함께면 상담만이 아니다', () => {
     assert.equal(matchMenu('상담 후 복부 관리', [care]).consult, undefined);
+  });
+});
+
+describe('메뉴 맞추기 5단계 (M4-R9, D-155)', () => {
+  const menus = [
+    { id: 'a', name: '슬리밍 복부', aliases: [] },
+    { id: 'b', name: '수분 관리', aliases: ['물광'] },
+    { id: 'c', name: '여드름(압출) 케어', aliases: [] },
+    { id: 'd', name: '진정 관리', aliases: [] },
+  ];
+  const pick = (hint: string) => { const m = matchMenu(hint, menus); return [m.menuId, m.menuCheck]; };
+  it('① 글자가 같음 · ② 띄어쓰기·기호를 빼면 같음 · ③ 별칭 → 그 메뉴', () => {
+    assert.deepEqual(pick('수분 관리'), ['b', false]);
+    assert.deepEqual(pick('여드름 압출 케어'), ['c', false]);
+    assert.deepEqual(pick('물광!'), ['b', false]);
+  });
+  it('④ 한쪽이 다른 쪽을 포함하는 메뉴가 하나 → 추천(메뉴 확인)', () => {
+    assert.deepEqual(pick('슬리밍'), ['a', true]);
+    assert.deepEqual(pick('진정 관리 받고 싶어요'), ['d', true]);
+  });
+  it('⑤ 첫 낱말이 같은 메뉴가 하나 → 추천. AC-AGT-19 "복부 관리" → 슬리밍 복부', () => {
+    assert.deepEqual(pick('복부 관리'), ['a', true]);
+    assert.deepEqual(pick('여드름 관리'), ['c', true]);
+  });
+  it('후보가 여럿이거나 없으면 못 맞춤 — 적힌 이름 + 메뉴 확인', () => {
+    assert.deepEqual(matchMenu('관리', menus), { menuId: null, menuText: '관리', menuCheck: true });
+    assert.deepEqual(matchMenu('네일', menus), { menuId: null, menuText: '네일', menuCheck: true });
+  });
+  it('menuKey는 띄어쓰기·기호를 빼고 소문자로', () => {
+    assert.equal(menuKey(' 여드름(압출) 케어 '), '여드름압출케어');
+    assert.equal(menuKey('LED 관리'), 'led관리');
   });
 });
