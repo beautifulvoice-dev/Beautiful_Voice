@@ -82,8 +82,8 @@ describe('캘린더 조회', () => {
     const data = await api.range('2026-11-30', '2026-12-06');
     const range = 'from=2026-11-30&to=2026-12-06';
     expect(sent.map(({ url }) => url)).toEqual(expect.arrayContaining([
-      `/api/appointments?${range}&limit=100`,
-      `/api/appointments?${range}&cursor=a-next&limit=100`,
+      `/api/appointments?${range}&limit=100&includeUnlinked=true`,
+      `/api/appointments?${range}&cursor=a-next&limit=100&includeUnlinked=true`,
       `/api/calendar-blocks?${range}&cursor=b-next&limit=100`,
       '/api/staff?includeInactive=true',
     ]));
@@ -93,6 +93,20 @@ describe('캘린더 조회', () => {
     expect(data.staff.map((s) => s.id)).toEqual(['s1', 'off-shown']);
     expect(data.appointments.map((a) => a.status)).toEqual(['scheduled', 'scheduled', 'cancelled']);
     expect(data.blocks.map((b) => b.id)).toEqual(['b1']);
+  });
+
+  it('목록·상세가 고객 없는 네이버 예약 표시 이름을 보존한다', async () => {
+    const guest = { customerId: null, customerName: '합성네이버손님' };
+    const { api, sent } = fake({
+      'GET /appointments': [appointments([appt('guest', guest)])],
+      'GET /appointments/guest': [one('guest', guest)],
+    });
+    await expect(api.reads!.appointments('2026-12-01', '2026-12-01')).resolves.toMatchObject([guest]);
+    await expect(api.appointment('guest')).resolves.toMatchObject(guest);
+    expect(sent.map(({ url }) => url)).toEqual([
+      '/api/appointments?from=2026-12-01&to=2026-12-01&limit=100&includeUnlinked=true',
+      '/api/appointments/guest?includeUnlinked=true',
+    ]);
   });
 
   it.each(['appointments', 'blocks'] as const)('%s 다음 페이지 실패는 전체 목록 성공으로 취급하지 않는다', async (resource) => {

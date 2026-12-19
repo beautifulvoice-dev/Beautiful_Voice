@@ -383,6 +383,7 @@ paths:
         손님·시작·시술 시간·정리 시간·담당자가 등록 때와 같고, 기한(revertibleUntil)이 지나지 않은 예약만. 판정은 PATCH status voided와 같다.
         revertibleUntil 내림차순·ID 오름차순이고 항목은 RevertibleAppointment다. from·to와 함께 보내면 422 VALIDATION_FAILED(fields from·to NOT_ALLOWED).
       parameters:
+        - {$ref: '#/components/parameters/IncludeUnlinkedAppointments'}
         - {in: query, name: from, schema: {type: string, format: date}, description: 'revertible=true가 아니면 필수'}
         - {in: query, name: to, schema: {type: string, format: date}, description: 'revertible=true가 아니면 필수'}
         - {in: query, name: revertible, schema: {type: boolean, enum: [true]}, description: 'true만 받는다(다른 값은 422 VALIDATION_FAILED)'}
@@ -404,8 +405,8 @@ paths:
                     properties:
                       appointments:
                         type: array
-                        description: revertible=true면 항목은 RevertibleAppointment
-                        items: {anyOf: [{$ref: '#/components/schemas/RevertibleAppointment'}, {$ref: '#/components/schemas/Appointment'}]}
+                        description: revertible=true면 RevertibleAppointment, includeUnlinked=true면 CalendarReadAppointment
+                        items: {anyOf: [{$ref: '#/components/schemas/RevertibleAppointment'}, {$ref: '#/components/schemas/CalendarReadAppointment'}]}
                       nextCursor: {type: [string, 'null']}
                   error: {type: 'null'}
         '400': {$ref: '#/components/responses/AppointmentListError'} # INVALID_RANGE / INVALID_CURSOR / INVALID_LIMIT
@@ -450,12 +451,13 @@ paths:
     get:
       security: [{ownerSession: []}, {appBearer: []}]
       summary: 예약 한 건
+      parameters: [{$ref: '#/components/parameters/IncludeUnlinkedAppointments'}]
       responses:
         '200':
           description: OK
           content:
-            application/json: {schema: {$ref: '#/components/schemas/Appointment'}}
-            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [appointment], properties: {appointment: {$ref: '#/components/schemas/Appointment'}}}}}]}}
+            application/json: {schema: {$ref: '#/components/schemas/CalendarReadAppointment'}}
+            application/vnd.beautifulvoice.envelope+json: {schema: {allOf: [{$ref: '#/components/schemas/JsonSuccess'}, {properties: {data: {type: object, required: [appointment], properties: {appointment: {$ref: '#/components/schemas/CalendarReadAppointment'}}}}}]}}
         default: {$ref: '#/components/responses/NegotiatedError'}
     patch:
       security: [{ownerSession: []}, {appBearer: []}]
@@ -557,6 +559,11 @@ components:
     ownerSession: {type: apiKey, in: cookie, name: bv_session}
     appBearer: {type: http, scheme: bearer}
   parameters:
+    IncludeUnlinkedAppointments:
+      in: query
+      name: includeUnlinked
+      schema: {type: boolean, enum: [true]}
+      description: true면 고객 미연결 네이버 예약을 함께 조회한다. 이 예약의 customerId는 null, customerName은 알림 이름이다. 기간 조회 또는 상세에만 쓴다. 생략하면 기존 고객 연결 예약만 반환한다.
     StaffId: {in: path, name: staffId, required: true, schema: {type: string, format: uuid}}
     MenuId: {in: path, name: menuId, required: true, schema: {type: string, format: uuid}}
     CustomerId: {in: path, name: customerId, required: true, schema: {type: string, format: uuid}}
@@ -759,10 +766,9 @@ components:
       type: object
       properties:
         sendConfirmation: {type: boolean, description: '손 입력 확정 문자 스위치(M7-F2). 등록 = 등록 확정 문자(D-34, 화면 기본 켬), 수정 = 예정 예약의 시작 시각이 바뀔 때 변경 확정 문자(D-79). 생략하면 문자를 만들지 않고 응답에 confirmationSms도 없다'}
-    AppointmentFields:
+    AppointmentCommonFields:
       type: object
       properties:
-        customerId: {type: string, format: uuid}
         menuId: {type: [string, 'null'], format: uuid}
         staffId: {type: [string, 'null'], format: uuid, description: 'null(등록에서 생략도 같음) = 담당자 미지정. 수정에서 생략은 그대로, null은 해제. 담당자 필수 설정이 켜지면 새 예약·시간·담당자 변경에 필요'}
         startAt: {type: string, format: date-time, description: '시술 시작(ISO-8601+offset)'}
@@ -770,6 +776,10 @@ components:
         cleanupMin: {type: integer, minimum: 0, maximum: 180, default: 0, description: '시술 뒤 정리 시간. 점유 [startAt, startAt+duration+cleanup)'}
         prepMin: {type: integer, deprecated: true, description: 'S3 전환 기간 옛 이름 — cleanupMin과 같은 값(요청에는 둘 중 하나만). 웹 전환 뒤 지운다'}
         memo: {type: [string, 'null']}
+    AppointmentFields:
+      allOf: [{$ref: '#/components/schemas/AppointmentCommonFields'}]
+      properties:
+        customerId: {type: string, format: uuid}
     AppointmentPatch:
       allOf: [{$ref: '#/components/schemas/AppointmentFields'}, {type: object, required: [version], properties: {version: {type: integer}}}, {$ref: '#/components/schemas/ConfirmationSwitch'}]
       not: {required: [status]}
@@ -797,18 +807,29 @@ components:
         passName: {type: [string, 'null'], description: 횟수권 이름. 선불금이면 null}
         amount: {type: integer, minimum: 1, description: 차감한 원 또는 횟수(양수)}
         cancelled: {type: boolean, description: '24시간 되돌리기로 차감취소 거래가 생겼으면 true(방문 기록은 그대로, M8-R18)'}
+    AppointmentDisplayFields:
+      type: object
+      properties:
+        status: {$ref: '#/components/schemas/AppointmentStatus'}
+        customerName: {type: string, description: '카드 표시용(고객 이름)'}
+        menuName: {type: [string, 'null'], description: '예약에 저장한 메뉴 이름(등록·메뉴 변경 때의 이름). 메뉴가 없으면 null'}
+        blockedBy: {type: array, items: {type: string, format: uuid}, description: '이 예약과 겹치는 활성 차단 id(충돌 표시, AC-CRM-3). 미지정 예약은 모든 차단이 대상'}
+        overlappingAppointmentIds: {type: array, items: {type: string, format: uuid}, description: '조회 시점에 점유가 겹치는 다른 점유 예약 id(같은 담당자이거나 한쪽이 미지정). 취소·무효는 빈 배열'}
     Appointment:
       allOf:
         - {$ref: '#/components/schemas/AppointmentFields'}
         - {$ref: '#/components/schemas/RowMeta'}
+        - {$ref: '#/components/schemas/AppointmentDisplayFields'}
+        - {required: [customerId, menuId, staffId, startAt, durationMin, cleanupMin, prepMin, memo, status, customerName, menuName, blockedBy, overlappingAppointmentIds]}
+    CalendarReadAppointment:
+      allOf:
+        - {$ref: '#/components/schemas/AppointmentCommonFields'}
+        - {$ref: '#/components/schemas/RowMeta'}
+        - {$ref: '#/components/schemas/AppointmentDisplayFields'}
         - type: object
           required: [customerId, menuId, staffId, startAt, durationMin, cleanupMin, prepMin, memo, status, customerName, menuName, blockedBy, overlappingAppointmentIds]
           properties:
-            status: {$ref: '#/components/schemas/AppointmentStatus'}
-            customerName: {type: string, description: '카드 표시용(고객 이름)'}
-            menuName: {type: [string, 'null'], description: '예약에 저장한 메뉴 이름(등록·메뉴 변경 때의 이름). 메뉴가 없으면 null'}
-            blockedBy: {type: array, items: {type: string, format: uuid}, description: '이 예약과 겹치는 활성 차단 id(충돌 표시, AC-CRM-3). 미지정 예약은 모든 차단이 대상'}
-            overlappingAppointmentIds: {type: array, items: {type: string, format: uuid}, description: '조회 시점에 점유가 겹치는 다른 점유 예약 id(같은 담당자이거나 한쪽이 미지정). 취소·무효는 빈 배열'}
+            customerId: {type: [string, 'null'], format: uuid}
     RevertibleAppointment:
       description: 되돌리기 목록(GET /api/appointments?revertible=true) 항목. 다른 응답의 Appointment에는 revertibleUntil이 없다
       allOf:

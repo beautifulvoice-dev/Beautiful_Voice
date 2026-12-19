@@ -1,4 +1,4 @@
-import type { Appointment, AppointmentListResponse, AppointmentSaved, BookingWarning, RevertibleAppointmentListResponse } from '@bv/contracts';
+import type { CalendarReadAppointment, CalendarReadAppointmentListResponse, AppointmentSaved, BookingWarning, RevertibleAppointmentListResponse } from '@bv/contracts';
 import { Body, Controller, Get, Header, HttpCode, Param, Patch, Post, Query, Req, Res, UseFilters, UseGuards } from '@nestjs/common';
 import { AppointmentListExceptionFilter } from '../common/api-exception.filter';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
@@ -26,8 +26,9 @@ export class AppointmentM1Controller {
   list(
     @OwnerShopId() shopId: string, @Query('from') from: unknown, @Query('to') to: unknown,
     @Query('cursor') cursor?: string | string[], @Query('limit') limit?: string | string[], @Query('revertible') revertible?: unknown,
-  ): Promise<AppointmentListResponse | RevertibleAppointmentListResponse> {
-    return this.database.withShopSnapshot(shopId, (client) => this.appointments.list(client, shopId, { from, to, revertible, cursor, limit }));
+    @Query('includeUnlinked') includeUnlinked?: unknown,
+  ): Promise<CalendarReadAppointmentListResponse | RevertibleAppointmentListResponse> {
+    return this.database.withShopSnapshot(shopId, (client) => this.appointments.list(client, shopId, { from, to, revertible, cursor, limit, includeUnlinked }));
   }
 
   @JsonRepresentation(savedData)
@@ -49,11 +50,12 @@ export class AppointmentM1Controller {
     return this.database.withShop(shopId, (client) => this.appointments.previewWarnings(client, shopId, body));
   }
 
-  @JsonRepresentation((appointment: Appointment) => ({ appointment }))
+  @JsonRepresentation((appointment: CalendarReadAppointment) => ({ appointment }))
   @Get(':appointmentId')
   @Header('Cache-Control', 'no-store')
-  find(@OwnerShopId() shopId: string, @Param('appointmentId') id: string): Promise<Appointment> {
-    return this.database.withShop(shopId, (client) => this.appointments.find(client, shopId, id));
+  find(@OwnerShopId() shopId: string, @Param('appointmentId') id: string,
+    @Query('includeUnlinked') includeUnlinked?: unknown): Promise<CalendarReadAppointment> {
+    return this.database.withShop(shopId, (client) => this.appointments.findForCalendar(client, shopId, id, includeUnlinked));
   }
 
   @JsonRepresentation(savedData)

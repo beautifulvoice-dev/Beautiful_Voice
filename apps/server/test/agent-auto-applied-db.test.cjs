@@ -61,6 +61,27 @@ describe('최근 자동 반영·되돌리기', () => {
     assert.ok(first.revertibleUntil && first.customerLinkCardId);
   });
 
+  it('캘린더 opt-in만 고객 미연결 네이버 예약을 이름과 함께 조회한다', async () => {
+    const id = first.appointmentId;
+    const day = new Date(Date.parse(first.startAt) + 9 * 3_600_000).toISOString().slice(0, 10);
+    const query = { from: day, to: day };
+    const expected = { id, customerId: null, customerName: '합성하나' };
+    await db.withShop(shop, async (client) => {
+      assert.deepEqual((await appointments.list(client, shop, query)).data.appointments, []);
+      await assert.rejects(appointments.findForCalendar(client, shop, id, undefined), (e) => e.status === 404);
+      const { data: { appointments: listed } } = await appointments.list(client, shop, { ...query, includeUnlinked: 'true' });
+      assert.equal(listed.length, 1);
+      assert.deepEqual(pick(listed[0]), expected);
+      assert.deepEqual(pick(await appointments.findForCalendar(client, shop, id, 'true')), expected);
+    });
+    const otherShop = randomUUID();
+    await db.withShop(otherShop, async (client) => {
+      assert.deepEqual((await appointments.list(client, otherShop, { ...query, includeUnlinked: 'true' })).data.appointments, []);
+      await assert.rejects(appointments.findForCalendar(client, otherShop, id, 'true'), (e) => e.status === 404);
+    });
+    function pick({ id, customerId, customerName }) { return { id, customerId, customerName }; }
+  });
+
   it('되돌리면 voided, naverStillBooked true, 손님 묻기 카드 닫힘. 다시 되돌리면 409 ALREADY_UNDONE', async () => {
     const result = await undo(first.undoId);
     assert.deepEqual(result, { undoId: first.undoId, outcome: 'undone', naverStillBooked: true });
