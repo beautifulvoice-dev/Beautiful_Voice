@@ -4,15 +4,20 @@
 // - 변경·취소 카드는 대상 예약 스냅샷(@bv/scheduling/booking-target-card TargetSnapshot 모양)을 payload에 담는다.
 // - 카드에 이 연락을 근거로 붙인다(contact_ids, 붙이기만 됨). 붙은 연락은 말소되지 않는다(058).
 import { changeCancelExpiresAt } from '@bv/scheduling/booking-target-card';
+import { decideAutoApply } from '@bv/judgment/auto-apply';
 import { planRoute, type CardMenu, type CardOp, type CardWhen, type RouteAppointment } from '@bv/judgment/routing';
 import type { PoolClient } from 'pg';
 import { type ChangeCancelPayload } from '../actions/change-cancel-cards';
-import { createHomeCard, expiresAt, readPayload, type HomeCardPayload } from '../actions/home-cards';
+import { createHomeCard, DEFAULT_DURATION_MIN, expiresAt, readPayload, type HomeCardPayload } from '../actions/home-cards';
+import { AppointmentM1Service, slotWarnings } from '../appointments-m1/appointment-m1.service';
 import { recordFlowEvent } from '../common/action-log';
 import { recordCardOutcome } from '../common/card-outcome';
 import type { SourceChannel } from '../common/source-channel';
 import { lockShopWrites } from '../common/shop-lock';
 import type { JudgedContact, RouteJudged } from './judge-worker';
+
+/** 바로 반영도 손 입력·카드 수락과 같은 예약 쓰기 함수로(절대 규칙 3·4). 이 서비스는 주입받는 것이 없다. */
+const appointments = new AppointmentM1Service();
 
 /** 원장이 치운 등록 카드를 같은 시각으로 다시 만들지 않는 기간(K-R6). */
 const DISMISSED_LOOKBACK_DAYS = 14;
@@ -50,11 +55,76 @@ export const writeCards: RouteJudged = async (client, shopId, judged) => {
     dismissedStarts: dismissed.map((d) => new Date(d.start_at)), appointments, menus,
   });
   const receivedAt = who.received_at.toISOString();
-  for (const op of plan.ops) await apply(client, shopId, judged, op, { phone, customerId: who.customer_id, receivedAt });
+  const ops = await autoApply(client, shopId, judged, plan.ops, phone) ? plan.ops.filter((op) => op.op !== 'create_registration') : plan.ops;
+  for (const op of ops) await apply(client, shopId, judged, op, { phone, customerId: who.customer_id, receivedAt });
   return { status: plan.status, filterReason: plan.filterReason };
 };
 
 interface Party { phone: string | null; customerId: string | null; receivedAt: string }
+
+/**
+ * "다녀간 예약"(AC-AGT-23, DEC-217): 통화에서 합의한 시각이 판정하는 지금 이미 지났다(녹음이 늦게 올라옴).
+ * 등록 카드에 표시만 달고, 만료는 받은 뒤 48시간·수락하면 문자 없이 기록(home-cards·수락).
+ * ASSUMPTION: 기준은 받은 시각이 아니라 판정 시각 — 받은 직후라도 판정이 늦어 지난 시각이면 보통 카드는 곧바로 만료되기 때문.
+ * ASSUMPTION: 통화만. 글로 지난 시각을 말한 것은 날짜 읽기 실수일 수 있어 지금처럼 보통 카드다.
+ * D-174: 그 항목이 합의(agreed)된 통화만. 요청만 한 통화는 지난 시각이어도 보통 카드다(#328 리뷰).
+ */
+function pastVisitOf(judged: JudgedContact, op: Extract<CardOp, { op: 'create_registration' }>): { pastVisit?: true } {
+  const agreed = judged.actions.find((a) => a.key === op.actionKey)?.agreement === 'agreed';
+  return judged.contact.channel === 'call' && agreed && op.timeCheck === null && op.startAt !== null && op.startAt.getTime() <= Date.now()
+    ? { pastVisit: true } : {};
+}
+
+/**
+ * M11 통화 합의 바로 반영(#297 4절, 067). 조건을 다 채우면 카드 대신 예약을 넣고 true. 하나라도 걸리면 false(지금처럼 카드).
+ * 이미 매장 쓰기 잠금 안이라 겹침·영업시간 판정과 저장 사이에 다른 쓰기가 끼지 않는다. 확정 문자는 보내지 않고 사전 안내만(10분 늦춤).
+ * ASSUMPTION: 매장이 담당자 필수(require_staff_selection)면 담당자를 정할 수 없어 카드로 내린다.
+ */
+async function autoApply(client: PoolClient, shopId: string, judged: JudgedContact, ops: readonly CardOp[], phone: string | null): Promise<boolean> {
+  const first = ops.find((op) => op.op === 'create_registration');
+  // 통화에서 새 예약이 나온 경우만 바로 반영 후보다. 그 밖의 연락은 기록도 남기지 않는다.
+  if (judged.contact.channel !== 'call' || !first) return false;
+  const skip = async (reasonCode: string) => { await logAutoApply(client, shopId, judged, 'skipped', { reasonCode }); return false; };
+  if (phone === null) return skip('customer_not_matched');
+  const { rows: [shop] } = await client.query<{ on: boolean; staff: boolean }>(
+    'SELECT call_agreed_auto_apply AS on, require_staff_selection AS staff FROM crm.shop WHERE id = $1', [shopId]);
+  if (shop?.staff) return skip('staff_required');
+  const { rows: customers } = await client.query<{ id: string }>(
+    'SELECT id FROM crm.customer WHERE shop_id = $1 AND phone = $2 AND active ORDER BY created_at LIMIT 2', [shopId, phone]);
+  // 지연·시계 어긋남 판정용 시각(#327 리뷰). 통화 끝 = 앱이 적은 시각 + 길이, 받은 시각은 서버 시계.
+  // 받아쓰기 신뢰도도 같이 읽는다 — 숫자가 있고 기준 미만이면 카드, 없으면(null) 구조 조건만 본다(#187 C).
+  const { rows: [times] } = await client.query<{ occurred_at: Date; received_at: Date; ended_at: Date; confidence: number | null }>(`
+    SELECT occurred_at, received_at, occurred_at + make_interval(secs => coalesce(duration_ms, 0) / 1000.0) AS ended_at,
+           transcript_confidence AS confidence
+      FROM crm.inbound_contact WHERE shop_id = $1 AND id = $2`, [shopId, judged.contact.id]);
+  const agreement = judged.actions.find((a) => a.key === first.actionKey)?.agreement ?? null;
+  // 스위치가 꺼져 있어도 판정은 해 두고 이유(switch_off)를 남긴다 — 켜면 무엇이 바로 들어갔을지 본다(#297 그림자 기록).
+  const decision = decideAutoApply({
+    switchOn: shop?.on === true, channel: 'call', ops, agreement, phoneCustomers: customers.length, now: new Date(),
+    callEndedAt: times!.ended_at, occurredAt: times!.occurred_at, receivedAt: times!.received_at, transcriptConfidence: times!.confidence,
+  });
+  if (!decision.ok) return skip(decision.blockers[0]!);
+  const op = decision.registration;
+  const { rows: [menu] } = op.menuId === null ? { rows: [] } : await client.query<{ duration: number | null; cleanup: number | null }>(
+    'SELECT default_duration_min AS duration, default_cleanup_min AS cleanup FROM crm.menu WHERE shop_id = $1 AND id = $2', [shopId, op.menuId]);
+  const durationMin = op.durationMin ?? menu?.duration ?? DEFAULT_DURATION_MIN;
+  const cleanupMin = menu?.cleanup ?? 0;
+  if ((await slotWarnings(client, shopId, { start: op.startAt!, durationMin, staffId: null, cleanupMin })).length > 0) return skip('slot_warning');
+  const saved = await appointments.create(client, shopId, {
+    customerId: customers[0]!.id, menuId: op.menuId, staffId: null, startAt: op.startAt!.toISOString(), durationMin, cleanupMin,
+    memo: op.consult ? CONSULT_MEMO : null,
+  }, 'call', new Date(), { revertible: true, autoAppliedContactId: judged.contact.id });
+  await logAutoApply(client, shopId, judged, 'applied', { target: { kind: 'appointment', id: saved.id } });
+  return true;
+}
+
+async function logAutoApply(client: PoolClient, shopId: string, judged: JudgedContact, resultCode: 'applied' | 'skipped',
+  extra: { target?: { kind: 'appointment'; id: string }; reasonCode?: string }): Promise<string> {
+  await judged.recordJudgment?.();
+  return recordFlowEvent(client, shopId, judged.contact.traceId, { eventType: 'appointment.auto_applied', resultCode }, {
+    actor: 'agent', channel: judged.contact.channel, contactId: judged.contact.id, ruleVersion: judged.request.ruleVersion, ...extra,
+  });
+}
 
 async function apply(client: PoolClient, shopId: string, judged: JudgedContact, op: CardOp, party: Party): Promise<void> {
   const contactId = judged.contact.id;
@@ -64,7 +134,8 @@ async function apply(client: PoolClient, shopId: string, judged: JudgedContact, 
       const common = { summary: op.summary, receivedAt: party.receivedAt, customerName: op.nameHint, customerPhone: party.phone };
       const payload: HomeCardPayload = op.op === 'create_inquiry'
         ? { kind: 'inquiry', ...common, askedStartAt: iso(op.askedStartAt) }
-        : { kind: 'booking_registration', ...common, durationMin: op.durationMin, ...whenOf(op), ...op.menuId === null && op.menuText === null ? noMenu : menuOf(op) };
+        : { kind: 'booking_registration', ...common, durationMin: op.durationMin, ...whenOf(op), ...op.menuId === null && op.menuText === null && !op.consult ? noMenu : menuOf(op),
+          ...pastVisitOf(judged, op) };
       const card = await createHomeCard(client, shopId, { contactId, actionKey: op.actionKey, payload });
       if (card.created) await log(client, shopId, judged, { eventType: 'card.created', resultCode: 'created' }, card.id);
       return;
@@ -72,8 +143,11 @@ async function apply(client: PoolClient, shopId: string, judged: JudgedContact, 
     case 'update_registration': {
       const { rows: [card] } = await client.query<{ payload: HomeCardPayload }>(
         'SELECT payload FROM crm.action_cards WHERE shop_id = $1 AND id = $2', [shopId, op.cardId]);
-      const merged = readPayload({ ...card!.payload, summary: op.summary, durationMin: op.durationMin ?? (card!.payload as { durationMin: number | null }).durationMin,
-        ...whenOf(op), ...(op.menuText === null ? {} : menuOf(op)) } as HomeCardPayload);
+      // AC-AGT-21: 메뉴를 말하지 않은 연락은 앞 메뉴·길이를 남긴다. 메뉴를 다시 말하면(상담 포함) 길이도 그 연락 값 → 없으면 메뉴 기본(C-R2).
+      const menuSaid = op.menuText !== null || op.consult === true;
+      const merged = readPayload({ ...card!.payload, summary: op.summary,
+        durationMin: menuSaid ? op.durationMin : op.durationMin ?? (card!.payload as { durationMin: number | null }).durationMin,
+        ...whenOf(op), ...(menuSaid ? menuOf(op) : {}) } as HomeCardPayload);
       const actionKey = (card!.payload as { actionKey?: string }).actionKey;
       await client.query(`
         UPDATE crm.action_cards SET payload = $3, expires_at = $4, contact_ids = CASE WHEN $5 = ANY(contact_ids) THEN contact_ids ELSE contact_ids || $5::uuid END
@@ -131,8 +205,10 @@ async function apply(client: PoolClient, shopId: string, judged: JudgedContact, 
 }
 
 const targetOf = (a: RouteAppointment) => ({ appointmentId: a.id, version: a.version, startAt: a.startAt, durationMin: a.durationMin, status: a.status, menuId: a.menuId });
+/** 상담 메뉴가 없는 매장의 상담 예약 메모(C-R2). */
+export const CONSULT_MEMO = '상담';
 const noMenu: CardMenu = { menuId: null, menuText: null, menuCheck: false };
-const menuOf = (op: CardMenu): CardMenu => ({ menuId: op.menuId, menuText: op.menuText, menuCheck: op.menuCheck });
+const menuOf = (op: CardMenu): CardMenu => ({ menuId: op.menuId, menuText: op.menuText, menuCheck: op.menuCheck, consult: op.consult === true });
 const iso = (at: Date | null) => at === null ? null : at.toISOString();
 function whenOf(op: CardWhen): { startAt: string | null; timeCheck: { ruleStartAt: string | null; modelStartAt: string | null } | null } {
   return { startAt: iso(op.startAt), timeCheck: op.timeCheck && { ruleStartAt: iso(op.timeCheck.ruleStartAt), modelStartAt: iso(op.timeCheck.modelStartAt) } };

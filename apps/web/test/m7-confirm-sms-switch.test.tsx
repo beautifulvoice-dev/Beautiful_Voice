@@ -28,11 +28,11 @@ function renderAt(calendar: CalendarApi, customers: CustomerApi = createMemoryCu
 }
 
 /** 새 예약·바꾸기 요청을 기록하는 가짜 저장소. 겹침 경고는 빼서 저장 안내에 문자 한 줄만 남긴다. */
-function recording() {
+function recording(rules?: Parameters<typeof createMemoryCalendarApi>[2]) {
   const seed = seedCalendar('2026-11-18');
   // 바꾸기 예시 손님(최유나)에게 합성 번호를 준다 — 가짜 저장소는 예약의 번호로 문자 결과를 정한다.
   for (const a of seed.appointments) if (a.customerName === '최유나') a.customerPhone = '01000001002';
-  const base = createMemoryCalendarApi(seed);
+  const base = createMemoryCalendarApi(seed, undefined, rules);
   const created: NewAppointment[] = [];
   const changed: AppointmentChange[] = [];
   const api: CalendarApi = {
@@ -94,6 +94,39 @@ describe('새 예약의 확정 문자 스위치(M7-F2, D-34)', () => {
     await gone('예약 넣기');
     expect(created[0]!.sendConfirmation).toBe(false);
     expect(await screen.findByText('저장했어요')).toBeInTheDocument();
+  });
+});
+
+describe('예약장 옮기는 중이면 확정 문자 스위치가 꺼진 채 열린다(D-173)', () => {
+  const moving = { requireStaffSelection: false, ledgerMoveUntil: new Date(Date.now() + 86_400_000).toISOString() };
+
+  it('건드리지 않고 저장하면 false로 보내고, 원장이 켜면 true로 보낸다', async () => {
+    const { api, created } = recording(moving);
+    renderAt(api);
+    let sheet = await openSheet();
+    await pickCustomer(sheet, '이서윤');
+    await pickTime(sheet, '15:00');
+    expect(within(sheet).getByRole('switch', { name: '확정 문자 보내기' })).not.toBeChecked();
+    await save(sheet);
+    await gone('예약 넣기');
+    expect(created[0]!.sendConfirmation).toBe(false);
+
+    sheet = await openSheet();
+    await pickCustomer(sheet, '이서윤');
+    await pickTime(sheet, '16:00');
+    await userEvent.click(within(sheet).getByRole('switch', { name: '확정 문자 보내기' }));
+    await save(sheet);
+    await gone('예약 넣기');
+    expect(created[1]!.sendConfirmation).toBe(true);
+  });
+
+  it('꺼지는 시각이 지났으면 다시 기본 켬', async () => {
+    const { api } = recording({ requireStaffSelection: false, ledgerMoveUntil: new Date(Date.now() - 60_000).toISOString() });
+    renderAt(api);
+    const sheet = await openSheet();
+    await pickCustomer(sheet, '이서윤');
+    await pickTime(sheet, '15:00');
+    expect(within(sheet).getByRole('switch', { name: '확정 문자 보내기' })).toBeChecked();
   });
 });
 

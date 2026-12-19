@@ -20,6 +20,7 @@ import {
 import { DEFAULT_DURATION_MIN, type HomeCardPayload } from '../home-cards';
 import { nameMismatchOf } from '../name-check';
 import { isChangeCancelKind, refreshCardTarget, settleChangeCancel, TargetChangedError, type ChangeCancelPayload } from '../change-cancel-cards';
+import { learnMenuAlias } from './menu-alias';
 
 /*
  * S05 예약 등록 카드 수락(M5-F2)·미리 보기, 문의 카드 완료(M5-R10). 계약 actions.openapi.yaml /accept·/preview·/reply.
@@ -57,8 +58,8 @@ export class HomeCardAcceptService {
       .catch(async (error: unknown) => {
         // D-158: 수락 트랜잭션은 되돌려졌다. 카드의 대상 스냅샷만 따로 고쳐 새 판을 알려 준다 — 원장이 보고 다시 수락하면 통과.
         if (!(error instanceof TargetChangedError)) throw error;
-        const cardVersion = await database.withShop(shopId, (client) => refreshCardTarget(client, shopId, cardId, body.cardVersion, error.target.appointmentId));
-        throw cardVersion === null ? error : new TargetChangedError(error.target, cardVersion);
+        const refreshed = await database.withShop(shopId, (client) => refreshCardTarget(client, shopId, cardId, body.cardVersion, error.target.appointmentId));
+        throw refreshed ? new TargetChangedError(refreshed.target, refreshed.cardVersion) : error;
       });
   }
 
@@ -83,6 +84,7 @@ export class HomeCardAcceptService {
   private async changeCancel(client: PoolClient, shopId: string, cardId: string, body: AcceptBody, mode: 'accept' | 'preview') {
     const card = await lockCard(client, shopId, cardId);
     assertOpen(card, body.cardVersion);
+    if (body.nameCheck !== undefined) throw invalid([{ field: 'nameCheck', code: 'NOT_ALLOWED' }]);
     const payload = card.payload as ChangeCancelPayload;
     const timeZone = await shopTimeZone(client, shopId);
     const settled = await settleChangeCancel(client, shopId, this.appointments, payload, card.version, body, mode, timeZone);
@@ -195,7 +197,7 @@ export class HomeCardAcceptService {
     }
     const values = {
       startAt: payload.startAt, durationMin: payload.durationMin, menuId: payload.menuId, menuText: payload.menuText,
-      menuCheck: payload.menuCheck, timeCheck: payload.timeCheck,
+      menuCheck: payload.menuCheck, timeCheck: payload.timeCheck, consult: payload.consult === true,
     };
     const asCustomer = (row: CustomerRow | undefined): AcceptCard['customer'] => (row
       ? { id: row.id, name: row.name, phone: row.phone } : { id: null, name: payload.customerName, phone: payload.customerPhone });
@@ -250,8 +252,13 @@ export class HomeCardAcceptService {
       customerId: customer.id, menuId: plan.menuId, staffId: null, startAt: plan.startAt, durationMin, cleanupMin, memo: plan.memo,
     }, source, null, { revertible: true });
     // 원장이 확인한 카드라 AI 바로 반영의 10분 늦춤(D-35)은 걸지 않는다. 밤이면 08:00(S5-R4).
+    // M4-R13: "메뉴 확인" 카드에서 원장이 고른 메뉴를 적힌 시술명의 별칭으로 기억한다(미리 보기는 저장점에서 되돌린다).
+    const written = card.payload as { menuCheck?: boolean; menuText?: string | null };
+    if (written.menuCheck && written.menuText && plan.menuId !== null) await learnMenuAlias(client, shopId, plan.menuId, written.menuText);
+    // 다녀간 예약은 기록으로만 남기고 문자를 보내지 않는다(AC-AGT-23) — 스위치와 상관없이 turned_off.
+    const pastVisit = (card.payload as { pastVisit?: boolean }).pastVisit === true;
     const confirmationSms = await planBookingConfirmation(client, shopId, saved.id, {
-      send: plan.sendConfirmation, omitCustomerName: plan.nameCleared,
+      send: plan.sendConfirmation && !pastVisit, omitCustomerName: plan.nameCleared,
     });
     return {
       appointmentId: saved.id, appointmentVersion: saved.version, customerId: customer.id,

@@ -326,6 +326,8 @@ export interface BookingCard extends CardBase {
   menuCheck: boolean;
   /** 연락에 적힌 시술명 그대로(D-155). 시술명이 없으면 null. */
   menuText: string | null;
+  /** "다녀간 예약"(AC-AGT-23) — 통화로 합의한 시각이 이미 지났다. 받은 뒤 48시간 만료, 수락하면 문자 없이 기록. */
+  pastVisit: boolean;
   /**
    * "이름 확인"(#105, DEC-219) — 번호는 명단 고객과 같은데 폰 연락처 이름이 명단 이름과 다르다. 원장이 수락할 때 nameCheck로 한 번 고른다.
    * 깨끗한 카드가 아니다(CARD_NOT_CLEAN NAME_CHECK). 같은 고객의 같은 연락처 이름에 "그대로"를 고른 적이 있으면 null.

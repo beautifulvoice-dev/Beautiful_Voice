@@ -2,7 +2,7 @@
 // 화면은 이 인터페이스만 안다. 모양은 M1 계약(@bv/contracts crm)과 같고, 서버가 생기면 구현만 바꾼다(고객 화면과 같은 방식).
 // 입력 검사는 서버와 같은 함수(@bv/scheduling/shop-settings)를 쓴다 — 규칙을 두 벌 두지 않는다(절대 규칙 4).
 // 설정은 사람만 바꾼다. AI 실행기에는 설정 쓰기 권한이 없다(결정 R0).
-import type { AppointmentRules, BusinessHours, Closure, ClosureInput, Menu, MenuInput, MenuPatch, ShopInfo, ShopInfoInput, Staff, StaffPatch } from '@bv/contracts';
+import type { AppointmentRules, AppointmentRulesInput, BusinessHours, Closure, ClosureInput, Menu, MenuInput, MenuPatch, ShopInfo, ShopInfoInput, Staff, StaffPatch } from '@bv/contracts';
 import { normalizePhone } from '@bv/customers';
 import {
   validateBusinessHours,
@@ -86,7 +86,8 @@ export interface SettingsApi {
   updateStaff(id: string, patch: StaffPatch, options?: WriteOptions): Promise<Staff>;
   /** 예약 규칙(S3 rev.3.1 §3.2, 서버 #91): 담당자 필수 선택. version 없이 통째로 바꾼다. */
   getAppointmentRules(): Promise<AppointmentRules>;
-  saveAppointmentRules(rules: AppointmentRules, options?: WriteOptions): Promise<AppointmentRules>;
+  /** 빠진 칸은 지금 값 유지(예약장 옮기는 중은 D-173). */
+  saveAppointmentRules(rules: AppointmentRulesInput, options?: WriteOptions): Promise<AppointmentRules>;
 }
 
 export interface SettingsSeed {
@@ -97,7 +98,7 @@ export interface SettingsSeed {
   menus: Menu[];
   staff: Staff[];
   /** 없으면 담당자 필수 선택 꺼짐(명세 기본값). */
-  appointmentRules?: AppointmentRules;
+  appointmentRules?: { requireStaffSelection: boolean; ledgerMoveUntil?: string | null };
 }
 
 /** 계약은 요일 키가 '1'~'7' 문자열, 검사 함수는 숫자 키다. 값은 같으므로 키 모양만 맞춘다. */
@@ -123,7 +124,7 @@ export function createMemorySettingsApi(seed: SettingsSeed = seedSettings(), now
   const closures = clone(seed.closures);
   const menus = clone(seed.menus);
   const staff = clone(seed.staff);
-  let appointmentRules: AppointmentRules = clone(seed.appointmentRules ?? { requireStaffSelection: false });
+  let appointmentRules: AppointmentRules = { ledgerMoveUntil: null, ...clone(seed.appointmentRules ?? { requireStaffSelection: false }) };
   let nextId = 1;
   const newId = (prefix: string) => `${prefix}-new-${nextId++}`;
   const stamp = () => now().toISOString();
@@ -169,7 +170,14 @@ export function createMemorySettingsApi(seed: SettingsSeed = seedSettings(), now
     },
     saveAppointmentRules(rules, options) {
       return once(options, async () => {
-        appointmentRules = { requireStaffSelection: rules.requireStaffSelection };
+        // 서버와 같다: 이미 켜져 있으면 꺼지는 시각 그대로, 아니면 지금 + 7일(D-173).
+        const until = appointmentRules.ledgerMoveUntil;
+        const moving = until !== null && Date.parse(until) > Date.now();
+        appointmentRules = {
+          requireStaffSelection: rules.requireStaffSelection ?? appointmentRules.requireStaffSelection,
+          ledgerMoveUntil: rules.ledgerMove === undefined ? (moving ? until : null)
+            : !rules.ledgerMove ? null : moving ? until : new Date(Date.now() + 7 * 86_400_000).toISOString(),
+        };
         return clone(appointmentRules);
       });
     },
