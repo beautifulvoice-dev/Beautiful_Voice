@@ -20,7 +20,7 @@ export interface AutoApplyInput {
   /** 통화가 일어났다는 시각(앱 시계)과 서버가 받은 시각. 앱 시계가 서버보다 빠른지 본다. */
   occurredAt: Date;
   receivedAt: Date;
-  /** 받아쓰기 신뢰도(0~1, inbound_contact.transcript_confidence). 공급자가 주지 않으면 null — 그러면 바로 반영하지 않는다. */
+  /** 받아쓰기 신뢰도(0~1, inbound_contact.transcript_confidence). 공급자가 주지 않으면 null — 파일럿처럼 구조 조건만으로 판단한다(#187 C). 숫자를 주는 공급자면 0.9 미만은 카드. */
   transcriptConfidence: number | null;
   now: Date;
 }
@@ -63,6 +63,6 @@ export function decideAutoApply(input: AutoApplyInput): AutoApplyDecision {
   if (input.phoneCustomers !== 1) blockers.push('customer_not_matched');
   if (input.now.getTime() - input.callEndedAt.getTime() > AUTO_APPLY_MAX_DELAY_MS) blockers.push('delayed');
   if (input.occurredAt.getTime() - input.receivedAt.getTime() > AUTO_APPLY_MAX_CLOCK_SKEW_MS) blockers.push('clock_skew');
-  if (input.transcriptConfidence === null || !(input.transcriptConfidence >= AUTO_APPLY_MIN_TRANSCRIPT_CONFIDENCE)) blockers.push('low_confidence');
+  if (input.transcriptConfidence !== null && !(input.transcriptConfidence >= AUTO_APPLY_MIN_TRANSCRIPT_CONFIDENCE)) blockers.push('low_confidence');
   return blockers.length === 0 ? { ok: true, registration: registration! } : { ok: false, blockers };
 }

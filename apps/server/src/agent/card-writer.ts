@@ -92,7 +92,7 @@ async function autoApply(client: PoolClient, shopId: string, judged: JudgedConta
   const { rows: customers } = await client.query<{ id: string }>(
     'SELECT id FROM crm.customer WHERE shop_id = $1 AND phone = $2 AND active ORDER BY created_at LIMIT 2', [shopId, phone]);
   // 지연·시계 어긋남 판정용 시각(#327 리뷰). 통화 끝 = 앱이 적은 시각 + 길이, 받은 시각은 서버 시계.
-  // 받아쓰기 신뢰도도 같이 읽는다 — 없거나 기준 미만이면 카드(ADR-0002, #327 리뷰).
+  // 받아쓰기 신뢰도도 같이 읽는다 — 숫자가 있고 기준 미만이면 카드, 없으면(null) 구조 조건만 본다(#187 C).
   const { rows: [times] } = await client.query<{ occurred_at: Date; received_at: Date; ended_at: Date; confidence: number | null }>(`
     SELECT occurred_at, received_at, occurred_at + make_interval(secs => coalesce(duration_ms, 0) / 1000.0) AS ended_at,
            transcript_confidence AS confidence
@@ -111,7 +111,8 @@ async function autoApply(client: PoolClient, shopId: string, judged: JudgedConta
   const cleanupMin = menu?.cleanup ?? 0;
   if ((await slotWarnings(client, shopId, { start: op.startAt!, durationMin, staffId: null, cleanupMin })).length > 0) return skip('slot_warning');
   const saved = await appointments.create(client, shopId, {
-    customerId: customers[0]!.id, menuId: op.menuId, staffId: null, startAt: op.startAt!.toISOString(), durationMin, cleanupMin, memo: null,
+    customerId: customers[0]!.id, menuId: op.menuId, staffId: null, startAt: op.startAt!.toISOString(), durationMin, cleanupMin,
+    memo: op.consult ? CONSULT_MEMO : null,
   }, 'call', new Date(), { revertible: true, autoAppliedContactId: judged.contact.id });
   await logAutoApply(client, shopId, judged, 'applied', { target: { kind: 'appointment', id: saved.id } });
   return true;
@@ -132,7 +133,7 @@ async function apply(client: PoolClient, shopId: string, judged: JudgedContact, 
       const common = { summary: op.summary, receivedAt: party.receivedAt, customerName: op.nameHint, customerPhone: party.phone };
       const payload: HomeCardPayload = op.op === 'create_inquiry'
         ? { kind: 'inquiry', ...common, askedStartAt: iso(op.askedStartAt) }
-        : { kind: 'booking_registration', ...common, durationMin: op.durationMin, ...whenOf(op), ...op.menuId === null && op.menuText === null ? noMenu : menuOf(op),
+        : { kind: 'booking_registration', ...common, durationMin: op.durationMin, ...whenOf(op), ...op.menuId === null && op.menuText === null && !op.consult ? noMenu : menuOf(op),
           ...pastVisitOf(judged, op) };
       const card = await createHomeCard(client, shopId, { contactId, actionKey: op.actionKey, payload });
       if (card.created) await log(client, shopId, judged, { eventType: 'card.created', resultCode: 'created' }, card.id);
@@ -141,8 +142,11 @@ async function apply(client: PoolClient, shopId: string, judged: JudgedContact, 
     case 'update_registration': {
       const { rows: [card] } = await client.query<{ payload: HomeCardPayload }>(
         'SELECT payload FROM crm.action_cards WHERE shop_id = $1 AND id = $2', [shopId, op.cardId]);
-      const merged = readPayload({ ...card!.payload, summary: op.summary, durationMin: op.durationMin ?? (card!.payload as { durationMin: number | null }).durationMin,
-        ...whenOf(op), ...(op.menuText === null ? {} : menuOf(op)) } as HomeCardPayload);
+      // AC-AGT-21: 메뉴를 말하지 않은 연락은 앞 메뉴·길이를 남긴다. 메뉴를 다시 말하면(상담 포함) 길이도 그 연락 값 → 없으면 메뉴 기본(C-R2).
+      const menuSaid = op.menuText !== null || op.consult === true;
+      const merged = readPayload({ ...card!.payload, summary: op.summary,
+        durationMin: menuSaid ? op.durationMin : op.durationMin ?? (card!.payload as { durationMin: number | null }).durationMin,
+        ...whenOf(op), ...(menuSaid ? menuOf(op) : {}) } as HomeCardPayload);
       const actionKey = (card!.payload as { actionKey?: string }).actionKey;
       await client.query(`
         UPDATE crm.action_cards SET payload = $3, expires_at = $4, contact_ids = CASE WHEN $5 = ANY(contact_ids) THEN contact_ids ELSE contact_ids || $5::uuid END
@@ -200,8 +204,10 @@ async function apply(client: PoolClient, shopId: string, judged: JudgedContact, 
 }
 
 const targetOf = (a: RouteAppointment) => ({ appointmentId: a.id, version: a.version, startAt: a.startAt, durationMin: a.durationMin, status: a.status, menuId: a.menuId });
+/** 상담 메뉴가 없는 매장의 상담 예약 메모(C-R2). */
+export const CONSULT_MEMO = '상담';
 const noMenu: CardMenu = { menuId: null, menuText: null, menuCheck: false };
-const menuOf = (op: CardMenu): CardMenu => ({ menuId: op.menuId, menuText: op.menuText, menuCheck: op.menuCheck });
+const menuOf = (op: CardMenu): CardMenu => ({ menuId: op.menuId, menuText: op.menuText, menuCheck: op.menuCheck, consult: op.consult === true });
 const iso = (at: Date | null) => at === null ? null : at.toISOString();
 function whenOf(op: CardWhen): { startAt: string | null; timeCheck: { ruleStartAt: string | null; modelStartAt: string | null } | null } {
   return { startAt: iso(op.startAt), timeCheck: op.timeCheck && { ruleStartAt: iso(op.timeCheck.ruleStartAt), modelStartAt: iso(op.timeCheck.modelStartAt) } };

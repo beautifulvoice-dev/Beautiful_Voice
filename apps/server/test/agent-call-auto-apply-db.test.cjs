@@ -99,13 +99,17 @@ describe('통화 합의 바로 반영', () => {
     assert.deepEqual((await autoEvents()).map(([result, reason]) => [result, reason]), [['skipped', 'delayed'], ['skipped', 'clock_skew']]);
   });
 
-  it('받아쓰기 신뢰도가 없거나 기준 미만이면 예약 없이 등록 카드(ADR-0002, #327 리뷰)', async () => {
-    await judgeCall({ confidence: null });
-    assert.deepEqual([(await appointments()).length, await cards()], [0, ['booking_registration']], '신뢰도 없음');
-    await admin.query('DELETE FROM crm.action_cards WHERE shop_id = $1', [shop]);
+  it('신뢰도를 주지 않는 공급자(null)는 구조 조건만 맞으면 바로 반영(#187 C)', async () => {
+    const id = await judgeCall({ confidence: null });
+    const [made] = await appointments();
+    assert.deepEqual([made.auto_applied_contact_id, made.auto, await cards()], [id, true, []]);
+    assert.deepEqual(await autoEvents(), [['applied', null, made.id]]);
+  });
+
+  it('신뢰도를 주는 공급자에서 기준(0.9) 미만이면 예약 없이 등록 카드(#187 C)', async () => {
     await judgeCall({ confidence: 0.5 });
     assert.deepEqual([(await appointments()).length, await cards()], [0, ['booking_registration']], '기준 미만');
-    assert.deepEqual((await autoEvents()).map(([result, reason]) => [result, reason]), [['skipped', 'low_confidence'], ['skipped', 'low_confidence']]);
+    assert.deepEqual((await autoEvents()).map(([result, reason]) => [result, reason]), [['skipped', 'low_confidence']]);
   });
 
   it('명단에 없는 번호·합의 전·담당자 필수 매장은 카드', async () => {
