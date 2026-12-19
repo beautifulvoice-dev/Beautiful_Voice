@@ -16,7 +16,7 @@ const ops = (doc) =>
   );
 
 test('모든 $ref가 풀린다', () => {
-  for (const f of ['crm.openapi.yaml', 'auth.openapi.yaml', 'actions.openapi.yaml', 'wallet.openapi.yaml', 'sms.openapi.yaml', 'imports.openapi.yaml', 'contact-imports.openapi.yaml', 'ledger-import.openapi.yaml', 'ops-logs.openapi.yaml']) {
+  for (const f of ['crm.openapi.yaml', 'auth.openapi.yaml', 'actions.openapi.yaml', 'wallet.openapi.yaml', 'sms.openapi.yaml', 'imports.openapi.yaml', 'contact-imports.openapi.yaml', 'ledger-import.openapi.yaml', 'ops-logs.openapi.yaml', 'app-uplink.openapi.yaml']) {
     const doc = load(f);
     const refs = [];
     (function walk(o) {
@@ -211,8 +211,8 @@ test('설정 6개(영업시간·매장 정보·예약 규칙 GET·PUT)와 휴무
     'put /api/settings/business-hours': ['businessHours'],
     'get /api/settings/shop-info': ['shopInfo'],
     'put /api/settings/shop-info': ['shopInfo'],
-    'get /api/settings/appointment-rules': ['requireStaffSelection'],
-    'put /api/settings/appointment-rules': ['requireStaffSelection'],
+    'get /api/settings/appointment-rules': ['requireStaffSelection', 'ledgerMoveUntil'],
+    'put /api/settings/appointment-rules': ['requireStaffSelection', 'ledgerMoveUntil'],
     'get /api/closures': ['closures'],
     'post /api/closures': ['closure'],
     'get /api/menus': ['menus'],
@@ -777,7 +777,7 @@ test('S05 예약·문의 카드: 같은 대기 목록에 섞이고, 수락·문�
   // 알림 바로 수락은 예약 카드에만 뜻이 있다(#229 리뷰).
   assert.ok(s.BookingCard.allOf[1].required.includes('quickAcceptable'));
   assert.ok(!base.includes('quickAcceptable'));
-  assert.deepEqual(s.BookingCard.allOf[1].required, ['kind', 'startAt', 'durationMin', 'menu', 'menuCheck', 'menuText', 'timeCheck', 'warnings', 'quickAcceptable']);
+  assert.deepEqual(s.BookingCard.allOf[1].required, ['kind', 'startAt', 'durationMin', 'menu', 'menuCheck', 'menuText', 'timeCheck', 'warnings', 'quickAcceptable', 'pastVisit']);
   // 답장 문구 모양은 서버 구현 때 정한다 — 읽는 곳 없는 replyDraft는 뺐다(#229 리뷰).
   assert.deepEqual(s.InquiryCard.allOf[1].required, ['kind', 'askedStartAt', 'suggestedReply']);
   // 카드 경고는 CRM BookingWarning과 같은 모양(#229 리뷰)
@@ -871,14 +871,14 @@ test('S05 처음 보는 손님(customer.id null) 카드·미리 보기 응답이
   const card = {
     id, status: 'pending', cardVersion: 1, channel: 'sms', receivedAt: at, expiresAt: at, summary: '예약 요청', customerDeclined: false,
     customer: newCustomer,
-    kind: 'booking_registration', quickAcceptable: false, startAt: at, durationMin: null, menu: null, menuCheck: false, menuText: null, timeCheck: null, warnings: [],
+    kind: 'booking_registration', quickAcceptable: false, startAt: at, durationMin: null, menu: null, menuCheck: false, menuText: null, timeCheck: null, warnings: [], pastVisit: false,
   };
   const bookingCard = ajv.compile(inline(s.BookingCard));
   assert.ok(bookingCard(card), JSON.stringify(bookingCard.errors));
   // 원장 명령으로 생긴 문의 카드는 channel도 null이다(ST-M5-2).
   const inquiryCard = ajv.compile(inline(s.InquiryCard));
   const inquiry = { ...card, channel: null, kind: 'inquiry', askedStartAt: null, suggestedReply: 'other_time' };
-  for (const k of ['startAt', 'durationMin', 'menu', 'menuCheck', 'menuText', 'timeCheck', 'warnings', 'quickAcceptable']) delete inquiry[k];
+  for (const k of ['startAt', 'durationMin', 'menu', 'menuCheck', 'menuText', 'timeCheck', 'warnings', 'quickAcceptable', 'pastVisit']) delete inquiry[k];
   assert.ok(inquiryCard(inquiry), JSON.stringify(inquiryCard.errors));
   const preview = ajv.compile(inline(s.BookingAcceptPreview));
   const created = {

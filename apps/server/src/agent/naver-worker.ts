@@ -87,13 +87,15 @@ export class NaverWorker {
          FOR UPDATE SKIP LOCKED`, [shopId, contactId]);
     if (!rowCount) return false;
     const loaded = await loadContext(client, shopId, contactId);
-    if (!loaded) return false;
-    const screened = screenContact(loaded.screening);
+    // 선별 입력이 없는 건 통화뿐(#325, 녹음은 선별하지 않음). 여기는 네이버만 집으니 없으면 건드리지 않는다.
+    if (!loaded || loaded.screening === null) return false;
+    const { screening } = loaded;
+    const screened = screenContact(screening);
     if (screened.action === 'close') {
       await this.finish(client, shopId, loaded.contact, { status: screened.status, filterReason: screened.filterReason, code: screened.filterReason });
       return true;
     }
-    const reading = readNaverNotification(loaded.screening.senderLabel ?? '', loaded.screening.text, loaded.contact.occurredAt);
+    const reading = readNaverNotification(screening.senderLabel ?? '', screening.text, loaded.contact.occurredAt);
     await this.finish(client, shopId, loaded.contact, await this.route(client, shopId, loaded.contact, reading));
     return true;
   }

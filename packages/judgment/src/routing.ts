@@ -45,7 +45,8 @@ export interface CardWhen {
   timeCheck: { ruleStartAt: Date | null; modelStartAt: Date | null } | null;
 }
 
-export interface CardMenu { menuId: string | null; menuText: string | null; menuCheck: boolean }
+/** consult: 시술 없이 상담만인데 매장에 상담 메뉴가 없다 — 메뉴는 비우고 메모에 "상담"(C-R2, AC-AGT-20). */
+export interface CardMenu { menuId: string | null; menuText: string | null; menuCheck: boolean; consult?: boolean }
 
 export type CardOp =
   | ({ op: 'create_registration'; actionKey: string; summary: string; nameHint: string | null; durationMin: number | null; changeRequest: boolean } & CardWhen & CardMenu)
@@ -93,8 +94,10 @@ export function planRoute(input: RouteInput): RoutePlan {
 
     if (action.kind === 'booking_create' || (action.kind === 'booking_change' && card?.kind === 'booking_registration')) {
       if (card?.kind === 'booking_registration') {
-        // 대기 등록 카드를 가리키면 그 카드를 고친다(K-R3). 시각이 같으면 근거만 더한다.
-        if (sameInstant(card.startAt, when.startAt) && when.timeCheck === null) refer(card.id, 'same');
+        // 대기 등록 카드를 가리키면 그 카드를 고친다(K-R3). 시각이 같고 메뉴도 말하지 않았으면 근거만 더한다.
+        // 시각이 같아도 메뉴를 새로 말했으면(상담만 포함, AC-AGT-20) 고친다.
+        const menuSaid = menu.menuText !== null || menu.consult === true;
+        if (sameInstant(card.startAt, when.startAt) && when.timeCheck === null && !menuSaid) refer(card.id, 'same');
         else ops.push({ op: 'update_registration', cardId: card.id, summary: action.summary, durationMin: action.durationMin, ...when, ...menu });
         continue;
       }
@@ -209,17 +212,50 @@ export function readCardWhen(action: Pick<JudgmentAction, 'whenText' | 'date' | 
   return { startAt: modelStartAt ?? ruleStartAt, timeCheck: null };
 }
 
-/** 메뉴 맞추기(간단판): 이름·별칭과 띄어쓰기 빼고 같으면 그 메뉴, 이름을 품으면 그 메뉴 + 메뉴 확인, 아니면 적힌 이름만. 5단계 전부는 A5. */
+/** 시술 없이 상담만을 뜻하는 시술명(띄어쓰기 뺀 뒤). ASSUMPTION: 모델이 menuHint에 "상담"·"상담만"처럼 적는다. */
+const CONSULT_ONLY = /^(피부|첫|무료)?상담(만|만요|받기|만받기|하기)?$/;
+
+/** 띄어쓰기·기호를 빼고 견주는 꼴(M4-R9 ②). 별칭도 이 꼴로 저장한다(057: 별칭에 띄어쓰기 없음). */
+export function menuKey(text: string): string {
+  return text.normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
+}
+
+/**
+ * 메뉴 맞추기 5단계(M4-R9, D-155). ①~③은 그 메뉴, ④·⑤는 추천이라 "메뉴 확인", 못 맞추면 적힌 이름 + "메뉴 확인".
+ * ① 글자가 같음 ② 띄어쓰기·기호를 빼면 같음 ③ 원장이 전에 고른 별칭(M4-R13) ④ 한쪽 이름이 다른 쪽을 포함하는 메뉴가 하나뿐
+ * ⑤ 첫 낱말이 같은 메뉴가 하나뿐. 한 글자 이름·낱말은 ④·⑤에 쓰지 않는다. 상담만(C-R2)은 ③ 뒤에 본다.
+ * ASSUMPTION: ⑤ "첫 낱말이 같음" = 적힌 이름의 첫 낱말이 메뉴 이름의 어느 낱말과 같거나, 메뉴 이름의 첫 낱말이 적힌 이름의 어느 낱말과 같음
+ * (AC-AGT-19 "복부 관리" → "슬리밍 복부"를 추천으로 맞추려고). ④·⑤ 후보가 여럿이면 못 맞춤.
+ */
 export function matchMenu(hint: string | null, menus: readonly RouteMenu[]): CardMenu {
   if (hint === null || hint.trim() === '') return { menuId: null, menuText: null, menuCheck: false };
-  const flat = (s: string) => s.normalize('NFKC').replace(/\s/g, '').toLowerCase();
-  const wanted = flat(hint);
-  const exact = menus.find((m) => [m.name, ...m.aliases].some((n) => flat(n) === wanted));
-  if (exact) return { menuId: exact.id, menuText: hint.trim(), menuCheck: false };
-  // 한 글자 이름은 품음 맞추기에 쓰지 않는다(명세 메뉴 ④·⑤).
-  const within = menus.filter((m) => [m.name, ...m.aliases].some((n) => flat(n).length > 1 && wanted.includes(flat(n))));
-  if (within.length === 1) return { menuId: within[0]!.id, menuText: hint.trim(), menuCheck: true };
-  return { menuId: null, menuText: hint.trim(), menuCheck: true };
+  const text = hint.trim();
+  const sure = (m: RouteMenu): CardMenu => ({ menuId: m.id, menuText: text, menuCheck: false });
+  const guess = (m: RouteMenu): CardMenu => ({ menuId: m.id, menuText: text, menuCheck: true });
+  const exact = menus.find((m) => m.name.trim() === text);
+  if (exact) return sure(exact);
+  const wanted = menuKey(text);
+  const bare = menus.find((m) => menuKey(m.name) === wanted && wanted !== '');
+  if (bare) return sure(bare);
+  const alias = menus.find((m) => m.aliases.some((a) => menuKey(a) === wanted && wanted !== ''));
+  if (alias) return sure(alias);
+  if (CONSULT_ONLY.test(wanted)) {
+    const consults = menus.filter((m) => [m.name, ...m.aliases].some((n) => menuKey(n).includes('상담')));
+    if (consults.length === 1) return sure(consults[0]!);
+    if (consults.length === 0) return { menuId: null, menuText: null, menuCheck: false, consult: true };
+  }
+  const long = (n: string) => menuKey(n).length > 1;
+  const within = menus.filter((m) => [m.name, ...m.aliases].some((n) => long(n) && wanted.length > 1
+    && (wanted.includes(menuKey(n)) || menuKey(n).includes(wanted))));
+  if (within.length === 1) return guess(within[0]!);
+  const words = (n: string) => n.normalize('NFKC').toLowerCase().split(/[\s\p{P}\p{S}]+/u).filter((w) => w.length > 1);
+  const mine = words(text);
+  const first = menus.filter((m) => {
+    const theirs = words(m.name);
+    return (mine[0] !== undefined && theirs.includes(mine[0])) || (theirs[0] !== undefined && mine.includes(theirs[0]));
+  });
+  if (first.length === 1) return guess(first[0]!);
+  return { menuId: null, menuText: text, menuCheck: true };
 }
 
 function hintOf(action: ResolvedAction): { date: string | null; time: string | null } {
