@@ -7,7 +7,9 @@
 //   손님·원장이 직접 쓴 글의 이름은 그대로 둔다(이름 힌트를 읽어야 한다).
 // - 토큰 예산을 넘으면 ① 오래된 앞 연락부터 ② 통화 요약을 더 짧게 ③ 예정 예약 5→3건 순서로 줄인다.
 //   지금 연락 본문과 대기 카드는 자르지 않는다(설계 4-3절).
-import { localAnchor } from './call-judgment.ts';
+import { localAnchor, maskPhones } from './call-judgment.ts';
+
+export { maskPhones };
 
 export type ContactChannel = 'sms' | 'kakao' | 'naver' | 'naver_talktalk' | 'call';
 export type OpenCardKind = 'booking_registration' | 'inquiry' | 'booking_change' | 'booking_cancel';
@@ -76,16 +78,11 @@ const FROM: Record<ThreadEntry['from'], string> = { customer: '손님', owner: '
 const CARD: Record<OpenCardKind, string> = { booking_registration: '등록', inquiry: '문의', booking_change: '변경', booking_cancel: '취소' };
 const WEEKDAY = ['일', '월', '화', '수', '목', '금', '토'];
 
-/** 한국 휴대폰·050·유선 번호 모양을 [연락처]로 바꾼다. 날짜(12/19)·시각(14:00)·금액은 건드리지 않는다. */
 /** 받은 이름을 [고객]으로 바꾼다. 긴 이름부터 바꿔 짧은 이름이 긴 이름 안을 먼저 바꾸지 않게 한다. */
 export function maskNames(text: string, names: readonly string[] = []): string {
   return [...new Set(names.map((n) => n.trim()).filter((n) => n.length > 0))]
     .sort((a, b) => b.length - a.length)
     .reduce((out, name) => out.split(name).join('[고객]'), text);
-}
-
-export function maskPhones(text: string): string {
-  return text.replace(/(?<!\d)(?:\+82[\s-]?)?0(?:1[016789]|50\d|[2-6]\d?|70)[\s.-]?\d{3,4}[\s.-]?\d{4}(?!\d)/g, '[연락처]');
 }
 
 /** 대략의 토큰 수. 한글은 글자당 1토큰 안팎이라 넉넉하게 글자 수로 센다. */

@@ -66,8 +66,14 @@ export function localAnchor(at: Date, timeZone: string): string {
   return `${parts.year}-${parts.month}-${parts.day}(${WEEKDAYS[parts.weekday]}) ${parts.hour}:${parts.minute}`;
 }
 
+/** 한국 휴대폰·050·유선 번호 모양을 [연락처]로 바꾼다. 날짜(12/19)·시각(14:00)·금액은 건드리지 않는다. 모델에 가는 글은 모두 이것을 거친다. */
+export function maskPhones(text: string): string {
+  return text.replace(/(?<!\d)(?:\+82[\s-]?)?0(?:1[016789]|50\d|[2-6]\d?|70)[\s.-]?\d{3,4}[\s.-]?\d{4}(?!\d)/g, '[연락처]');
+}
+
 export function buildCallJudgmentRequest(input: CallTranscriptInput): JudgmentRequest {
-  const lines = input.transcript.map((line) => line.trim()).filter((line) => line !== '');
+  // 대본에 말한 번호도 모델에 보내지 않는다(설계 8절, 글 판정과 같음).
+  const lines = input.transcript.map((line) => maskPhones(line.trim())).filter((line) => line !== '');
   if (lines.length === 0) throw new RangeError('transcript must not be empty');
   const user = [
     `통화 시작: ${localAnchor(input.startedAt, input.timeZone)} (${input.timeZone})`,
