@@ -1,18 +1,22 @@
 // 로그인한 원장만 매장 화면을 본다. 안 했으면 /login, 확인 자체가 실패하면 다시 시도(CAL-8).
 // 쓰는 도중 로그인이 끝나면(어느 API든 401, 또는 탭으로 돌아와 다시 확인했을 때 세션 없음) /login?error=UNAUTHENTICATED.
 import { useEffect, useState, type ReactNode } from 'react';
-import { Navigate, useNavigate } from 'react-router';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router';
+import { AppPairingPage } from '@/pages/settings/AppPairingPage';
 import { ErrorState } from '@/components/states/DataState';
 import { onUnauthorized } from '@/lib/http';
 import { useLoad } from '@/lib/useLoad';
 import { SessionProvider, useSessionLoader } from './session';
 
 const SESSION_ENDED = '/login?error=UNAUTHENTICATED';
+/** 동의 전에도 열리는 앱 연결 화면(D-131: 동의는 앱에서 받는다 — 연결 코드 발급은 동의를 요구하지 않는다). */
+const PAIRING_PATH = '/settings/app-pairing';
 
 export function RequireSession({ children }: { children: ReactNode }) {
   const loader = useSessionLoader();
   const { state, reload } = useLoad(loader);
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const signedIn = state.status === 'ok' && state.data !== null && !state.data.consent;
 
   useEffect(() => {
@@ -38,6 +42,15 @@ export function RequireSession({ children }: { children: ReactNode }) {
   if (state.status === 'error') return <ErrorState onRetry={reload} />;
   if (!state.data) return <Navigate to="/login" replace />;
   if (state.data.consent) {
+    // 동의 전 원장도 폰 앱을 연결할 수 있다. 매장 화면(셸)은 열지 않고 연결 코드 화면만 보인다.
+    if (pathname === PAIRING_PATH) {
+      return (
+        <main className="mx-auto max-w-md px-5 py-12">
+          <AppPairingPage />
+          <Link to="/" className="mt-2 block text-center text-sm text-ink-soft underline">이용 동의로 돌아가기</Link>
+        </main>
+      );
+    }
     return <OwnerConsent key={state.data.consent.version} consent={state.data.consent} onAccepted={reload} />;
   }
   return (
@@ -81,6 +94,7 @@ function OwnerConsent({ consent, onAccepted }: {
         className="w-full rounded-xl bg-brand px-4 py-3 font-semibold text-white disabled:opacity-50">
         {pending ? '저장 중…' : '동의하고 계속하기'}
       </button>
+      <Link to={PAIRING_PATH} className="block text-center text-sm text-ink-soft underline">폰 앱에서 동의할게요 — 앱 연결 코드 만들기</Link>
     </main>
   );
 }
