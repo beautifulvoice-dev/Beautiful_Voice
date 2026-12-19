@@ -2,6 +2,7 @@ import { Injectable, Logger, type OnApplicationBootstrap, type OnModuleDestroy }
 import { DatabaseService } from '../database.service';
 import { expireCards, HOME_KINDS } from './card-expirer';
 import { writeCards } from './card-writer';
+import { NaverWorker } from './naver-worker';
 import { ChatTranscriber, recordingReaderFromEnv, sttTargetFromEnv } from './chat-transcriber';
 import { JudgeWorker } from './judge-worker';
 import { LlmClient, llmTargetsFromEnv } from './llm-client';
@@ -37,6 +38,7 @@ export class JudgeScheduler implements OnApplicationBootstrap, OnModuleDestroy {
   private running = false;
   private stopping = false;
   private worker?: JudgeWorker;
+  private naver?: NaverWorker;
   private transcriber?: TranscribeWorker;
   private judgeShops: ReadonlySet<string> | null = null;
 
@@ -50,6 +52,8 @@ export class JudgeScheduler implements OnApplicationBootstrap, OnModuleDestroy {
       }
       this.judgeShops = judgeShopsFromEnv();
       this.worker = new JudgeWorker(this.db, llm, writeCards);
+      // ASSUMPTION: 네이버 알림(모델 안 씀)도 같은 스위치로 켠다. 따로 켜야 하면 스위치를 나눈다.
+      this.naver = new NaverWorker(this.db);
       const reader = recordingReaderFromEnv();
       const stt = sttTargetFromEnv();
       if (reader && stt) this.transcriber = new TranscribeWorker(this.db, new ChatTranscriber(stt, reader));
@@ -85,6 +89,8 @@ export class JudgeScheduler implements OnApplicationBootstrap, OnModuleDestroy {
         if (this.stopping) break;
         try {
           await expireCards(this.db, shopId);
+          // 네이버 알림은 모델을 부르지 않아 공급자로 나가는 자료가 없다 — 판정 매장 목록과 상관없이 돈다.
+          await this.naver?.runShop(shopId);
           // 받아쓰기·판정 모두 같은 매장 목록 안에서만(D-175). 목록 밖 매장은 만료만.
           if (this.worker && this.inJudgeScope(shopId)) {
             if (this.transcriber) await this.transcriber.runShop(shopId);
