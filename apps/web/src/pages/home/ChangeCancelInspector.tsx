@@ -73,9 +73,9 @@ export function ChangeCancelInspector({ card, api, pending, conflict, onAccept, 
   }, [api, card.id, key, attempt]);
   const value = key && preview?.key === key ? preview.value : undefined;
   const previewError = value instanceof HttpError ? value : undefined;
-  const current = conflictTarget(previewError?.details.target) ?? changedTarget ?? target;
   const cancelled = acceptError?.code === 'TARGET_CANCELLED' || previewError?.code === 'TARGET_CANCELLED';
   const fresh = value && !(value instanceof HttpError) && value.kind === card.kind ? value : undefined;
+  const current = fresh?.target ?? conflictTarget(previewError?.details.target) ?? changedTarget ?? target;
   const next = fresh?.kind === 'booking_change' ? fresh : null;
   const nextAt = next?.startAt ?? (chosenStart || change?.startAt || current?.startAt);
   const nextMenu = next ? next.menu : change?.menu ?? current?.menu;

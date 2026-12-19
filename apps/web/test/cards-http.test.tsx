@@ -174,12 +174,13 @@ describe('홈 — 실제 API로 읽은 예약·문의 카드', () => {
       if (alreadyCancelled) return fail(409, 'TARGET_CANCELLED');
       removed = true;
       return ok({ kind: 'booking_cancel', outcome: 'accepted', confirmationSms: sms });
-    }, () => ok({ kind: 'booking_cancel', target, confirmationSms: sms }));
+    }, () => ok({ kind: 'booking_cancel', target: { ...target, menu: { id: 'm2', name: '바뀐 시술 메뉴' } }, confirmationSms: sms }));
     const user = home(server);
     await user.click(await row(/예약 취소.*고객K.*손님이 거절함/));
     const panel = await screen.findByRole('complementary', { name: '예약 취소 카드 상세' });
     expect(within(panel).getByText('손님이 거절함')).toBeInTheDocument();
     await waitFor(() => expect(within(panel).getByRole('button', { name: '수락' })).toBeEnabled());
+    expect(within(panel).getByText(/바뀐 시술 메뉴/)).toBeInTheDocument();
     await user.click(within(panel).getByRole('button', { name: '수락' }));
     if (alreadyCancelled) {
       expect(await within(panel).findByText('예약이 이미 취소됐어요. 카드를 치워 주세요.')).toBeInTheDocument();
