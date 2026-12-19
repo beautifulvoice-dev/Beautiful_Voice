@@ -14,6 +14,7 @@ import { ClosuresPage } from '@/pages/settings/ClosuresPage';
 import { CustomerImportPage } from '@/pages/settings/CustomerImportPage';
 import { HoursPage } from '@/pages/settings/HoursPage';
 import { LedgerImportPage } from '@/pages/settings/LedgerImportPage';
+import { AppPairingPage } from '@/pages/settings/AppPairingPage';
 import { LogoutPage } from '@/pages/settings/LogoutPage';
 import { MenusPage } from '@/pages/settings/MenusPage';
 import { StaffPage } from '@/pages/settings/StaffPage';
@@ -63,6 +64,7 @@ export const routes: RouteObject[] = [
           { path: 'templates', element: <TemplatesPage /> },
           { path: 'customer-import', element: <CustomerImportPage /> },
           { path: 'ledger-import', element: <LedgerImportPage /> },
+          { path: 'app-pairing', element: <AppPairingPage /> },
           { path: 'logout', element: <LogoutPage /> },
         ],
       },
