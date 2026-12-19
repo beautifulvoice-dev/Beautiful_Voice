@@ -72,6 +72,7 @@ describe('설정 > 폰 앱 연결', () => {
     await userEvent.click(await screen.findByRole('button', { name: '앱 연결 코드 만들기' }));
     expect(await screen.findByTestId('pairing-code')).toHaveTextContent('1111 2222');
     expect(screen.queryByTestId('settings-nav')).toBeNull();
+    expect(screen.queryByRole('link', { name: '‹ 설정' })).toBeNull();
     await userEvent.click(screen.getByRole('link', { name: '이용 동의로 돌아가기' }));
     expect(await screen.findByText('합성 동의 문구')).toBeInTheDocument();
   });
