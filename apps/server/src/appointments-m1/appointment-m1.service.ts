@@ -144,6 +144,14 @@ export class AppointmentM1Service {
     await this.applyStatus(client, shopId, id, version, 'cancelled', {});
   }
 
+  /**
+   * #297 나4 자동 반영 되돌리기(POST /api/undo/{id}). PATCH status voided와 같은 판정(UNDO_BLOCKED)·문자 정리(settleSms).
+   * 응답 모양을 만들지 않아 손님을 못 정한 네이버 예약도 되돌린다.
+   */
+  async revertAutoApplied(client: PoolClient, shopId: string, id: string, version: number, settleSms: SettleRevertSms): Promise<BookingWarning[]> {
+    return this.applyStatus(client, shopId, id, version, 'voided', { revert: { settleSms } });
+  }
+
   private async applyStatus(
     client: PoolClient, shopId: string, id: string, version: number, status: AppointmentStatus,
     options: { revert?: { settleSms: SettleRevertSms } },
