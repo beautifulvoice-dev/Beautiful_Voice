@@ -8,6 +8,7 @@ import type { Closure, Interval, ShopHours } from '@bv/scheduling/booking';
 import { appointmentWarnings, CLEANUP_RANGE, DURATION_RANGE, minutesWithin, occupancyOf, type OccupyingAppointment } from '@bv/scheduling/warnings';
 import { Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
+import { syncNaverTarget } from '../naver/naver-planner';
 import { activeBlocksIn, blockedByOf } from '../calendar-blocks/block-queries';
 import { ApiError } from '../common/api-error';
 import { readCalendarRange } from '../common/calendar-range';
@@ -171,6 +172,7 @@ export class AppointmentM1Service {
     const warnings = change.needsOverlapCheck
       ? await judge(client, shopId, toFields(current), { hours: false, overlap: true, excludeId: id }) : [];
     await client.query('UPDATE crm.appointment SET status = $3 WHERE shop_id = $1 AND id = $2', [shopId, id, status]);
+    await syncNaverTarget(client, shopId, { kind: 'appointment', id }, { previousStart: current.start_at });
     if (cardId && current.status === 'scheduled') await dismissPendingCompletion(client, shopId, cardId, 'status_changed');
     // 관리 완료에서 벗어나면 승인 카드·회차·대기 사후 문자를 정산하고, 남은 차감·이미 나간 문자를 경고로 알린다(§5.3).
     if (current.status === 'completed') warnings.push(...await revertCompletedCycle(client, shopId, id));
@@ -208,6 +210,7 @@ export class AppointmentM1Service {
       [shopId, next.customerId, next.menuId, next.staffId, next.start, next.durationMin, next.cleanupMin, next.memo, source,
         options.revertible === true]);
     await syncPreVisit(client, shopId, row!.id, aiAppliedAt);
+    await syncNaverTarget(client, shopId, { kind: 'appointment', id: row!.id });
     const confirmationSms = sendConfirmation === null ? undefined
       : await planBookingConfirmation(client, shopId, row!.id, { send: sendConfirmation, aiAppliedAt });
     return saved(await this.find(client, shopId, row!.id), warnings, confirmationSms);
@@ -269,6 +272,7 @@ export class AppointmentM1Service {
       await client.query(
         `UPDATE crm.appointment SET ${columns.join(', ')} WHERE shop_id = $1 AND id = $2`,
         [shopId, id, ...changed.map((k) => after[k])]);
+      await syncNaverTarget(client, shopId, { kind: 'appointment', id }, { previousStart: current.start_at });
       if (cardId && changed.some((field) => COMPLETION_FIELDS.includes(field))) {
         await dismissPendingCompletion(client, shopId, cardId, 'rescheduled');
       }

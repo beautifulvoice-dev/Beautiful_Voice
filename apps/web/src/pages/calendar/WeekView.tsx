@@ -27,7 +27,7 @@ import {
 } from '@/features/calendar/model';
 import { blockPeriodText } from './BlockPanel';
 import { cn } from '@/lib/utils';
-import { cleanupClass, KIND_CLASS, OVERLAP_CLASS, STATUS_CLASS, STATUS_TONE } from './styles';
+import { CARD_FRAME, CARD_FRAME_BRAND, CARD_FRAME_CRITICAL, CARD_FRAME_NEUTRAL, cleanupClass, KIND_CLASS, OVERLAP_CLASS, STATUS_CLASS, STATUS_TONE } from './styles';
 
 const WEEKDAY = ['월', '화', '수', '목', '금', '토', '일'];
 /** 0=월 … 6=일 */
@@ -230,7 +230,7 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
           key={key}
           data-kind="block"
           {...(onOpenBlock ? { type: 'button' as const, onClick: () => onOpenBlock(b), 'aria-label': `관리 불가 시간 ${blockPeriodText(b)}${b.memo ? ` · ${b.memo}` : ''}` } : {})}
-          className={cn('absolute flex flex-col gap-px overflow-hidden rounded-lg text-left [&>*]:shrink-0 px-[7px] py-[5px]', fs, KIND_CLASS.block)}
+          className={cn('absolute flex flex-col gap-px text-left [&>*]:shrink-0 px-[7px] py-[5px]', fs, CARD_FRAME, CARD_FRAME_NEUTRAL, KIND_CLASS.block)}
           style={pos}
         >
           <b className="truncate font-bold text-ink">관리 불가{b.allStaff && lanes.length > 1 ? ' · 전체' : ''}</b>
@@ -242,11 +242,13 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
     const cleanupBox = cleanup ? vertical(cleanup.fromMin, cleanup.toMin) : null;
     const editing = editingId === a.id;
     const active = editing || openId === a.id;
+    const overlap = hasOverlap(a, data);
     const cardClass = cn(
       // 감싸는 칸은 z를 두지 않는다 — 정리 띠가 다른 예약의 시술 영역을 가리지 않게, 시술 버튼만 위로 올린다(#171 리뷰).
-      'absolute overflow-hidden rounded-lg outline outline-1 -outline-offset-1 outline-brand/20',
-      'motion-safe:transition-shadow hover:shadow-sm hover:outline-brand/60 has-[:focus-visible]:outline-brand',
-      active && 'z-[3] outline-2 outline-brand',
+      'absolute',
+      CARD_FRAME,
+      overlap || a.status === 'no_show' ? CARD_FRAME_CRITICAL : a.status === 'completed' ? CARD_FRAME_NEUTRAL : CARD_FRAME_BRAND,
+      active && 'z-[3] [--calendar-card-line-width:2px]',
     );
     const cleanupButton = (stripHeight: number) => {
       const end = shopTime(Date.parse(a.startAt) + (a.durationMin + a.cleanupMin) * MIN);
@@ -254,15 +256,14 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
       return (
         <button type="button" data-kind="cleanup" data-status={a.status} onClick={() => onOpen(a)}
           style={{ height: stripHeight }} title={label} aria-label={label} aria-description={a.customerName}
-          className={cn('block w-full overflow-hidden truncate px-[7px] text-left text-[13px] leading-none', cleanupClass(a.status))}>
+          className={cn('block w-full overflow-hidden truncate px-[7px] text-left text-[13px] leading-none', cleanupClass(a.status, overlap))}>
           {stripHeight >= 14 && `정리 ${a.cleanupMin}분`}
         </button>
       );
     };
     if (s.kind === 'cleanup') {
-      return <div key={key} className={cardClass} style={pos}>{cleanupButton(box.height)}</div>;
+      return <div key={key} data-active={active || undefined} className={cardClass} style={pos}>{cleanupButton(box.height)}</div>;
     }
-    const overlap = hasOverlap(a, data);
     const start = Date.parse(a.startAt);
     const tone = STATUS_TONE[a.status];
     const badges = (tone || overlap) && (
@@ -290,7 +291,7 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
     const wide = phone || lanes.length === 1;
     const timeText = phone ? shopTime(start) : `${shopTime(start)}–${shopTime(start + a.durationMin * MIN)}`;
     return (
-      <div key={key} data-editing={editing || undefined} className={cardClass}
+      <div key={key} data-editing={editing || undefined} data-active={active || undefined} className={cardClass}
         style={{ ...pos, height: box.height + (cleanupBox?.height ?? 0) }}>
         <button
           type="button"
