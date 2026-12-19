@@ -61,6 +61,17 @@ const appt = (over: Partial<CalendarAppointment>): CalendarAppointment => ({
   ...over,
 });
 
+it('고객 없는 네이버 예약의 이름과 상세를 표시하고 수정 동작은 숨긴다', async () => {
+  const scene = seedCalendar('2026-11-18');
+  scene.appointments.push(appt({ id: 'naver-guest', customerId: null, customerName: '합성네이버손님', staffId: null }));
+  renderAt('/calendar?date=2026-11-18', createMemoryCalendarApi(scene));
+  await userEvent.click(await screen.findByRole('button', { name: /합성네이버손님/ }));
+  expect(await screen.findByText('홈의 손님 확인 카드에서 고객을 연결하면 예약을 수정할 수 있어요.')).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: /합성네이버손님/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '시술 완료' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '더보기' })).not.toBeInTheDocument();
+});
+
 describe('캘린더 배치 규칙', () => {
   it('주는 월요일부터 7일, 달력은 꽉 찬 주 단위', () => {
     expect(weekDays('2026-11-20')).toEqual([
