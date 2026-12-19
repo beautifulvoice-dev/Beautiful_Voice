@@ -1,19 +1,20 @@
 // 글 판정 평가 세트(texts.json) 채점 — 모델 비교(설계 5-1) 확인용. 모델 키가 필요해 CI에서는 돌리지 않는다.
 // 실행: BV_LLM_BASE_URL=… BV_LLM_API_KEY=… BV_LLM_MODEL=… pnpm --filter @bv/judgment eval:texts [--runs 3] [--no-context]
 // 서버와 같은 환경 변수 이름(BV_LLM_*)을 쓴다. OpenAI 호환 /chat/completions, 온도 0.1(설계 5-1).
-// 구조화 출력을 못 받는 모델은 BV_LLM_STRUCTURED=0(지시문에 스키마를 붙임). 합성 사례만 — 실제 로그는 ZDR 확인 뒤(설계 8절).
-import { readFileSync } from 'node:fs';
+// 구조화 출력을 못 받는 모델은 BV_LLM_STRUCTURED=0(지시문에 스키마를 붙임).
+// 기본은 합성 세트. 가명 처리한 실제 파일은 --file <저장소 밖 경로>(설계 8절, 12/19 PM). 화면엔 정오답·틀린 칸 이름만.
 import { buildTextJudgmentRequest, readTextJudgmentAnswer } from '../src/text-judgment.ts';
 import { scoreText } from './score.ts';
+import { failText, readSuite, suitePath } from './suite-file.ts';
 import { caseBundle, summarize, type TextSuite } from './text-cases.ts';
 
-const suite = JSON.parse(readFileSync(new URL('./texts.json', import.meta.url), 'utf8')) as TextSuite;
 const { BV_LLM_BASE_URL: base, BV_LLM_API_KEY: key, BV_LLM_MODEL: model } = process.env;
 if (!base || !key || !model) {
   console.error('BV_LLM_BASE_URL·BV_LLM_API_KEY·BV_LLM_MODEL을 넣어 주세요.');
   process.exit(2);
 }
 const args = process.argv.slice(2);
+const suite = readSuite<TextSuite>(suitePath(args, new URL('./texts.json', import.meta.url)).path);
 const runsArg = args.indexOf('--runs');
 const runCount = runsArg >= 0 ? Math.max(1, Number(args[runsArg + 1]) || 1) : 3;
 const withContext = !args.includes('--no-context');
@@ -49,7 +50,7 @@ for (let n = 1; n <= runCount; n += 1) {
         if (item.expect.actions.some((a) => a.refersTo !== undefined)) refersToWrong = wrong.some((w) => w.endsWith('.refersTo') || w.startsWith('actions:'));
       }
     } catch (error) {
-      console.log(`${item.id} 실패 ${(error as Error).message}`);
+      console.log(`${item.id} 실패 ${failText(error)}`);
     }
     const ms = Date.now() - started;
     run.push({ id: item.id, wrong, refersToWrong, ms });
