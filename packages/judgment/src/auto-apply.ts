@@ -20,6 +20,8 @@ export interface AutoApplyInput {
   /** 통화가 일어났다는 시각(앱 시계)과 서버가 받은 시각. 앱 시계가 서버보다 빠른지 본다. */
   occurredAt: Date;
   receivedAt: Date;
+  /** 받아쓰기 신뢰도(0~1, inbound_contact.transcript_confidence). 공급자가 주지 않으면 null — 그러면 바로 반영하지 않는다. */
+  transcriptConfidence: number | null;
   now: Date;
 }
 
@@ -30,10 +32,16 @@ export interface AutoApplyInput {
  */
 export const AUTO_APPLY_MAX_DELAY_MS = 15 * 60_000;
 export const AUTO_APPLY_MAX_CLOCK_SKEW_MS = 2 * 60_000;
+/**
+ * ADR-0002: 음성 인식 신뢰도가 기준 미만이거나 없으면 확인 카드로(#327 리뷰, 정본 ST-M13-29).
+ * ASSUMPTION: 기준 0.9. 정본·ADR에 숫자가 없어 PM 확인 대상. 지금 받아쓰기 공급자(#346, chat completions)는 신뢰도를 주지 않으므로
+ * 공급자가 신뢰도를 줄 때까지 통화 건은 늘 카드다.
+ */
+export const AUTO_APPLY_MIN_TRANSCRIPT_CONFIDENCE = 0.9;
 
 export type AutoApplyBlocker =
   | 'switch_off' | 'not_call' | 'not_single_booking' | 'not_agreed' | 'change_request'
-  | 'time_check' | 'no_start' | 'not_future' | 'menu_check' | 'customer_not_matched' | 'delayed' | 'clock_skew';
+  | 'time_check' | 'no_start' | 'not_future' | 'menu_check' | 'customer_not_matched' | 'delayed' | 'clock_skew' | 'low_confidence';
 
 export type AutoApplyDecision = { ok: true; registration: Registration } | { ok: false; blockers: AutoApplyBlocker[] };
 
@@ -55,5 +63,6 @@ export function decideAutoApply(input: AutoApplyInput): AutoApplyDecision {
   if (input.phoneCustomers !== 1) blockers.push('customer_not_matched');
   if (input.now.getTime() - input.callEndedAt.getTime() > AUTO_APPLY_MAX_DELAY_MS) blockers.push('delayed');
   if (input.occurredAt.getTime() - input.receivedAt.getTime() > AUTO_APPLY_MAX_CLOCK_SKEW_MS) blockers.push('clock_skew');
+  if (input.transcriptConfidence === null || !(input.transcriptConfidence >= AUTO_APPLY_MIN_TRANSCRIPT_CONFIDENCE)) blockers.push('low_confidence');
   return blockers.length === 0 ? { ok: true, registration: registration! } : { ok: false, blockers };
 }
