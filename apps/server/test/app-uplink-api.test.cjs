@@ -258,3 +258,34 @@ test('다른 키·다른 길로 같은 글이 동시에 와도 한 건만 받는
   ]);
   assert.deepEqual(results.map((r) => r.body.results[0].result).sort(), ['accepted', 'duplicate']);
 });
+
+test('받음 기록(AC-LOG-1·2): 새로 받은 연락만 contact.received 한 줄 — 재전송·다른 길 중복·말소 뒤 재업로드는 늘지 않는다', async () => {
+  const marker = `[합성] 받음 기록 ${randomUUID().slice(0, 6)}`;
+  const first = text({ counterpartPhone: '01000000277', text: marker, occurredAt: minutesAgo(3) });
+  const res = await send('contacts', { contacts: [first] });
+  const contactId = res.body.results[0].contactId;
+  const received = async () => (await admin.query(`
+    SELECT e.trace_id, e.causation_id, e.result_code, e.actor, e.channel, e.target_kind, e.target_id, e.reason_code
+      FROM crm.event_log e WHERE e.shop_id = $1 AND e.event_type = 'contact.received' AND e.contact_id = $2`, [shopA, contactId])).rows;
+  const { rows: [{ trace_id: trace }] } = await admin.query('SELECT trace_id FROM crm.inbound_contact WHERE id = $1', [contactId]);
+  assert.deepEqual(await received(), [{ trace_id: trace, causation_id: null, result_code: 'stored', actor: 'system', channel: 'sms',
+    target_kind: 'contact', target_id: contactId, reason_code: null }]);
+
+  await send('contacts', { contacts: [first] });
+  await send('contacts', { contacts: [text({ ...first, clientContactId: `sms:${randomUUID()}`, capturePath: 'sms_inbox' })] });
+  assert.equal((await received()).length, 1, '재전송·다른 길 중복은 받음이 늘지 않는다');
+  await admin.query("SELECT crm.erase_inbound_contact($1, $2, 'retention.judged_72h')", [shopA, contactId]);
+  await send('contacts', { contacts: [first] });
+  assert.equal((await received()).length, 1, '말소 뒤 재업로드도 늘지 않는다');
+
+  const call = await send('calls', { clientContactId: `call:${randomUUID()}`, direction: 'inbound', outcome: 'answered',
+    occurredAt: minutesAgo(1), durationMs: 60_000, counterpartPhone: '01000000276', senderLabel: null, isSavedContact: false });
+  const { rows: callEvents } = await admin.query(
+    "SELECT channel FROM crm.event_log WHERE shop_id = $1 AND event_type = 'contact.received' AND contact_id = $2", [shopA, call.body.contactId]);
+  assert.deepEqual(callEvents, [{ channel: 'call' }]);
+  // AC-LOG-3: 기록에 본문·번호 표식이 없다.
+  const { rows: [{ leaked }] } = await admin.query(
+    'SELECT count(*)::int AS leaked FROM crm.event_log WHERE shop_id = $1 AND (row_to_json(event_log)::text LIKE $2 OR row_to_json(event_log)::text LIKE $3)',
+    [shopA, `%${marker}%`, '%01000000277%']);
+  assert.equal(leaked, 0);
+});
