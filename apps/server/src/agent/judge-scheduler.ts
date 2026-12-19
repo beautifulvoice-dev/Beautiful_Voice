@@ -9,9 +9,10 @@ import { LlmClient, llmTargetsFromEnv } from './llm-client';
 // D-175: 판정·받아쓰기 공급자의 무보존·학습 제외(ZDR)를 확인하기 전에는 합성 자료만 보낸다. dev에는 거울 앱이 실제 매장 자료를 올리므로
 // 판정을 켜려면 판정할 매장을 BV_AGENT_JUDGE_SHOP_IDS(쉼표로 나눈 매장 id)로 정해야 한다. 모든 매장은 BV_AGENT_JUDGE_ALL_SHOPS=true일 때만
 // (ZDR 확인 뒤). 목록 밖 매장의 글은 received로 남고(72시간 뒤 말소), 만료는 모든 매장에 돈다.
+// 받아쓰기(A11)는 공급자가 정해지면(O11) 같은 차례에 TranscribeWorker를 먼저 돌린다(받아쓰기도 같은 매장 목록 안에서만). 지금은 받아쓰기가 없어 통화는 received로 남는다.
 // 같은 차례에 만료 시각이 지난 대기 카드를 먼저 닫는다(card-expirer).
 // 판정을 꺼 둔 서버에서도 만료는 돈다 — DATABASE_SYSTEM_URL만 있으면 만료만 10초마다 본다(완료 카드 승격 스케줄러와 같은 조건, #326 리뷰).
-// 집을 매장은 bv_system으로 고른다(received 글이 있거나 만료할 카드가 있는 매장). 판정·카드 쓰기는 매장마다 bv_app + RLS.
+// 집을 매장은 bv_system으로 고른다(received 글·transcribed 통화가 있거나 만료할 카드가 있는 매장). 판정·카드 쓰기는 매장마다 bv_app + RLS.
 const TICK_MS = 10_000;
 
 /** 판정할 매장 범위. null = 모든 매장(BV_AGENT_JUDGE_ALL_SHOPS=true). 둘 다 없으면 던진다 — 실수로 실제 매장 글을 보내지 않게. */
@@ -64,7 +65,7 @@ export class JudgeScheduler implements OnApplicationBootstrap, OnModuleDestroy {
       const kinds = HOME_KINDS.map((k) => `'${k}'`).join(', ');
       const expiring = `SELECT shop_id FROM crm.action_cards WHERE status = 'pending' AND expires_at <= clock_timestamp() AND kind IN (${kinds})`;
       const shops = await this.db.withSystem(async (client) => (await client.query<{ shop_id: string }>(this.worker
-        ? `SELECT shop_id FROM crm.inbound_contact WHERE status = 'received' AND erased_at IS NULL UNION ${expiring}`
+        ? `SELECT shop_id FROM crm.inbound_contact WHERE status IN ('received', 'transcribed') AND erased_at IS NULL UNION ${expiring}`
         : expiring)).rows.map((r) => r.shop_id));
       for (const shopId of shops) {
         if (this.stopping) break;

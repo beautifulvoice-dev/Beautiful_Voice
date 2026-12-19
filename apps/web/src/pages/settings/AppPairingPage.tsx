@@ -15,7 +15,8 @@ export function spacedCode(code: string): string {
   return code.replace(/^(\d{4})(\d{4})$/, '$1 $2');
 }
 
-export function AppPairingPage() {
+/** standalone: 동의 전 화면(RequireSession)에서 셸 없이 열 때. 설정으로 가는 링크를 숨긴다(누르면 다시 동의 화면이라 헷갈린다). */
+export function AppPairingPage({ standalone = false }: { standalone?: boolean } = {}) {
   const [pairing, setPairing] = useState<AppPairingCode | null>(null);
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -48,7 +49,7 @@ export function AppPairingPage() {
   const leftMin = pairing && !expired ? Math.max(1, Math.ceil((Date.parse(pairing.expiresAt) - now) / 60_000)) : 0;
   return (
     <div className="flex flex-col gap-4 px-4 pt-6 pb-8 md:px-0 md:pt-0">
-      <Link to="/settings" className="text-sm text-ink-soft md:hidden">‹ 설정</Link>
+      {!standalone && <Link to="/settings" className="text-sm text-ink-soft md:hidden">‹ 설정</Link>}
       <h1 className="text-xl font-semibold text-ink">폰 앱 연결</h1>
       <p className="text-sm text-ink-soft">
         폰의 뷰티풀보이스 앱에서 [연결 코드 입력]을 누르고 아래 코드를 넣어 주세요. 코드는 10분 동안 한 번만 쓸 수 있어요.
