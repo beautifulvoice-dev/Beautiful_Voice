@@ -373,10 +373,44 @@ export interface BookingCancelCard extends CardBase, CardTargetChoice {
 export type HomeCard = BookingCard | InquiryCard | BookingChangeCard | BookingCancelCard;
 
 /**
+ * 자동 등록된 네이버 예약의 손님이 누구인지 묻는 카드(A8 N-R6, #297 나5). 예약은 이미 캘린더에 있다.
+ * 손님을 정하거나(어느 길로든) 예약이 예정 상태가 아니게 되면 목록에서 빠진다. 만료 = 예약 시각 + 24시간(DEC-208).
+ */
+export interface CustomerLinkCard {
+  id: string;
+  kind: 'customer_link';
+  status: 'pending';
+  cardVersion: number;
+  summary: string;
+  receivedAt: string;
+  appointmentId: string;
+  /** 알림 속 이름. */
+  guestName: string;
+  startAt: string;
+  /** 같은 이름의 고객 후보(최대 5, 숨긴 고객 빼고). 없으면 빈 배열 → "새 고객으로 등록" 또는 "나중에". */
+  candidates: { id: string; name: string; phoneTail: string | null }[];
+  expiresAt: string;
+}
+
+/** POST /api/actions/{id}/link-customer — 손님 묻기 카드 답. */
+export interface LinkCustomerRequest {
+  cardVersion: number;
+  choice: { kind: 'existing'; customerId: string } | { kind: 'create'; name: string; phone: string | null } | { kind: 'later' };
+}
+
+export interface LinkCustomerResult {
+  outcome: 'linked' | 'later';
+  /** 이은 고객. later면 null. */
+  customerId: string | null;
+  appointmentId: string;
+  appointmentVersion: number;
+}
+
+/**
  * status=pending 대기 목록 전체: 완료 계열 카드 다음에 예약·문의 카드(S05). 순서는 서버가 정한다.
  * 웹이 가정 타입(features/cards/api.ts)을 이 계약으로 바꾸는 PR에서 CompletionActionPage를 이것으로 합친다.
  */
-export type PendingActionPage = Page<ActionCard | HomeCard>;
+export type PendingActionPage = Page<ActionCard | HomeCard | CustomerLinkCard>;
 
 
 export type BlankField = 'customerName' | 'customerPhone' | 'menu';
