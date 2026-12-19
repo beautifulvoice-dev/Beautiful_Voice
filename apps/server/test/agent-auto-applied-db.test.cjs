@@ -1,0 +1,94 @@
+require('reflect-metadata');
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+const { after, before, describe, it } = require('node:test');
+const { Client } = require('pg');
+const { DatabaseService } = require('../dist/database.service.js');
+const { NaverWorker } = require('../dist/agent/naver-worker.js');
+const { AppointmentM1Service } = require('../dist/appointments-m1/appointment-m1.service.js');
+const { listAutoApplied, undoAutoApplied } = require('../dist/auto-applied/auto-applied.service.js');
+
+// #297 나4 최근 자동 반영 목록·24시간 되돌리기(AC-NAV-9, N-R8·D-162). 합성 매장·이름만.
+const admin = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
+const db = new DatabaseService();
+const shop = randomUUID();
+const worker = new NaverWorker(db, Buffer.alloc(32, 5));
+const appointments = new AppointmentM1Service();
+
+before(async () => {
+  await admin.connect();
+  await db.onModuleInit();
+  await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, '합성 되돌리기 매장')", [shop]);
+});
+after(async () => {
+  try {
+    await db.onModuleDestroy();
+    for (const t of ['idempotency_key', 'sms_messages', 'event_log', 'action_cards', 'appointment', 'inbound_contact']) await admin.query(`DELETE FROM crm.${t} WHERE shop_id = $1`, [shop]);
+    await admin.query('DELETE FROM crm.shop WHERE id = $1', [shop]);
+  } finally {
+    await admin.end();
+  }
+});
+
+function text(days, name, tail) {
+  const d = new Date(Date.now() + days * 86_400_000);
+  const k = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 6, 0) + 9 * 3_600_000);
+  return `${name}님, 커트, ${k.getUTCFullYear()}.${k.getUTCMonth() + 1}.${k.getUTCDate()}. 오후 3:00, ${tail}`;
+}
+async function notify(raw) {
+  await admin.query(`INSERT INTO crm.inbound_contact (shop_id, client_contact_id, channel, occurred_at, raw_text, sender_label, status)
+    VALUES ($1, $2, 'naver', now(), $3, '네이버 예약', 'received')`, [shop, randomUUID(), raw]);
+  await worker.runShop(shop);
+}
+const list = (query = {}) => db.withShop(shop, (client) => listAutoApplied(client, shop, query));
+function undo(id) {
+  const response = { headers: {}, status(code) { this.statusCode = code; }, setHeader(name, value) { this.headers[name] = value; } };
+  const request = { method: 'POST', url: `/api/undo/${id}`, headers: { 'idempotency-key': randomUUID() }, body: undefined, ownerSurface: 'app' };
+  return undoAutoApplied(db, appointments, shop, id, request, response);
+}
+
+describe('최근 자동 반영·되돌리기', () => {
+  let first;
+  it('네이버 확정 자동 등록이 목록에 undoId·되돌리기 기한·손님 묻기 카드와 함께 나온다', async () => {
+    await notify(text(3, '합성하나', '새로운 예약이 확정되었습니다.'));
+    const page = await list();
+    assert.equal(page.items.length, 1);
+    first = page.items[0];
+    assert.equal(first.kind, 'naver_confirmed');
+    assert.equal(first.undoId, first.appointmentId);
+    assert.equal(first.customerName, '합성하나');
+    assert.equal(first.customerLinked, false);
+    assert.ok(first.revertibleUntil && first.customerLinkCardId);
+  });
+
+  it('되돌리면 voided, naverStillBooked true, 손님 묻기 카드 닫힘. 다시 되돌리면 409 ALREADY_UNDONE', async () => {
+    const result = await undo(first.undoId);
+    assert.deepEqual(result, { undoId: first.undoId, outcome: 'undone', naverStillBooked: true });
+    const { rows: [a] } = await admin.query('SELECT status FROM crm.appointment WHERE id = $1', [first.appointmentId]);
+    assert.equal(a.status, 'voided');
+    const { rows: [card] } = await admin.query('SELECT status, dismiss_reason FROM crm.action_cards WHERE id = $1', [first.customerLinkCardId]);
+    assert.deepEqual([card.status, card.dismiss_reason], ['dismissed', 'reverted']);
+    assert.equal((await list()).items[0].revertibleUntil, null);
+    await assert.rejects(undo(first.undoId), (e) => e.status === 409 && e.details.reason === 'ALREADY_UNDONE');
+  });
+
+  it('24시간이 지나면 409 EXPIRED, 없는 id는 404', async () => {
+    await notify(text(4, '합성두리', '새로운 예약이 확정되었습니다.'));
+    const [second] = (await list()).items;
+    await admin.query("UPDATE crm.appointment SET revertible_until = now() - interval '1 hour' WHERE id = $1", [second.appointmentId]);
+    await assert.rejects(undo(second.undoId), (e) => e.status === 409 && e.details.reason === 'EXPIRED');
+    await assert.rejects(undo(randomUUID()), (e) => e.status === 404);
+  });
+
+  it('네이버 취소 반영은 undoId 없는 줄로 나오고, 커서로 이어 읽는다', async () => {
+    await notify(text(5, '합성세리', '새로운 예약이 확정되었습니다.'));
+    await notify(text(5, '합성세리', '예약이 취소되었습니다.'));
+    const page = await list({ limit: '1' });
+    assert.equal(page.items[0].kind, 'naver_cancelled');
+    assert.equal(page.items[0].undoId, null);
+    assert.ok(page.nextCursor);
+    const rest = await list({ cursor: page.nextCursor });
+    assert.equal(rest.items.length, 3);
+    await assert.rejects(list({ since: 'yesterday' }), (e) => e.status === 422);
+  });
+});
