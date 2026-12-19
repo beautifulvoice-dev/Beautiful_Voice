@@ -46,7 +46,7 @@ export function RequireSession({ children }: { children: ReactNode }) {
     if (pathname === PAIRING_PATH) {
       return (
         <main className="mx-auto max-w-md px-5 py-12">
-          <AppPairingPage />
+          <AppPairingPage standalone />
           <Link to="/" className="mt-2 block text-center text-sm text-ink-soft underline">이용 동의로 돌아가기</Link>
         </main>
       );

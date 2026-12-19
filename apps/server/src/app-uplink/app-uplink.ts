@@ -4,6 +4,7 @@ import type {
 import { createHmac } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { ApiError } from '../common/api-error';
+import { recordFlowEvent } from '../common/action-log';
 import { lockShopWrites } from '../common/shop-lock';
 
 // 앱 수집 올리기(#297 가4·가5, app-uplink.openapi.yaml). 받은 것은 crm.inbound_contact(049·056)에 한 줄씩 넣는다.
@@ -131,15 +132,22 @@ async function save(client: PoolClient, shopId: string, sessionId: string | null
     const same = await findByHmac(client, shopId, id, [hmacs.own, ...hmacs.neighbors], row.occurredAt);
     if (same) return same;
   }
-  const { rows: [inserted] } = await client.query<{ id: string }>(`
+  const { rows: [inserted] } = await client.query<{ id: string; traceId: string }>(`
     INSERT INTO crm.inbound_contact (shop_id, session_id, client_contact_id, channel, occurred_at, counterpart_phone, duration_ms,
       raw_text, direction, transport, capture_path, is_saved_contact, sender_label, dedupe_hmac)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
     ON CONFLICT DO NOTHING
-    RETURNING id`,
+    RETURNING id, trace_id AS "traceId"`,
   [shopId, sessionId, id, row.channel, row.occurredAt, row.phone, row.durationMs, row.text, row.direction, row.transport,
     row.capturePath, row.saved, row.label, hmacs?.own ?? null]);
-  if (inserted) return { clientContactId: id, result: 'accepted', contactId: inserted.id };
+  if (inserted) {
+    // A10 기록 사슬의 첫 고리(AC-LOG-1·2). 새로 넣은 줄에만 남긴다 — 재전송·다른 길 중복·말소 뒤 재업로드는 사건이 없어
+    // 같은 연락의 "받음"은 늘 한 번이고 trace도 처음 것 하나다. 이름·번호·본문은 넣지 않는다(참조만).
+    await recordFlowEvent(client, shopId, inserted.traceId, { eventType: 'contact.received', resultCode: 'stored' }, {
+      actor: 'system', channel: row.channel, target: { kind: 'contact', id: inserted.id }, contactId: inserted.id,
+    });
+    return { clientContactId: id, result: 'accepted', contactId: inserted.id };
+  }
   // 다른 요청이 같은 키·같은 글을 먼저 넣었다(동시 재전송). 그 줄을 다시 찾는다.
   return await findByClientId(client, shopId, id)
     ?? (hmacs && await findByHmac(client, shopId, id, [hmacs.own], row.occurredAt))
