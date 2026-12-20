@@ -6,6 +6,8 @@ import type { ExpectedText } from './score.ts';
 export interface TextCase {
   id: string;
   tag: string;
+  /** 이 사례의 '지금'. 없으면 세트의 now(실제 로그 사례는 받은 시각마다 다르다). */
+  now?: string;
   knownCustomer: boolean;
   channel: ContactChannel;
   from?: 'customer' | 'owner';
@@ -22,7 +24,7 @@ export interface TextSuite { now: string; timeZone: string; closedDates: string[
 const local = (at: string) => new Date(/[zZ]|[+-]\d\d:\d\d$/.test(at) ? at : `${at.length === 16 ? `${at}:00` : at}+09:00`);
 
 export function caseBundle(suite: TextSuite, item: TextCase, withContext = true): ContextBundle {
-  const now = new Date(suite.now);
+  const now = new Date(item.now ?? suite.now);
   return {
     timeZone: suite.timeZone,
     current: { id: `${item.id}-now`, occurredAt: now, channel: item.channel, from: item.from ?? 'customer', text: item.text },

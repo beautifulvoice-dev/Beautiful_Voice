@@ -23,7 +23,8 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test test/*.test.ts",
     "eval:calls": "node eval/run-calls.ts",
-    "eval:texts": "node eval/run-texts.ts"
+    "eval:texts": "node eval/run-texts.ts",
+    "eval:from-log": "node eval/from-log.ts"
   },
   "dependencies": {
     "@bv/contracts": "workspace:*",
