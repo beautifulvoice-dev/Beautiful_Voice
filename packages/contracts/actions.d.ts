@@ -151,6 +151,8 @@ export interface CardVersionRequest {
 
 export interface DismissRequest extends CardVersionRequest {
   mode: 'soft';
+  /** 홈 카드(등록·문의·변경·취소)를 치운 이유(A7, #111-5). 완료 카드에는 보내지 않는다(422 NOT_ALLOWED). */
+  reason?: 'already_handled' | 'wrong_content' | 'not_booking';
 }
 
 export interface DismissingResult {
@@ -187,9 +189,14 @@ export type CardActionConflict =
   /** S05 예약·문의 카드가 만료됐다(M5-R5). */
   | ErrorResponse<'CARD_EXPIRED'>
   /** S05 알림 수락(acceptSurface notification)인데 깨끗한 카드가 아니다(ST-M5-12·13). */
-  | (ErrorResponse<'CARD_NOT_CLEAN'> & { details: { reasons: ('WARNINGS' | 'BLANKS' | 'TIME_CHECK' | 'CHANGES' | 'MENU_CHECK' | 'KIND')[] } })
-  /** A6 대상 예약의 시각이 카드가 만들어질 때와 다르거나 예정 상태가 아니다. 카드는 그대로(목록의 targetChanged). */
-  | ErrorResponse<'TARGET_CHANGED'>
+  | (ErrorResponse<'CARD_NOT_CLEAN'> & { details: { reasons: ('WARNINGS' | 'BLANKS' | 'TIME_CHECK' | 'CHANGES' | 'MENU_CHECK' | 'NAME_CHECK' | 'KIND')[] } })
+  /**
+   * A6 대상 예약이 카드가 본 판과 다르다 — 원장이 손으로 바꿨다(D-158, 메모만 고쳐도). 수락을 한 번 막고 지금 예약(details.target)을 보인다.
+   * /accept는 카드의 대상을 지금 값으로 고치고 새 판(details.cardVersion)을 준다 — 그 판으로 다시 수락하면 통과. /preview는 카드를 고치지 않는다.
+   */
+  | (ErrorResponse<'TARGET_CHANGED'> & { details: { target?: CardTarget; cardVersion?: number } })
+  /** A6 대상 예약이 이미 예정이 아니다(취소·되돌림 등). 치우기만 된다(D-158). */
+  | ErrorResponse<'TARGET_CANCELLED'>
   /** S05 수락에서 채운 번호를 같은 매장의 다른 고객이 쓴다. 카드는 그대로. */
   | ErrorResponse<'PHONE_IN_USE'>
   | (ErrorResponse<'INVALID_TRANSITION'> & {
@@ -231,11 +238,37 @@ export interface ResolveBatchResult {
 export interface UndoResult {
   undoId: string;
   outcome: 'undone';
+  /** 네이버 자동 등록을 되돌렸으면 true — 캘린더에서만 무효이고 네이버 예약은 그대로다(DEC-213). 화면이 안내한다. */
+  naverStillBooked: boolean;
 }
 
 export type UndoBlocked = ErrorResponse<'UNDO_BLOCKED'> & {
-  details: { reason: 'TARGET_CHANGED' | 'SMS_CLAIMED' | 'ALREADY_UNDONE' };
+  /** NOT_REVERTIBLE 대상 아님 · EXPIRED 24시간 지남(PATCH status voided와 같은 판정) */
+  details: { reason: 'TARGET_CHANGED' | 'SMS_CLAIMED' | 'ALREADY_UNDONE' | 'NOT_REVERTIBLE' | 'EXPIRED' };
 };
+
+/** GET /api/auto-applied — 수락 없이 들어간 네이버 예약·네이버에서 끝난 취소 반영(최근 7일, 반영 시각 내림차순, #297 나4). */
+export interface AutoAppliedItem {
+  /** POST /api/undo/{id}에 넣는 값. 취소 반영 줄은 되돌릴 수 없어 null(D-162). */
+  undoId: string | null;
+  appointmentId: string;
+  appointmentVersion: number;
+  kind: 'naver_confirmed' | 'naver_cancelled';
+  /** 고객을 정했으면 고객 이름, 아니면 알림 속 이름. */
+  customerName: string | null;
+  customerLinked: boolean;
+  startAt: string;
+  /** 변경 반영 자리. 지금은 늘 null(변경은 카드로 묻는다). */
+  previousStartAt: string | null;
+  menuName: string | null;
+  appliedAt: string;
+  /** 이 시각 전까지 되돌릴 수 있다. 지났거나 예정 상태가 아니거나 취소 반영이면 null. */
+  revertibleUntil: string | null;
+  /** 누구인지 묻는 카드(customer_link)가 대기 중이면 그 카드 id. */
+  customerLinkCardId: string | null;
+}
+
+export type AutoAppliedPage = Page<AutoAppliedItem>;
 
 // ── S05 예약·문의 카드(M5-F1·F2·F5·F6·F11). 웹 가정(apps/web features/cards/api.ts)과 같은 모양 ──
 
@@ -272,6 +305,11 @@ interface CardBase {
   expiresAt: string;
   summary: string;
   customer: CardCustomer;
+  /**
+   * 이 카드에 붙은 뒤 연락에서 손님이 거절했다("손님이 거절함" 표시, #178). 카드는 닫히지 않고 원장이 치운다 —
+   * 판정이 틀려 예약 요청이 조용히 사라지지 않게.
+   */
+  customerDeclined: boolean;
 }
 
 export interface BookingCard extends CardBase {
@@ -288,6 +326,13 @@ export interface BookingCard extends CardBase {
   menuCheck: boolean;
   /** 연락에 적힌 시술명 그대로(D-155). 시술명이 없으면 null. */
   menuText: string | null;
+  /** "다녀간 예약"(AC-AGT-23) — 통화로 합의한 시각이 이미 지났다. 받은 뒤 48시간 만료, 수락하면 문자 없이 기록. */
+  pastVisit: boolean;
+  /**
+   * "이름 확인"(#105, DEC-219) — 번호는 명단 고객과 같은데 폰 연락처 이름이 명단 이름과 다르다. 원장이 수락할 때 nameCheck로 한 번 고른다.
+   * 깨끗한 카드가 아니다(CARD_NOT_CLEAN NAME_CHECK). 같은 고객의 같은 연락처 이름에 "그대로"를 고른 적이 있으면 null.
+   */
+  nameMismatch: { rosterName: string; contactName: string } | null;
 }
 
 export interface InquiryCard extends CardBase {
@@ -311,7 +356,7 @@ interface CardTargetChoice {
   targetCandidates: CardTarget[];
   /** 후보로 맞은 예약 수(target이면 1). 5보다 크면 "그 밖에 N건". */
   candidateTotal: number;
-  /** target의 시각·상태가 카드가 만들어질 때와 다르다 — 수락하면 409 TARGET_CHANGED, 웹은 안내와 [치우기]만. */
+  /** target이 카드가 본 판과 다르거나 예정이 아니다 — 수락하면 409 TARGET_CHANGED(다시 수락 가능) 또는 TARGET_CANCELLED(치우기만), D-158. */
   targetChanged: boolean;
 }
 
@@ -338,10 +383,44 @@ export interface BookingCancelCard extends CardBase, CardTargetChoice {
 export type HomeCard = BookingCard | InquiryCard | BookingChangeCard | BookingCancelCard;
 
 /**
+ * 자동 등록된 네이버 예약의 손님이 누구인지 묻는 카드(A8 N-R6, #297 나5). 예약은 이미 캘린더에 있다.
+ * 손님을 정하거나(어느 길로든) 예약이 예정 상태가 아니게 되면 목록에서 빠진다. 만료 = 예약 시각 + 24시간(DEC-208).
+ */
+export interface CustomerLinkCard {
+  id: string;
+  kind: 'customer_link';
+  status: 'pending';
+  cardVersion: number;
+  summary: string;
+  receivedAt: string;
+  appointmentId: string;
+  /** 알림 속 이름. */
+  guestName: string;
+  startAt: string;
+  /** 같은 이름의 고객 후보(최대 5, 숨긴 고객 빼고). 없으면 빈 배열 → "새 고객으로 등록" 또는 "나중에". */
+  candidates: { id: string; name: string; phoneTail: string | null }[];
+  expiresAt: string;
+}
+
+/** POST /api/actions/{id}/link-customer — 손님 묻기 카드 답. */
+export interface LinkCustomerRequest {
+  cardVersion: number;
+  choice: { kind: 'existing'; customerId: string } | { kind: 'create'; name: string; phone: string | null } | { kind: 'later' };
+}
+
+export interface LinkCustomerResult {
+  outcome: 'linked' | 'later';
+  /** 이은 고객. later면 null. */
+  customerId: string | null;
+  appointmentId: string;
+  appointmentVersion: number;
+}
+
+/**
  * status=pending 대기 목록 전체: 완료 계열 카드 다음에 예약·문의 카드(S05). 순서는 서버가 정한다.
  * 웹이 가정 타입(features/cards/api.ts)을 이 계약으로 바꾸는 PR에서 CompletionActionPage를 이것으로 합친다.
  */
-export type PendingActionPage = Page<ActionCard | HomeCard>;
+export type PendingActionPage = Page<ActionCard | HomeCard | CustomerLinkCard>;
 
 
 export type BlankField = 'customerName' | 'customerPhone' | 'menu';
@@ -374,12 +453,21 @@ export interface BookingAcceptRequest extends BookingAcceptPreviewRequest {
   acceptSurface: AcceptSurface;
   /** 원장이 "비우기"로 확인한 빈 칸. 남은 빈 칸이 모두 있어야 한다(M5-R17). */
   clearedBlanks?: BlankField[];
+  /**
+   * 카드에 nameMismatch가 있으면 필수(없으면 422 NAME_UNCONFIRMED). keep = 명단 이름 그대로(다시 묻지 않음),
+   * rename = 고객 이름을 name으로 고침(고객 화면 이름 고치기와 같은 검사·기록, AC-AGT-17). 이름 확인이 없는 카드에 보내면 422 NOT_ALLOWED.
+   */
+  nameCheck?: { choice: 'keep' } | { choice: 'rename'; name: string };
 }
 
 export interface ConfirmationSmsPlan {
   willSend: boolean;
-  reason: 'missing_phone' | 'invalid_phone' | 'landline' | 'opted_out' | 'missing_owner_phone' | 'turned_off' | null;
-  /** 밤이라 미뤘을 때만 그 시각(ST-M5-23). willSend=true인데 null이면 수락 직후 보낸다. */
+  reason: 'missing_phone' | 'invalid_phone' | 'landline' | 'opted_out' | 'missing_owner_phone' | 'turned_off'
+    /** 같은 예약의 사전 안내가 30분 안에 나감 / 보낼 때(밤이면 08:00)에 이미 예약이 시작함(M7-R4, D-115). */
+    | 'pre_visit_soon' | 'starts_before_send'
+    /** 이름·매장 이름에 문자로 보낼 수 없는 글자(이모지 등)가 있음. */
+    | 'unsendable_text' | null;
+  /** 바로 보내지 않을 때 그 시각: 밤이라 08:00로 미뤘거나, AI가 만든 예약이라 10분 늦췄을 때(ST-M5-23, D-35). null이면 수락 직후 보낸다. */
   scheduledAt: string | null;
 }
 
@@ -456,6 +544,9 @@ export type BookingCardAccepted = BookingAccepted | BookingChangeAccepted | Book
 export interface InquiryReplied {
   status: 'resolved';
 }
+
+/** 422 NAME_UNCONFIRMED: 이름 확인 카드인데 nameCheck가 없다(#105). */
+export type NameUnconfirmed = ErrorResponse<'NAME_UNCONFIRMED'> & { details: { rosterName: string; contactName: string } };
 
 /** 422 BLANKS_UNCONFIRMED: 확인하지 않은 빈 칸. */
 export type BlanksUnconfirmed = ErrorResponse<'BLANKS_UNCONFIRMED'> & { details: { fields: BlankField[] } };

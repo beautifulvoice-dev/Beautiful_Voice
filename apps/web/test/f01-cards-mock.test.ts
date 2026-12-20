@@ -42,6 +42,7 @@ describe('수락', () => {
     const booking = seedHomeCards(TODAY)[0] as BookingCard;
     cards.upsert({ ...booking, id: 'x1', customer: { id: null, name: '고객S', phone: '01000000901', hidden: false } });
     const second = await cards.accept('x1', { cardVersion: 1, changes: {} }, 'k2');
+    if (first.kind !== 'booking_registration' || second.kind !== 'booking_registration') throw new Error('예약 등록 결과가 아니에요.');
     expect(second.customerId).not.toBe(first.customerId);
   });
 

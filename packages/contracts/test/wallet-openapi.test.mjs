@@ -119,3 +119,15 @@ test('거래 고치기·지움은 고객 아래 PATCH 하나 — 본문 두 모�
   assert.deepEqual(doc.components.schemas.WalletEntryPatched.required, ['walletEntry', 'balanceAfter', 'warnings']);
   for (const status of ['400', '404', '409', '422']) assert.equal(op.responses[status].$ref, '#/components/responses/WalletReadError', status);
 });
+
+test('대표 횟수권 바꾸기·횟수권 지우기는 고객 지갑 아래 PATCH 하나 — 본문 두 모양(한 칸씩), 늘 공통 응답, data.pass', () => {
+  const op = doc.paths['/api/customers/{customerId}/wallet/passes/{passId}'].patch;
+  const [primary, hidden] = doc.components.schemas.CustomerPassPatch.oneOf;
+  assert.deepEqual([primary.additionalProperties, hidden.additionalProperties], [false, false]);
+  assert.deepEqual([primary.required, primary.properties.isPrimary.const], [['version', 'isPrimary'], true]);
+  assert.deepEqual([hidden.required, hidden.properties.active.const], [['version', 'active'], false]);
+  const reply = op.responses['200'].content['application/json'].schema;
+  assert.deepEqual([reply.required, reply.properties.data.required], [['success', 'data', 'error'], ['pass']]);
+  assert.equal(reply.properties.data.properties.pass.$ref, '#/components/schemas/PassSummary');
+  for (const status of ['400', '404', '409', '422']) assert.equal(op.responses[status].$ref, '#/components/responses/WalletReadError', status);
+});

@@ -155,13 +155,64 @@ paths:
             application/vnd.beautifulvoice.envelope+json:
               schema: { $ref: '#/components/schemas/JsonFailure' }
         default: { $ref: '#/components/responses/NegotiatedError' }
+  /api/actions/{id}/link-customer:
+    parameters: [{ $ref: '#/components/parameters/ActionId' }]
+    post:
+      operationId: linkCustomerAction
+      summary: 손님 묻기 카드 답 — 기존 고객 잇기 · 새 고객 등록 후 잇기 · 나중에(#297 나5, AC-NAV-11)
+      description: |
+        예약에 고객을 잇는 것은 예약 수정(PATCH customerId)과 같은 도메인 함수입니다. 고객에 번호가 있으면 전날 20:00 사전 안내가 잡히고 확정 문자는 없습니다(결정 2-3).
+        new 고객은 손 입력 고객 등록과 같은 검사입니다(번호 중복 등 422·409 그대로). 나중에는 카드만 닫고 예약은 이름만 가진 채 남습니다.
+        카드가 바뀌었으면 409 VERSION_CONFLICT, 대기가 아니면 409 INVALID_TRANSITION, 예약이 예정 상태가 아니거나 이미 손님이 있으면 409 INVALID_TRANSITION(reason TARGET_CHANGED).
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { $ref: '#/components/schemas/LinkCustomerRequest' } }
+      responses:
+        '200':
+          description: 처리함
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/LinkCustomerResult' } }
+        default: { $ref: '#/components/responses/NegotiatedError' }
+  /api/auto-applied:
+    get:
+      operationId: listAutoApplied
+      summary: 최근 자동 반영 — 수락 없이 들어간 네이버 예약과 네이버에서 끝난 취소 반영(최근 7일, #297 나4)
+      description: |
+        반영 시각(appliedAt) 내림차순·같으면 줄 id 내림차순. since는 이 시각 이후만(7일보다 앞이면 7일 전부터). 형식이 틀리면 422 since INVALID_VALUE.
+        원장이 수락해 생긴 예약은 넣지 않습니다(GET /api/appointments?revertible=true).
+      parameters:
+        - { in: query, name: since, schema: { type: string, format: date-time } }
+        - { in: query, name: cursor, schema: { type: string } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        '200':
+          description: 목록
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/AutoAppliedPage' } }
+            application/vnd.beautifulvoice.envelope+json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/JsonSuccess' }
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [autoApplied, nextCursor]
+                        properties:
+                          autoApplied: { type: array, items: { $ref: '#/components/schemas/AutoAppliedItem' } }
+                          nextCursor: { type: string, nullable: true }
+        default: { $ref: '#/components/responses/NegotiatedError' }
   /api/undo/{id}:
     parameters:
       - { in: path, name: id, required: true, schema: { $ref: '#/components/schemas/Id' }, description: Tier 1 자동 반영 원복 기록 ID(undoId) }
     post:
       operationId: undoTier1Action
-      summary: AI가 바로 반영한 일(Tier 1) 되돌리기 — 계약만 동결, 서버 구현은 AI 자동 반영과 함께(Sprint 2)
+      summary: AI가 바로 반영한 일(Tier 1) 되돌리기 — 지금은 네이버 자동 등록 예약(undoId = 예약 id, #297 나4)
       description: |
+        판정은 PATCH status voided와 같습니다: 이미 되돌림 ALREADY_UNDONE · 대상 아님 NOT_REVERTIBLE · 그사이 바뀜 TARGET_CHANGED · 24시간 지남 EXPIRED.
+        네이버에서는 취소하지 않습니다(naverStillBooked true). 대기 중인 손님 묻기 카드는 닫습니다.
         본문은 없습니다. 원복할 내용·버전은 서버 기록으로 검사합니다. 예약 원복 때 연결된 scheduled 사전 안내 문자도 함께 취소합니다.
         그사이 후속 변경·문자 송신 확보 등으로 안전하게 되돌릴 수 없으면 아무것도 바꾸지 않고 409 UNDO_BLOCKED입니다.
       parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
@@ -209,6 +260,29 @@ paths:
                   - { $ref: '#/components/schemas/BookingChangePreview' }
                   - { $ref: '#/components/schemas/BookingCancelPreview' }
             application/vnd.beautifulvoice.envelope+json: { schema: { allOf: [{ $ref: '#/components/schemas/JsonSuccess' }, { properties: { data: { oneOf: [{ $ref: '#/components/schemas/CompletionPreview' }, { $ref: '#/components/schemas/BookingAcceptPreview' }, { $ref: '#/components/schemas/BookingChangePreview' }, { $ref: '#/components/schemas/BookingCancelPreview' }] } } }] } }
+        '409': { $ref: '#/components/responses/CardConflict' }
+        default: { $ref: '#/components/responses/NegotiatedError' }
+  /api/actions/{id}/accept/preview:
+    parameters: [{ $ref: '#/components/parameters/ActionId' }]
+    post:
+      operationId: previewBookingAccept
+      summary: 예약 등록 카드 수락 미리 보기 — /preview의 예약 등록 카드 처리와 같은 주소 별칭(v2.6.2 A7 주소)
+      description: |
+        /preview에 예약 등록 카드를 보낸 것과 같습니다(같은 본문·응답·오류 순서). 캘린더·고객 명단은 바뀌지 않고 멱등키가 없습니다.
+        완료 카드는 이 주소에서 미리 볼 수 없어 409 INVALID_TRANSITION(reason WRONG_KIND)이고, 문의 카드도 같습니다.
+        변경·취소 카드는 아직 이 주소에 없습니다(/preview를 씁니다). 오류 코드 이름은 지금 저장소 계약을 따릅니다(PM 질문 #145·#146 대기).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BookingAcceptPreviewRequest' }
+      responses:
+        '200':
+          description: 미리 보기
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BookingAcceptPreview' }
+            application/vnd.beautifulvoice.envelope+json: { schema: { allOf: [{ $ref: '#/components/schemas/JsonSuccess' }, { properties: { data: { $ref: '#/components/schemas/BookingAcceptPreview' } } }] } }
         '409': { $ref: '#/components/responses/CardConflict' }
         default: { $ref: '#/components/responses/NegotiatedError' }
   /api/actions/{id}/resolve:
@@ -272,12 +346,14 @@ paths:
         422 VALIDATION_FAILED(details.fields[{field, code}], 공통 R5 모양): startAt이 없음(REQUIRED, timeCheck 카드에 changes.startAt이 없을 때도),
         빈 칸이 아닌 칸을 clearedBlanks에 넣음(NOT_BLANK), 같은 칸을 changes로 채우면서 clearedBlanks에도 넣음(BOTH_FILLED_AND_CLEARED), 본문 형식 오류(INVALID).
         같은 멱등키에 다른 본문이면 422 IDEMPOTENCY_KEY_REUSED입니다.
+        메뉴 확인(menuCheck) 카드: 추천 메뉴가 있으면 원장이 고른 changes.menuId가 필수(없으면 422 REQUIRED field menuId, D-163)이고, 못 맞춰 메뉴가 없으면
+        빈 칸 menu로 묻습니다. 비우면 메뉴 없는 예약이 되고 적힌 시술명을 예약 메모에 남깁니다(D-164).
         acceptSurface=notification(폰 알림의 [수락])이면 서버가 잠금 안에서 깨끗한 카드인지 다시 판정합니다(ST-M5-12·13, S8-R4, D-135): 겹침·영업시간 경고 없음,
         메뉴 말고는 빈 칸 없음, 메뉴 확인(menuCheck, D-155) 없음, timeCheck 없음, changes 없음 — 단, 카드 메뉴가 빈 칸이면 알림에서 고른 menuId 하나만 허용합니다(ST-M5-33, M5-R18, AC-M5-12).
         아니면 409 CARD_NOT_CLEAN(details.reasons)이고 원장은 앱에서 카드를 엽니다. 카드의 quickAcceptable은 같은 판정의 목록 시점 값입니다.
         오류 판정 순서(웹·앱·알림 수락과 /preview 모두 같음): 본문 형식 422(INVALID) → 409 VERSION_CONFLICT → 409 CARD_EXPIRED → (알림만) 409 CARD_NOT_CLEAN
         → 카드 값에 달린 422(REQUIRED·NOT_BLANK·BOTH_FILLED_AND_CLEARED·CUSTOMER_LOCKED·NOT_ALLOWED·INVALID·BLANKS_UNCONFIRMED) → 409 PHONE_IN_USE
-        → (변경·취소 카드) 잠금 안에서 대상 예약을 다시 읽어 409 TARGET_CHANGED. 그래서 후보를 고르지 않은 수락은 422이고, 고른 뒤 예약이 바뀐 경우만 409입니다.
+        → (변경·취소 카드) 잠금 안에서 대상 예약을 다시 읽어 409 TARGET_CANCELLED·TARGET_CHANGED. 그래서 후보를 고르지 않은 수락은 422이고, 고른 뒤 예약이 바뀐 경우만 409입니다.
         그래서 옛 화면에서 보낸 수락은 422가 아니라 409로 돌아와 목록을 다시 읽고, 알림에서 빈 이름·번호를 물어보는 일은 없습니다.
         기존 고객 카드의 빈 번호를 채웠는데 같은 매장의 다른 고객이 쓰는 번호면 409 PHONE_IN_USE이고 카드는 그대로입니다(FillInRequest와 같음).
         acceptSurface는 행동 기록의 accept_surface(#217)로 남습니다. web·app은 서버가 쿠키·Bearer로도 알지만, app과 notification을 가르려고 받습니다.
@@ -291,10 +367,10 @@ paths:
         - 대상: 카드의 target이 있으면 그 예약입니다. targetCandidates가 있으면(D-146) 원장이 고른 targetAppointmentId가 필수(없으면 422 REQUIRED),
           후보 밖 id면 422 INVALID입니다. 고르기는 빈 칸 채우기처럼 as_is입니다(M5-R19). target이 있는 카드에 targetAppointmentId를 보내면 422 NOT_ALLOWED입니다.
         - 대상 예약은 손 입력과 같은 도메인 쓰기(예약 바꾸기·상태 바꾸기)로 바꿉니다. 카드의 대상은 목록을 읽을 때의 지금 예약 값입니다.
-          카드가 만들어질 때와 비교해 대상 예약의 시각(startAt·durationMin)이 바뀌었거나 예정 상태가 아니면 409 TARGET_CHANGED이고 카드는 그대로입니다.
-          메모·담당자처럼 시각·상태 밖의 칸만 바뀐 것은 막지 않습니다. 같은 판정이 목록의 targetChanged입니다 — 참이면 웹은 [수락] 대신
-          "예약이 바뀌었어요" 안내와 [치우기]를 보여 줍니다(목록을 다시 읽어도 같습니다). 고른 후보가 그사이 예정이 아니게 됐어도 409 TARGET_CHANGED입니다.
-          ASSUMPTION: 카드 처리는 PM 확인 중(the41220-tech/BVphaseweb#102 질문 1).
+          D-158(AC-M5-17): 대상 예약이 이미 예정이 아니면(취소·되돌림) 409 TARGET_CANCELLED이고 치우기만 됩니다.
+          카드가 본 판(version)과 지금 예약의 판이 다르면(원장이 손으로 바꿈, 메모만 고쳐도) 409 TARGET_CHANGED이고 details.target에 지금 예약을 담습니다.
+          /accept는 이때 카드의 대상을 지금 값으로 고쳐 카드 판을 올리고 details.cardVersion으로 알려 줍니다 — 원장이 보고 그 판으로 다시 수락하면 통과합니다.
+          /preview는 카드를 고치지 않습니다. 같은 판정이 목록의 targetChanged입니다(둘 중 하나면 참). 고른 후보도 같습니다.
         - 변경 카드: changes의 startAt·durationMin·menuId는 고쳐서 수락(edited)입니다. 손님 칸(customerId·customerName·customerPhone)·memo·clearedBlanks는 422 NOT_ALLOWED
           (메모는 원래 예약 메모를 덮어쓰지 않게 캘린더에서 고칩니다).
           겹침·영업시간은 경고로 돌려주고 저장합니다(ST-M5-22).
@@ -318,10 +394,10 @@ paths:
             application/vnd.beautifulvoice.envelope+json: { schema: { allOf: [{ $ref: '#/components/schemas/JsonSuccess' }, { properties: { data: { $ref: '#/components/schemas/BookingCardAccepted' } } }] } }
         '409': { $ref: '#/components/responses/CardConflict' }
         '422':
-          description: 빈 칸 확인 누락(BLANKS_UNCONFIRMED), 입력 오류(VALIDATION_FAILED), 같은 키 다른 본문(IDEMPOTENCY_KEY_REUSED). 카드는 그대로입니다
+          description: 빈 칸 확인 누락(BLANKS_UNCONFIRMED), 이름 확인 누락(NAME_UNCONFIRMED, #105), 입력 오류(VALIDATION_FAILED), 같은 키 다른 본문(IDEMPOTENCY_KEY_REUSED). 카드는 그대로입니다
           content:
             application/json:
-              schema: { oneOf: [{ $ref: '#/components/schemas/BlanksUnconfirmed' }, { $ref: '#/components/schemas/AcceptValidationFailed' }, { $ref: '#/components/schemas/IdempotencyKeyReused' }] }
+              schema: { oneOf: [{ $ref: '#/components/schemas/BlanksUnconfirmed' }, { $ref: '#/components/schemas/NameUnconfirmed' }, { $ref: '#/components/schemas/AcceptValidationFailed' }, { $ref: '#/components/schemas/IdempotencyKeyReused' }] }
             application/vnd.beautifulvoice.envelope+json:
               schema: { allOf: [{ $ref: '#/components/schemas/JsonFailure' }, { properties: { error: { oneOf: [{ $ref: '#/components/schemas/BlanksUnconfirmed' }, { $ref: '#/components/schemas/AcceptValidationFailed' }, { $ref: '#/components/schemas/IdempotencyKeyReused' }] } } }] }
         default: { $ref: '#/components/responses/NegotiatedError' }
@@ -418,6 +494,7 @@ components:
               - { $ref: '#/components/schemas/InquiryCard' }
               - { $ref: '#/components/schemas/BookingChangeCard' }
               - { $ref: '#/components/schemas/BookingCancelCard' }
+              - { $ref: '#/components/schemas/CustomerLinkCard' }
               - { $ref: '#/components/schemas/DismissedCompletion' }
         nextCursor: { type: string, nullable: true }
     WalletOverride:
@@ -707,6 +784,7 @@ components:
               - { $ref: '#/components/schemas/InquiryCard' }
               - { $ref: '#/components/schemas/BookingChangeCard' }
               - { $ref: '#/components/schemas/BookingCancelCard' }
+              - { $ref: '#/components/schemas/CustomerLinkCard' }
             discriminator:
               propertyName: kind
               mapping:
@@ -717,7 +795,68 @@ components:
                 inquiry: '#/components/schemas/InquiryCard'
                 booking_change: '#/components/schemas/BookingChangeCard'
                 booking_cancel: '#/components/schemas/BookingCancelCard'
+                customer_link: '#/components/schemas/CustomerLinkCard'
         nextCursor: { type: string, nullable: true }
+    CustomerLinkCard:
+      type: object
+      description: '자동 등록된 네이버 예약의 손님이 누구인지 묻는 카드(A8, #297 나5). 예약은 이미 캘린더에 있습니다. 손님이 정해지거나 예약이 예정 상태가 아니면 목록에서 빠집니다'
+      required: [id, kind, status, cardVersion, summary, receivedAt, appointmentId, guestName, startAt, candidates, expiresAt]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        kind: { type: string, enum: [customer_link] }
+        status: { type: string, enum: [pending] }
+        cardVersion: { $ref: '#/components/schemas/Version' }
+        summary: { type: string }
+        receivedAt: { type: string, format: date-time }
+        appointmentId: { $ref: '#/components/schemas/Id' }
+        guestName: { type: string, description: 알림 속 이름 }
+        startAt: { type: string, format: date-time }
+        candidates:
+          type: array
+          maxItems: 5
+          description: 같은 이름의 고객 후보(숨긴 고객 빼고). 없으면 빈 배열
+          items:
+            type: object
+            required: [id, name, phoneTail]
+            properties:
+              id: { $ref: '#/components/schemas/Id' }
+              name: { type: string }
+              phoneTail: { type: string, nullable: true, description: 번호 끝 4자리 }
+        expiresAt: { type: string, format: date-time, description: 예약 시각 + 24시간(DEC-208) }
+    LinkCustomerRequest:
+      type: object
+      additionalProperties: false
+      required: [cardVersion, choice]
+      properties:
+        cardVersion: { $ref: '#/components/schemas/Version' }
+        choice:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [kind, customerId]
+              properties:
+                kind: { type: string, enum: [existing] }
+                customerId: { $ref: '#/components/schemas/Id' }
+            - type: object
+              additionalProperties: false
+              required: [kind, name, phone]
+              properties:
+                kind: { type: string, enum: [create] }
+                name: { type: string }
+                phone: { type: string, nullable: true }
+            - type: object
+              additionalProperties: false
+              required: [kind]
+              properties:
+                kind: { type: string, enum: [later] }
+    LinkCustomerResult:
+      type: object
+      required: [outcome, customerId, appointmentId, appointmentVersion]
+      properties:
+        outcome: { type: string, enum: [linked, later] }
+        customerId: { allOf: [{ $ref: '#/components/schemas/Id' }], nullable: true }
+        appointmentId: { $ref: '#/components/schemas/Id' }
+        appointmentVersion: { $ref: '#/components/schemas/Version' }
     DismissedCompletion:
       type: object
       required: [id, kind, status, dismissReason, dismissedAt, appointmentId, appointmentStartAt, cardVersion, customerName, menuName]
@@ -751,6 +890,10 @@ components:
       properties:
         mode: { type: string, enum: [soft] }
         cardVersion: { $ref: '#/components/schemas/Version' }
+        reason:
+          type: string
+          enum: [already_handled, wrong_content, not_booking]
+          description: 홈 카드(등록·문의·변경·취소)를 치운 이유(A7). 완료 카드에 보내면 422 reason NOT_ALLOWED. "이미 처리함"에서 캘린더에 넣는 것은 수락(sendConfirmation false)으로 합니다
     DismissingResult:
       type: object
       required: [status, undoUntil, cardVersion]
@@ -772,18 +915,20 @@ components:
         - { $ref: '#/components/schemas/Error' }
         - type: object
           properties:
-            code: { type: string, enum: [VERSION_CONFLICT, INVALID_TRANSITION, UNDO_EXPIRED, CARD_EXPIRED, CARD_NOT_CLEAN, PHONE_IN_USE, TARGET_CHANGED] }
+            code: { type: string, enum: [VERSION_CONFLICT, INVALID_TRANSITION, UNDO_EXPIRED, CARD_EXPIRED, CARD_NOT_CLEAN, PHONE_IN_USE, TARGET_CHANGED, TARGET_CANCELLED] }
             details:
               type: object
               properties:
                 currentVersion: { $ref: '#/components/schemas/Version' }
+                cardVersion: { allOf: [{ $ref: '#/components/schemas/Version' }], description: 'TARGET_CHANGED(/accept)일 때 대상을 고친 뒤 카드 판 — 이 판으로 다시 수락합니다(D-158)' }
+                target: { allOf: [{ $ref: '#/components/schemas/CardTarget' }], description: TARGET_CHANGED일 때 지금 예약 }
                 reason: { type: string, enum: [NOT_DISMISSED, APPOINTMENT_NOT_SCHEDULED, ACTIVE_CARD_EXISTS, WRONG_KIND] }
                 reasons:
                   type: array
                   description: |
                     CARD_NOT_CLEAN일 때 깨끗하지 않은 이유. WARNINGS 겹침·영업시간 경고, BLANKS 메뉴 말고 빈 칸, TIME_CHECK 날짜 후보 둘,
-                    CHANGES 바꾼 칸(카드 메뉴가 빈 칸일 때 menuId 하나는 제외), MENU_CHECK 메뉴 확인 표시(D-155), KIND 알림에서 바로 수락하지 않는 카드 종류(변경·취소)
-                  items: { type: string, enum: [WARNINGS, BLANKS, TIME_CHECK, CHANGES, MENU_CHECK, KIND] }
+                    CHANGES 바꾼 칸(카드 메뉴가 빈 칸일 때 menuId 하나는 제외), MENU_CHECK 메뉴 확인 표시(D-155), NAME_CHECK 이름 확인 표시(#105), KIND 알림에서 바로 수락하지 않는 카드 종류(변경·취소)
+                  items: { type: string, enum: [WARNINGS, BLANKS, TIME_CHECK, CHANGES, MENU_CHECK, NAME_CHECK, KIND] }
       example: { code: UNDO_EXPIRED, message: 이미 치웠어요, details: {} }
     BatchSkipReason:
       type: string
@@ -832,10 +977,33 @@ components:
         excludedInstrumentChanged: 1
     UndoResult:
       type: object
-      required: [undoId, outcome]
+      required: [undoId, outcome, naverStillBooked]
       properties:
         undoId: { $ref: '#/components/schemas/Id' }
         outcome: { type: string, enum: [undone] }
+        naverStillBooked: { type: boolean, description: 네이버 자동 등록을 되돌렸으면 true — 캘린더에서만 무효이고 네이버 예약은 그대로(DEC-213) }
+    AutoAppliedItem:
+      type: object
+      required: [undoId, appointmentId, appointmentVersion, kind, customerName, customerLinked, startAt, previousStartAt, menuName, appliedAt, revertibleUntil, customerLinkCardId]
+      properties:
+        undoId: { allOf: [{ $ref: '#/components/schemas/Id' }], nullable: true, description: 'POST /api/undo/{id}에 넣는 값. 취소 반영 줄은 null' }
+        appointmentId: { $ref: '#/components/schemas/Id' }
+        appointmentVersion: { $ref: '#/components/schemas/Version' }
+        kind: { type: string, enum: [naver_confirmed, naver_cancelled] }
+        customerName: { type: string, nullable: true, description: 고객을 정했으면 고객 이름, 아니면 알림 속 이름 }
+        customerLinked: { type: boolean }
+        startAt: { type: string, format: date-time }
+        previousStartAt: { type: string, format: date-time, nullable: true, description: 지금은 늘 null(변경은 카드로 묻는다) }
+        menuName: { type: string, nullable: true }
+        appliedAt: { type: string, format: date-time }
+        revertibleUntil: { type: string, format: date-time, nullable: true, description: 이 시각 전까지 되돌릴 수 있음. 지났거나 예정이 아니거나 취소 반영이면 null }
+        customerLinkCardId: { allOf: [{ $ref: '#/components/schemas/Id' }], nullable: true, description: 대기 중인 손님 묻기 카드 }
+    AutoAppliedPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/AutoAppliedItem' } }
+        nextCursor: { type: string, nullable: true }
     UndoBlocked:
       allOf:
         - { $ref: '#/components/schemas/Error' }
@@ -846,7 +1014,7 @@ components:
               type: object
               required: [reason]
               properties:
-                reason: { type: string, enum: [TARGET_CHANGED, SMS_CLAIMED, ALREADY_UNDONE] }
+                reason: { type: string, enum: [TARGET_CHANGED, SMS_CLAIMED, ALREADY_UNDONE, NOT_REVERTIBLE, EXPIRED] }
       example: { code: UNDO_BLOCKED, message: 그사이 내용이 바뀌어 되돌릴 수 없어요., details: { reason: TARGET_CHANGED } }
     # ── S05 예약·문의 카드(M5-F1·F2·F5·F6·F11). 웹 가정(apps/web features/cards/api.ts)과 같은 모양 ──
     CardChannel:
@@ -874,8 +1042,9 @@ components:
         relatedIds: { type: array, items: { $ref: '#/components/schemas/Id' }, description: 겹치는 예약·차단 id. 영업시간·휴무는 빈 배열 }
     CardBase:
       type: object
-      required: [id, status, cardVersion, channel, receivedAt, expiresAt, summary, customer]
+      required: [id, status, cardVersion, channel, receivedAt, expiresAt, summary, customer, customerDeclined]
       properties:
+        customerDeclined: { type: boolean, description: '뒤 연락에서 손님이 거절함(#178). 카드는 닫히지 않고 원장이 치웁니다 — 판정이 틀려 예약 요청이 조용히 사라지지 않게' }
         id: { $ref: '#/components/schemas/Id' }
         status: { type: string, enum: [pending] }
         cardVersion: { $ref: '#/components/schemas/Version', description: 새 연락으로 카드가 바뀌면 오릅니다(M5-R4) }
@@ -895,9 +1064,10 @@ components:
       allOf:
         - { $ref: '#/components/schemas/CardBase' }
         - type: object
-          required: [kind, startAt, durationMin, menu, menuCheck, menuText, timeCheck, warnings, quickAcceptable]
+          required: [kind, startAt, durationMin, menu, menuCheck, menuText, timeCheck, warnings, quickAcceptable, pastVisit, nameMismatch]
           properties:
             kind: { type: string, enum: [booking_registration] }
+            pastVisit: { type: boolean, description: '"다녀간 예약"(AC-AGT-23) — 통화로 합의한 시각이 이미 지났습니다. expiresAt은 받은 뒤 48시간, 수락하면 지난 예약으로 기록하고 확정 문자는 보내지 않습니다(confirmationSms.reason turned_off). quickAcceptable은 false' }
             quickAcceptable: { type: boolean, description: '폰 알림에서 바로 [수락]을 보여 줘도 되는지(서버 판정, 목록 시점). 수락 때 다시 판정합니다' }
             menuCheck: { type: boolean, description: '"메뉴 확인" 표시(D-155) — 포함·첫 낱말로 맞췄거나 못 맞춘 메뉴. 깨끗한 카드가 아닙니다(CARD_NOT_CLEAN MENU_CHECK)' }
             menuText: { type: string, nullable: true, description: '연락에 적힌 시술명 그대로(D-155). menu가 null이고 menuCheck면 이 이름으로 "메뉴 확인"을 보여 줍니다. 시술명이 없으면 null(빈 칸)' }
@@ -918,6 +1088,14 @@ components:
                 ruleStartAt: { type: string, format: date-time, nullable: true }
                 modelStartAt: { type: string, format: date-time, nullable: true }
             warnings: { type: array, items: { $ref: '#/components/schemas/BookingWarningItem' }, description: 지금 시각 기준 겹침·영업시간 경고 }
+            nameMismatch:
+              type: object
+              nullable: true
+              description: '"이름 확인"(#105) — 번호는 명단 고객과 같은데 폰 연락처 이름이 다릅니다. 수락할 때 nameCheck로 한 번 고릅니다. 깨끗한 카드가 아닙니다(CARD_NOT_CLEAN NAME_CHECK)'
+              required: [rosterName, contactName]
+              properties:
+                rosterName: { type: string }
+                contactName: { type: string }
     InquiryCard:
       allOf:
         - { $ref: '#/components/schemas/CardBase' }
@@ -942,11 +1120,11 @@ components:
       description: |
         대상 예약. 하나로 정해지면 target, 단서로 하나로 못 정하고 앞으로 예약이 여럿이면 targetCandidates(시간순 최대 5개, D-146)입니다.
         둘 중 하나만 채워집니다(target이 null이면 후보가 1개 이상). candidateTotal은 후보로 맞은 예약 수(target이면 1) — 5보다 크면 "그 밖에 N건"입니다.
-        후보는 목록을 읽을 때 아직 예정인 앞으로 예약만 남습니다. targetChanged는 target의 시각·상태가 카드가 만들어질 때와 달라졌는지입니다(후보 카드는 false).
+        후보는 목록을 읽을 때 아직 예정인 앞으로 예약만 남습니다. targetChanged는 target이 카드가 본 판과 다르거나 예정이 아닌지입니다(후보 카드는 false, D-158).
         대상을 못 찾았거나 명단에 없는 번호면 변경·취소 카드가 아니라 문의 카드입니다(D-146·D-147).
       required: [target, targetCandidates, candidateTotal, targetChanged]
       properties:
-        targetChanged: { type: boolean, description: '참이면 수락하면 409 TARGET_CHANGED — 웹은 "예약이 바뀌었어요" 안내와 [치우기]만 보여 줍니다' }
+        targetChanged: { type: boolean, description: '참이면 수락하면 409 TARGET_CHANGED(지금 내용 보고 다시 수락) 또는 TARGET_CANCELLED(치우기만) — D-158' }
         target:
           type: object
           nullable: true
@@ -1028,6 +1206,27 @@ components:
           uniqueItems: true
           description: 원장이 "비우기"로 확인한 빈 칸. 남은 빈 칸이 모두 있어야 합니다(M5-R17)
           items: { $ref: '#/components/schemas/BlankField' }
+        nameCheck:
+          description: '카드에 nameMismatch가 있으면 필수(없으면 422 NAME_UNCONFIRMED). keep은 명단 이름 그대로(다시 묻지 않음), rename은 고객 이름을 name으로 고칩니다(고객 이름 고치기와 같은 검사·기록). 이름 확인이 없는 카드에 보내면 422 NOT_ALLOWED'
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [choice]
+              properties: { choice: { type: string, enum: [keep] } }
+            - type: object
+              additionalProperties: false
+              required: [choice, name]
+              properties: { choice: { type: string, enum: [rename] }, name: { type: string } }
+    NameUnconfirmed:
+      allOf:
+        - { $ref: '#/components/schemas/Error' }
+        - type: object
+          properties:
+            code: { type: string, enum: [NAME_UNCONFIRMED] }
+            details:
+              type: object
+              required: [rosterName, contactName]
+              properties: { rosterName: { type: string }, contactName: { type: string } }
     BlankField: { type: string, enum: [customerName, customerPhone, menu] }
     BlanksUnconfirmed:
       allOf:
@@ -1070,8 +1269,12 @@ components:
       required: [willSend, reason, scheduledAt]
       properties:
         willSend: { type: boolean }
-        reason: { type: string, nullable: true, enum: [missing_phone, invalid_phone, landline, opted_out, missing_owner_phone, turned_off, null] }
-        scheduledAt: { type: string, format: date-time, nullable: true, description: '밤이라 미뤘을 때만 그 시각. willSend=true인데 null이면 수락 직후 보냅니다' }
+        reason:
+          type: string
+          nullable: true
+          enum: [missing_phone, invalid_phone, landline, opted_out, missing_owner_phone, turned_off, pre_visit_soon, starts_before_send, unsendable_text, null]
+          description: 'pre_visit_soon = 같은 예약의 사전 안내가 30분 안에 나가 확정 문자를 건너뜀, starts_before_send = 보낼 때(밤이면 08:00)에 예약이 이미 시작(M7-R4, D-115), unsendable_text = 이름·매장 이름에 문자로 못 보내는 글자(이모지 등). 모르는 값은 "안 보냄"으로 보여 주세요'
+        scheduledAt: { type: string, format: date-time, nullable: true, description: '바로 보내지 않을 때(밤 08:00, 원장 음성 반영 10분 뒤)만 그 시각. willSend=true인데 null이면 수락 직후 보냅니다' }
     AcceptResult:
       type: object
       required: [result, editedFields]

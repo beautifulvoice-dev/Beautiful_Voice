@@ -61,6 +61,15 @@ it('빈 칸이 없는 카드는 바로 수락되고, 그 전에는 캘린더에 
   await waitFor(() => expect(screen.queryByRole('button', { name: /고객K/ })).not.toBeInTheDocument());
 });
 
+it('다녀간 예약은 목록과 상세에 표시하고 문자 발송 안내를 바꾼다', async () => {
+  const booking = seedHomeCards(TODAY)[0] as BookingCard;
+  const { user } = setup([{ ...booking, pastVisit: true }]);
+  const panel = await openCard(/고객K.*다녀간 예약/, user);
+  expect(within(panel).getByText('다녀간 예약')).toBeInTheDocument();
+  expect(within(panel).getByText('수락하면 지난 예약으로 기록하고 확정 문자는 보내지 않아요.')).toBeInTheDocument();
+  expect(within(panel).queryByText('수락하면 확정 문자를 보내요.')).not.toBeInTheDocument();
+});
+
 it('번호가 없는 카드는 안내를 보이고, [수정]으로 번호를 채워 수락한다. 값 있는 칸은 [고치기]를 눌러야 바뀐다', async () => {
   const { accept, user } = setup();
   const panel = await openCard(/고객L/, user);
@@ -108,6 +117,7 @@ describe('빈 칸 확인(M5-R17, D-153)', () => {
     await user.click(blankOf(panel, '메뉴가 비어 있어요').getByRole('radio', { name: '수정' }));
     expect(acceptButton()).toBeDisabled();
     await user.click(await within(panel).findByRole('radio', { name: menu!.name }));
+    await waitFor(() => expect(acceptButton()).toBeEnabled()); // 바꾼 메뉴의 미리 보기를 받은 뒤에 켜진다
     await user.click(acceptButton());
     expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: { menuId: menu!.id } });
   });
@@ -143,6 +153,7 @@ it('시간 확인 카드는 날짜를 고르기 전에는 수락할 수 없고, 
   const [rule] = timeRadios(panel);
   await user.click(rule!);
   for (const clear of within(panel).getAllByRole('radio', { name: '비우기' })) await user.click(clear);
+  await waitFor(() => expect(acceptButton()).toBeEnabled()); // 고른 시각의 경고(미리 보기)를 받은 뒤에 수락된다
   await user.click(acceptButton());
   expect(accept.mock.calls[0]![1].clearedBlanks).toEqual(['customerName', 'menu']);
   expect(accept.mock.calls[0]![1].changes.startAt).toBe('2026-12-09T02:00:00.000Z');
@@ -247,6 +258,24 @@ describe('고친 시각의 경고(리뷰 #187)', () => {
     expect(await within(panel).findByText('다른 예약 1건과 겹쳐요.')).toBeInTheDocument();
   });
 
+  it('미리 보기를 기다리는 동안: 시각을 안 고쳤으면 카드 경고를 그대로 보이고, 고쳤으면 새 경고가 올 때까지 수락을 막는다(#248 리뷰)', async () => {
+    const withOverlap = seedHomeCards(TODAY).map((card) => card.kind === 'booking_registration' && card.customer.name === '고객K'
+      ? { ...card, warnings: [{ code: 'OVERLAP_APPOINTMENT', relatedIds: ['a1'] }] } as BookingCard
+      : card);
+    const { cards, user } = setup(withOverlap);
+    vi.spyOn(cards, 'preview').mockImplementation(() => new Promise(() => {}));
+    const panel = await openCard(/고객K/, user);
+    expect(within(panel).getByText('다른 예약 1건과 겹쳐요.')).toBeInTheDocument();
+    expect(acceptButton()).toBeEnabled();
+    // 시각을 고른 카드(202): 새 경고가 오기 전에는 원래 경고를 숨기고 수락을 막는다.
+    const other = await openCard(/010-0000-0202/, user);
+    const [rule] = timeRadios(other);
+    await user.click(rule!);
+    for (const clear of within(other).getAllByRole('radio', { name: '비우기' })) await user.click(clear);
+    expect(await within(other).findByText('고친 시각의 겹침을 확인하는 중이에요.')).toBeInTheDocument();
+    expect(acceptButton()).toBeDisabled();
+  });
+
   it('미리 보기를 못 쓰면 경고가 카드에 처음 적힌 시각 기준이라고 밝힌다', async () => {
     const { cards, user } = setup(overlapAtModel());
     vi.spyOn(cards, 'preview').mockRejectedValue(new NetworkError());
@@ -345,6 +374,7 @@ describe('메뉴 확인(D-155)', () => {
     const { accept, user } = setup();
     const panel = await openCard(/고객U/, user);
     await user.click(await menuGroup(panel).findByRole('radio', { name: '수분 관리' }));
+    await waitFor(() => expect(acceptButton()).toBeEnabled()); // 바꾼 메뉴의 미리 보기를 받은 뒤에 켜진다
     await user.click(acceptButton());
     expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: { menuId: 'm1' } });
   });
@@ -359,6 +389,7 @@ describe('메뉴 확인(D-155)', () => {
     await user.click(menuGroup(panel).getByRole('radio', { name: '메뉴 고르기' }));
     expect(acceptButton()).toBeDisabled();
     await user.click(await menuGroup(panel).findByRole('radio', { name: '등 관리' }));
+    await waitFor(() => expect(acceptButton()).toBeEnabled()); // 바꾼 메뉴의 미리 보기를 받은 뒤에 켜진다
     await user.click(acceptButton());
     expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: { menuId: 'm3' } });
   });
@@ -391,8 +422,20 @@ describe('메뉴 확인(D-155)', () => {
     await user.click(within(panel).getByRole('radio', { name: '수분 관리' }));
     await waitFor(() => expect(within(panel).queryByText(/겹쳐요/)).not.toBeInTheDocument());
     await user.click(within(panel).getByRole('radio', { name: '등 관리' }));
+    await waitFor(() => expect(acceptButton()).toBeEnabled()); // 바꾼 메뉴의 미리 보기를 받은 뒤에 켜진다
     await user.click(acceptButton());
     expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: { menuId: 'm3' } });
+  });
+
+  it('메뉴만 바꿔도 새 미리 보기가 오기 전에는 카드 경고를 숨기고 수락을 막는다(#257 리뷰)', async () => {
+    const { cards, user } = setup();
+    const panel = await openCard(/고객K/, user);
+    await waitFor(() => expect(acceptButton()).toBeEnabled());
+    vi.spyOn(cards, 'preview').mockImplementation(() => new Promise(() => {}));
+    await user.click(within(panel).getByRole('button', { name: '메뉴 고치기' }));
+    await user.click(await within(panel).findByRole('radio', { name: '리프팅 관리' }));
+    expect(await within(panel).findByText('바꾼 메뉴의 겹침을 확인하는 중이에요.')).toBeInTheDocument();
+    expect(acceptButton()).toBeDisabled();
   });
 
   it('[메뉴 고치기]를 열어 다른 메뉴를 골랐다가 [닫기]하면 고른 것을 버리고 카드의 메뉴 그대로 수락한다', async () => {
@@ -417,6 +460,8 @@ describe('메뉴 확인(D-155)', () => {
     await user.click(await menuGroup(panel).findByRole('radio', { name: '리프팅 관리 · 추천' }));
     expect(acceptButton()).toBeDisabled();
     await user.click(timeRadios(panel)[0]!);
+    // 시각을 고르면 새 경고(미리 보기)가 올 때까지 수락이 잠깐 꺼진다(#248).
+    await waitFor(() => expect(acceptButton()).toBeEnabled());
     await user.click(acceptButton());
     expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: { startAt: '2026-12-09T02:00:00.000Z', menuId: 'm2' } });
   });
@@ -433,5 +478,29 @@ describe('메뉴 확인(D-155)', () => {
     const cards = createMockCards(() => null, seedHomeCards(TODAY));
     const suggested = cards.pending().find(({ id }) => id.endsWith('207'))!;
     await expect(cards.accept(suggested.id, { cardVersion: 1, changes: {} }, 'k1')).rejects.toEqual(new HttpError(422, 'VALIDATION_FAILED', { fields: [{ field: 'menu', code: 'REQUIRED' }] }));
+  });
+});
+
+describe('이름 확인(#105)', () => {
+  const seedWithMismatch = () => seedHomeCards(TODAY).map((card) => card.customer.name === '고객K'
+    ? { ...card, nameMismatch: { rosterName: '고객K', contactName: '합성연락처이름' } } as BookingCard : card);
+  const nameGroup = (panel: HTMLElement) => within(within(panel).getByRole('radiogroup', { name: '이름 고르기' }));
+
+  it('두 이름을 보이고, 고르기 전에는 수락할 수 없다. [연락처 이름으로 고치기]면 rename과 그 이름을 보낸다', async () => {
+    const { accept, user } = setup(seedWithMismatch());
+    const panel = await openCard(/고객K/, user);
+    expect(acceptButton()).toBeDisabled();
+    expect(within(panel).getByText('이름을 골라야 수락돼요.')).toBeInTheDocument();
+    await user.click(nameGroup(panel).getByRole('radio', { name: '연락처 이름으로 고치기 · 합성연락처이름' }));
+    await user.click(acceptButton());
+    expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: {}, nameCheck: { choice: 'rename', name: '합성연락처이름' } });
+  });
+
+  it('[명단 이름 그대로]면 keep을 보낸다. 이름 확인이 없는 카드에는 nameCheck를 보내지 않는다', async () => {
+    const { accept, user } = setup(seedWithMismatch());
+    const panel = await openCard(/고객K/, user);
+    await user.click(nameGroup(panel).getByRole('radio', { name: '명단 이름 그대로 · 고객K' }));
+    await user.click(acceptButton());
+    expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: {}, nameCheck: { choice: 'keep' } });
   });
 });

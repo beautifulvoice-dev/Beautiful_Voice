@@ -2,10 +2,10 @@
 // 모델은 "읽은 것"만 낸다. 손님 찾기(발신 번호), 날짜 재계산, 겹침, 카드 종류는 서버가 정한다(M4-R1).
 // 모델에는 전화번호·매장 ID·고객 ID를 보내지 않는다(ST-M4-10). 녹음 안에 들리는 번호만 예외(D-59)다.
 // 지금은 글(대본) 입력만 받는다. 녹음 입력은 파일 형식·모델이 정해진 뒤 같은 지시문에 붙인다(ST-M4-9).
-import { JUDGMENT_RESULT_JSON_SCHEMA, parseJudgmentResult, type JudgmentParse } from '@bv/contracts/judgment';
+import { JUDGMENT_RESULT_JSON_SCHEMA, parseJudgmentResult, type JudgmentParse, type JudgmentParseOptions } from '@bv/contracts/judgment';
 
 /** 지시문 판. 지시문을 바꾸면 올린다. 행동 기록 rule_version에 그대로 남는다. */
-export const CALL_RULE_VERSION = 'call-2026-12-09';
+export const CALL_RULE_VERSION = 'call-2026-12-18';
 
 export interface CallTranscriptInput {
   /** 통화 시작 시각. "오늘·내일"의 기준이다(B3 D3: 연락이 생긴 시각). */
@@ -40,7 +40,20 @@ const SYSTEM = `너는 1인 에스테틱 매장의 통화를 읽고 예약에 �
 - nameHint는 손님이 밝힌 이름만, menuHint는 말한 시술 이름 그대로, durationMin은 길이를 말했을 때만.
 - 알레르기 같은 손님 정보, 전화번호는 어느 칸에도 적지 않는다.
 - summary는 원장이 볼 한 줄 요약이다(예: "통화로 내일 14:00 윤곽 예약").
-- ruleVersion은 받은 값을 그대로 적는다.`;
+- ruleVersion은 받은 값을 그대로 적는다.
+
+합의(agreement, 항목마다)
+- requested: 손님이 원한다고 말했고 원장 답은 아직 없다.
+- proposed: 원장이 시각을 제안했고 손님 답을 기다린다.
+- agreed: 손님과 원장이 같은 날짜·시각에 합의했다.
+- declined: 손님이나 원장이 거절했거나 없던 일로 했다.
+
+대화 상태(threadState, 답 전체에 하나)
+- open: 답을 기다리는 중이라 이야기가 이어진다.
+- closed: 합의나 거절로 이야기가 끝났다.
+- none: 예약과 무관한 통화다. 이때 actions는 빈 배열이다.
+
+refersTo는 늘 null로 낸다(통화에는 대기 카드·예약 목록을 붙이지 않는다).`;
 
 const WEEKDAYS: Record<string, string> = { Sun: '일', Mon: '월', Tue: '화', Wed: '수', Thu: '목', Fri: '금', Sat: '토' };
 
@@ -53,8 +66,14 @@ export function localAnchor(at: Date, timeZone: string): string {
   return `${parts.year}-${parts.month}-${parts.day}(${WEEKDAYS[parts.weekday]}) ${parts.hour}:${parts.minute}`;
 }
 
+/** 한국 휴대폰·050·유선 번호 모양을 [연락처]로 바꾼다. 날짜(12/19)·시각(14:00)·금액은 건드리지 않는다. 모델에 가는 글은 모두 이것을 거친다. */
+export function maskPhones(text: string): string {
+  return text.replace(/(?<!\d)(?:\+82[\s-]?)?0(?:1[016789]|50\d|[2-6]\d?|70)[\s.-]?\d{3,4}[\s.-]?\d{4}(?!\d)/g, '[연락처]');
+}
+
 export function buildCallJudgmentRequest(input: CallTranscriptInput): JudgmentRequest {
-  const lines = input.transcript.map((line) => line.trim()).filter((line) => line !== '');
+  // 대본에 말한 번호도 모델에 보내지 않는다(설계 8절, 글 판정과 같음).
+  const lines = input.transcript.map((line) => maskPhones(line.trim())).filter((line) => line !== '');
   if (lines.length === 0) throw new RangeError('transcript must not be empty');
   const user = [
     `통화 시작: ${localAnchor(input.startedAt, input.timeZone)} (${input.timeZone})`,
@@ -69,7 +88,12 @@ export function buildCallJudgmentRequest(input: CallTranscriptInput): JudgmentRe
  * 모델 답 글을 읽는다. JSON이 아니거나 B3 형식이 아니거나 판이 다르면 판정 실패다(1·5·15분 재시도, M3-R5).
  * 오류는 `칸:규칙` 코드만 담아 로그에 남겨도 손님 글이 새지 않는다.
  */
-export function readJudgmentAnswer(text: string, ruleVersion: string = CALL_RULE_VERSION): JudgmentParse {
+export function readJudgmentAnswer(
+  text: string,
+  ruleVersion: string = CALL_RULE_VERSION,
+  // 통화 요청에는 아직 대기 카드·예정 예약 목록을 붙이지 않으므로 refersTo는 null만 통과한다.
+  options: JudgmentParseOptions = { openItemKeys: [] },
+): JudgmentParse {
   const body = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   let json: unknown;
   try {
@@ -77,7 +101,7 @@ export function readJudgmentAnswer(text: string, ruleVersion: string = CALL_RULE
   } catch {
     return { ok: false, errors: ['$:json'] };
   }
-  const parsed = parseJudgmentResult(json);
+  const parsed = parseJudgmentResult(json, options);
   if (parsed.ok && parsed.value.ruleVersion !== ruleVersion) return { ok: false, errors: ['ruleVersion:mismatch'] };
   return parsed;
 }

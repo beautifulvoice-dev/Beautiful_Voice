@@ -101,7 +101,18 @@ function CalendarScreen() {
   const to = days[days.length - 1]!;
 
   const { data, loading, failed, reload, resources, appointmentsReady, availabilityReady } = useCalendarRead(api, from, to);
-  const [openId, setOpenId] = useState<string | null>(null);
+  // 연 예약은 주소에 둔다 — 고객 상세로 갔다가 뒤로 오면 다시 열린다(QA-11). 기록은 늘리지 않는다(replace).
+  const openId = params.get('appointment');
+  const setOpenId = (id: string | null) =>
+    setParams(
+      (p) => {
+        const next = new URLSearchParams(p);
+        if (id) next.set('appointment', id);
+        else next.delete('appointment');
+        return next;
+      },
+      { replace: true },
+    );
   // 저장 뒤 "새로 겹치는 예약" 안내로 열면 비교 탭(기존 예약)부터(설계 12 §5-1).
   const [openTab, setOpenTab] = useState<PanelTab>('request');
   // 관리 불가 시간 보기·지우기(W4). 창구가 지원할 때만 칸을 누를 수 있다.
@@ -134,7 +145,7 @@ function CalendarScreen() {
       : undefined;
 
   const go = (next: Partial<{ view: View; date: string }>) =>
-    setParams({ view: next.view ?? view, date: next.date ?? date }, { replace: true });
+    setParams({ view: next.view ?? view, date: next.date ?? date, ...(openId && { appointment: openId }) }, { replace: true });
   const step = (n: number) => go({ date: view === 'week' ? addDays(date, 7 * n) : addMonths(date, n) });
 
   const staffName = (id: string | null) => (id === null ? '미지정' : data?.staff.find((s) => s.id === id)?.name ?? '담당자 미상');
@@ -221,8 +232,9 @@ function CalendarScreen() {
   }
 
   /** 저장 뒤 안내(설계 12 §5-1): 미리 보기에 없던 경고만. 겹침이면 누르면 예약 상세의 기존 예약 탭. */
-  const savedNotice = ({ appointmentId, fresh }: SaveNotice) => {
-    if (fresh.length === 0) return show('저장했어요', undefined, { critical: false });
+  const savedNotice = ({ appointmentId, fresh, sms }: SaveNotice) => {
+    // 확정(변경) 문자 결과는 맨 뒤 한 줄(M7-F2). 경고가 없으면 그것만 붙인다.
+    if (fresh.length === 0) return show(sms ? `저장했어요 · ${sms}` : '저장했어요', undefined, { critical: false });
     const appts = fresh.find((w) => w.code === 'OVERLAP_APPOINTMENT')?.relatedIds.length ?? 0;
     const parts = [
       appts > 0 && `새로 겹치는 예약 ${appts}건`,
@@ -230,6 +242,7 @@ function CalendarScreen() {
       fresh.some((w) => w.code === 'OUTSIDE_BUSINESS_HOURS') && '영업시간 밖',
       fresh.some((w) => w.code === 'CLOSED_DAY') && '휴무일',
       fresh.some((w) => w.code === 'PRE_VISIT_ALREADY_SENT') && '변경 전 시각으로 사전 안내가 발송됐어요',
+      sms,
     ].filter(Boolean);
     const openDetail = () => {
       setEntry(null);
@@ -338,6 +351,7 @@ function CalendarScreen() {
             onOpenBlock={openBlock}
             staffName={staffName}
             phone={phone}
+            focusDate={date}
             onEmpty={canEnter && availabilityReady ? (d, minute, lane) => newEntry({ date: d, time: hhmm(minute), staffId: lane }) : undefined}
           />
         </>

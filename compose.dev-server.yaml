@@ -24,6 +24,31 @@ services:
       retries: 5
     restart: unless-stopped
 
+  # 네이버 실행기: 기본으로는 띄우지 않는다(--profile naver). 시험 계정(test_account) 매장만 다룬다.
+  naver-runner:
+    profiles: ["naver"]
+    build:
+      context: .
+      target: naver-runner
+    env_file:
+      - ${BV_SERVER_ENV_FILE:-.env.dev-server}
+    environment:
+      NODE_ENV: production
+      # 데비안 chromium을 루트 아닌 사용자로 띄운다. 컨테이너가 격리를 맡는다.
+      BV_CHROME_NO_SANDBOX: "1"
+      # 시험 단계: 실행기 안의 가상 관리 화면에만 쓴다(ST-M9-33). 실제 네이버 주소는 검증 뒤 BV_NAVER_ADMIN_URL로.
+      BV_NAVER_FAKE_ADMIN: "1"
+    volumes:
+      - type: bind
+        source: ${BV_RDS_CA_FILE:-./deploy/rds-ca.pem}
+        target: /run/rds-ca.pem
+        read_only: true
+        bind:
+          create_host_path: false
+    shm_size: 512m
+    mem_limit: 1g
+    restart: unless-stopped
+
   web:
     build:
       context: .

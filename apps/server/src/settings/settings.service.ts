@@ -17,7 +17,7 @@ export class SettingsService {
   // ── 영업시간 ──
   async businessHours(client: PoolClient, shopId: string): Promise<BusinessHoursResponse> {
     const { rows: [row] } = await client.query<{ business_hours: BusinessHours | null }>(
-      'SELECT business_hours FROM crm.shop_settings WHERE shop_id = $1', [shopId]);
+      'SELECT business_hours FROM crm.shop WHERE id = $1', [shopId]);
     if (!row) throw shopNotFound();
     return { businessHours: row.business_hours, businessHoursByDay: toDayList(row.business_hours) };
   }
@@ -30,7 +30,7 @@ export class SettingsService {
     if (!checked.ok) throw settingsInvalid(checked.error.code, checked.error.at);
     // 이미 있는 예약은 건드리지 않는다(파생 S2) — 새 영업시간은 다음 예약 저장부터 적용된다.
     const { rows: [row] } = await client.query<{ business_hours: BusinessHours | null }>(
-      'UPDATE crm.shop_settings SET business_hours = $2, updated_at = now() WHERE shop_id = $1 RETURNING business_hours',
+      'UPDATE crm.shop SET business_hours = $2, updated_at = now() WHERE id = $1 RETURNING business_hours',
       [shopId, checked.value === null ? null : JSON.stringify(checked.value)]);
     if (!row) throw shopNotFound();
     return { businessHours: row.business_hours };
@@ -38,7 +38,7 @@ export class SettingsService {
 
   // ── 매장 안내 정보 ──
   async shopInfo(client: PoolClient, shopId: string): Promise<ShopInfo> {
-    const { rows: [row] } = await client.query<ShopInfo>(`SELECT ${SHOP_INFO_COLUMNS} FROM crm.shop_settings WHERE shop_id = $1`, [shopId]);
+    const { rows: [row] } = await client.query<ShopInfo>(`SELECT ${SHOP_INFO_COLUMNS} FROM crm.shop WHERE id = $1`, [shopId]);
     if (!row) throw shopNotFound();
     return row;
   }
@@ -53,10 +53,10 @@ export class SettingsService {
     // 번호를 채우면 그 번호가 없어 보류됐던 사전 안내를 되살린다(D6). 예약 쓰기와 같은 매장 잠금 안에서.
     if (filled) await lockShopWrites(client, shopId);
     const { rows: [row] } = await client.query<ShopInfo>(
-      `UPDATE crm.shop_settings
+      `UPDATE crm.shop
           SET refund_policy = $2, naver_place_url = $3, instagram_url = $4, landing_url = $5, location_text = $6,
               owner_contact_phone = CASE WHEN $7::boolean THEN owner_contact_phone ELSE $8 END, updated_at = now()
-        WHERE shop_id = $1
+        WHERE id = $1
         RETURNING ${SHOP_INFO_COLUMNS}`,
       [shopId, v.refundPolicy, v.naverPlaceUrl, v.instagramUrl, v.landingUrl, v.locationText, phone === KEEP, phone === KEEP ? null : phone]);
     if (!row) throw shopNotFound();
@@ -64,11 +64,10 @@ export class SettingsService {
     return row;
   }
 
-  // ── 예약 규칙(S3 rev.3.1 §3.2) ──
-  // ASSUMPTION: shop-info처럼 version 없이 통째로 바꾼다(마지막 저장이 남음). 설정 버전 저장 방식은 리더 확인 뒤 더한다.
+  // ── 예약 규칙(S3 rev.3.1 §3.2) + 예약장 옮기는 중(D-173) ──
+  // ASSUMPTION: shop-info처럼 version 없이 바꾼다(마지막 저장이 남음). 빠진 칸은 지금 값 유지 — 스위치마다 따로 저장한다.
   async appointmentRules(client: PoolClient, shopId: string): Promise<AppointmentRules> {
-    const { rows: [row] } = await client.query<AppointmentRules>(
-      'SELECT require_staff_selection AS "requireStaffSelection" FROM crm.shop_settings WHERE shop_id = $1', [shopId]);
+    const { rows: [row] } = await client.query<AppointmentRules>(`SELECT ${RULES_COLUMNS} FROM crm.shop WHERE id = $1`, [shopId]);
     if (!row) throw shopNotFound();
     return row;
   }
@@ -76,15 +75,24 @@ export class SettingsService {
   async saveAppointmentRules(client: PoolClient, shopId: string, input: unknown): Promise<AppointmentRules> {
     const body = typeof input === 'object' && input !== null && !Array.isArray(input) ? (input as Record<string, unknown>) : null;
     const fields = body === null ? [{ field: '', code: 'INVALID_SHAPE' }]
-      : [...Object.keys(body).filter((k) => k !== 'requireStaffSelection').map((field) => ({ field, code: 'UNKNOWN_FIELD' })),
-        ...(typeof body.requireStaffSelection === 'boolean' ? []
-          : [{ field: 'requireStaffSelection', code: body.requireStaffSelection === undefined ? 'REQUIRED' : 'INVALID_BOOLEAN' }])];
+      : [...Object.keys(body).filter((k) => !RULE_FIELDS.includes(k)).map((field) => ({ field, code: 'UNKNOWN_FIELD' })),
+        ...RULE_FIELDS.filter((k) => body[k] !== undefined && typeof body[k] !== 'boolean').map((field) => ({ field, code: 'INVALID_BOOLEAN' })),
+        ...(RULE_FIELDS.some((k) => body[k] !== undefined) ? [] : [{ field: '', code: 'REQUIRED' }])];
     if (fields.length > 0) throw new ApiError(422, 'VALIDATION_FAILED', '입력값을 확인해 주세요.', { fields });
     await lockShopWrites(client, shopId);
     // 이미 있는 미지정 예약은 그대로 둔다 — 다음 새 예약·시간·담당자 변경부터 적용된다(설계 12 D3).
+    // 예약장 옮기는 중: 이미 켜져 있으면 켠 시각을 그대로 둔다(다시 켜도 7일이 늘지 않음), 꺼졌거나 7일이 지났으면 지금부터.
     const { rows: [row] } = await client.query<AppointmentRules>(
-      `UPDATE crm.shop_settings SET require_staff_selection = $2, updated_at = now() WHERE shop_id = $1
-        RETURNING require_staff_selection AS "requireStaffSelection"`, [shopId, body!.requireStaffSelection]);
+      `UPDATE crm.shop
+          SET require_staff_selection = coalesce($2, require_staff_selection),
+              ledger_move_started_at = CASE
+                WHEN $3::boolean IS NULL THEN ledger_move_started_at
+                WHEN NOT $3 THEN NULL
+                WHEN ledger_move_started_at > now() - ${LEDGER_MOVE_DAYS} THEN ledger_move_started_at
+                ELSE now() END,
+              updated_at = now()
+        WHERE id = $1
+        RETURNING ${RULES_COLUMNS}`, [shopId, body!.requireStaffSelection ?? null, body!.ledgerMove ?? null]);
     if (!row) throw shopNotFound();
     return row;
   }
@@ -118,6 +126,11 @@ export class SettingsService {
   }
 }
 
+const RULE_FIELDS = ['requireStaffSelection', 'ledgerMove'];
+// D-173: 켠 지 7일이 지나면 꺼진 것으로 본다. 꺼졌으면 null.
+const LEDGER_MOVE_DAYS = "interval '7 days'";
+const RULES_COLUMNS = `require_staff_selection AS "requireStaffSelection",
+  CASE WHEN ledger_move_started_at > now() - ${LEDGER_MOVE_DAYS} THEN ledger_move_started_at + ${LEDGER_MOVE_DAYS} END AS "ledgerMoveUntil"`;
 const SHOP_INFO_COLUMNS = `refund_policy AS "refundPolicy", naver_place_url AS "naverPlaceUrl", instagram_url AS "instagramUrl",
   landing_url AS "landingUrl", location_text AS "locationText", owner_contact_phone AS "ownerContactPhone"`;
 // date는 ::text로 꺼낸다 — pg가 JS Date(서버 시간대)로 바꾸면 하루가 밀릴 수 있다.

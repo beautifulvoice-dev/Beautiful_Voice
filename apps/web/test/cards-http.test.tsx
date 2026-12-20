@@ -1,5 +1,5 @@
 // F01-c 예약·문의 카드 실제 API(S05 계약): 목록 읽기, 미리 보기·빈 칸 확인, 수락·문의 완료·치우기 요청 모양, 오류 코드, 홈 화면 연결과 수락 실패·부분 실패 안내. fetch를 흉내 낸다. 합성 데이터만.
-import type { BookingAccepted, BookingCard, InquiryCard } from '@bv/contracts';
+import type { BookingAccepted, BookingCard, BookingCancelCard, BookingChangeCard, CardTarget, InquiryCard } from '@bv/contracts';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
@@ -19,13 +19,13 @@ const fail = (status: number, code: string, details: unknown = {}) => new Respon
 
 const clean = { kind: 'booking_registration', blanks: [] as string[], warnings: [], confirmationSms: { willSend: true, reason: null as string | null, scheduledAt: null } };
 /** 요청마다 handler가 답을 새로 만든다(Response 본문은 한 번만 읽힌다). Error를 돌려주면 연결 끊김. 수락 미리 보기(/preview)는 preview가 답한다. */
-function serve(handler: (request: Sent) => Response | Error, preview: () => Response | Error = () => ok(clean)) {
+function serve(handler: (request: Sent) => Response | Error, preview: (request: Sent) => Response | Error = () => ok(clean)) {
   const sent: Sent[] = [];
   const fetcher: Fetcher = async (url, init) => {
     const request = { url, method: init.method ?? 'GET', headers: init.headers as Record<string, string>,
       body: init.body ? JSON.parse(init.body as string) : undefined };
     sent.push(request);
-    const reply = url.endsWith('/preview') ? preview() : handler(request);
+    const reply = url.endsWith('/preview') ? preview(request) : handler(request);
     if (reply instanceof Error) throw reply;
     return reply;
   };
@@ -33,10 +33,10 @@ function serve(handler: (request: Sent) => Response | Error, preview: () => Resp
   return { sent, cards: createHttpCardsApi(http), actions: createHttpActionsApi(http), writes: () => sent.filter(({ method, url }) => method === 'POST' && !url.endsWith('/preview')) };
 }
 
-const base = { status: 'pending', channel: 'sms', receivedAt: '2026-12-09T00:00:00Z', expiresAt: '2026-12-10T06:00:00Z' } as const;
-const booking: BookingCard = { ...base, id: 'b1', kind: 'booking_registration', cardVersion: 2, summary: '내일 오후 3시에 예약하고 싶어요',
+const base = { status: 'pending', channel: 'sms', receivedAt: '2026-12-09T00:00:00Z', expiresAt: '2026-12-10T06:00:00Z', customerDeclined: false } as const;
+const booking: BookingCard = { ...base, nameMismatch: null, id: 'b1', kind: 'booking_registration', cardVersion: 2, summary: '내일 오후 3시에 예약하고 싶어요',
   customer: { id: null, name: '고객K', phone: '01000000201', hidden: false }, startAt: '2026-12-10T06:00:00Z', durationMin: null,
-  menu: { id: 'm1', name: '수분 관리' }, timeCheck: null, warnings: [], quickAcceptable: false, menuCheck: false, menuText: null };
+  menu: { id: 'm1', name: '수분 관리' }, timeCheck: null, warnings: [], quickAcceptable: false, menuCheck: false, menuText: null, pastVisit: false };
 const inquiry: InquiryCard = { ...base, id: 'q1', kind: 'inquiry', cardVersion: 1, summary: '토요일 오후 되나요',
   customer: { id: null, name: '고객N', phone: '01000000205', hidden: false }, askedStartAt: null, suggestedReply: 'other_time' };
 const accepted: BookingAccepted = { kind: 'booking_registration', outcome: 'accepted', result: 'as_is', editedFields: [], appointmentId: 'a1', appointmentVersion: 1, customerId: 'c1',
@@ -102,11 +102,9 @@ describe('홈 — 실제 API로 읽은 예약·문의 카드', () => {
   const row = (name: RegExp) => screen.findByRole('button', { name });
 
   it('대기 목록의 예약·문의 카드를 보이고, 수락하면 서버에 보낸 뒤 안내하고 목록을 다시 읽는다', async () => {
-    // 예약 변경·취소 카드(A6)는 아직 그리지 않는다 — 목록에 섞여 와도 건너뛴다.
-    const change = { ...base, id: 'x1', kind: 'booking_change', cardVersion: 1, summary: '시간을 바꾸고 싶어요', customer: { id: 'c9', name: '고객X', phone: null, hidden: false } };
     // 취소 문자 카드(D-143)는 실제 API에 수락 주소가 아직 없다 — 서버가 내려 줘도 보이지 않는다.
     const cancelSms = { id: 'x2', kind: 'booking_revert_sms', status: 'pending', cardVersion: 1, expiresAt: '2026-12-10T02:00:00Z', customer: { name: '고객Y' }, appointment: { id: 'a9', startAt: '2026-12-10T02:00:00Z' }, smsText: '가짜 문구' };
-    let pending: unknown[] = [booking, change, cancelSms, inquiry];
+    let pending: unknown[] = [booking, cancelSms, inquiry];
     const server = serve(({ method }) => {
       if (method === 'GET') return ok({ actions: pending, nextCursor: null });
       pending = [inquiry];
@@ -114,13 +112,96 @@ describe('홈 — 실제 API로 읽은 예약·문의 카드', () => {
     });
     const user = home(server);
     expect(await row(/문의.*고객N/)).toBeInTheDocument();
-    expect(screen.queryByText(/고객X|고객Y/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/고객Y/)).not.toBeInTheDocument();
     await user.click(await row(/예약.*고객K/));
     expect(server.writes()).toEqual([]); // 열어 보기만으로는 쓰지 않는다(ST-M5-4)
     await user.click(screen.getByRole('button', { name: '수락' }));
     expect(await screen.findByText('고객K님 예약을 넣었어요.')).toBeInTheDocument();
     expect(server.writes()).toMatchObject([{ url: '/api/actions/b1/accept', body: { cardVersion: 2, changes: {}, acceptSurface: 'web' } }]);
     expect(screen.queryByRole('button', { name: /고객K/ })).not.toBeInTheDocument();
+  });
+
+  const target: CardTarget = { appointmentId: 'a1', version: 1, startAt: '2026-12-22T01:00:00Z', durationMin: 60, menu: { id: 'm1', name: '수분 관리' } };
+  const newStart = '2026-12-22T06:00:00Z';
+  const sms = { willSend: false, reason: null, scheduledAt: null };
+  const change: BookingChangeCard = { ...base, id: 'change', kind: 'booking_change', cardVersion: 1, summary: '오후로 바꿔 주세요.',
+    customer: booking.customer, target, targetCandidates: [], candidateTotal: 1, targetChanged: false, startAt: newStart,
+    durationMin: null, menu: null, menuCheck: false, menuText: null, timeCheck: null, warnings: [] };
+  const cancel: BookingCancelCard = { ...base, id: 'cancel', kind: 'booking_cancel', cardVersion: 1, summary: '예약 취소해 주세요.',
+    customer: booking.customer, target, targetCandidates: [], candidateTotal: 1, targetChanged: false };
+  const changePreview = (current: CardTarget, startAt = newStart) => ok({
+    kind: 'booking_change', target: current, startAt, durationMin: 60, menu: current.menu, warnings: [], confirmationSms: sms,
+  });
+
+  it('변경 대상 후보를 골라야 수락할 수 있고, 충돌 뒤 바뀐 예약과 새 카드 버전으로 다시 수락한다', async () => {
+    const other = { ...target, appointmentId: 'a2', startAt: '2026-12-22T02:00:00Z' };
+    const changed = { ...other, version: 2, startAt: '2026-12-22T03:00:00Z' };
+    let removed = false;
+    let refreshed = false;
+    const server = serve(({ method, body }) => {
+      if (method === 'GET') return ok({ actions: removed ? [] : [{ ...change, target: null, targetCandidates: [target, refreshed ? changed : other],
+        cardVersion: refreshed ? 2 : 1, candidateTotal: 7 }], nextCursor: null });
+      if (body?.cardVersion === 1) {
+        refreshed = true;
+        return fail(409, 'TARGET_CHANGED', { target: changed, cardVersion: 2 });
+      }
+      removed = true;
+      return ok({ kind: 'booking_change', outcome: 'accepted', previousStartAt: changed.startAt, startAt: newStart, warnings: [], confirmationSms: sms });
+    }, ({ body }) => body?.cardVersion === 1 ? fail(409, 'TARGET_CHANGED', { target: changed }) : changePreview(changed));
+    const user = home(server);
+    await user.click(await row(/예약 변경.*고객K/));
+    const panel = await screen.findByRole('complementary', { name: '예약 변경 카드 상세' });
+    expect(within(panel).getByText('그 밖에 5건')).toBeInTheDocument();
+    expect(within(panel).getByRole('button', { name: '수락' })).toBeDisabled();
+    const candidates = within(panel).getAllByRole('radio');
+    await user.click(candidates[1]!);
+    await waitFor(() => expect(within(panel).getByRole('button', { name: '수락' })).toBeEnabled());
+    expect(server.writes()).toHaveLength(0);
+    await user.click(within(panel).getByRole('button', { name: '수락' }));
+    const again = await within(panel).findByRole('button', { name: '다시 수락' });
+    expect(within(panel).getByText(/오후 12:00.*60분/)).toBeInTheDocument();
+    await waitFor(() => expect(again).toBeEnabled());
+    await user.click(again);
+    expect(await screen.findByText(/예약을 변경했어요/)).toBeInTheDocument();
+    expect(server.writes().map(({ body }) => body)).toEqual([
+      { cardVersion: 1, changes: {}, targetAppointmentId: 'a2', acceptSurface: 'web' },
+      { cardVersion: 2, changes: {}, targetAppointmentId: 'a2', acceptSurface: 'web' },
+    ]);
+    expect(server.writes()[0]!.headers['Idempotency-Key']).not.toBe(server.writes()[1]!.headers['Idempotency-Key']);
+  });
+
+  it.each([true, false])('취소 카드를 수락한다. 이미 취소됐으면 치우기만 남긴다 (%s)', async (alreadyCancelled) => {
+    let removed = false;
+    const server = serve(({ method }) => {
+      if (method === 'GET') return ok({ actions: removed ? [] : [{ ...cancel, customerDeclined: true }], nextCursor: null });
+      if (alreadyCancelled) return fail(409, 'TARGET_CANCELLED');
+      removed = true;
+      return ok({ kind: 'booking_cancel', outcome: 'accepted', confirmationSms: sms });
+    }, () => ok({ kind: 'booking_cancel', target: { ...target, menu: { id: 'm2', name: '바뀐 시술 메뉴' } }, confirmationSms: sms }));
+    const user = home(server);
+    await user.click(await row(/예약 취소.*고객K.*손님이 거절함/));
+    const panel = await screen.findByRole('complementary', { name: '예약 취소 카드 상세' });
+    expect(within(panel).getByText('손님이 거절함')).toBeInTheDocument();
+    await waitFor(() => expect(within(panel).getByRole('button', { name: '수락' })).toBeEnabled());
+    expect(within(panel).getByText(/바뀐 시술 메뉴/)).toBeInTheDocument();
+    await user.click(within(panel).getByRole('button', { name: '수락' }));
+    if (alreadyCancelled) {
+      expect(await within(panel).findByText('예약이 이미 취소됐어요. 카드를 치워 주세요.')).toBeInTheDocument();
+      expect(within(panel).queryByRole('button', { name: '수락' })).not.toBeInTheDocument();
+      expect(within(panel).getByRole('button', { name: '치우기' })).toBeEnabled();
+    } else {
+      expect(await screen.findByText(/예약을 취소했어요/)).toBeInTheDocument();
+      expect(screen.getByText('확정 문자는 보내지 않아요.')).toBeInTheDocument();
+    }
+    expect(server.writes()[0]!.body).toEqual({ cardVersion: 1, changes: {}, acceptSurface: 'web' });
+  });
+
+  it.each([
+    [booking, '예약 카드 상세'], [change, '예약 변경 카드 상세'], [inquiry, '문의 카드 상세'],
+  ] as const)('거절 배지를 목록과 상세에 표시한다 ($kind)', async (card, label) => {
+    const user = home(serve(() => ok({ actions: [{ ...card, customerDeclined: true }], nextCursor: null })));
+    await user.click(await row(/손님이 거절함/));
+    expect(within(await screen.findByRole('complementary', { name: label })).getByText('손님이 거절함')).toBeInTheDocument();
   });
 
   it('목록을 읽지 못하면 "카드 없음"이 아니라 실패와 [다시 시도]를 보이고, 다시 시도하면 카드가 보인다', async () => {

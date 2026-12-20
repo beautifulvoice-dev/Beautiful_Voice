@@ -46,7 +46,8 @@ export class CustomerImportService {
     await lockShopWrites(client, shopId);
 
     const { rows: [done] } = await client.query<{ id: string; file_name: string; report: ImportReport; created_at: Date }>(
-      'SELECT id, file_name, report, created_at FROM crm.customer_imports WHERE shop_id = $1 AND file_sha256 = $2', [shopId, sha]);
+      "SELECT id, file_name, result AS report, created_at FROM crm.batch_job WHERE shop_id = $1 AND kind = 'customer_import' AND dedupe_key = $2",
+      [shopId, sha]);
     if (done) {
       return { created: false, job: { ...done.report, id: done.id, fileName: done.file_name, createdAt: done.created_at.toISOString(), alreadyImported: true } };
     }
@@ -64,8 +65,8 @@ export class CustomerImportService {
       }
     }
     const { rows: [job] } = await client.query<{ id: string; created_at: Date }>(
-      `INSERT INTO crm.customer_imports (shop_id, file_sha256, file_name, totals, report, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, created_at`,
+      `INSERT INTO crm.batch_job (shop_id, kind, dedupe_key, file_name, totals, result, created_by, status)
+       VALUES ($1, 'customer_import', $2, $3, $4, $5, $6, 'done') RETURNING id, created_at`,
       [shopId, sha, fileName, JSON.stringify(plan.storedReport.totals), JSON.stringify(plan.storedReport), userId]);
     return { created: true, job: { ...plan.report, id: job!.id, fileName, createdAt: job!.created_at.toISOString(), alreadyImported: false } };
   }

@@ -128,3 +128,15 @@ export interface WalletEntryPatched {
   balanceAfter: number;
   warnings: DeductCancelWarning[];
 }
+
+/**
+ * PATCH /api/customers/{customerId}/wallet/passes/{passId} 본문 — 한 번에 하나만.
+ * 대표로 고르기 {version, isPrimary: true}(같은 고객의 지금 대표는 같은 저장에서 내린다),
+ * 지우기 {version, active: false}(행은 숨김으로 남는다. 지움 표시하지 않은 거래가 있으면 409 PASS_IN_USE).
+ */
+export type CustomerPassPatch = { version: number; isPrimary: true } | { version: number; active: false };
+
+/** 위 PATCH 응답의 data. 지운 횟수권은 isPrimary false로 온다. 다른 횟수권의 대표·version이 바뀌었을 수 있어 화면은 지갑 요약을 다시 읽는다 */
+export interface CustomerPassPatched {
+  pass: PassSummary;
+}

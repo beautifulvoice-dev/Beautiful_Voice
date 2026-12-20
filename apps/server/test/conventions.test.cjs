@@ -53,6 +53,16 @@ test('AppModule: 깨진 JSON 본문은 400 BAD_REQUEST 형식으로 답한다', 
   });
 });
 
+test('AppModule: 횟수권 바꾸기(PATCH)도 늘 공통 응답이라 Accept가 없어도 깨진 JSON에 {success, data, error} 400으로 답한다', async () => {
+  await withApp(AppModule, async (url) => {
+    const response = await fetch(url + '/api/customers/c1/wallet/passes/p1', {
+      method: 'PATCH', headers: { 'content-type': 'application/json' }, body: '{"version":',
+    });
+    const body = await response.json();
+    assert.deepEqual([response.status, body.success, body.data, body.error.code], [400, false, null, 'BAD_REQUEST']);
+  });
+});
+
 test('AppModule: 지갑 거래 고치기(PATCH)는 늘 공통 응답이라 Accept가 없어도 깨진 JSON에 {success, data, error} 400으로 답한다', async () => {
   await withApp(AppModule, async (url) => {
     const response = await fetch(url + '/api/customers/c1/wallet/entries/e1', {
@@ -61,6 +71,31 @@ test('AppModule: 지갑 거래 고치기(PATCH)는 늘 공통 응답이라 Accep
     const body = await response.json();
     assert.deepEqual([response.status, response.headers.get('content-type').split(';')[0], response.headers.get('vary') ?? '', body.success, body.data, body.error.code],
       [400, 'application/json', '', false, null, 'BAD_REQUEST']);
+  });
+});
+
+test('AppModule: 번호 합치기(POST merges)도 늘 공통 응답이라 깨진 JSON에 {success, data, error} 400으로 답한다', async () => {
+  await withApp(AppModule, async (url) => {
+    const response = await fetch(url + '/api/customers/c1/merges', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"fromCustomerId":',
+    });
+    const body = await response.json();
+    assert.deepEqual([response.status, body.success, body.data, body.error.code], [400, false, null, 'BAD_REQUEST']);
+  });
+});
+
+test('AppModule: 앱 연결 코드 로그인 두 주소는 깨진 JSON·너무 큰 본문에도 {success, data, error}로 답한다', async () => {
+  await withApp(AppModule, async (url) => {
+    const send = (path, body) => fetch(url + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+    for (const [path, body, status] of [
+      ['/api/auth/app-sessions', '{"code":', 400],
+      ['/api/auth/app-pairing-codes', '{"x":', 400],
+      ['/api/auth/app-sessions', JSON.stringify({ code: 'x'.repeat(200_000) }), 413],
+    ]) {
+      const response = await send(path, body);
+      const json = await response.json();
+      assert.deepEqual([response.status, json.success, json.data, typeof json.error.code], [status, false, null, 'string'], path);
+    }
   });
 });
 
@@ -199,5 +234,14 @@ test('지갑 거래 고치기·지움(patchEntry)은 원장 세션 컨트롤러�
   const src = path.join(__dirname, '../src');
   const callers = fs.readdirSync(src, { recursive: true })
     .filter((file) => file.endsWith('.ts') && fs.readFileSync(path.join(src, file), 'utf8').includes('.patchEntry('));
+  assert.deepEqual(callers, [path.join('wallet', 'wallet.controller.ts')]);
+});
+
+test('대표 횟수권 바꾸기·횟수권 지우기(patchPass)도 원장 세션 컨트롤러만 부른다 — AI 경로에 열지 않는다', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const src = path.join(__dirname, '../src');
+  const callers = fs.readdirSync(src, { recursive: true })
+    .filter((file) => file.endsWith('.ts') && fs.readFileSync(path.join(src, file), 'utf8').includes('.patchPass('));
   assert.deepEqual(callers, [path.join('wallet', 'wallet.controller.ts')]);
 });

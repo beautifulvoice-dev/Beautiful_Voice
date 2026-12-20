@@ -205,14 +205,64 @@ export function segmentsForDay(date: string, data: Pick<CalendarData, 'appointme
   return out;
 }
 
-/** 주간 보기의 세로 범위(분). 기본 9~21시, 그 밖 조각이 있으면 시간 단위로 넓힌다. */
-export function hourRange(segments: readonly Segment[], base: [number, number] = [9, 21]): [number, number] {
-  let [from, to] = base;
+/**
+ * 주간 격자 밖으로 나가는 예약(QA-05, ASSUMPTION: 옵마 결정 12/13 A안). 격자는 영업시간 범위(hoursBase)로 고정하고,
+ * 그 위·아래로 걸친 예약은 날마다 "영업시간 외 예약" 줄로 따로 보인다 — 한 건 때문에 주 전체가 늘어나지 않게.
+ * 예약 하나를 시술 + 정리 한 덩어리로 본다. 격자 안에 걸친 부분은 격자에도 그대로 그린다.
+ */
+export function offGridAppointments(segments: readonly Segment[], [fromHour, toHour]: [number, number]): { before: string[]; after: string[] } {
+  const span = new Map<string, [number, number]>();
   for (const s of segments) {
-    from = Math.min(from, Math.floor(s.fromMin / 60));
-    to = Math.max(to, Math.ceil(s.toMin / 60));
+    if (s.kind === 'block') continue;
+    const [f, t] = span.get(s.sourceId) ?? [s.fromMin, s.toMin];
+    span.set(s.sourceId, [Math.min(f, s.fromMin), Math.max(t, s.toMin)]);
   }
-  return [from, to];
+  const before: string[] = [];
+  const after: string[] = [];
+  for (const [id, [f, t]] of span) {
+    if (f < fromHour * 60) before.push(id);
+    if (t > toHour * 60) after.push(id);
+  }
+  return { before, after };
+}
+
+/**
+ * 같은 담당자 열 안에서 시간이 겹치는 예약을 나란히 그릴 자리(QA-08·10): 예약 id → 몇째 칸(col) / 몇 칸으로 나눌지(cols).
+ * 시술 + 정리를 한 덩어리로 본다. 끝과 시작이 맞닿은 것은 겹침이 아니다. 차단은 나누지 않는다(예약 아래 층).
+ */
+export function overlapColumns(segments: readonly Segment[]): Map<string, { col: number; cols: number }> {
+  const spans = new Map<string, { lane: string | null; from: number; to: number }>();
+  for (const s of segments) {
+    if (s.kind === 'block') continue;
+    const p = spans.get(s.sourceId);
+    spans.set(s.sourceId, p
+      ? { ...p, from: Math.min(p.from, s.fromMin), to: Math.max(p.to, s.toMin) }
+      : { lane: s.staffId, from: s.fromMin, to: s.toMin });
+  }
+  const out = new Map<string, { col: number; cols: number }>();
+  const lanes = new Set([...spans.values()].map((s) => s.lane));
+  for (const lane of lanes) {
+    const items = [...spans].filter(([, s]) => s.lane === lane).sort(([, a], [, b]) => a.from - b.from || b.to - a.to);
+    // 서로 이어 겹치는 덩어리(cluster)마다 빈 칸을 앞에서부터 채우고, 덩어리가 끝나면 그 덩어리의 칸 수를 적는다.
+    let colEnds: number[] = [];
+    let cluster: string[] = [];
+    let clusterEnd = -Infinity;
+    const close = () => cluster.forEach((id) => (out.get(id)!.cols = colEnds.length));
+    for (const [id, s] of items) {
+      if (s.from >= clusterEnd) {
+        close();
+        [colEnds, cluster] = [[], []];
+      }
+      let col = colEnds.findIndex((end) => end <= s.from);
+      if (col < 0) col = colEnds.push(s.to) - 1;
+      else colEnds[col] = s.to;
+      out.set(id, { col, cols: 0 });
+      cluster.push(id);
+      clusterEnd = Math.max(clusterEnd, s.to);
+    }
+    close();
+  }
+  return out;
 }
 
 /** 'HH:MM' (매장 시각). */

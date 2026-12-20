@@ -1,12 +1,15 @@
 // 홈의 예약·문의 카드(F01) 화면이 쓰는 모양 — 카드·목록은 S05 계약(@bv/contracts actions) 그대로, 요청·결과는 화면이 쓰는 칸만.
-import type { BlankField, BookingAccepted, BookingAcceptPreview, BookingAcceptPreviewRequest, BookingAcceptRequest as AcceptBody, BookingCard, BookingChanges, CardChannel, CardCustomer, ConfirmationSmsPlan, InquiryCard, Page, PendingActionPage } from '@bv/contracts';
+import type { BlankField, BookingAccepted, BookingAcceptPreview, BookingAcceptPreviewRequest, BookingAcceptRequest as AcceptBody, BookingCard, BookingChanges, BookingChangeCard, BookingCancelCard, BookingChangeAccepted, BookingCancelAccepted, BookingChangePreview, BookingCancelPreview, CardChannel, CardCustomer, ConfirmationSmsPlan, HomeCard as ContractHomeCard, Page, PendingActionPage } from '@bv/contracts';
 import { formatPhone } from '@/features/customers/model';
 import type { HttpError } from '@/lib/http';
 
 export type { BookingCard, CardCustomer, InquiryCard } from '@bv/contracts';
 
-/** 홈이 그리는 카드. 계약의 예약 변경·취소 카드(A6)는 아직 그리지 않는다 — 목록에서 건너뛴다(isHomeCard). */
-export type HomeCard = BookingCard | InquiryCard | CancelSmsCard;
+export type ChangeCancelCard = BookingChangeCard | BookingCancelCard;
+export const isChangeCancel = (card: HomePage['items'][number]): card is ChangeCancelCard =>
+  card.kind === 'booking_change' || card.kind === 'booking_cancel';
+
+export type HomeCard = ContractHomeCard | CancelSmsCard;
 
 /**
  * 취소 문자 카드(D-143·D-144, M7-F13): 카드 수락으로 넣은 예약을 되돌렸는데 손님이 확정·사전 안내 문자를 이미 받았을 때 한 장.
@@ -34,12 +37,15 @@ export type BookingAcceptResult = Pick<BookingAccepted, 'kind' | 'outcome' | 'ap
 /** 수락 전 미리 보기에서 화면이 쓰는 칸: 남은 빈 칸, 고친 값 기준 경고, 확정 문자를 보낼지. */
 export type BookingPreview = Pick<BookingAcceptPreview, 'kind' | 'blanks' | 'warnings' | 'confirmationSms'>;
 
+export type CardAcceptResult = BookingAcceptResult | BookingChangeAccepted | BookingCancelAccepted;
+export type CardPreview = BookingPreview | BookingChangePreview | BookingCancelPreview;
+
 export interface CardsApi {
   /** 지금 고친 값으로 수락하면 어떻게 되는지 묻는다(S05 preview). 아무것도 저장하지 않는다. */
-  preview(id: string, request: BookingAcceptPreviewRequest): Promise<BookingPreview>;
+  preview(id: string, request: BookingAcceptPreviewRequest): Promise<CardPreview>;
   /** 빈 메뉴 칸을 [수정]할 때 고를 매장 메뉴. */
   menus(): Promise<{ id: string; name: string }[]>;
-  accept(id: string, request: BookingAcceptRequest, key: string): Promise<BookingAcceptResult>;
+  accept(id: string, request: BookingAcceptRequest, key: string): Promise<CardAcceptResult>;
   /** 문의 카드 [문자 앱 열기] = 답장하러 감 → 완료(정본 M5-R10, D-117). */
   complete(id: string, cardVersion: number, key: string): Promise<void>;
   /** 예약·문의 카드 [치우기] — 3초 실행 취소가 지난 뒤에만 보낸다(S3-R3). */
@@ -54,7 +60,7 @@ export const remainingBlanks = (card: BookingCard, changes: BookingChanges): Bla
   !(field === 'menu' ? changes.menuId ?? card.menu : field === 'customerName' ? changes.customerName ?? card.customer.name : changes.customerPhone ?? card.customer.phone));
 
 export const isHomeCard = (item: HomePage['items'][number]): item is HomeCard =>
-  item.kind === 'booking_registration' || item.kind === 'inquiry' || item.kind === 'booking_revert_sms';
+  item.kind === 'booking_registration' || item.kind === 'inquiry' || isChangeCancel(item) || item.kind === 'booking_revert_sms';
 
 const CHANNEL_TEXT: Record<string, string> = { sms: '문자', call: '통화', naver: '네이버', naver_talktalk: '네이버 톡톡', kakao: '카카오톡' };
 // ASSUMPTION: 원장 명령으로 생긴 카드(channel null)의 표시 낱말은 정본에 없어 모르는 값과 같은 "기타"로 둔다.
@@ -79,9 +85,11 @@ export function confirmationSmsText({ willSend, reason, scheduledAt }: Confirmat
   return scheduledAt ? `확정 문자는 ${sentAt.format(new Date(scheduledAt))}에 보내요.` : '확정 문자를 보내요.';
 }
 
-/** 곧 만료 표식(v2.6.2 AC-WEB-13, DEC-026): 만료까지 2시간이 안 남은 카드에만. 아니면 null. */
-export const expiringText = (expiresAt: string, now = Date.now()) =>
-  Date.parse(expiresAt) - now < 2 * 60 * 60 * 1000 ? `곧 사라져요 · ${sentAt.format(new Date(expiresAt))}까지` : null;
+/** 곧 만료 표식(v2.6.2 AC-WEB-13, DEC-026): 만료까지 2시간이 안 남은 카드에만. 이미 지났거나 멀면 null. */
+export const expiringText = (expiresAt: string, now = Date.now()) => {
+  const left = Date.parse(expiresAt) - now;
+  return left > 0 && left < 2 * 60 * 60 * 1000 ? `곧 사라져요 · ${sentAt.format(new Date(expiresAt))}까지` : null;
+};
 
 /** 수락 422(카드는 그대로) → 원장에게 보일 안내. VALIDATION_FAILED는 details.fields[{ field, code }](api-rules R5). */
 export function acceptRejectText({ code, details }: HttpError): string {

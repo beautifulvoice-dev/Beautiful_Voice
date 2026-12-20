@@ -2,13 +2,13 @@
 // - 예약·담당자·차단·영업시간·휴무는 독립 조회한다.
 // - 취소·무효는 그대로 받고 화면이 뺀다(04 D6). 화면에 남는 예약이 없는 비활성 담당자는 열을 만들지 않는다(04 D7).
 // - 상태 바꾸기는 마지막으로 읽은(또는 방금 저장한) version을 보낸다 → 스낵바 되돌리기도 방금 저장한 version으로(04 §W2).
-// - 관리 불가 시간(BEA-179 서버 #84): 넣기·지우기. 예약의 겹침은 서버가 준 blockedBy·overlappingAppointmentIds를 쓴다(설계 09 D5·12 §3).
+// - 관리 불가 시간(BEA-179 서버 #84): 넣기·고치기·지우기. 예약의 겹침은 서버가 준 blockedBy·overlappingAppointmentIds를 쓴다(설계 09 D5·12 §3).
 // - rev.3.1: 예약 쓰기는 겹쳐도 저장되고 응답에 warnings가 온다. 정리 시간은 새 이름 cleanupMin으로만 보낸다.
 // - 공통 응답({ success, data, error })을 Accept로 고른다. 예약 목록은 서버가 늘 감싸 보내므로(#161) 직접 data를 읽는다.
 import type {
-  Appointment,
+  CalendarReadAppointment,
   AppointmentPreviewResponse,
-  AppointmentListResponse,
+  CalendarReadAppointmentListResponse,
   AppointmentRules,
   AppointmentSaved,
   BusinessHoursBody,
@@ -27,7 +27,7 @@ import { createHttpRevert } from './revertHttp';
 
 const REJECTS: readonly string[] = ['INVALID_TRANSITION', 'NO_CHANGE', 'VERSION_CONFLICT', 'NOT_FOUND'] satisfies SaveReject[];
 
-const toAppointment = (a: Appointment): CalendarAppointment => ({
+const toAppointment = (a: CalendarReadAppointment): CalendarAppointment => ({
   id: a.id,
   customerId: a.customerId,
   customerName: a.customerName,
@@ -44,7 +44,9 @@ const toAppointment = (a: Appointment): CalendarAppointment => ({
   blockedBy: a.blockedBy ?? [],
   overlappingAppointmentIds: a.overlappingAppointmentIds ?? [],
 });
-const toSaved = (a: AppointmentSaved): SavedAppointment => ({ ...toAppointment(a), warnings: a.warnings ?? [] });
+const toSaved = (a: AppointmentSaved): SavedAppointment => ({
+  ...toAppointment(a), warnings: a.warnings ?? [], ...(a.confirmationSms ? { confirmationSms: a.confirmationSms } : {}),
+});
 
 const toBlock = (b: ContractBlock): CalendarBlock => ({
   id: b.id, startAt: b.startAt, endAt: b.endAt, allStaff: b.allStaff, staffIds: b.staffIds, memo: b.memo ?? null, version: b.version,
@@ -58,7 +60,9 @@ const savedData = (data: unknown) => {
   const appointment = appointmentData(data);
   const warnings = isRecord(data) ? data.warnings : undefined;
   if (!Array.isArray(warnings)) throw new Error('공통 응답 data에 warnings가 없다');
-  return { ...appointment, warnings };
+  // 확정 문자 계획은 appointment 옆에 온다(스위치를 보낸 저장에만).
+  const confirmationSms = isRecord(data) && isRecord(data.confirmationSms) ? data.confirmationSms : undefined;
+  return { ...appointment, warnings, ...(confirmationSms ? { confirmationSms } : {}) };
 };
 const warningsData = (data: unknown) => {
   if (!isRecord(data) || !Array.isArray(data.warnings)) throw new Error('공통 응답 data에 warnings가 없다');
@@ -108,7 +112,7 @@ export function createHttpCalendarApi(http: Http): CalendarApi {
   const reads: CalendarReads = {
     async appointments(from, to) {
       const items = await list(async (cursor) => {
-        const { data } = await http.get<AppointmentListResponse>(path('appointments'), { query: { from, to, cursor, limit: 100 } });
+        const { data } = await http.get<CalendarReadAppointmentListResponse>(path('appointments'), { query: { from, to, cursor, limit: 100, includeUnlinked: true } });
         return { items: data.appointments, nextCursor: data.nextCursor };
       });
       return items.map(toAppointment).map(remember);
@@ -155,7 +159,8 @@ export function createHttpCalendarApi(http: Http): CalendarApi {
     },
     async appointmentRules() {
       const r = await http.get<AppointmentRules>(path('settings', 'appointment-rules'), { envelope: rulesData });
-      return { requireStaffSelection: r.requireStaffSelection };
+      // 옛 서버는 ledgerMoveUntil을 주지 않는다 — 꺼짐으로 읽는다.
+      return { requireStaffSelection: r.requireStaffSelection, ledgerMoveUntil: r.ledgerMoveUntil ?? null };
     },
     async previewWarnings(input) {
       // 읽기 전용이라 Idempotency-Key 없이 보낸다(계약 preview-warnings).
@@ -176,6 +181,7 @@ export function createHttpCalendarApi(http: Http): CalendarApi {
             durationMin: input.durationMin,
             cleanupMin: input.cleanupMin,
             memo: input.memo,
+            ...(input.sendConfirmation === undefined ? {} : { sendConfirmation: input.sendConfirmation }),
           },
           idempotencyKey: options?.idempotencyKey ?? randomKey(),
         });
@@ -186,7 +192,7 @@ export function createHttpCalendarApi(http: Http): CalendarApi {
     },
     async appointment(id) {
       try {
-        return remember(toAppointment(await http.get<Appointment>(path('appointments', id), { envelope: appointmentData })));
+        return remember(toAppointment(await http.get<CalendarReadAppointment>(path('appointments', id), { envelope: appointmentData, query: { includeUnlinked: true } })));
       } catch (err) {
         if (err instanceof HttpError && err.status === 404) return null;
         throw err;
@@ -211,7 +217,7 @@ export function createHttpCalendarApi(http: Http): CalendarApi {
       let version = versions.get(id);
       if (version === undefined) {
         try {
-          version = remember(toAppointment(await http.get<Appointment>(path('appointments', id), { envelope: appointmentData }))).version!;
+          version = remember(toAppointment(await http.get<CalendarReadAppointment>(path('appointments', id), { envelope: appointmentData }))).version!;
         } catch (err) {
           return toReject(err);
         }
@@ -241,6 +247,19 @@ export function createHttpCalendarApi(http: Http): CalendarApi {
       try {
         await http.send<void>('DELETE', path('calendar-blocks', id), { envelope: true, query: { version }, idempotencyKey: options?.idempotencyKey ?? randomKey() });
         return { ok: true, value: null };
+      } catch (err) {
+        return toReject(err);
+      }
+    },
+    async updateBlock(id, { version, ...fields }, options) {
+      if (version === undefined) return { ok: false, reason: 'VERSION_CONFLICT' };
+      try {
+        const b = await http.send<ContractBlock>('PATCH', path('calendar-blocks', id), {
+          envelope: blockData,
+          body: { version, ...fields },
+          idempotencyKey: options?.idempotencyKey ?? randomKey(),
+        });
+        return { ok: true, value: toBlock(b) };
       } catch (err) {
         return toReject(err);
       }

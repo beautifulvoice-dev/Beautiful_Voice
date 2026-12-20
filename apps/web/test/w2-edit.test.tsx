@@ -76,7 +76,9 @@ describe('W2 바꾸기', () => {
     await save(sheet);
     await closed();
     expect(sent).toHaveLength(1);
-    expect(Object.keys(sent[0]!.change).sort()).toEqual(['startAt', 'version']);
+    // 시작 시각을 옮기면 변경 문자 스위치 값도 함께 보낸다(D-79, 기본 켬).
+    expect(Object.keys(sent[0]!.change).sort()).toEqual(['sendConfirmation', 'startAt', 'version']);
+    expect(sent[0]!.change.sendConfirmation).toBe(true);
     expect(sent[0]!.change.version).toBe(1);
     const tuesday = await screen.findByRole('region', { name: '11월 17일' });
     await waitFor(() => expect(within(tuesday).getByRole('button', { name: /최유나/ })).toHaveTextContent('15:00'));
@@ -161,7 +163,7 @@ describe('W2 바꾸기', () => {
     await save(sheet);
     await closed();
     expect(sent).toHaveLength(1);
-    expect(await screen.findByText('저장했어요')).toBeInTheDocument();
+    expect(await screen.findByText(/^저장했어요/)).toBeInTheDocument();
   });
 
   it('409면 입력을 두고 최신 값을 불러온 뒤, 새 version·새 키로 다시 저장한다', async () => {
@@ -183,7 +185,7 @@ describe('W2 바꾸기', () => {
     expect(sent.map((s) => s.change.version)).toEqual([1, 2]);
     expect(sent[1]!.key).not.toBe(sent[0]!.key);
     // 손대지 않은 메모는 최신 값으로 맞춰져 다시 보내지 않는다 — 다른 곳의 변경을 덮지 않는다(#77 리뷰).
-    expect(Object.keys(sent[1]!.change).sort()).toEqual(['startAt', 'version']);
+    expect(Object.keys(sent[1]!.change).sort()).toEqual(['sendConfirmation', 'startAt', 'version']);
     expect((await base.appointment(other!.id))?.memo).toBe('다른 곳에서 고침');
   });
 

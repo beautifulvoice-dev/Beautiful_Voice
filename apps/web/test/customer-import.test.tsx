@@ -9,6 +9,7 @@ import { SessionLoaderProvider } from '@/features/auth/session';
 import { CustomerImportApiProvider, createHttpCustomerImportApi, type CustomerImportApi } from '@/features/customerImports/api';
 import { readCsvFile, TEMPLATE_CSV } from '@/features/customerImports/model';
 import { createHttp, HttpError, NetworkError, type Http } from '@/lib/http';
+import { createMemorySettingsApi, SettingsApiProvider } from '@/features/settings/api';
 import { routes } from '@/routes';
 import { setTestWidth } from './setup';
 
@@ -35,9 +36,11 @@ function renderAt(api: CustomerImportApi, path = '/settings/customer-import') {
   const router = createMemoryRouter(routes, { initialEntries: [path] });
   render(
     <SessionLoaderProvider value={async () => ({ shopId: 'shop-1' })}>
-      <CustomerImportApiProvider value={api}>
-        <RouterProvider router={router} />
-      </CustomerImportApiProvider>
+      <SettingsApiProvider value={createMemorySettingsApi()}>
+        <CustomerImportApiProvider value={api}>
+          <RouterProvider router={router} />
+        </CustomerImportApiProvider>
+      </SettingsApiProvider>
     </SessionLoaderProvider>,
   );
   return router;
@@ -140,6 +143,12 @@ describe('고객 장부 가져오기 — 파일 문제', () => {
     const bytes = new Uint8Array([0xc0, 0xcc, 0xb8, 0xa7, 0x0a, 0xb1, 0xe8, 0xc7, 0xcf, 0xb4, 0xc3]);
     expect(await readCsvFile(new File([bytes], 'euc.csv'))).toEqual({ ok: true, content: '이름\n김하늘' });
     expect(await readCsvFile(new File(['﻿이름\n김하늘'], 'utf8.csv'))).toEqual({ ok: true, content: '이름\n김하늘' });
+  });
+
+  it('0바이트·BOM만·빈 줄만인 파일은 올리지 않고 비어 있다고 안내(QA-07)', async () => {
+    for (const body of ['', '\uFEFF', '\r\n \r\n']) {
+      expect(await readCsvFile(new File([body], 'empty.csv'))).toEqual({ ok: false, message: '파일이 비어 있어요.' });
+    }
   });
 
   it('양식 파일은 지원 칸 8개 머리글 + 합성 예시, 엑셀용 BOM', () => {

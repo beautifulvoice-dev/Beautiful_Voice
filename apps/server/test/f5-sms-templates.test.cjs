@@ -41,15 +41,14 @@ before(async () => {
   }
   await admin.connect();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic SA'), ($2, 'Synthetic SB')", [shopA, shopB]);
-  await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
-  // 매장 개설(S1)이 넣을 기본 4종을 019와 같은 문구로 넣는다 — 019 자체는 아래 임시 DB 테스트에서 확인한다.
-  for (const shop of [shopA, shopB]) {
-    await admin.query(
-      `INSERT INTO crm.sms_templates (shop_id, template_key, body)
-       SELECT $1, k, b FROM unnest($2::text[], $3::text[]) AS t (k, b)`,
-      [shop, KEYS, await defaultBodies()],
-    );
-  }
+  await admin.query('INSERT INTO crm.shop_member (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
+  // 기본 4종 본문을 019와 같은 문구로 맞춘다(새 매장은 054 칸 기본값으로 양식을 받는다). 019 자체는 아래 임시 DB 테스트에서 확인한다.
+  await admin.query(
+    `UPDATE crm.shop SET sms_templates = sms_templates || (
+       SELECT jsonb_object_agg(k, sms_templates->k || jsonb_build_object('body', b)) FROM unnest($2::text[], $3::text[]) AS t (k, b))
+     WHERE id = ANY($1::uuid[])`,
+    [[shopA, shopB], KEYS, await defaultBodies()],
+  );
   class TestModule {}
   Module({ controllers: [SmsTemplateController], providers: [DatabaseService, SmsTemplateService] })(TestModule);
   app = await NestFactory.create(TestModule, { logger: false });
@@ -61,7 +60,7 @@ before(async () => {
 after(async () => {
   await app?.close();
   try {
-    for (const table of ['idempotency_key', 'sms_templates', 'user_membership', 'shop_settings']) {
+    for (const table of ['idempotency_key', 'shop_member']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
@@ -326,4 +325,31 @@ test('공통 응답 T3: 옛 표현으로 고친 키를 공통 표현으로 재�
   const plain = await call('PATCH', `/api/sms-templates/${before.id}`, { raw: '{"body":' });
   assert.deepEqual([plain.status, plain.type, plain.body.code], [400, 'application/json', 'BAD_REQUEST']);
   assertFailure(await call('PATCH', `/api/sms-templates/${before.id}`, { raw: JSON.stringify({ body: '합'.repeat(60_000) }), envelope: true }), 413, 'PAYLOAD_TOO_LARGE');
+});
+
+test('054: 앱 역할은 양식 본문만 고친다 — 본문이 바뀐 양식만 판 +1, 양식 추가·삭제·id 변경은 거절', async () => {
+  const asApp = async (sql, params) => {
+    await admin.query('BEGIN');
+    try {
+      await admin.query('SET LOCAL ROLE bv_app');
+      await admin.query("SELECT set_config('app.shop_id', $1, true)", [shopB]);
+      return await admin.query(sql, params);
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+  };
+  const { rows: [{ sms_templates: before }] } = await admin.query('SELECT sms_templates FROM crm.shop WHERE id = $1', [shopB]);
+  const { rows: [{ sms_templates: after }] } = await asApp(
+    `UPDATE crm.shop SET sms_templates = jsonb_set(jsonb_set(sms_templates, '{post_general,body}', to_jsonb('합성 새 문구'::text)),
+       '{pre_visit,version}', '99') WHERE id = $1 RETURNING sms_templates`, [shopB]);
+  assert.equal(after.post_general.body, '합성 새 문구');
+  assert.equal(after.post_general.version, before.post_general.version + 1);
+  assert.deepEqual(after.pre_visit, before.pre_visit, '본문이 그대로인 양식은 판을 고쳐 보내도 그대로');
+  for (const sql of [
+    "UPDATE crm.shop SET sms_templates = sms_templates - 'post_general' WHERE id = $1",
+    `UPDATE crm.shop SET sms_templates = sms_templates || jsonb_build_object('extra', sms_templates->'post_general') WHERE id = $1`,
+    `UPDATE crm.shop SET sms_templates = jsonb_set(sms_templates, '{post_general,id}', to_jsonb(gen_random_uuid()::text)) WHERE id = $1`,
+  ]) {
+    await assert.rejects(asApp(sql, [shopB]), { code: '42501' });
+  }
 });

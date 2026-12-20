@@ -1,4 +1,4 @@
-import type { Customer, CustomerNote, Page, SameNameCheckResponse } from '@bv/contracts';
+import type { Customer, CustomerListItem, CustomerNote, Page, SameNameCheckResponse } from '@bv/contracts';
 import { Body, Controller, Get, Header, HttpCode, Param, Patch, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
 import { JsonRepresentation, pageData } from '../common/json-representation';
@@ -20,13 +20,14 @@ export class CustomerController {
     private readonly notes: CustomerNoteService,
   ) {}
 
-  @JsonRepresentation(pageData<Customer>('customers'))
+  // 목록 줄은 선불 잔액·대표 횟수권을 함께 싣는다(디자인 목록 줄) — 줄마다 지갑을 따로 부르지 않게.
+  @JsonRepresentation(pageData<CustomerListItem>('customers'))
   @Get()
   @Header('Cache-Control', 'no-store')
   list(
     @OwnerShopId() shopId: string,
     @Query() query: { q?: string; includeInactive?: string; active?: string; cursor?: string; limit?: string },
-  ): Promise<Page<Customer>> {
+  ): Promise<Page<CustomerListItem>> {
     return this.database.withShop(shopId, (client) => this.customers.list(client, shopId, query));
   }
 

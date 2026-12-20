@@ -8,7 +8,7 @@ import { EmptyState, ErrorState } from '@/components/states/DataState';
 import { deductionText, expectedDeduction, followUpTitle, type ActionsApi } from '@/features/actions/api';
 import { formatPhone } from '@/features/customers/model';
 import { useActionsApi } from '@/features/actions/useActionsApi';
-import { acceptRejectText, confirmationSmsText, customerText, isHomeCard, type BookingAcceptRequest, type CardsApi, type HomeCard, type HomePage } from '@/features/cards/api';
+import { acceptRejectText, confirmationSmsText, customerText, isChangeCancel, isHomeCard, type BookingAcceptRequest, type CardsApi, type HomeCard, type HomePage } from '@/features/cards/api';
 import { useCardsApi } from '@/features/cards/useCardsApi';
 import type { ContactsApi } from '@/features/contacts/api';
 import type { RevertApi } from '@/features/calendar/revert';
@@ -19,7 +19,8 @@ import { useRetryKey } from '@/lib/retryKey';
 import { useIsPhone } from '@/lib/useLayout';
 import { useLoad } from '@/lib/useLoad';
 import { cn } from '@/lib/utils';
-import { BookingInspector, HomeCardRow, type PendingAccept } from './BookingInspector';
+import { BookingInspector, HomeCardRow, whenText, type PendingAccept } from './BookingInspector';
+import { ChangeCancelInspector } from './ChangeCancelInspector';
 import { CancelSmsInspector, CancelSmsRow } from './CancelSmsInspector';
 import { FollowUpInspector } from './FollowUpInspector';
 import { InquiryInspector } from './InquiryInspector';
@@ -145,12 +146,23 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
   const [pendingAccepts, setPendingAccepts] = useState<Record<string, PendingAccept>>({});
   // 서버가 빈 칸을 다르게 봤을 때(422 BLANKS_UNCONFIRMED) 상세를 새로 열어 빈 칸 확인을 처음부터 다시 받는다.
   const [reask, setReask] = useState(0);
+  const [acceptErrors, setAcceptErrors] = useState<Record<string, { request: BookingAcceptRequest; sourceVersion: number; error: HttpError }>>({});
+  const activeAccepts = useRef(new Set<string>());
+  const errorEntry = card && isHomeCard(card) ? acceptErrors[card.id] : undefined;
+  const cardError = errorEntry && (errorEntry.sourceVersion === homeVersion || errorEntry.request.cardVersion === homeVersion || errorEntry.error.details.cardVersion === homeVersion)
+    ? errorEntry : undefined;
+  const clearAcceptError = (id: string) => setAcceptErrors((all) => {
+    const next = { ...all };
+    delete next[id];
+    return next;
+  });
   const orphans = Object.values(pendingAccepts).filter((entry) => entry.unknown && !cards.some(({ id }) => id === entry.cardId));
   const refreshList = () => { if (isLoading() || more.current) refreshAfter.current = true; else reload(); };
   // 예약 카드 수락에 성공하면 "최근 등록한 예약" 띠도 바로 다시 읽는다(설계 24 §8-1, 10초를 기다리지 않게).
   const [accepted, setAccepted] = useState(0);
   async function sendAccept(entry: PendingAccept) {
-    if (!cardsApi || entry.sending) return;
+    if (!cardsApi || entry.sending || activeAccepts.current.has(entry.cardId)) return;
+    activeAccepts.current.add(entry.cardId);
     const put = (next?: PendingAccept) => setPendingAccepts((all) => {
       const rest = { ...all };
       delete rest[entry.cardId];
@@ -162,9 +174,14 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
       const result = await cardsApi.accept(entry.cardId, entry.body, entry.key);
       put();
       setAccepted((n) => n + 1);
-      // 웹 수동 저장처럼 겹쳐도 넣고 알린다(rev.3.1 §4.2) — 원장이 수락한 것이므로 확인 카드로 되돌리지 않는다.
-      const overlap = result.warnings.length ? ` 겹치는 일정·시간 경고 ${result.warnings.length}건이 있어요.` : '';
-      notify({ text: `${entry.label} 예약을 넣었어요.${overlap}`, calendarDate: shopDate(Date.parse(result.startAt)), sub: confirmationSmsText(result.confirmationSms) });
+      clearAcceptError(entry.cardId);
+      setHidden((ids) => [...ids, entry.cardId]);
+      const overlap = result.kind !== 'booking_cancel' && result.warnings.length ? ` 겹치는 일정·시간 경고 ${result.warnings.length}건이 있어요.` : '';
+      const text = result.kind === 'booking_cancel' ? `${entry.label} 예약을 취소했어요.`
+        : result.kind === 'booking_change' ? `${entry.label} 예약을 변경했어요. ${whenText(result.previousStartAt)} → ${whenText(result.startAt)}.${overlap}`
+        : `${entry.label} 예약을 넣었어요.${overlap}`;
+      notify({ text, calendarDate: result.kind !== 'booking_cancel' ? shopDate(Date.parse(result.startAt)) : undefined,
+        sub: confirmationSmsText(result.confirmationSms) });
       close();
     } catch (error) {
       if (!(error instanceof HttpError) || error.status >= 500) {
@@ -173,6 +190,13 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
         return;
       }
       put();
+      if (error.code === 'TARGET_CHANGED' || error.code === 'TARGET_CANCELLED') {
+        setAcceptErrors((all) => ({ ...all, [entry.cardId]: { request: entry.body, error,
+          sourceVersion: all[entry.cardId]?.error.details.cardVersion === entry.body.cardVersion
+            ? all[entry.cardId]!.sourceVersion : entry.body.cardVersion } }));
+        if (error.code === 'TARGET_CHANGED' && typeof error.details.cardVersion !== 'number') refreshList();
+        return;
+      }
       if (error.code === 'VERSION_CONFLICT') {
         // 같은 카드를 열어 둔 채 다시 불러온다 — 상세는 카드 버전이 바뀌면 새로 열린다.
         notify({ alert: true, text: cardChangedMessage });
@@ -192,6 +216,8 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
         notify({ alert: true, text: error.code === 'CARD_EXPIRED' ? '시간이 지나 만료된 카드예요.' : '이미 처리됐거나 바뀐 카드예요.' });
         close();
       }
+    } finally {
+      activeAccepts.current.delete(entry.cardId);
     }
     refreshList();
   }
@@ -288,9 +314,9 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
   return (
     <div className="px-4 py-6 md:px-6">
       {unshown > 0 && (
-        <p role="status" className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line px-4 py-2 text-sm">
-          표시하지 못한 카드 {unshown}장이 있어요. 화면을 새로 고쳐 주세요.
-          <ActionButton variant="neutralWeak" size="small" onClick={() => window.location.reload()}>새로 고침</ActionButton>
+        // 새로 고쳐도 웹이 모르는 종류는 계속 못 그리므로 장수만 알린다(DEC-025).
+        <p role="status" className="mb-3 rounded-xl border border-line px-4 py-2 text-sm">
+          표시하지 못한 카드 {unshown}장이 있어요.
         </p>
       )}
       <UnreadContactsBanner api={contacts} />
@@ -363,6 +389,10 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
         {card && (card.kind === 'booking_registration'
             ? <BookingInspector key={`${card.id}:${card.cardVersion}:${reask}`} card={card} pending={pendingAccepts[card.id]} api={cardsApi!}
               onAccept={(body) => acceptCard(card, body)} onRetry={() => { const entry = pendingAccepts[card.id]; if (entry) void sendAccept(entry); }} onDismiss={() => dismissCard(card)} />
+            : isChangeCancel(card) ? <ChangeCancelInspector key={`${card.id}:${cardError?.sourceVersion ?? card.cardVersion}`}
+              card={card} api={cardsApi!} pending={pendingAccepts[card.id]} conflict={cardError}
+              onAccept={(body) => acceptCard(card, body)} onRetry={() => { const entry = pendingAccepts[card.id]; if (entry) void sendAccept(entry); }}
+              onDismiss={(cardVersion) => dismissCard({ ...card, cardVersion })} />
             : card.kind === 'booking_revert_sms' ? <CancelSmsInspector key={`${card.id}:${card.cardVersion}`} card={card}
               resolve={(key) => cardsApi!.resolveCancelSms!(card.id, card.cardVersion, key)} report={report} onDismiss={() => dismissCard(card)} />
             : card.kind === 'inquiry' ? <InquiryInspector key={`${card.id}:${card.cardVersion}`} card={card} onOpened={() => completeInquiry(card)} onDismiss={() => dismissCard(card)} />
@@ -579,7 +609,7 @@ function Inspector({ api, card: latestCard, report, onDismiss }: {
         <section className="border-t border-line pt-4" aria-label="사후 문자 미리 보기">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h3 className="font-bold">사후 문자 미리 보기</h3>
-            {quantityValid && preview?.messageType && <span className="text-sm tabular-nums text-brand-text">{preview.byteLength}바이트 · {preview.messageType}</span>}
+            {quantityValid && preview?.messageType && <span className="text-sm tabular-nums text-brand-text">{preview.byteLength}바이트 · {preview.messageType === 'LMS' ? '장문' : '단문'}</span>}
           </div>
           {state.status === 'error' ? <ErrorState title="문자를 불러오지 못했어요" onRetry={reload} />
             : current?.changed ? <ErrorState title={versionMessage} description="새로 불러온 뒤 다시 확인해 주세요." onRetry={() => report({ alert: true, text: versionMessage }, true)} />

@@ -70,10 +70,10 @@ before(async () => {
   await admin.connect();
   await database.onModuleInit();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'F02a shop'), ($2, 'F02a other shop')", shops);
-  await admin.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = ANY($1::uuid[])", [shops]);
+  await admin.query("UPDATE crm.shop SET owner_contact_phone = '01000000000' WHERE id = ANY($1::uuid[])", [shops]);
   await admin.query("INSERT INTO crm.menu (id, shop_id, name, default_price) VALUES ($1, $2, 'Synthetic menu', 30000)", [menu, shop]);
-  await admin.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'post_amount', '{오늘 차감 금액} / {지갑 잔액}')", [shop]);
-  await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shop, owner, otherShop, otherOwner]);
+  await admin.query("UPDATE crm.shop SET sms_templates = jsonb_set(sms_templates, '{post_amount,body}', to_jsonb('{오늘 차감 금액} / {지갑 잔액}'::text)) WHERE id = $1", [shop]);
+  await admin.query('INSERT INTO crm.shop_member (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shop, owner, otherShop, otherOwner]);
   class TestModule {}
   Module({ controllers: [WalletController, AppointmentM1Controller], providers: [DatabaseService, WalletService, AppointmentM1Service] })(TestModule);
   app = await NestFactory.create(TestModule, { logger: false });
@@ -89,8 +89,8 @@ after(async () => {
     await systemPool.end();
     // [다시 보내기] 카드가 원래 문자를 가리킨다(source_sms_id) — 카드를 먼저 지운다. 이 파일은 그 카드로 문자를 쌓지 않는다.
     await admin.query('DELETE FROM crm.action_cards WHERE shop_id = ANY($1) AND source_sms_id IS NOT NULL', [shops]);
-    const tables = ['sms_messages', 'action_logs', 'action_cards', 'wallet_entry_revision', 'wallet_entry', 'customer_pass', 'appointment_m1',
-      'customer', 'menu', 'sms_templates', 'shop_settings', 'idempotency_key', 'user_membership'];
+    const tables = ['sms_messages', 'event_log', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment',
+      'customer', 'menu', 'idempotency_key', 'shop_member'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
   } finally {
@@ -123,7 +123,7 @@ async function fixture({ phone = null, pass = false } = {}) {
   const cardId = randomUUID();
   await admin.query("INSERT INTO crm.customer (id, shop_id, name, phone, created_source) VALUES ($1, $2, 'Synthetic', $3, 'web_manual')",
     [customerId, shop, phone]);
-  await admin.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
+  await admin.query(`INSERT INTO crm.appointment (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
     VALUES ($1, $2, $3, $4, now() - interval '56 min', 60, 'web_manual')`, [appointmentId, shop, customerId, menu]);
   await database.withShop(shop, (tx) => wallet.recordManual(tx, shop, { customerId, unitType: 'amount', label: 'payment', value: 50000 }));
   const passId = pass ? (await database.withShop(shop, (tx) => wallet.issuePass(tx, shop,
@@ -175,7 +175,7 @@ test('선불금 완료 차감 취소: 같은 크기의 반대 거래 하나, 잔
   assert.deepEqual(await smsOf(card.appointmentId), [{ id: queued.id, status: 'cancelled', reason: 'deduction_cancelled' }]);
   const { rows: [after] } = await admin.query('SELECT * FROM crm.wallet_entry WHERE id = $1', [card.debitId]);
   assert.deepEqual(after, before, '원래 차감은 고치지 않는다');
-  const { rows: [appointment] } = await admin.query('SELECT status FROM crm.appointment_m1 WHERE id = $1', [card.appointmentId]);
+  const { rows: [appointment] } = await admin.query('SELECT status FROM crm.appointment WHERE id = $1', [card.appointmentId]);
   assert.equal(appointment.status, 'completed', '관리 완료는 그대로');
 
   const relisted = await call('GET', `/api/customers/${card.customerId}/wallet/entries?unitType=amount`);
@@ -184,7 +184,7 @@ test('선불금 완료 차감 취소: 같은 크기의 반대 거래 하나, 잔
   assert.equal(byId.get(walletEntry.id).reversesEntryId, card.debitId);
 
   const { rows } = await admin.query(`SELECT id, causation_id, event_type || ':' || result_code AS event
-    FROM crm.action_logs WHERE trace_id = $1 ORDER BY recorded_at, id`, [card.cardId]);
+    FROM crm.event_log WHERE trace_id = $1 ORDER BY recorded_at, id`, [card.cardId]);
   const label = new Map(rows.map(({ id, event }) => [id, event]));
   assert.deepEqual(rows.slice(-2).map(({ event, causation_id }) => [event, label.get(causation_id) ?? null]), [
     ['deduct_cancel:cancelled', 'completion_approval:approved'],
@@ -286,7 +286,7 @@ test('24시간 경계: 23시간 59분 전 차감은 취소되고, 24시간 1분 
 test('완료를 되돌린 뒤에도 취소되고, 다시 완료한 새 회차의 대기 사후 문자는 건드리지 않는다', async () => {
   const card = await approved({ phone: '01000000820' });
   const setStatus = async (status) => {
-    const { rows: [{ version }] } = await admin.query('SELECT version FROM crm.appointment_m1 WHERE id = $1', [card.appointmentId]);
+    const { rows: [{ version }] } = await admin.query('SELECT version FROM crm.appointment WHERE id = $1', [card.appointmentId]);
     const res = await call('PATCH', `/api/appointments/${card.appointmentId}`, { body: { version, status }, accept: 'application/json' });
     assert.equal(res.status, 200, JSON.stringify(res.body));
     return res.body;
@@ -294,7 +294,7 @@ test('완료를 되돌린 뒤에도 취소되고, 다시 완료한 새 회차의
   await setStatus('scheduled');
   const secondCard = randomUUID();
   await admin.query(`INSERT INTO crm.action_cards (id, shop_id, customer_id, appointment_id, appointment_version, cycle_seq, available_at, initial_deduction)
-    SELECT $1, shop_id, customer_id, id, version, cycle_seq, now(), $3 FROM crm.appointment_m1 WHERE id = $2`,
+    SELECT $1, shop_id, customer_id, id, version, cycle_seq, now(), $3 FROM crm.appointment WHERE id = $2`,
   [secondCard, card.appointmentId, { instrument: 'prepaid', quantity: 30000 }]);
   // 새 회차도 선불로 차감되게 잔액을 채운다(남은 20,000원으로는 수단 선택이 필요해진다).
   await database.withShop(shop, (tx) => wallet.recordManual(tx, shop, { customerId: card.customerId, unitType: 'amount', label: 'payment', value: 50000 }));
@@ -310,7 +310,7 @@ test('완료를 되돌린 뒤에도 취소되고, 다시 완료한 새 회차의
 test('차감취소 뒤 완료를 되돌리면 남은 차감 경고(LINKED_DEDUCTION_REMAINS)가 없다', async () => {
   const card = await approved();
   assert.equal((await cancel(card.debitId)).status, 201);
-  const { rows: [{ version }] } = await admin.query('SELECT version FROM crm.appointment_m1 WHERE id = $1', [card.appointmentId]);
+  const { rows: [{ version }] } = await admin.query('SELECT version FROM crm.appointment WHERE id = $1', [card.appointmentId]);
   const res = await call('PATCH', `/api/appointments/${card.appointmentId}`,
     { body: { version, status: 'scheduled' }, accept: 'application/json' });
   assert.equal(res.status, 200, JSON.stringify(res.body));
@@ -384,7 +384,7 @@ test('반대 거래를 넣은 뒤 사후 문자 취소가 실패하면 전체가
   }
   assert.equal((await admin.query('SELECT 1 FROM crm.wallet_entry WHERE reverses_entry_id = $1', [card.debitId])).rowCount, 0);
   assert.deepEqual((await smsOf(card.appointmentId)).map(({ status }) => status), ['queued']);
-  const { rows } = await admin.query("SELECT 1 FROM crm.action_logs WHERE trace_id = $1 AND event_type = 'deduct_cancel'", [card.cardId]);
+  const { rows } = await admin.query("SELECT 1 FROM crm.event_log WHERE trace_id = $1 AND event_type = 'deduct_cancel'", [card.cardId]);
   assert.equal(rows.length, 0);
   assert.equal((await cancel(card.debitId)).status, 201, '롤백됐으니 다시 취소할 수 있다');
 });
@@ -417,10 +417,10 @@ for (const [index, [name, change]] of EDITS.entries()) test(`D-151 ${name}: 밤�
   const res = await change(card);
   assert.deepEqual(res.body.data?.warnings, [{ code: 'POST_VISIT_CANCELLED', relatedIds: [queued.id] }], JSON.stringify(res.body));
   assert.deepEqual(await smsOf(card.appointmentId), [{ id: queued.id, status: 'cancelled', reason: 'deduction_cancelled' }]);
-  const { rows } = await admin.query('SELECT id, causation_id, event_type FROM crm.action_logs WHERE trace_id = $1 ORDER BY recorded_at, id', [card.cardId]);
+  const { rows } = await admin.query('SELECT id, causation_id, event_type FROM crm.event_log WHERE trace_id = $1 ORDER BY recorded_at, id', [card.cardId]);
   const cause = rows.find(({ id }) => id === rows.at(-1).causation_id)?.event_type;
   assert.deepEqual([rows.at(-1).event_type, cause], ['post_visit_cancel', name === '지움' ? 'wallet.entry_voided' : 'wallet.entry_edited']);
-  assert.equal((await admin.query("SELECT 1 FROM crm.action_logs WHERE trace_id = $1 AND event_type = 'deduct_cancel'", [card.cardId])).rowCount, 0);
+  assert.equal((await admin.query("SELECT 1 FROM crm.event_log WHERE trace_id = $1 AND event_type = 'deduct_cancel'", [card.cardId])).rowCount, 0);
 });
 
 test('D-156 메모만 고치기: 이력만 남기고 사후 문자는 그대로 나간다. 경고가 없고 24시간 차감취소도 된다. 그 뒤 금액을 고치면 막힌다', async () => {
@@ -429,7 +429,7 @@ test('D-156 메모만 고치기: 이력만 남기고 사후 문자는 그대로 
     const res = await patch(card, { memo: '합성 메모' });
     assert.deepEqual([res.body.data?.warnings, res.body.data?.walletEntry.cancellableUntil !== null], [[], true], JSON.stringify(res.body));
     assert.deepEqual((await smsOf(card.appointmentId)).map(({ status }) => status), ['queued']);
-    assert.equal((await admin.query('SELECT value_changed FROM crm.wallet_entry_revision WHERE entry_id = $1', [card.debitId])).rows[0].value_changed, false);
+    assert.equal((await admin.query("SELECT value_changed FROM crm.event_log WHERE event_type = 'wallet_revision' AND target_id = $1", [card.debitId])).rows[0].value_changed, false);
   }
   // 발송기(bv_system)도 메모만 고친 이력은 세지 않는다 — 문자가 나간다.
   await dispatchSmsForShop(systemDb, shop, async ({ id }) => ({ status: 'sent', providerId: `synthetic-${id}` }), { clock: () => daytimeLater, testRecipient: '01000009840' });

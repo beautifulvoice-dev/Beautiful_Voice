@@ -5,9 +5,11 @@ import type {
 import type { PoolClient } from 'pg';
 import { versionConflict } from '../appointments-m1/appointment-m1.service';
 import { ApiError } from '../common/api-error';
+import { recordCardOutcome, undoCardDismissal } from '../common/card-outcome';
 import { idempotentWrite, type WriteRequest, type WriteResponse } from '../common/idempotent-write';
 import { decodeCursor, parseLimit, toPage } from '../common/pagination';
 import { lockShopWrites } from '../common/shop-lock';
+import type { SourceChannel } from '../common/source-channel';
 import { initialDeduction } from '../completion/promotion';
 import { invalid, UUID } from '../customers/customer.service';
 import type { DatabaseService } from '../database.service';
@@ -16,15 +18,24 @@ import type { DatabaseService } from '../database.service';
  * S10 완료 카드 치우기(웹 [보류]·앱 좌 슬라이드 공용), 3초 실행 취소, 보류 목록, 다시 열기.
  * pending → dismissing(undo_until = 잠금 뒤 DB 시각 + 3초) → dismissed(user). 확정은 1분 틱(finalizeExpiredDismissals)이 하고,
  * 그 전에도 기한이 지난 dismissing은 보류로 취급한다(읽을 때 기한 해석, D3). 전이 규칙은 023 트리거가 한 번 더 막는다.
+ *
+ * A7 홈 카드(등록·문의·변경·취소)도 같은 치우기를 쓴다(058이 모든 종류에 열어 둠, AC-CRD-7). 원장이 누른 이유
+ * (already_handled·wrong_content·not_booking, #111-5)는 owner_dismiss_reason에, 결과(dismissed)는 치우기를 시작할 때 남기고
+ * 3초 안에 실행 취소하면 지운다(ST-M12-8). 보류 목록·다시 열기는 지금처럼 완료 카드만.
+ * ASSUMPTION: 이유는 홈 카드에서만 받고 빼도 된다(옛 화면). "이미 처리함 → 캘린더에 넣기"는 화면이 수락(sendConfirmation false)으로 한다.
  */
+const HOME_KINDS = ['booking_registration', 'inquiry', 'booking_change', 'booking_cancel'];
+const DISMISS_REASONS = ['already_handled', 'wrong_content', 'not_booking'] as const;
+type OwnerDismissReason = (typeof DISMISS_REASONS)[number];
 
 const ISO = `'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'`;
 const ORIGINAL_RANK = { pass: 1, prepaid: 2, skipped: 3 } as const;
 
 interface LockedCard {
-  id: string; status: string; dismissReason: string | null; version: number; expired: boolean | null;
-  customerId: string; appointmentId: string; cycleSeq: number;
+  id: string; kind: string; status: string; dismissReason: string | null; version: number; expired: boolean | null;
+  customerId: string; appointmentId: string; cycleSeq: number; contactId: string | null; contactChannel: SourceChannel | null;
 }
+const isHome = (card: LockedCard) => card.kind !== 'completion_cycle';
 
 export function dismiss(database: DatabaseService, shopId: string, cardId: string, request: WriteRequest, response: WriteResponse) {
   return idempotentWrite(database, shopId, request, response, 200, (client) => startDismissal(client, shopId, cardId, readDismiss(request.body)));
@@ -38,27 +49,37 @@ export function reopen(database: DatabaseService, shopId: string, cardId: string
   return idempotentWrite(database, shopId, request, response, 200, (client) => reopenDismissed(client, shopId, cardId, readCardVersion(request.body)));
 }
 
-export async function startDismissal(client: PoolClient, shopId: string, cardId: string, request: DismissRequest): Promise<DismissingResult> {
-  const card = await lockCard(client, shopId, cardId);
+export async function startDismissal(
+  client: PoolClient, shopId: string, cardId: string, request: DismissRequest & { reason?: OwnerDismissReason },
+): Promise<DismissingResult> {
+  const card = await lockCard(client, shopId, cardId, true);
   if (card.version !== request.cardVersion) throw versionConflict(card.version);
   if (card.status !== 'pending') throw invalidTransition('NOT_PENDING');
+  if (request.reason !== undefined && !isHome(card)) throw invalid([{ field: 'reason', code: 'NOT_ALLOWED' }]);
   const { rows: [updated] } = await client.query<{ cardVersion: number; undoUntil: string }>(`
-    UPDATE crm.action_cards SET status = 'dismissing', undo_until = clock_timestamp() + interval '3 seconds'
+    UPDATE crm.action_cards SET status = 'dismissing', undo_until = clock_timestamp() + interval '3 seconds', owner_dismiss_reason = $3
      WHERE shop_id = $1 AND id = $2 AND status = 'pending'
-    RETURNING version AS "cardVersion", to_char(undo_until AT TIME ZONE 'UTC', ${ISO}) AS "undoUntil"`, [shopId, card.id]);
+    RETURNING version AS "cardVersion", to_char(undo_until AT TIME ZONE 'UTC', ${ISO}) AS "undoUntil"`, [shopId, card.id, request.reason ?? null]);
+  if (isHome(card)) {
+    await recordCardOutcome(client, shopId, {
+      cardId: card.id, cardKind: card.kind === 'booking_registration' ? 'booking' : card.kind as 'inquiry' | 'booking_change' | 'booking_cancel',
+      outcome: 'dismissed', actor: 'owner',
+      ...(card.contactId === null || card.contactChannel === null ? {} : { contactId: card.contactId, channel: card.contactChannel }),
+    });
+  }
   await log(client, shopId, card.id, 'started');
   return { status: 'dismissing', undoUntil: updated!.undoUntil, cardVersion: updated!.cardVersion };
 }
 
 export async function undoDismissal(client: PoolClient, shopId: string, cardId: string, request: CardVersionRequest): Promise<UndismissResult> {
-  const card = await lockCard(client, shopId, cardId);
+  const card = await lockCard(client, shopId, cardId, true);
   if (isSameDismissal(card, request.cardVersion) && (card.status === 'dismissed' || card.expired)) throw undoExpired();
   if (card.version !== request.cardVersion) throw versionConflict(card.version);
   if (card.status !== 'dismissing') throw invalidTransition('NOT_DISMISSED');
   let updated: { cardVersion: number } | undefined;
   try {
     ({ rows: [updated] } = await client.query<{ cardVersion: number }>(`
-      UPDATE crm.action_cards SET status = 'pending', undo_until = NULL
+      UPDATE crm.action_cards SET status = 'pending', undo_until = NULL, owner_dismiss_reason = NULL
        WHERE shop_id = $1 AND id = $2 AND status = 'dismissing' AND undo_until >= clock_timestamp()
       RETURNING version AS "cardVersion"`, [shopId, card.id]));
   } catch (error) {
@@ -67,6 +88,7 @@ export async function undoDismissal(client: PoolClient, shopId: string, cardId: 
     throw error;
   }
   if (!updated) throw undoExpired();
+  if (isHome(card)) await undoCardDismissal(client, shopId, card.id);
   await log(client, shopId, card.id, 'undone');
   return { status: 'pending', cardVersion: updated.cardVersion };
 }
@@ -79,7 +101,7 @@ export async function reopenDismissed(client: PoolClient, shopId: string, cardId
 
   const { rows: [appointment] } = await client.query<{ version: number; menuId: string | null; reopenable: boolean }>(`
     SELECT version, menu_id AS "menuId", (status = 'scheduled' AND customer_id = $3 AND cycle_seq = $4) AS reopenable
-      FROM crm.appointment_m1 WHERE shop_id = $1 AND id = $2 FOR UPDATE`, [shopId, card.appointmentId, card.customerId, card.cycleSeq]);
+      FROM crm.appointment WHERE shop_id = $1 AND id = $2 FOR UPDATE`, [shopId, card.appointmentId, card.customerId, card.cycleSeq]);
   if (!appointment?.reopenable) throw invalidTransition('APPOINTMENT_NOT_SCHEDULED');
   const { rows: [active] } = await client.query(`
     SELECT 1 FROM crm.action_cards WHERE shop_id = $1 AND appointment_id = $2 AND kind = 'completion_cycle'
@@ -125,7 +147,7 @@ export async function listDismissedCompletions(
       to_char(c.appointment_start_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "appointmentStartAt"
     FROM crm.action_cards c
     JOIN crm.customer u ON u.shop_id = c.shop_id AND u.id = c.customer_id
-    JOIN crm.appointment_m1 a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
+    JOIN crm.appointment a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
     WHERE c.shop_id = $1 AND c.kind = 'completion_cycle'
       AND ((c.status = 'dismissed' AND c.dismiss_reason = 'user') OR (c.status = 'dismissing' AND c.undo_until < clock_timestamp()))
       AND ($2::timestamptz IS NULL OR (coalesce(c.resolved_at, c.undo_until) < $2
@@ -143,13 +165,17 @@ function readDismissedCursor(raw: string | string[] | undefined) {
   throw new ApiError(400, 'INVALID_CURSOR', 'cursor is invalid');
 }
 
-async function lockCard(client: PoolClient, shopId: string, cardId: string): Promise<LockedCard> {
+/** home: 치우기·실행 취소는 홈 카드도 받는다(A7). 보류 목록·다시 열기는 완료 카드만. */
+async function lockCard(client: PoolClient, shopId: string, cardId: string, home = false): Promise<LockedCard> {
   if (!UUID.test(cardId) || cardId.length !== 36) throw cardNotFound();
   await lockShopWrites(client, shopId);
   const { rows: [card] } = await client.query<LockedCard>(`
-    SELECT id, status, dismiss_reason AS "dismissReason", version, undo_until < clock_timestamp() AS expired,
-      customer_id AS "customerId", appointment_id AS "appointmentId", cycle_seq AS "cycleSeq"
-      FROM crm.action_cards WHERE shop_id = $1 AND id = $2 AND kind = 'completion_cycle' FOR UPDATE`, [shopId, cardId]);
+    SELECT a.id, a.kind, a.status, a.dismiss_reason AS "dismissReason", a.version, a.undo_until < clock_timestamp() AS expired,
+      a.customer_id AS "customerId", a.appointment_id AS "appointmentId", a.cycle_seq AS "cycleSeq",
+      a.contact_id AS "contactId", (SELECT c.channel FROM crm.inbound_contact c WHERE c.shop_id = a.shop_id AND c.id = a.contact_id) AS "contactChannel"
+      FROM crm.action_cards a
+     WHERE a.shop_id = $1 AND a.id = $2 AND (a.kind = 'completion_cycle' OR ($3 AND a.kind = ANY($4::text[]))) FOR UPDATE OF a`,
+  [shopId, cardId, home, HOME_KINDS]);
   if (!card) throw cardNotFound();
   return card;
 }
@@ -168,17 +194,20 @@ async function readPendingCard(client: PoolClient, shopId: string, cardId: strin
       c.initial_deduction AS "initialDeduction"
     FROM crm.action_cards c
     JOIN crm.customer u ON u.shop_id = c.shop_id AND u.id = c.customer_id
-    JOIN crm.appointment_m1 a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
+    JOIN crm.appointment a ON a.shop_id = c.shop_id AND a.id = c.appointment_id
     WHERE c.shop_id = $1 AND c.id = $2`, [shopId, cardId]);
   const { initialDeduction: { instrument, quantity, passId }, ...card } = row!;
   return { ...card, kind: 'completion_cycle', status: 'pending', warnings: [],
     deduction: { instrument, quantity, rank: ORIGINAL_RANK[instrument], ...(passId && { passId }) } };
 }
 
-function readDismiss(input: unknown): DismissRequest {
-  const body = readBody(input, ['mode', 'cardVersion']);
+function readDismiss(input: unknown): DismissRequest & { reason?: OwnerDismissReason } {
+  const body = readBody(input, ['mode', 'cardVersion', 'reason']);
   if (body.mode !== 'soft') throw invalid([{ field: 'mode', code: 'INVALID_VALUE' }]);
-  return { mode: 'soft', cardVersion: readVersion(body.cardVersion) };
+  if (body.reason !== undefined && !DISMISS_REASONS.includes(body.reason as OwnerDismissReason)) {
+    throw invalid([{ field: 'reason', code: 'INVALID_VALUE' }]);
+  }
+  return { mode: 'soft', cardVersion: readVersion(body.cardVersion), ...(body.reason !== undefined && { reason: body.reason as OwnerDismissReason }) };
 }
 
 function readCardVersion(input: unknown): CardVersionRequest {
@@ -198,11 +227,11 @@ function readVersion(value: unknown): number {
 }
 
 async function log(client: PoolClient, shopId: string, cardId: string, result: 'started' | 'undone' | 'finalized' | 'reopened') {
-  await client.query("INSERT INTO crm.action_logs (shop_id, trace_id, event_type, result_code) VALUES ($1, $2, 'completion_dismiss', $3)",
+  await client.query("INSERT INTO crm.event_log (shop_id, trace_id, event_type, result_code) VALUES ($1, $2, 'completion_dismiss', $3)",
     [shopId, cardId, result]);
 }
 
-function cardNotFound() { return new ApiError(404, 'NOT_FOUND', '완료 카드를 찾을 수 없습니다.'); }
+function cardNotFound() { return new ApiError(404, 'NOT_FOUND', '카드를 찾을 수 없습니다.'); }
 function undoExpired() { return new ApiError(409, 'UNDO_EXPIRED', '이미 치웠어요'); }
 function invalidTransition(reason: 'NOT_PENDING' | 'NOT_DISMISSED' | 'APPOINTMENT_NOT_SCHEDULED' | 'ACTIVE_CARD_EXISTS') {
   return new ApiError(409, 'INVALID_TRANSITION', '현재 상태에서는 할 수 없습니다. 목록을 새로 불러와 주세요.', reason === 'NOT_PENDING' ? {} : { reason });

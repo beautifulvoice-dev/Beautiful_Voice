@@ -28,10 +28,9 @@ before(async () => {
   await admin.connect();
   await database.onModuleInit();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'S2-14 shop'), ($2, 'S2-14 other shop')", shops);
-  await admin.query("UPDATE crm.shop_settings SET owner_contact_phone = '01000000000' WHERE shop_id = ANY($1::uuid[])", [shops]);
+  await admin.query("UPDATE crm.shop SET owner_contact_phone = '01000000000' WHERE id = ANY($1::uuid[])", [shops]);
   await admin.query("INSERT INTO crm.menu (id, shop_id, name, default_price) VALUES ($1, $2, 'Synthetic menu', 30000)", [menu, shop]);
-  await admin.query("INSERT INTO crm.sms_templates (shop_id, template_key, body) VALUES ($1, 'post_amount', '{오늘 차감 금액} / {지갑 잔액}')", [shop]);
-  await admin.query("INSERT INTO crm.shop_settings (shop_id) VALUES ($1) ON CONFLICT DO NOTHING", [shop]);
+  await admin.query("UPDATE crm.shop SET sms_templates = jsonb_set(sms_templates, '{post_amount,body}', to_jsonb('{오늘 차감 금액} / {지갑 잔액}'::text)) WHERE id = $1", [shop]);
 });
 
 after(async () => {
@@ -46,8 +45,8 @@ after(async () => {
         AND m.action_card_id IN (SELECT id FROM crm.action_cards WHERE source_sms_id IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM crm.action_cards r WHERE r.source_sms_id = m.id)`, [shops]);
     }
-    const tables = ['sms_messages', 'action_logs', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment_m1',
-      'customer', 'menu', 'sms_templates', 'shop_settings', 'idempotency_key'];
+    const tables = ['sms_messages', 'event_log', 'action_cards', 'wallet_entry', 'customer_pass', 'appointment',
+      'customer', 'menu', 'idempotency_key'];
     for (const table of tables) await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
   } finally {
@@ -66,7 +65,7 @@ async function fixture(phone = null, quantity = 30000) {
   const customerId = await customer(phone);
   const appointmentId = randomUUID();
   const cardId = randomUUID();
-  await admin.query(`INSERT INTO crm.appointment_m1 (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
+  await admin.query(`INSERT INTO crm.appointment (id, shop_id, customer_id, menu_id, start_at, duration_min, created_source)
     VALUES ($1, $2, $3, $4, now() - interval '56 min', 60, 'web_manual')`, [appointmentId, shop, customerId, menu]);
   await admin.query(`INSERT INTO crm.action_cards (id, shop_id, customer_id, appointment_id, appointment_version, available_at, initial_deduction)
     VALUES ($1, $2, $3, $4, 1, now(), $5)`, [cardId, shop, customerId, appointmentId, { instrument: 'prepaid', quantity }]);
@@ -167,7 +166,7 @@ test('[다시 보내기]는 번호를 받지 않고(422), 완료를 되돌렸으
   await assert.rejects(fillIn(item.id, { customerPhone: '01000000333' }), { status: 422 });
 
   const reverted = await approvedWithQueuedSms('01000000334');
-  await admin.query("UPDATE crm.appointment_m1 SET status = 'scheduled', cycle_seq = cycle_seq + 1 WHERE id = $1", [reverted.appointmentId]);
+  await admin.query("UPDATE crm.appointment SET status = 'scheduled', cycle_seq = cycle_seq + 1 WHERE id = $1", [reverted.appointmentId]);
   await changePhone(reverted.customerId, '01000000335');
   assert.deepEqual(await cardsOf(reverted.customerId), []);
 });
@@ -235,7 +234,7 @@ test('발송 중(sending)인 사후 문자는 번호를 바꿔도 취소하지 �
 // BEA-218: 문자·카드 변경도 원래 완료 카드의 trace에 인과(causation)로 이어진다.
 async function traceAfterQueue(traceId) {
   const { rows } = await admin.query(`SELECT id, causation_id, event_type || ':' || result_code AS event
-    FROM crm.action_logs WHERE trace_id = $1 ORDER BY recorded_at, id`, [traceId]);
+    FROM crm.event_log WHERE trace_id = $1 ORDER BY recorded_at, id`, [traceId]);
   const label = new Map(rows.map(({ id, event }) => [id, event]));
   const start = rows.findIndex(({ event }) => event === 'post_visit_queue:queued');
   return rows.slice(start).map(({ event, causation_id }) => [event, label.get(causation_id) ?? null]);

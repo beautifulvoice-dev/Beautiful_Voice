@@ -60,6 +60,32 @@ export interface OwnerLogoutResponse {
   revokedAll: boolean;
 }
 
+/** POST /api/auth/app-pairing-codes — 웹 원장이 만드는 앱 연결 코드(숫자 8자리, 10분, 한 번). */
+export interface AppPairingCode {
+  code: string;
+  expiresAt: string;
+}
+export type AppPairingCodeResponse = JsonSuccess<{ appPairingCode: AppPairingCode }>;
+
+/** POST /api/auth/app-sessions 본문. 로그인 전 요청이라 Bearer가 없다. */
+export interface AppSessionRequest {
+  code: string;
+  /** 앱이 설치 때 만든 난수. 다시 깔면 새 값이다. */
+  installId: string;
+  edition: 'full' | 'play' | 'mini';
+  appVersion: string;
+  versionCode: number;
+  osRelease?: string | null;
+}
+
+/** token은 앱만 갖는다. 쓸 때마다 마지막 사용 뒤 90일로 늘어난다(D-134·D-141). 매장 이름은 GET /api/shop. */
+export interface AppSession {
+  token: string;
+  expiresAt: string;
+  deviceId: string;
+}
+export type AppSessionResponse = JsonSuccess<{ appSession: AppSession }>;
+
 export interface OwnerShopResponse {
   id: string;
   name: string;
@@ -71,3 +97,5 @@ export * from './wallet';
 export * from './sms';
 export * from './imports';
 export * from './contact-imports';
+export * from './ledger-import';
+export * from './app-uplink';

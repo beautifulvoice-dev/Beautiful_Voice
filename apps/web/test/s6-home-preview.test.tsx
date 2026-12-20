@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { createMockActions } from '@/features/actions/mockApi';
 import type { HomePage } from '@/features/cards/api';
-import { HttpError } from '@/lib/http';
+import { HttpError, NetworkError } from '@/lib/http';
 import { CompletionHomePreview } from '@/pages/home/CompletionHomePreview';
 import { setTestWidth } from './setup';
 
@@ -335,7 +335,7 @@ describe('S6-12 보완 카드·홈 표시(QA#9·10·15·17·18)', () => {
     expect(await within(panel).findByRole('alert')).toHaveTextContent('다른 고객이 쓰는 번호예요');
   });
 
-  it('[다시 보내기]는 승인한 문자와 새 번호(하이픈)를 보여 주고, 병합 선택 카드는 안내만 한다', async () => {
+  it('[다시 보내기]는 승인한 문자와 새 번호(하이픈)를 보여 주고, 병합 선택 카드는 합치기 버튼을 준다', async () => {
     render(<CompletionHomePreview api={createMockActions()} />);
     const user = await open('고객H');
     let panel = screen.getByRole('complementary', { name: '보완 카드 상세' });
@@ -345,7 +345,78 @@ describe('S6-12 보완 카드·홈 표시(QA#9·10·15·17·18)', () => {
     await user.click(screen.getByRole('button', { name: /고객I/ }));
     panel = screen.getByRole('complementary', { name: '보완 카드 상세' });
     expect(panel).toHaveTextContent('고객J(010-0000-0043) 고객과 번호가 같아요.');
-    expect(within(panel).queryByRole('button')).not.toBeInTheDocument();
+    expect(within(panel).getByRole('button', { name: '고객J 님과 합치기' })).toBeEnabled();
+  });
+
+  it('병합 선택 카드에서 확인 뒤 합치면 카드가 닫히고 알린다 — 되돌릴 수 없다고 먼저 묻는다(정본 M6-R10)', async () => {
+    const api = createMockActions();
+    const merge = vi.spyOn(api, 'mergeCustomers');
+    render(<CompletionHomePreview api={api} />);
+    const user = await open('고객I');
+    await user.click(screen.getByRole('button', { name: '고객J 님과 합치기' }));
+    const dialog = await screen.findByRole('alertdialog', { name: '고객J(010-0000-0043) 고객과 합칠까요?' });
+    expect(dialog).toHaveTextContent('되돌릴 수 없어요.');
+    await user.click(within(dialog).getByRole('button', { name: '합치기' }));
+    expect(await screen.findByText('고객J 님으로 합쳤어요. 완료 카드는 고객J 님 이름으로 다시 보여요.')).toBeInTheDocument();
+    expect(merge).toHaveBeenCalledTimes(1);
+    expect(merge.mock.calls[0]![0]).toMatchObject({ kind: 'choice', category: 'merge_customers' });
+    await waitFor(() => expect(screen.queryByRole('button', { name: /고객I/ })).toBeNull());
+  });
+
+  it('카드가 생긴 뒤 고객이 바뀌었으면(TARGET_CHANGED) 합치지 않았다고 알리고 카드를 닫는다', async () => {
+    const api = createMockActions();
+    vi.spyOn(api, 'mergeCustomers').mockRejectedValue(new HttpError(409, 'TARGET_CHANGED'));
+    render(<CompletionHomePreview api={api} />);
+    const user = await open('고객I');
+    await user.click(screen.getByRole('button', { name: '고객J 님과 합치기' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '합치기' }));
+    expect(await screen.findByText('카드가 생긴 뒤 고객 정보가 바뀌어 합치지 않았어요. 고객 화면에서 확인해 주세요.')).toBeInTheDocument();
+  });
+
+  it('응답을 못 받고 다시 합치면 같은 version·같은 키로 보낸다 — 남는 고객 version은 처음 한 번만 읽는다(#291 리뷰)', async () => {
+    const api = createMockActions();
+    const readVersion = vi.spyOn(api, 'mergeTargetVersion').mockResolvedValueOnce(5).mockResolvedValue(6);
+    const merge = vi.spyOn(api, 'mergeCustomers').mockRejectedValueOnce(new NetworkError());
+    render(<CompletionHomePreview api={api} />);
+    const user = await open('고객I');
+    await user.click(screen.getByRole('button', { name: '고객J 님과 합치기' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '합치기' }));
+    expect(await screen.findByText('합친 결과를 확인하지 못했어요. 다시 눌러 주세요.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '고객J 님과 합치기' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '합치기' }));
+    expect(await screen.findByText('고객J 님으로 합쳤어요. 완료 카드는 고객J 님 이름으로 다시 보여요.')).toBeInTheDocument();
+    expect(readVersion).toHaveBeenCalledTimes(1);
+    expect(merge).toHaveBeenCalledTimes(2);
+    expect(merge.mock.calls[1]![1]).toBe(5);
+    expect(merge.mock.calls[1]![2]).toBe(merge.mock.calls[0]![2]);
+  });
+
+  it('카드가 이미 닫혔으면(INVALID_TRANSITION) 알리고 카드를 닫는다', async () => {
+    const api = createMockActions();
+    // 다른 곳에서 이미 처리돼 서버에선 카드가 닫혔다 → 목록을 다시 받으면 없다
+    const closeElsewhere = api.mergeCustomers.bind(api);
+    vi.spyOn(api, 'mergeCustomers').mockImplementation(async (...args) => {
+      await closeElsewhere(...args);
+      throw new HttpError(409, 'INVALID_TRANSITION');
+    });
+    render(<CompletionHomePreview api={api} />);
+    const user = await open('고객I');
+    await user.click(screen.getByRole('button', { name: '고객J 님과 합치기' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '합치기' }));
+    expect(await screen.findByText('이미 처리된 카드예요. 목록을 새로 불러왔어요.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('button', { name: /고객I/ })).toBeNull());
+  });
+
+  it('남는 고객 version을 읽지 못하면 확인 창 없이 불러오기 실패로 알린다', async () => {
+    const api = createMockActions();
+    vi.spyOn(api, 'mergeTargetVersion').mockRejectedValue(new NetworkError());
+    const merge = vi.spyOn(api, 'mergeCustomers');
+    render(<CompletionHomePreview api={api} />);
+    const user = await open('고객I');
+    await user.click(screen.getByRole('button', { name: '고객J 님과 합치기' }));
+    expect(await screen.findByText('합칠 고객을 불러오지 못했어요. 다시 시도해 주세요.')).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(merge).not.toHaveBeenCalled();
   });
 
   it('승인 전 카드는 "수락하면 관리 완료"로 쓰고 번호는 하이픈으로 보인다', async () => {

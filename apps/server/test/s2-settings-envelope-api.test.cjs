@@ -29,7 +29,7 @@ before(async () => {
   Object.assign(process.env, env);
   await admin.connect();
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, 'Synthetic Settings A'), ($2, 'Synthetic Settings B')", [shopA, shopB]);
-  await admin.query('INSERT INTO crm.user_membership (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
+  await admin.query('INSERT INTO crm.shop_member (shop_id, user_id) VALUES ($1, $2), ($3, $4)', [shopA, userA, shopB, userB]);
   class TestModule {}
   Module({ controllers: [SettingsController, CatalogController], providers: [DatabaseService, SettingsService, CatalogService] })(TestModule);
   app = await NestFactory.create(TestModule, { logger: false });
@@ -41,7 +41,7 @@ before(async () => {
 after(async () => {
   await app?.close();
   try {
-    for (const table of ['idempotency_key', 'shop_closure', 'shop_settings', 'menu', 'staff', 'user_membership']) {
+    for (const table of ['idempotency_key', 'shop_closure', 'menu', 'staff', 'shop_member']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id IN ($1, $2)`, [shopA, shopB]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id IN ($1, $2)', [shopA, shopB]);
@@ -104,9 +104,9 @@ test('E1: 설정 6개는 세션 주소에서 공통 표현을 고르면 200을 �
   assert.deepEqual(assertEnvelope(await call('PUT', `${S}/shop-info`, { body: INFO }), 200, ['shopInfo']).shopInfo, { ...INFO, ownerContactPhone: null });
   assert.deepEqual(assertEnvelope(await call('GET', `${S}/shop-info`), 200, ['shopInfo']).shopInfo, { ...INFO, ownerContactPhone: null });
 
-  const rules = assertEnvelope(await call('PUT', `${S}/appointment-rules`, { body: { requireStaffSelection: true } }), 200, ['requireStaffSelection']);
+  const rules = assertEnvelope(await call('PUT', `${S}/appointment-rules`, { body: { requireStaffSelection: true } }), 200, ['requireStaffSelection', 'ledgerMoveUntil']);
   assert.equal(rules.requireStaffSelection, true);
-  assert.deepEqual(assertEnvelope(await call('GET', `${S}/appointment-rules`), 200, ['requireStaffSelection']), { requireStaffSelection: true });
+  assert.deepEqual(assertEnvelope(await call('GET', `${S}/appointment-rules`), 200, ['requireStaffSelection', 'ledgerMoveUntil']), { requireStaffSelection: true, ledgerMoveUntil: null });
 });
 
 test('E2: Accept가 application/json이면 지금 모양 그대로이고, 앱 Bearer도 같은 값이다', async () => {

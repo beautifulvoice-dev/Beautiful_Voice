@@ -10,7 +10,10 @@ export const KIND_CLASS = {
   closed: 'bg-cal-closed',
 } as const;
 
-export function cleanupClass(status: AppointmentStatus): string {
+export function cleanupClass(status: AppointmentStatus, overlap = false): string {
+  if (overlap || status === 'no_show') {
+    return 'bg-[repeating-linear-gradient(135deg,var(--cal-noshow)_0_4px,color-mix(in_srgb,var(--cal-overlap)_19%,var(--cal-noshow))_4px_6px)] text-cal-noshow-text';
+  }
   return status === 'completed'
     ? 'bg-[repeating-linear-gradient(135deg,var(--cal-done)_0_4px,color-mix(in_srgb,var(--cal-done-text)_18%,var(--cal-done))_4px_6px)] text-cal-done-text'
     : KIND_CLASS.cleanup + ' text-cal-appt-text';
@@ -22,8 +25,16 @@ export const STATUS_CLASS: Partial<Record<AppointmentStatus, string>> = {
   no_show: 'bg-cal-noshow text-cal-noshow-text',
 };
 
-/** 겹침 배지와 함께 쓰는 옅은 붉은 음영. 카드 안쪽에만 적용한다. */
-export const OVERLAP_CLASS = 'bg-paper shadow-[inset_0_0_10px_color-mix(in_srgb,var(--cal-overlap)_20%,transparent)]';
+/** 한 테두리를 본문과 정리 띠 위에 그려 모서리와 호버 색이 한 번에 바뀌게 한다. */
+export const CARD_FRAME = 'overflow-hidden rounded-lg after:pointer-events-none after:absolute after:inset-0 after:z-[3] after:rounded-[inherit] after:shadow-[inset_0_0_0_var(--calendar-card-line-width,1px)_var(--calendar-card-line),inset_0_0_12px_var(--calendar-card-glow,transparent)] motion-safe:after:transition-shadow focus-visible:[--calendar-card-line-width:2px] has-[:focus-visible]:[--calendar-card-line-width:2px]';
+
+export const CARD_FRAME_BRAND = '[--calendar-card-line:color-mix(in_srgb,var(--brand)_24%,transparent)] hover:[--calendar-card-line:color-mix(in_srgb,var(--brand)_68%,transparent)] focus-within:[--calendar-card-line:var(--brand)] data-[active=true]:[--calendar-card-line:var(--brand)]';
+
+export const CARD_FRAME_NEUTRAL = '[--calendar-card-line:color-mix(in_srgb,var(--cal-done-text)_32%,transparent)] hover:[--calendar-card-line:color-mix(in_srgb,var(--cal-done-text)_70%,transparent)] focus-within:[--calendar-card-line:var(--cal-done-text)] data-[active=true]:[--calendar-card-line:var(--cal-done-text)]';
+
+export const CARD_FRAME_CRITICAL = '[--calendar-card-line:color-mix(in_srgb,var(--cal-overlap)_28%,transparent)] [--calendar-card-glow:color-mix(in_srgb,var(--cal-overlap)_13%,transparent)] hover:[--calendar-card-glow:color-mix(in_srgb,var(--cal-overlap)_28%,transparent)] focus-within:[--calendar-card-line:var(--cal-overlap)] data-[active=true]:[--calendar-card-line:var(--cal-overlap)]';
+
+export const OVERLAP_CLASS = 'bg-[color-mix(in_srgb,var(--cal-overlap)_6%,var(--paper))]';
 
 /** 상태 배지 톤(설계서 §7·§9.3: positive = 됐다 → 완료, critical = 노쇼). 캡처의 회색과 다르면 설계서를 따른다(11/21 옵마). 칸 바탕의 옅은 완료 색은 캡처대로. */
 export const STATUS_TONE: Partial<Record<AppointmentStatus, 'positive' | 'critical'>> = {
