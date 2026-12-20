@@ -8,6 +8,8 @@ import { channelText, confirmationSmsText, customerText, type BookingAcceptReque
 import { HttpError, isRecord } from '@/lib/http';
 import { useIsPhone } from '@/lib/useLayout';
 import { CustomerDeclinedBadge, MenuPick, whenText, type PendingAccept } from './BookingInspector';
+import type { DismissReason } from '@/features/cards/api';
+import { DismissCardButton } from './DismissCardButton';
 
 function conflictTarget(value: unknown): CardTarget | undefined {
   if (isRecord(value) && typeof value.appointmentId === 'string' && typeof value.version === 'number' &&
@@ -28,7 +30,7 @@ export function ChangeCancelInspector({ card, api, pending, conflict, onAccept, 
   conflict?: { request: BookingAcceptRequest; error: HttpError };
   onAccept: (body: BookingAcceptRequest) => void;
   onRetry: () => void;
-  onDismiss: (version: number) => void;
+  onDismiss: (version: number, reason?: DismissReason) => void;
 }) {
   const panel = useRef<HTMLElement>(null);
   useEffect(() => { panel.current?.focus(); }, []);
@@ -165,7 +167,7 @@ export function ChangeCancelInspector({ card, api, pending, conflict, onAccept, 
           : <div className="grid gap-2">
             {!cancelled && !needsDismiss && <ActionButton variant="brandSolid" size="large" disabled={!canAccept} loading={pending?.sending}
               onClick={() => canAccept && onAccept(request)}>{canReaccept ? '다시 수락' : '수락'}</ActionButton>}
-            {!pending && <ActionButton variant="ghost" size="medium" onClick={() => onDismiss(cardVersion)}>치우기</ActionButton>}
+            {!pending && <DismissCardButton onDismiss={(reason) => onDismiss(cardVersion, reason)} />}
           </div>}
       </div>
     </aside>

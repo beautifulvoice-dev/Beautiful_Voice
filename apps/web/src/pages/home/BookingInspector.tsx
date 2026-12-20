@@ -11,6 +11,8 @@ import { appointmentStartTimes, shopDate, shopTime } from '@/features/calendar/m
 import { formatPhone } from '@/features/customers/model';
 import { useIsPhone } from '@/lib/useLayout';
 import { useLoad } from '@/lib/useLoad';
+import type { DismissReason } from '@/features/cards/api';
+import { DismissCardButton } from './DismissCardButton';
 
 export const when = new Intl.DateTimeFormat('ko-KR', {
   timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit',
@@ -93,7 +95,7 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
   onAccept: (body: BookingAcceptRequest) => void;
   onRetry: () => void;
   /** [치우기] — 3초 실행 취소는 홈이 맡는다(S3-R3). 보내는 중이거나 결과를 모르는 수락이 있으면 숨긴다. */
-  onDismiss: () => void;
+  onDismiss: (reason?: DismissReason) => void;
 }) {
   const phoneLayout = useIsPhone();
   const panel = useRef<HTMLElement>(null);
@@ -275,7 +277,7 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
           <div className="grid gap-2">
             <ActionButton variant="brandSolid" size="large" className="w-full rounded-lg" disabled={!canAccept} loading={pending?.sending}
               onClick={() => canAccept && onAccept({ cardVersion: card.cardVersion, changes, ...(need.length ? { clearedBlanks: need } : {}), ...(nameCheck ? { nameCheck } : {}) })}>수락</ActionButton>
-            {!pending && <ActionButton variant="ghost" size="medium" className="w-full" onClick={onDismiss}>치우기</ActionButton>}
+            {!pending && <DismissCardButton onDismiss={onDismiss} />}
           </div>
         )}
       </div>
