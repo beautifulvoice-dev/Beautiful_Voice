@@ -83,7 +83,8 @@ export function DateField({
       </Popover.Trigger>
       {open && (
         <Popover.Positioner container={popoverContainer}>
-          <Popover.Content className="max-h-[var(--seed-popover-available-height)] w-[320px] max-w-[calc(100vw-32px)] overflow-y-auto overscroll-contain p-3">
+          {/* 열리는 동안에도 아래 폼 글자가 비치지 않게: 표면색 바탕을 못 박고 SEED 기본 열림 페이드(투명→불투명)는 끈다 — 커지는 움직임만 남긴다(QA 12/20). */}
+          <Popover.Content className="max-h-[var(--seed-popover-available-height)] w-[320px] max-w-[calc(100vw-32px)] overflow-y-auto overscroll-contain bg-surface p-3 [--seed-enter-opacity:1]">
             <DatePicker.Root
               value={selectedDate}
               defaultViewDate={viewDate}

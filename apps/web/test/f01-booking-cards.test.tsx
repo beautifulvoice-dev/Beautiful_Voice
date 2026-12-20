@@ -190,6 +190,8 @@ describe('빈 칸 확인(M5-R17, D-153)', () => {
     await user.type(within(panel).getByRole('textbox', { name: '이름' }), '고객T');
     await user.click(acceptButton());
     expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: { customerName: '고객T' } });
+    // 번호(010-0000-0911)가 아니라 넣은 이름으로 안내한다(QA 12/20).
+    expect(await screen.findByText(/^고객T님 예약을 넣었어요\./)).toBeInTheDocument();
   });
 
   it('번호가 빈 카드에서 [비우기]를 고르면 예약만 넣고 문자는 보내지 않는다고 알린다(ST-M5-30)', async () => {

@@ -575,6 +575,17 @@ describe('폰·웹 배치(캘린더 PR 2a) — 너비 기준 SEED md 768', () =>
     expect(screen.queryByRole('region', { name: '11월 18일' })).not.toBeInTheDocument();
   });
 
+  it('폰 주 보기: 밀지 못해도 7일 띠 양옆 ‹ ›(이전 주·다음 주)로 주를 넘긴다(카본 QA-16②)', async () => {
+    setTestWidth(390);
+    const router = renderAt('/calendar?date=2026-11-18');
+    await screen.findByRole('group', { name: '날짜 고르기' });
+    await userEvent.click(screen.getByRole('button', { name: '다음 주' }));
+    expect(await screen.findByRole('button', { name: /11월 25일 수요일/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(router.state.location.search).toBe('?view=week&date=2026-11-25');
+    await userEvent.click(screen.getByRole('button', { name: '이전 주' }));
+    expect(await screen.findByRole('button', { name: /11월 18일 수요일/ })).toHaveAttribute('aria-pressed', 'true');
+  });
+
   it('폰 주 보기에서 담당자가 2명이면 하루 시간표 머리에 담당자별 칸 이름', async () => {
     setTestWidth(390);
     renderAt(
@@ -1100,6 +1111,9 @@ describe('예약 넣기 W3', () => {
     const date = within(sheet).getByRole('button', { name: /2026년.*달력 열기/ });
     expect(date).toHaveTextContent('2026년');
     await userEvent.click(date);
+    // 달력 팝업은 표면색 바탕이고 열리는 페이드가 없다 — 아래 폼 글자가 비치지 않는다(QA 12/20).
+    const popup = (await screen.findByRole('button', { name: '2026년 11월' })).closest('.seed-popover__content');
+    expect(popup).toHaveClass('bg-surface', '[--seed-enter-opacity:1]');
     await userEvent.click(await screen.findByRole('button', { name: '2026년 11월' }));
     expect(await screen.findByRole('spinbutton', { name: '연도' })).toBeInTheDocument();
     expect(screen.getByRole('spinbutton', { name: '월' })).toBeInTheDocument();

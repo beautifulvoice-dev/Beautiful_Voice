@@ -1,6 +1,6 @@
 // F01-c 예약·문의 카드 실제 API(S05 계약): 목록 읽기, 미리 보기·빈 칸 확인, 수락·문의 완료·치우기 요청 모양, 오류 코드, 홈 화면 연결과 수락 실패·부분 실패 안내. fetch를 흉내 낸다. 합성 데이터만.
 import type { BookingAccepted, BookingCard, BookingCancelCard, BookingChangeCard, CardTarget, InquiryCard } from '@bv/contracts';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it } from 'vitest';
@@ -160,10 +160,20 @@ describe('홈 — 실제 API로 읽은 예약·문의 카드', () => {
     await waitFor(() => expect(within(panel).getByRole('button', { name: '수락' })).toBeEnabled());
     expect(server.writes()).toHaveLength(0);
     await user.click(within(panel).getByRole('button', { name: '수락' }));
-    const again = await within(panel).findByRole('button', { name: '다시 수락' });
+    await within(panel).findByRole('button', { name: '다시 수락' });
     expect(within(panel).getByText(/오후 12:00.*60분/)).toBeInTheDocument();
-    await waitFor(() => expect(again).toBeEnabled());
-    await user.click(again);
+    // 상단 알림도 대상 예약이 바뀌었다고 한다. 서버가 올린 카드 판을 다시 읽어도 "새 연락" 알림을 내지 않는다(QA 12/20).
+    expect(screen.getByRole('alert')).toHaveTextContent('그사이 예약이 바뀌었어요. 지금 예약 내용을 확인해 주세요.');
+    const reads = () => server.sent.filter(({ method }) => method === 'GET').length;
+    const before = reads();
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    const fresh = await screen.findByRole('complementary', { name: '예약 변경 카드 상세' });
+    expect(within(fresh).getAllByText(/오후 12:00.*60분/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/새 연락으로 카드가 바뀌었어요/)).not.toBeInTheDocument();
+    const retry = within(fresh).getByRole('button', { name: '다시 수락' });
+    await waitFor(() => expect(retry).toBeEnabled());
+    await user.click(retry);
     expect(await screen.findByText(/예약을 변경했어요/)).toBeInTheDocument();
     expect(server.writes().map(({ body }) => body)).toEqual([
       { cardVersion: 1, changes: {}, targetAppointmentId: 'a2', acceptSurface: 'web' },

@@ -1,5 +1,8 @@
 // 폰 주 보기 위의 7일 띠(화면 설계서 W1 "폰 · 주", 디자인 HTML .wkstrip): 요일·날짜·예약 점. 날을 누르면 아래 하루 시간표와 주소 ?date=가 바뀐다.
-// 좌우로 밀면 이전·다음 주(디자인에 ‹ › 버튼이 없음, 11/21 옵마 결정).
+// 좌우로 밀면 이전·다음 주(11/21 옵마 결정). 밀 수 없는 마우스·키보드·스크린리더용으로 양옆에 작은 ‹ ›(이전 주·다음 주)도 둔다
+// — 카본 QA-16②, 데스크톱 주 보기의 같은 이름 버튼과 같은 onStep.
+import { ActionButton, Icon } from '@seed-design/react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { isClosedDay, isShown, shopDate, type CalendarData } from '@/features/calendar/model';
 import { useSwipe } from '@/lib/useSwipe';
 import { cn } from '@/lib/utils';
@@ -19,8 +22,16 @@ interface Props {
 export function WeekStrip({ days, data, selected, today, appointmentsReady = true, onPick, onStep }: Props) {
   const swipe = useSwipe(onStep);
   const count = (d: string) => data.appointments.filter((a) => isShown(a) && shopDate(Date.parse(a.startAt)) === d).length;
+  const stepButton = (n: 1 | -1) => (
+    <ActionButton type="button" variant="ghost" size="small" layout="iconOnly" className="min-h-11 min-w-8 shrink-0"
+      aria-label={n < 0 ? '이전 주' : '다음 주'} onClick={() => onStep(n)}>
+      <Icon svg={n < 0 ? <ChevronLeft /> : <ChevronRight />} />
+    </ActionButton>
+  );
   return (
-    <div role="group" aria-label="날짜 고르기" className="grid grid-cols-7 gap-0.5 px-3 pt-1 pb-2" {...swipe}>
+    <div className="flex items-center px-1 pt-1 pb-2" {...swipe}>
+    {stepButton(-1)}
+    <div role="group" aria-label="날짜 고르기" className="grid min-w-0 flex-1 grid-cols-7 gap-0.5">
       {days.map((d, i) => {
         const n = count(d);
         const on = d === selected;
@@ -50,6 +61,8 @@ export function WeekStrip({ days, data, selected, today, appointmentsReady = tru
           </button>
         );
       })}
+    </div>
+    {stepButton(1)}
     </div>
   );
 }
