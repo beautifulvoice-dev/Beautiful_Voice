@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { failText, readSuite, REPO_ROOT, suitePath } from '../eval/suite-file.ts';
+import { failText, readSuite, realDataBlocked, REPO_ROOT, suitePath } from '../eval/suite-file.ts';
 
 // 실제(가명) 자료로 잴 때의 안전장치 — 저장소 밖 파일만 읽고, 실패 줄에 원문이 새지 않는다(설계 8·9절).
 const DEFAULT = new URL('../eval/texts.json', import.meta.url);
@@ -39,5 +39,11 @@ describe('평가 사례 파일', () => {
     assert.equal(failText(new SyntaxError('Unexpected token, "손님 고객K 010-0000-0000" is not valid JSON')), 'SyntaxError');
     assert.equal(failText(new TypeError('fetch failed')), 'TypeError');
     assert.equal(failText('문자열'), 'Error');
+  });
+  it('실제(가명) 파일은 ZDR 확인 표시가 있을 때만 모델에 보낸다(D-175)', () => {
+    assert.equal(realDataBlocked(false, {}), null);
+    assert.match(realDataBlocked(true, {}) ?? '', /D-175/);
+    assert.equal(realDataBlocked(true, { BV_EVAL_REAL_DATA: 'zdr-confirmed' }), null);
+    assert.match(realDataBlocked(true, { BV_EVAL_REAL_DATA: 'yes' }) ?? '', /D-175/);
   });
 });

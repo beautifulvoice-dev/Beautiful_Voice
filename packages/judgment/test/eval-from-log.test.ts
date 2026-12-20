@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { buildSuites, localAt, parseCsv, readLog } from '../eval/from-log.ts';
+import { buildSuites, localAt, parseCsv, readAppointments, readLog } from '../eval/from-log.ts';
 import { caseBundle } from '../eval/text-cases.ts';
 
 const CSV = [
@@ -29,6 +29,9 @@ describe('가명 로그 → 평가 세트', () => {
     assert.equal(localAt('2026.12.6 9:05'), '2026-12-06T09:05');
     assert.equal(localAt('2026-12-06T09:05:00'), '2026-12-06T09:05');
     assert.equal(localAt('어제'), null);
+    // 오프셋이 붙은 값은 KST로 바꾼다.
+    assert.equal(localAt('2026-12-06T00:05:00Z'), '2026-12-06T09:05');
+    assert.equal(localAt('2026-12-06 09:05+09:00'), '2026-12-06T09:05');
   });
 
   it('정답이 있는 손님 연락만 사례가 되고, 모르는 채널 줄은 번호만 남긴다', () => {
@@ -51,6 +54,31 @@ describe('가명 로그 → 평가 세트', () => {
     const bundle = caseBundle(texts, change);
     assert.equal(bundle.current.occurredAt.toISOString(), '2026-12-11T00:00:00.000Z');
     assert.deepEqual(texts.cases.find((c) => c.tag === 'sms·none')!.expect, { actions: [] });
+  });
+
+  it('예약 시트가 있으면 그 시각의 예정 예약을 넣고 변경·취소의 대상(refersTo)을 정답에 적는다', () => {
+    const log = readLog(parseCsv([
+      '받은 시각,채널,받음/보냄,본문,가명 ID,대화 묶음 ID,명단 손님,실제로 생긴 일,예약 날짜,예약 시각,원래 예약 날짜,원래 예약 시각',
+      '2026-12-11 09:00,통화,받음,"원장: 네",P001,T1,예,,,,,',
+      '2026-12-11 09:30,문자,받음,"아까 말한 거 4시로요",P009,T1,예,변경,2026-12-12,16:00,2026-12-12,14:00',
+      '2026-12-11 10:00,문자,받음,"다음 주 예약 바꿀게요",P002,,예,변경,2026-12-15,11:00,,',
+    ].join('\n'))).rows;
+    const { appointments } = readAppointments(parseCsv([
+      '가명 ID,예약 날짜,예약 시각,메뉴,상태,예약 만든 시각,취소된 시각',
+      'P009,2026-12-12,14:00,수분관리,예정,2026-12-01 10:00,',
+      'P009,2026-12-20,10:00,윤곽관리,예정,2026-12-11 12:00,',
+      'P009,2026-12-13,10:00,윤곽관리,취소,2026-12-01 10:00,2026-12-10 10:00',
+    ].join('\n')));
+    const { texts } = buildSuites(log, [], appointments);
+    const [linked, noAppt] = texts.cases;
+    // 대화 묶음 ID로 다른 가명 ID의 통화도 맥락에 들어간다(X13).
+    assert.equal(linked!.thread?.[0]?.channel, 'call');
+    // 그 시각에 있던 예약만(나중에 만든 예약·이미 취소된 예약은 빠짐).
+    assert.deepEqual(linked!.appointments, [{ key: 'b1', startAt: '2026-12-12T14:00', menuName: '수분관리' }]);
+    assert.deepEqual(linked!.expect.actions, [{ kind: 'booking_change', date: '2026-12-12', time: '16:00', target: { date: '2026-12-12', time: '14:00' }, refersTo: 'b1' }]);
+    // 기존 예약이 없으면 refersTo: null — 서버는 신규 카드로 보낸다(B09).
+    assert.equal(noAppt!.appointments, undefined);
+    assert.equal(noAppt!.expect.actions[0]!.refersTo, null);
   });
 
   it('필요한 칸이 없으면 멈춘다', () => {

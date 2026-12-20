@@ -5,7 +5,7 @@
 // 기본은 합성 세트. 가명 처리한 실제 파일은 --file <저장소 밖 경로>(설계 8절, 12/19 PM). 화면엔 정오답·틀린 칸 이름만.
 import { buildTextJudgmentRequest, readTextJudgmentAnswer } from '../src/text-judgment.ts';
 import { scoreText } from './score.ts';
-import { failText, readSuite, suitePath } from './suite-file.ts';
+import { failText, readSuite, realDataBlocked, suitePath } from './suite-file.ts';
 import { caseBundle, summarize, type TextSuite } from './text-cases.ts';
 
 const { BV_LLM_BASE_URL: base, BV_LLM_API_KEY: key, BV_LLM_MODEL: model } = process.env;
@@ -14,7 +14,13 @@ if (!base || !key || !model) {
   process.exit(2);
 }
 const args = process.argv.slice(2);
-const suite = readSuite<TextSuite>(suitePath(args, new URL('./texts.json', import.meta.url)).path);
+const input = suitePath(args, new URL('./texts.json', import.meta.url));
+const blocked = realDataBlocked(input.external);
+if (blocked) {
+  console.error(blocked);
+  process.exit(2);
+}
+const suite = readSuite<TextSuite>(input.path);
 const runsArg = args.indexOf('--runs');
 const runCount = runsArg >= 0 ? Math.max(1, Number(args[runsArg + 1]) || 1) : 3;
 const withContext = !args.includes('--no-context');

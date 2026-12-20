@@ -32,3 +32,12 @@ export function failText(error: unknown): string {
   if (error instanceof Error) return /^HTTP \d{3}$/.test(error.message) ? error.message : error.name;
   return 'Error';
 }
+
+/**
+ * 실제(가명) 파일을 모델에 보내기 전 확인 — D-175: 공급자 ZDR(무보존·학습 제외) 확인(BVphaseweb #177) 전에는 합성 자료만.
+ * 확인이 끝났을 때만 BV_EVAL_REAL_DATA=zdr-confirmed 를 넣고 돌린다. 합성 세트(기본)는 막지 않는다.
+ */
+export function realDataBlocked(external: boolean, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (!external || env.BV_EVAL_REAL_DATA === 'zdr-confirmed') return null;
+  return '실제(가명) 자료는 공급자 ZDR 확인(D-175, BVphaseweb #177) 뒤에만 모델에 보내요. 확인됐으면 BV_EVAL_REAL_DATA=zdr-confirmed 를 넣어 주세요.';
+}
