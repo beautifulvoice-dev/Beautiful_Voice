@@ -469,8 +469,8 @@ test('대기 목록은 [빈칸 채우기]·병합 선택 카드도 kind로 구�
   const { schemas } = actions.components;
   const pending = resolve(actions, actions.paths['/api/actions'].get.responses['200'].content['application/json'].schema.anyOf[0].$ref);
   const items = pending.properties.items.items;
-  assert.deepEqual(items.oneOf.map(({ $ref }) => $ref.split('/').pop()), ['CompletionAction', 'FollowUpAction', 'BookingCard', 'InquiryCard', 'BookingChangeCard', 'BookingCancelCard', 'CustomerLinkCard']);
-  assert.deepEqual(Object.keys(items.discriminator.mapping), ['completion_cycle', 'sms_follow_up', 'choice', 'booking_registration', 'inquiry', 'booking_change', 'booking_cancel', 'customer_link']);
+  assert.deepEqual(items.oneOf.map(({ $ref }) => $ref.split('/').pop()), ['CompletionAction', 'FollowUpAction', 'BookingCard', 'InquiryCard', 'BookingChangeCard', 'BookingCancelCard', 'CustomerLinkCard', 'CancelSmsCard']);
+  assert.deepEqual(Object.keys(items.discriminator.mapping), ['completion_cycle', 'sms_follow_up', 'choice', 'booking_registration', 'inquiry', 'booking_change', 'booking_cancel', 'customer_link', 'booking_revert_sms']);
   assert.deepEqual(schemas.FollowUpAction.properties.kind.enum, ['sms_follow_up', 'choice']);
   assert.ok(schemas.FollowUpAction.required.includes('customerPhone'));
   const body = actions.paths['/api/actions/{id}/resolve'].post.requestBody.content['application/json'].schema;
@@ -971,10 +971,11 @@ test('A6 변경·취소 카드: 같은 목록·같은 수락 주소, 대상은 �
     { kind: 'booking_change', result: 'edited', editedFields: ['time'], outcome: 'accepted', appointmentId: id(2), appointmentVersion: 5,
       previousStartAt: at, startAt: later, warnings: [], confirmationSms: sms },
     { kind: 'booking_cancel', result: 'as_is', editedFields: [], outcome: 'accepted', appointmentId: id(2), appointmentVersion: 5, confirmationSms: sms },
+    { kind: 'booking_revert_sms', outcome: 'accepted', confirmationSms: { willSend: false, reason: 'original_not_sent', scheduledAt: null } },
   ];
   for (const r of results) assert.ok(accepted(r), `${r.kind} ${JSON.stringify(accepted.errors)}`);
   assert.equal(accepted({ ...results[2], kind: 'booking_change' }), false);
-  assert.deepEqual(Object.keys(s.BookingCardAccepted.discriminator.mapping), ['booking_registration', 'booking_change', 'booking_cancel']);
+  assert.deepEqual(Object.keys(s.BookingCardAccepted.discriminator.mapping), ['booking_registration', 'booking_change', 'booking_cancel', 'booking_revert_sms']);
   assert.equal(actions.paths['/api/actions/{id}/accept'].post.responses['200'].content['application/json'].schema.$ref, '#/components/schemas/BookingCardAccepted');
 
   const preview = actions.paths['/api/actions/{id}/preview'].post.responses['200'].content['application/json'].schema.oneOf.map(({ $ref }) => $ref.split('/').pop());

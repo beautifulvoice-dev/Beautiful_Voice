@@ -15,7 +15,8 @@ import type { SourceChannel } from '../common/source-channel';
 import type { DatabaseService } from '../database.service';
 
 export const EXPIRE_BATCH = 100;
-export const HOME_KINDS = ['booking_registration', 'inquiry', 'booking_change', 'booking_cancel'] as const;
+// 되돌리기 취소 문자 카드(booking_revert_sms)도 원래 예약 시각에 알림 없이 만료된다(D-144).
+export const HOME_KINDS = ['booking_registration', 'inquiry', 'booking_change', 'booking_cancel', 'booking_revert_sms'] as const;
 type HomeKind = (typeof HOME_KINDS)[number];
 
 /** 매장 하나의 만료 카드를 닫는다. 닫은 장수(판정 중이라 미뤘으면 0). */

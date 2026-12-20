@@ -1,5 +1,6 @@
 // S05-1 24시간 되돌리기 — PATCH 열기와 문자 정리(설계 24 §7 J2·J6, 065) — 실제 PostgreSQL + Nest 앱. 합성 데이터만(절대 규칙 8).
-// 수용 기준: M6-R25·M7-R15·H0-18·AC-M6-8, D-143(카드는 다음 PR — 그 전까지 나간 문자는 경고만).
+// 수용 기준: M6-R25·M7-R15·H0-18·AC-M6-8. 이 매장은 원장 연락 번호·손님 번호가 없어 D-143 취소 문자 카드를 만들지 못한다 —
+// 나간 문자는 경고만(카드가 생기는 경우는 revert-sms-card-db.test.cjs).
 // - PATCH { version, status: voided }가 열린다. 안 나간 확정·사전 안내(선점 뒤 대기로 돌아온 것 포함)는 cancelled/appointment_reverted
 // - 나갔거나 나가는 중(sent·sending·unknown)인 문자는 그대로 두고 BOOKING_SMS_ALREADY_SENT, 새 문자는 만들지 않는다
 // - 되돌린 뒤 대기로 돌아온 확정 문자를 발송 워커가 선점하면 보내지 않고 취소한다

@@ -1,10 +1,11 @@
-import type { BookingCard, BookingWarningItem, CardChannel, CustomerLinkCard, HomeCard, InquiryCard } from '@bv/contracts';
+import type { BookingCard, BookingWarningItem, CancelSmsCard, CardChannel, CustomerLinkCard, HomeCard, InquiryCard } from '@bv/contracts';
 import { normalizePhone } from '@bv/customers';
 import type { PoolClient } from 'pg';
 import { slotWarnings } from '../appointments-m1/appointment-m1.service';
 import { ApiError } from '../common/api-error';
 import { UUID } from '../customers/customer.service';
 import { nameMismatchOf } from './name-check';
+import { toCancelSmsCard, type RevertSmsPayload } from '../sms/booking-revert-sms-card';
 import { isChangeCancelKind, toChangeCancelHomeCard, type ChangeCancelPayload } from './change-cancel-cards';
 
 // S05 예약 등록·문의 카드(M5-F1·F2, 계약 #229). 완료 계열 카드와 같은 표(action_cards)에 두고,
@@ -96,7 +97,7 @@ interface HomeRow {
   customerDeclined: boolean;
   createdAt: string;
   expiresAt: string;
-  payload: HomeCardPayload | ChangeCancelPayload;
+  payload: HomeCardPayload | ChangeCancelPayload | RevertSmsPayload;
   channel: string | null;
   customerId: string | null;
   customerName: string | null;
@@ -111,7 +112,7 @@ interface HomeRow {
 /** 대기 목록의 예약·문의 카드. after는 (생긴 시각, id) 커서 — 만료가 지난 카드는 내려가지 않는다. */
 export async function listHomeCards(
   client: PoolClient, shopId: string, after: { at: string; id: string } | null, limit: number,
-): Promise<((HomeCard | CustomerLinkCard) & { createdAt: string })[]> {
+): Promise<((HomeCard | CustomerLinkCard | CancelSmsCard) & { createdAt: string })[]> {
   const { rows } = await client.query<HomeRow>(`
     SELECT c.id, c.version AS "cardVersion", c.payload, coalesce((c.payload->>'customerDeclined')::boolean, false) AS "customerDeclined",
       to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",
@@ -125,7 +126,7 @@ export async function listHomeCards(
     LEFT JOIN crm.customer u ON u.shop_id = c.shop_id AND u.id = c.customer_id
     LEFT JOIN crm.menu m ON m.shop_id = c.shop_id AND m.id = (c.payload->>'menuId')::uuid
     LEFT JOIN crm.appointment ap ON ap.shop_id = c.shop_id AND ap.id = c.appointment_id
-    WHERE c.shop_id = $1 AND c.status = 'pending' AND c.kind IN ('booking_registration', 'inquiry', 'booking_change', 'booking_cancel', 'customer_link')
+    WHERE c.shop_id = $1 AND c.status = 'pending' AND c.kind IN ('booking_registration', 'inquiry', 'booking_change', 'booking_cancel', 'customer_link', 'booking_revert_sms')
       -- 손님 묻기 카드는 예약이 아직 손님 없이 예정일 때만(다른 길로 손님을 정했거나 되돌렸으면 뺀다).
       AND (c.kind <> 'customer_link' OR (ap.customer_id IS NULL AND ap.status = 'scheduled'))
       AND c.expires_at > clock_timestamp()
@@ -137,9 +138,11 @@ export async function listHomeCards(
   return cards;
 }
 
-async function toHomeCard(client: PoolClient, shopId: string, row: HomeRow): Promise<HomeCard | CustomerLinkCard> {
+async function toHomeCard(client: PoolClient, shopId: string, row: HomeRow): Promise<HomeCard | CustomerLinkCard | CancelSmsCard> {
   const { payload: stored } = row;
   if ((stored as { kind: string }).kind === 'customer_link') return toCustomerLinkCard(client, shopId, row);
+  // 되돌리기 취소 문자 카드(D-143): 서버가 그린 문자와 되돌린 예약만.
+  if (stored.kind === 'booking_revert_sms') return toCancelSmsCard({ ...row, payload: stored });
   if (isChangeCancelKind(stored.kind)) {
     // 변경·취소 카드의 손님은 늘 기존 고객(D-147).
     const changeCancel = stored as ChangeCancelPayload;

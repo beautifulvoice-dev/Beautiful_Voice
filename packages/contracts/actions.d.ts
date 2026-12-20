@@ -402,6 +402,23 @@ export interface CustomerLinkCard {
   expiresAt: string;
 }
 
+/**
+ * 되돌리기 취소 문자 카드(D-143·D-144, M7-R15). 확정·변경·사전 안내 문자가 이미 나간 예약을 24시간 안에 되돌렸을 때 한 장.
+ * [수락](POST /accept)하면 smsText 그대로 한 통 나간다. 원래 예약 시각(expiresAt)이 지나면 알림 없이 빠진다.
+ */
+export interface CancelSmsCard {
+  id: string;
+  kind: 'booking_revert_sms';
+  status: 'pending';
+  cardVersion: number;
+  expiresAt: string;
+  customer: { name: string };
+  /** 되돌린 예약. */
+  appointment: { id: string; startAt: string };
+  /** 서버가 그린 취소 문자(꼬리말 포함). */
+  smsText: string;
+}
+
 /** POST /api/actions/{id}/link-customer — 손님 묻기 카드 답. */
 export interface LinkCustomerRequest {
   cardVersion: number;
@@ -420,7 +437,7 @@ export interface LinkCustomerResult {
  * status=pending 대기 목록 전체: 완료 계열 카드 다음에 예약·문의 카드(S05). 순서는 서버가 정한다.
  * 웹이 가정 타입(features/cards/api.ts)을 이 계약으로 바꾸는 PR에서 CompletionActionPage를 이것으로 합친다.
  */
-export type PendingActionPage = Page<ActionCard | HomeCard | CustomerLinkCard>;
+export type PendingActionPage = Page<ActionCard | HomeCard | CustomerLinkCard | CancelSmsCard>;
 
 
 export type BlankField = 'customerName' | 'customerPhone' | 'menu';
@@ -466,7 +483,9 @@ export interface ConfirmationSmsPlan {
     /** 같은 예약의 사전 안내가 30분 안에 나감 / 보낼 때(밤이면 08:00)에 이미 예약이 시작함(M7-R4, D-115). */
     | 'pre_visit_soon' | 'starts_before_send'
     /** 이름·매장 이름에 문자로 보낼 수 없는 글자(이모지 등)가 있음. */
-    | 'unsendable_text' | null;
+    | 'unsendable_text'
+    /** 취소 문자 카드: 나간 줄 알았던 원래 문자가 모두 실패로 끝남. */
+    | 'original_not_sent' | null;
   /** 바로 보내지 않을 때 그 시각: 밤이라 08:00로 미뤘거나, AI가 만든 예약이라 10분 늦췄을 때(ST-M5-23, D-35). null이면 수락 직후 보낸다. */
   scheduledAt: string | null;
 }
@@ -538,8 +557,15 @@ export interface BookingCancelAccepted extends AcceptResult {
   confirmationSms: ConfirmationSmsPlan;
 }
 
+/** 취소 문자 카드 수락. 못 보내도 수락(카드 닫힘)이고 이유는 confirmationSms.reason. */
+export interface RevertSmsAccepted {
+  kind: 'booking_revert_sms';
+  outcome: 'accepted';
+  confirmationSms: ConfirmationSmsPlan;
+}
+
 /** /accept 200 — 카드 종류(kind)로 나뉜다. */
-export type BookingCardAccepted = BookingAccepted | BookingChangeAccepted | BookingCancelAccepted;
+export type BookingCardAccepted = BookingAccepted | BookingChangeAccepted | BookingCancelAccepted | RevertSmsAccepted;
 
 export interface InquiryReplied {
   status: 'resolved';

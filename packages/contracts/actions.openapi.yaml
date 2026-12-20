@@ -378,6 +378,15 @@ paths:
         - 확정(변경·취소) 문자 한 통(M7-R10). changes.sendConfirmation=false면 보내지 않습니다(ASSUMPTION: 등록 카드와 같음, PM 확인 중). 밤 수락은 08:00입니다.
         - acceptSurface=notification이면 409 CARD_NOT_CLEAN(reasons KIND)입니다 — 변경·취소는 앱에서 열어 수락합니다(ASSUMPTION, PM 확인 중).
         - 24시간 되돌리기 대상이 아닙니다(M6-R25는 등록된 예약만. ASSUMPTION, PM 확인 중).
+
+        취소 문자 카드(booking_revert_sms, D-143)도 이 주소입니다. 원장 승인 뒤에만 취소 문자 한 통을 대기 줄에 넣습니다(Tier 3).
+        - changes는 빈 객체만 받습니다. 다른 칸·targetAppointmentId·clearedBlanks·nameCheck는 422 NOT_ALLOWED입니다. 결과 기록은 늘 그대로 수락입니다.
+        - acceptSurface=notification이면 409 CARD_NOT_CLEAN(reasons KIND)입니다 — 앱이나 웹에서 열어 수락합니다(ASSUMPTION).
+        - 판정 순서는 위와 같습니다(본문 422 → 409 VERSION_CONFLICT → 409 CARD_EXPIRED → 422 NOT_ALLOWED). 이미 처리했으면 409 INVALID_TRANSITION.
+        - 보낼 때는 지금, 밤(21:00~08:00)이면 다음 08:00입니다(D-160). 그때 원래 예약이 이미 시작했으면 보내지 않습니다(starts_before_send).
+          손님 번호·수신 거부는 수락 때 다시 봅니다. 나간 줄 알았던 원래 문자가 모두 실패로 끝났으면 보내지 않습니다(original_not_sent, ASSUMPTION).
+          못 보내도 200이고 카드는 닫힙니다. 예약 하나에 취소 문자는 한 통뿐입니다(같은 키 재전송·다른 키 두 번 눌러도).
+        - /accept/preview는 이 카드를 받지 않습니다(409 INVALID_TRANSITION WRONG_KIND).
       parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
       requestBody:
         required: true
@@ -495,6 +504,7 @@ components:
               - { $ref: '#/components/schemas/BookingChangeCard' }
               - { $ref: '#/components/schemas/BookingCancelCard' }
               - { $ref: '#/components/schemas/CustomerLinkCard' }
+              - { $ref: '#/components/schemas/CancelSmsCard' }
               - { $ref: '#/components/schemas/DismissedCompletion' }
         nextCursor: { type: string, nullable: true }
     WalletOverride:
@@ -785,6 +795,7 @@ components:
               - { $ref: '#/components/schemas/BookingChangeCard' }
               - { $ref: '#/components/schemas/BookingCancelCard' }
               - { $ref: '#/components/schemas/CustomerLinkCard' }
+              - { $ref: '#/components/schemas/CancelSmsCard' }
             discriminator:
               propertyName: kind
               mapping:
@@ -796,6 +807,7 @@ components:
                 booking_change: '#/components/schemas/BookingChangeCard'
                 booking_cancel: '#/components/schemas/BookingCancelCard'
                 customer_link: '#/components/schemas/CustomerLinkCard'
+                booking_revert_sms: '#/components/schemas/CancelSmsCard'
         nextCursor: { type: string, nullable: true }
     CustomerLinkCard:
       type: object
@@ -823,6 +835,31 @@ components:
               name: { type: string }
               phoneTail: { type: string, nullable: true, description: 번호 끝 4자리 }
         expiresAt: { type: string, format: date-time, description: 예약 시각 + 24시간(DEC-208) }
+    CancelSmsCard:
+      type: object
+      description: |
+        되돌리기 취소 문자 카드(D-143·D-144, M7-R15·M7-F13). 카드 수락·바로 반영으로 등록된 예약을 24시간 안에 되돌렸는데
+        확정·변경·사전 안내 문자가 손님에게 한 통이라도 이미 나갔을 때 한 장 생깁니다. [수락]하면 취소 문자 한 통이 대기 줄에 들어갑니다(Tier 3).
+        원래 예약 시각(expiresAt)이 지나면 알림 없이 목록에서 빠집니다(D-144). [치우기]는 다른 카드와 같고 아무것도 보내지 않습니다
+      required: [id, kind, status, cardVersion, expiresAt, customer, appointment, smsText]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        kind: { type: string, enum: [booking_revert_sms] }
+        status: { type: string, enum: [pending] }
+        cardVersion: { $ref: '#/components/schemas/Version' }
+        expiresAt: { type: string, format: date-time, description: 되돌린 예약의 원래 시작 시각(D-144) }
+        customer:
+          type: object
+          required: [name]
+          properties: { name: { type: string } }
+        appointment:
+          type: object
+          description: 되돌린 예약
+          required: [id, startAt]
+          properties:
+            id: { $ref: '#/components/schemas/Id' }
+            startAt: { type: string, format: date-time }
+        smsText: { type: string, description: 카드를 만들 때 서버가 그린 취소 문자 본문(꼬리말 포함). 수락하면 이 글 그대로 나갑니다 }
     LinkCustomerRequest:
       type: object
       additionalProperties: false
@@ -1272,8 +1309,8 @@ components:
         reason:
           type: string
           nullable: true
-          enum: [missing_phone, invalid_phone, landline, opted_out, missing_owner_phone, turned_off, pre_visit_soon, starts_before_send, unsendable_text, null]
-          description: 'pre_visit_soon = 같은 예약의 사전 안내가 30분 안에 나가 확정 문자를 건너뜀, starts_before_send = 보낼 때(밤이면 08:00)에 예약이 이미 시작(M7-R4, D-115), unsendable_text = 이름·매장 이름에 문자로 못 보내는 글자(이모지 등). 모르는 값은 "안 보냄"으로 보여 주세요'
+          enum: [missing_phone, invalid_phone, landline, opted_out, missing_owner_phone, turned_off, pre_visit_soon, starts_before_send, unsendable_text, original_not_sent, null]
+          description: 'original_not_sent = (취소 문자 카드) 손님에게 나간 줄 알았던 문자가 모두 실패로 끝나 취소 문자를 보내지 않음, pre_visit_soon = 같은 예약의 사전 안내가 30분 안에 나가 확정 문자를 건너뜀, starts_before_send = 보낼 때(밤이면 08:00)에 예약이 이미 시작(M7-R4, D-115), unsendable_text = 이름·매장 이름에 문자로 못 보내는 글자(이모지 등). 모르는 값은 "안 보냄"으로 보여 주세요'
         scheduledAt: { type: string, format: date-time, nullable: true, description: '바로 보내지 않을 때(밤 08:00, 원장 음성 반영 10분 뒤)만 그 시각. willSend=true인데 null이면 수락 직후 보냅니다' }
     AcceptResult:
       type: object
@@ -1372,12 +1409,22 @@ components:
         - { $ref: '#/components/schemas/BookingAccepted' }
         - { $ref: '#/components/schemas/BookingChangeAccepted' }
         - { $ref: '#/components/schemas/BookingCancelAccepted' }
+        - { $ref: '#/components/schemas/RevertSmsAccepted' }
       discriminator:
         propertyName: kind
         mapping:
           booking_registration: '#/components/schemas/BookingAccepted'
           booking_change: '#/components/schemas/BookingChangeAccepted'
           booking_cancel: '#/components/schemas/BookingCancelAccepted'
+          booking_revert_sms: '#/components/schemas/RevertSmsAccepted'
+    RevertSmsAccepted:
+      type: object
+      description: 취소 문자 카드 수락 결과. 보내지 못해도(번호·수신 거부·원래 문자 실패 등) 200이고 카드는 닫힙니다 — confirmationSms.willSend=false와 reason으로 알립니다
+      required: [kind, outcome, confirmationSms]
+      properties:
+        kind: { type: string, enum: [booking_revert_sms] }
+        outcome: { type: string, enum: [accepted] }
+        confirmationSms: { $ref: '#/components/schemas/ConfirmationSmsPlan' }
     InquiryReplied:
       type: object
       required: [status]
