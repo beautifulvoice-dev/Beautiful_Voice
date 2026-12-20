@@ -73,6 +73,9 @@ describe('가명 로그 → 평가 세트', () => {
     const [linked, noAppt] = texts.cases;
     // 대화 묶음 ID로 다른 가명 ID의 통화도 맥락에 들어간다(X13).
     assert.equal(linked!.thread?.[0]?.channel, 'call');
+    // 통화는 요약 칸으로 — 평가 요청에도 실린다(#362).
+    assert.deepEqual([linked!.thread?.[0]?.text, linked!.thread?.[0]?.summary], [undefined, '원장: 네']);
+    assert.equal(caseBundle(texts, linked!).thread[0]!.summary, '원장: 네');
     // 그 시각에 있던 예약만(나중에 만든 예약·이미 취소된 예약은 빠짐).
     assert.deepEqual(linked!.appointments, [{ key: 'b1', startAt: '2026-12-12T14:00', menuName: '수분관리' }]);
     assert.deepEqual(linked!.expect.actions, [{ kind: 'booking_change', date: '2026-12-12', time: '16:00', target: { date: '2026-12-12', time: '14:00' }, refersTo: 'b1' }]);
