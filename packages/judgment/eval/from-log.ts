@@ -183,7 +183,10 @@ export function buildSuites(rows: readonly LogRow[], menuNames: string[], appoin
     }
     const linked = (p: LogRow) => p.person === row.person || (row.thread !== null && p.thread === row.thread);
     const thread = rows.slice(0, i).filter((p) => linked(p) && ms(row.at) - ms(p.at) <= 14 * DAY_MS).slice(-10)
-      .map((p) => ({ at: p.at, channel: p.channel, from: p.from, text: p.channel === 'call' ? p.text.slice(0, 300) : p.text }));
+      // 통화는 서버 맥락처럼 본문 대신 요약 칸으로 넣는다(#362 — 평가기가 통화 text를 버린다). 받아쓰기 앞 300자를 요약으로 쓴다.
+      .map((p) => (p.channel === 'call'
+        ? { at: p.at, channel: p.channel, from: p.from, summary: p.text.replace(/\s+/g, ' ').slice(0, 300) }
+        : { at: p.at, channel: p.channel, from: p.from, text: p.text }));
     // 그 시각에 있던 이 손님의 예정 예약(만든 시각 ≤ 지금 < 취소 시각, 시작 ≥ 지금). 이름은 시작 순 b1…
     const booked = appointments === undefined ? undefined : appointments
       .filter((a) => a.person === row.person && ms(a.startAt) >= ms(row.at) && (a.createdAt === null || a.createdAt <= row.at) && (a.cancelledAt === null || a.cancelledAt > row.at))
