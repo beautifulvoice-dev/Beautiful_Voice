@@ -146,6 +146,15 @@ describe('planRoute — 설계 6절 표', () => {
       [{ op: 'add_reference', cardId: 'card-1', note: 'declined' }]);
   });
 
+  it('답변 보류(M10-03): 대기 등록 카드를 가리킨 proposed는 카드를 건드리지 않는다 — "손님이 거절함" 표시 없음', () => {
+    const openCards = [{ id: 'card-1', kind: 'booking_registration' as const, startAt: at('2026-12-23T17:00') }];
+    const plan = planRoute(base({ openCards, actions: [action({
+      agreement: 'proposed', whenText: '23일 5시', date: '2026-12-23', time: '17:00', refersTo: 'c1', refersToId: { kind: 'card', id: 'card-1' },
+    })] }));
+    assert.deepEqual(plan.ops, []);
+    assert.equal(plan.status, 'context');
+  });
+
   it('모델과 규칙의 날짜가 다르면 카드는 timeCheck로 만든다', () => {
     const [op] = planRoute(base({ actions: [action({ whenText: '다음주 화요일 3시', date: '2026-12-15', time: '15:00' })] })).ops;
     assert.ok(op?.op === 'create_registration' && op.startAt === null && op.timeCheck?.ruleStartAt?.getTime() === at('2026-12-22T15:00').getTime());

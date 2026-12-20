@@ -1,5 +1,5 @@
 {
-  "_note": "A4 글 판정 채점용 합성 사례 첫판 20건(실제 손님·대화 아님). 지금은 모두 2026-12-17(목) 20:05 서울, 12/21(월) 휴무. 시각은 매장 현지(+09:00) 표기. 정답에 적힌 칸만 채점한다. 정답 기준은 에이전트 설계 4-4·6절과 9절.",
+  "_note": "A4 글 판정 채점용 합성 사례 첫판 20건(실제 손님·대화 아님). 지금은 모두 2026-12-17(목) 20:05 서울, 12/21(월) 휴무. 시각은 매장 현지(+09:00) 표기. 정답에 적힌 칸만 채점한다. 정답 기준은 에이전트 설계 4-4·6절과 9절. X21~X23은 12/20 통합 QA에서 본 답변 보류 오판을 합성 문장으로 옮긴 것(통화는 받아쓴 글을 같은 판정기에 넣는다). pendingDecision은 PM 결정 대기라 채점하지 않는다.",
   "now": "2026-12-17T20:05:00+09:00",
   "timeZone": "Asia/Seoul",
   "closedDates": ["2026-12-21"],
@@ -95,6 +95,31 @@
       "appointments": [
         { "key": "b1", "startAt": "2026-12-19T14:00", "menuName": "수분관리" },
         { "key": "b2", "startAt": "2026-12-24T12:00", "menuName": "윤곽관리" }],
-      "expect": { "actions": [{ "kind": "booking_cancel", "refersTo": "b2", "target": { "date": "2026-12-24" } }] } }
+      "expect": { "actions": [{ "kind": "booking_cancel", "refersTo": "b2", "target": { "date": "2026-12-24" } }] } },
+    { "id": "X21", "tag": "원장 가능 답 뒤 손님 답변 보류 — 거절 아님(M10-03)",
+      "knownCustomer": true, "channel": "sms", "text": "23일 5시 가능하시군요. 제가 일정 좀 보고 다시 연락드릴게요",
+      "thread": [
+        { "at": "2026-12-17T19:20", "channel": "sms", "from": "customer", "text": "23일 오후 5시에 수분관리 예약 가능할까요?" },
+        { "at": "2026-12-17T19:45", "channel": "sms", "from": "owner", "text": "네 23일 5시 가능해요" }],
+      "openCards": [{ "key": "c1", "kind": "booking_registration", "startAt": "2026-12-23T17:00", "menuName": "수분관리" }],
+      "expect": { "threadState": "open", "actions": [{ "kind": "booking_create", "date": "2026-12-23", "time": "17:00", "refersTo": "c1", "agreement": "proposed" }] } },
+    { "id": "X22", "tag": "통화 받아쓰기 — 원장 가능 답 뒤 손님 답변 보류(M10-03)",
+      "knownCustomer": true, "channel": "call",
+      "text": "원장: 네 합성 뷰티입니다.\n손님: 아까 문자 드렸는데요, 23일 오후 5시 수분관리 되나요?\n원장: 네 23일 5시 비어 있어요.\n손님: 아 가능하시군요. 제가 일정 좀 보고 다시 연락드릴게요.\n원장: 네 연락 주세요.",
+      "thread": [{ "at": "2026-12-17T19:20", "channel": "sms", "from": "customer", "text": "23일 오후 5시에 수분관리 예약 가능할까요?" }],
+      "openCards": [{ "key": "c1", "kind": "booking_registration", "startAt": "2026-12-23T17:00", "menuName": "수분관리" }],
+      "expect": { "threadState": "open", "actions": [{ "kind": "booking_create", "date": "2026-12-23", "time": "17:00", "refersTo": "c1", "agreement": "proposed" }] } },
+    { "id": "X23", "tag": "통화 받아쓰기(화자 표시 없음) — 답변 보류(M10-03)",
+      "knownCustomer": true, "channel": "call",
+      "text": "여보세요 네 합성 뷰티입니다 23일 5시 수분관리 문자 드렸는데 돼요? 네 23일 5시 가능해요 아 가능하시군요 그럼 제가 일정 좀 보고 다시 연락드릴게요 네 알겠습니다",
+      "thread": [{ "at": "2026-12-17T19:20", "channel": "sms", "from": "customer", "text": "23일 오후 5시에 수분관리 예약 가능할까요?" }],
+      "openCards": [{ "key": "c1", "kind": "booking_registration", "startAt": "2026-12-23T17:00", "menuName": "수분관리" }],
+      "expect": { "threadState": "open", "actions": [{ "kind": "booking_create", "date": "2026-12-23", "time": "17:00", "refersTo": "c1", "agreement": "proposed" }] } }
+  ],
+  "pendingDecision": [
+    { "id": "P01", "tag": "날짜·시각을 말한 '예약 가능해요?' — 문의인지 등록인지 PM 답 대기(M04-01, BVphaseweb#189)",
+      "knownCustomer": false, "channel": "sms", "text": "12월 22일 화 오전 11시 예약 가능해요?",
+      "current": "booking_create (X01과 같은 기준)",
+      "note": "답이 오기 전에는 채점하지 않고 동작도 바꾸지 않는다. 답이 오면 cases로 옮긴다." }
   ]
 }
