@@ -7,8 +7,8 @@
 // - 변경·취소의 대상(refersTo)은 예약 CSV가 있을 때만 정답에 넣는다. 대상 예약이 없으면 정답에 refersTo: null(B09: 없으면 신규 카드로 간다).
 // - 시각은 한국 시간(KST). 오프셋이 붙은 값(Z·+00:00)은 KST로 바꾼다.
 // - 실제(가명) 세트를 모델에 돌리는 것은 D-175(ZDR 확인, BVphaseweb #177) 뒤에만 — run-texts·run-calls가 따로 막는다.
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { ContactChannel } from '../src/context.ts';
 import type { ExpectedAction, ExpectedTextAction } from './score.ts';
 import { REPO_ROOT, suitePath } from './suite-file.ts';
@@ -99,7 +99,7 @@ function columns(table: string[][], need: readonly Column[]) {
 }
 
 export function readLog(table: string[][]): { rows: LogRow[]; skipped: number[] } {
-  const { body, cell } = columns(table, ['at', 'channel', 'text', 'person']);
+  const { body, cell } = columns(table, ['at', 'channel', 'direction', 'text', 'person']);
   const rows: LogRow[] = [];
   const skipped: number[] = [];
   body.forEach((cells, i) => {
@@ -108,11 +108,14 @@ export function readLog(table: string[][]): { rows: LogRow[]; skipped: number[] 
     const channel = CHANNELS[norm(get('channel'))];
     const labelText = norm(get('label'));
     const label = labelText === '' ? null : LABELS[labelText];
-    if (!at || !channel || get('text') === '' || get('person') === '' || label === undefined) { skipped.push(i + 2); return; }
+    const direction = /^(받음|받은|수신|in|customer)/i.test(get('direction')) ? 'customer'
+      : /^(보냄|보낸|발신|out|owner)/i.test(get('direction')) ? 'owner' : null;
+    // 방향을 모르면 손님 줄로 짐작하지 않는다(원장 발신 줄이 손님 사례로 들어가지 않게).
+    if (!at || !channel || !direction || get('text') === '' || get('person') === '' || label === undefined) { skipped.push(i + 2); return; }
     const when = get('when');
     rows.push({
       at, channel, text: get('text'), person: get('person'), thread: get('thread') || null,
-      from: /^(보냄|보낸|발신|out|owner)/i.test(get('direction')) ? 'owner' : 'customer',
+      from: direction,
       known: /^(예|y|yes|o|true|1)$/i.test(get('known')),
       label,
       date: dateOf(get('date')) ?? (when ? localAt(when)?.slice(0, 10) ?? null : null),
@@ -206,17 +209,25 @@ if (import.meta.main) {
   const outAt = args.indexOf('--out');
   const outDir = outAt >= 0 ? args[outAt + 1] : undefined;
   if (!outDir) { console.error('--out <저장소 밖 폴더>를 주세요.'); process.exit(2); }
-  // 결과에도 원문이 들어가므로 저장소 밖에만 쓴다 — 폴더를 만들기 전에 막는다.
-  const rel = relative(realpathSync(REPO_ROOT), resolve(outDir));
-  if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) { console.error('결과 폴더는 저장소 밖에 두세요(공개 저장소).'); process.exit(2); }
+  // 결과에도 원문이 들어가므로 저장소 밖에만 쓴다. 적힌 경로로 한 번(폴더를 만들기 전), 링크를 따라간 실제 위치로 한 번 더 —
+  // 저장소 밖 링크가 저장소 안을 가리키면 여기서 막는다. 쓰기도 그 실제 위치로만 한다.
+  const repo = realpathSync(REPO_ROOT);
+  const insideRepo = (path: string) => { const rel = relative(repo, path); return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel)); };
+  // 아직 없는 폴더는 있는 조상까지 올라가 링크를 풀어 본다 — 저장소 안에 빈 폴더도 만들지 않게.
+  const realTarget = (path: string): string => (existsSync(path) ? realpathSync(path) : join(realTarget(dirname(path)), basename(path)));
+  if (insideRepo(resolve(outDir)) || insideRepo(realTarget(resolve(outDir)))) {
+    console.error('결과 폴더는 저장소 밖 실제 폴더로 주세요(링크로 저장소 안을 가리켜도 안 돼요, 공개 저장소).');
+    process.exit(2);
+  }
   mkdirSync(outDir, { recursive: true });
+  const dir = realpathSync(resolve(outDir));
+  if (insideRepo(dir)) { console.error('결과 폴더가 링크로 저장소 안을 가리켜요. 저장소 밖 실제 폴더를 주세요(공개 저장소).'); process.exit(2); }
   const menusAt = args.indexOf('--menus');
   const menus = menusAt >= 0 ? (args[menusAt + 1] ?? '').split(',').map((m) => m.trim()).filter(Boolean) : [];
   const { rows, skipped } = readLog(parseCsv(readFileSync(input.path, 'utf8')));
   const apptAt = args.indexOf('--appointments');
   const appts = apptAt >= 0 ? readAppointments(parseCsv(readFileSync(suitePath(['--file', args[apptAt + 1] ?? ''], new URL('./texts.json', import.meta.url)).path, 'utf8'))) : undefined;
   const { texts, calls } = buildSuites(rows, menus, appts?.appointments);
-  const dir = realpathSync(resolve(outDir));
   writeFileSync(join(dir, 'log-texts.json'), JSON.stringify(texts, null, 1));
   writeFileSync(join(dir, 'log-calls.json'), JSON.stringify(calls, null, 1));
   const count = (l: Label) => rows.filter((r) => r.from === 'customer' && r.label === l).length;

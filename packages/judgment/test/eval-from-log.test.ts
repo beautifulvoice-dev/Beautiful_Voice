@@ -1,7 +1,7 @@
 // 가명 로그 CSV → 평가 세트 변환 검사. 합성 줄만 쓴다(실제 손님·번호 아님). 모델은 부르지 않는다.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -95,5 +95,20 @@ describe('가명 로그 → 평가 세트', () => {
     assert.equal(written.cases.length, 3);
     // 결과 폴더가 저장소 안이면 쓰지 않는다.
     assert.throws(() => execFileSync(process.execPath, [new URL('../eval/from-log.ts', import.meta.url).pathname, '--file', join(dir, 'log.csv'), '--out', new URL('../eval/tmp-out', import.meta.url).pathname], { stdio: 'pipe' }));
+    // 저장소 밖 링크가 저장소 안을 가리켜도 막는다 — 파일도 빈 폴더도 남기지 않는다.
+    const inRepo = new URL('../eval', import.meta.url).pathname;
+    symlinkSync(inRepo, join(dir, 'link'));
+    for (const out of [join(dir, 'link'), join(dir, 'link', 'sub')]) {
+      assert.throws(() => execFileSync(process.execPath, [new URL('../eval/from-log.ts', import.meta.url).pathname, '--file', join(dir, 'log.csv'), '--out', out], { stdio: 'pipe' }));
+    }
+    assert.equal(existsSync(join(inRepo, 'log-texts.json')), false);
+    assert.equal(existsSync(join(inRepo, 'sub')), false);
+  });
+
+  it('받음/보냄 칸이 없으면 멈추고, 값을 모르는 줄은 손님 사례로 짐작하지 않는다', () => {
+    assert.throws(() => readLog(parseCsv('받은 시각,채널,본문,가명 ID,실제로 생긴 일\n2026-12-10 10:00,문자,안녕,P1,문의')), /direction/);
+    const { rows, skipped } = readLog(parseCsv('받은 시각,채널,받음/보냄,본문,가명 ID,실제로 생긴 일\n2026-12-10 10:00,문자,?,안녕,P1,문의\n2026-12-10 10:01,문자,수신,안녕,P1,문의'));
+    assert.deepEqual(skipped, [2]);
+    assert.equal(rows[0]!.from, 'customer');
   });
 });
