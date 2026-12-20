@@ -5,7 +5,7 @@ import { ActionButton, Badge, Chip, Field, RadioGroupItemHiddenInput, TextField 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { DateField, TimeField } from '@/components/DateTimeFields';
 import type { BlankField } from '@bv/contracts';
-import { channelText, confirmationSmsText, customerText, expiringText, remainingBlanks, type BookingAcceptRequest, type BookingCard, type BookingPreview, type CardsApi, type HomeCard } from '@/features/cards/api';
+import { channelText, confirmationSmsText, customerText, expiringText, isChangeCancel, remainingBlanks, type BookingAcceptRequest, type BookingCard, type BookingPreview, type CardsApi, type HomeCard } from '@/features/cards/api';
 import { shopIso, warningText } from '@/features/calendar/bookingText';
 import { appointmentStartTimes, shopDate, shopTime } from '@/features/calendar/model';
 import { formatPhone } from '@/features/customers/model';
@@ -15,7 +15,7 @@ import { useLoad } from '@/lib/useLoad';
 export const when = new Intl.DateTimeFormat('ko-KR', {
   timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit',
 });
-const whenText = (iso: string) => when.format(new Date(iso));
+export const whenText = (iso: string) => when.format(new Date(iso));
 
 /** "메뉴 확인"(D-155): 추천으로 넣은 메뉴이거나, 못 맞춰 연락에 적힌 이름만 있는 메뉴. 뒤쪽은 서버가 표시를 빠뜨려도 같게 그린다. */
 const needsMenuCheck = (card: BookingCard) => card.menuCheck || (!card.menu && !!card.menuText);
@@ -32,9 +32,15 @@ function useMinuteClock(): number {
   return now;
 }
 
+
+export function CustomerDeclinedBadge({ card }: { card: HomeCard }) {
+  if (!('customerDeclined' in card) || card.customerDeclined !== true) return null;
+  return <Badge.Root tone="critical" variant="weak" size="medium"><Badge.Label>손님이 거절함</Badge.Label></Badge.Root>;
+}
+
 /** 홈 목록의 예약·문의 카드 한 줄. */
 export function HomeCardRow({ card }: { card: HomeCard }) {
-  const status = card.kind === 'inquiry' ? '답장 템플릿 고르기'
+  const status = card.kind !== 'booking_registration' ? card.summary
     : card.timeCheck ? '날짜를 확인해 주세요'
     : card.warnings.length ? '겹치는 일정이 있어요'
     : card.menu?.name ?? card.menuText ?? '메뉴 비어 있음';
@@ -43,7 +49,7 @@ export function HomeCardRow({ card }: { card: HomeCard }) {
     <>
       <span className="flex flex-wrap items-center gap-x-2 text-sm">
         <Badge.Root tone={card.kind === 'inquiry' ? 'neutral' : 'brand'} variant="weak" size="medium">
-          <Badge.Label>{card.kind === 'inquiry' ? '문의' : '예약'}</Badge.Label>
+          <Badge.Label>{card.kind === 'inquiry' ? '문의' : card.kind === 'booking_change' ? '예약 변경' : card.kind === 'booking_cancel' ? '예약 취소' : '예약'}</Badge.Label>
         </Badge.Root>
         <strong className="text-base">{customerText(card.customer)}</strong>
         {card.kind === 'booking_registration' && card.startAt && (
@@ -54,9 +60,11 @@ export function HomeCardRow({ card }: { card: HomeCard }) {
         )}
         {card.kind === 'booking_registration' && card.pastVisit && PAST_VISIT}
         {card.kind === 'booking_registration' && needsMenuCheck(card) && MENU_CHECK}
+        {isChangeCancel(card) && <time dateTime={card.receivedAt} className="text-ink-soft">{whenText(card.receivedAt)} 받음</time>}
+        <CustomerDeclinedBadge card={card} />
         {expiring && <Badge.Root tone="critical" variant="weak" size="medium"><Badge.Label>{expiring}</Badge.Label></Badge.Root>}
       </span>
-      <span className="mt-1 block text-sm text-ink-soft">{channelText(card.channel)} · {card.kind === 'inquiry' ? card.summary : status}</span>
+      <span className="mt-1 block text-sm text-ink-soft">{channelText(card.channel)} · {status}</span>
     </>
   );
 }
@@ -169,6 +177,7 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
       <div className="space-y-4 p-4">
         <p className="text-sm text-ink-soft">{channelText(card.channel)} · {whenText(card.receivedAt)} 받음</p>
         <p className="text-sm">{card.summary}</p>
+        <CustomerDeclinedBadge card={card} />
         {card.pastVisit && <div className="space-y-1">
           {PAST_VISIT}
           <p className="text-sm text-ink-soft">수락하면 지난 예약으로 기록하고 확정 문자는 보내지 않아요.</p>
@@ -286,7 +295,7 @@ function useAcceptPreview(card: BookingCard, changes: BookingAcceptRequest['chan
     // 글자를 칠 때마다 묻지 않게 잠깐 기다린다. 처음 열 때는 바로 묻는다.
     const timer = setTimeout(() => {
       latest.current.preview(card.id, { cardVersion: card.cardVersion, changes: JSON.parse(key) as BookingAcceptRequest['changes'] })
-        .then((data) => data, () => null).then((data) => { if (alive) setResult({ key, data }); });
+        .then((data) => data.kind === 'booking_registration' ? data : null, () => null).then((data) => { if (alive) setResult({ key, data }); });
     }, key === '{}' ? 0 : 300);
     return () => { alive = false; clearTimeout(timer); };
   }, [key, card.id, card.cardVersion]);
@@ -310,7 +319,7 @@ function Blank({ title, note, edit = '수정', value, onChange, children }: {
   );
 }
 
-function MenuPick({ api, value, onChange, suggested }: { api: InspectorApi; value: string; onChange: (id: string) => void; suggested?: string }) {
+export function MenuPick({ api, value, onChange, suggested }: { api: InspectorApi; value: string; onChange: (id: string) => void; suggested?: string }) {
   const { state, reload } = useLoad(useCallback(() => api.menus(), [api]));
   if (state.status === 'loading') return <p role="status" className="text-sm text-ink-soft">메뉴를 불러오는 중이에요.</p>;
   if (state.status === 'error') return <p className="text-sm">메뉴를 불러오지 못했어요. <ActionButton type="button" variant="ghost" size="small" onClick={reload}>다시 시도</ActionButton></p>;
