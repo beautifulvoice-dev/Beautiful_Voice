@@ -95,7 +95,7 @@ export function createMockCards(calendar: () => Pick<CalendarApi, 'createAppoint
     menus: async () => (await calendar()?.menus()) ?? [],
     complete: (cardId, cardVersion, key) => close(cardId, cardVersion, key, ['inquiry']),
     dismiss: (cardId, cardVersion, key) => close(cardId, cardVersion, key, ['inquiry', 'booking_registration', 'booking_revert_sms']),
-    // ASSUMPTION(D-143): 서버가 수락 때 원래 문자 상태를 다시 보고 쌓거나(밤이면 다음 08:00) 보내지 않는다. 가짜는 시계로 밤만 가린다.
+    // 서버는 수락 때 원래 문자 상태·손님 번호를 다시 보고 쌓거나(밤이면 다음 08:00) 보내지 않는다(D-143). 가짜는 시계로 밤만 가린다.
     async resolveCancelSms(cardId, cardVersion, key) {
       await close(cardId, cardVersion, key, ['booking_revert_sms']);
       const morning = smsQuietHoursMorning(Date.now());

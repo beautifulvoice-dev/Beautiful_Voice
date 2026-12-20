@@ -126,9 +126,8 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
     requestAnimationFrame(() => (document.getElementById(rowId) ?? queueHeading.current)?.focus());
   };
   // 완료 카드 + S6-12 보완 카드([빈칸 채우기]·[다시 보내기]·병합 선택) + 예약·문의 카드(F01). 모르는 종류는 건너뛴다.
-  // 취소 문자 카드는 수락 창구가 있을 때만 보인다 — 실제 API에는 아직 없어 가짜 모드에서만 보인다(D-143).
   const cards = state.status === 'ok'
-    ? state.data.items.filter((item): item is ActionCard | HomeCard | CustomerLinkCard => !hidden.includes(item.id) && (isHomeCard(item) ? !!cardsApi && (item.kind !== 'booking_revert_sms' || !!cardsApi.resolveCancelSms)
+    ? state.data.items.filter((item): item is ActionCard | HomeCard | CustomerLinkCard => !hidden.includes(item.id) && (isHomeCard(item) ? !!cardsApi
       : item.kind === 'completion_cycle' || item.kind === 'sms_follow_up' || item.kind === 'choice' || item.kind === 'customer_link')) : [];
   // 그리지 못한 카드(웹이 모르는 종류)는 장수만 알린다 — 안 보인 채 만료되지 않게(v2.6.2 AC-WEB-1, DEC-025).
   const unshown = state.status === 'ok' ? state.data.items.filter(({ id }) => !hidden.includes(id)).length - cards.length : 0;
@@ -481,7 +480,7 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
               onAccept={(body) => acceptCard(card, body)} onRetry={() => { const entry = pendingAccepts[card.id]; if (entry) void sendAccept(entry); }}
               onDismiss={(cardVersion, reason) => dismissCard({ ...card, cardVersion }, reason)} />
             : card.kind === 'booking_revert_sms' ? <CancelSmsInspector key={`${card.id}:${card.cardVersion}`} card={card}
-              resolve={(key) => cardsApi!.resolveCancelSms!(card.id, card.cardVersion, key)} report={report} onDismiss={() => dismissCard(card)} />
+              resolve={(key) => cardsApi!.resolveCancelSms(card.id, card.cardVersion, key)} report={report} onDismiss={() => dismissCard(card)} />
             : card.kind === 'inquiry' ? <InquiryInspector key={`${card.id}:${card.cardVersion}`} card={card} onOpened={() => completeInquiry(card)} onDismiss={(reason) => dismissCard(card, reason)} />
             : card.kind === 'customer_link' ? <CustomerLinkInspector key={`${card.id}:${card.cardVersion}`} card={card}
               pending={pendingLinks[card.id]}

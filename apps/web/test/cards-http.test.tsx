@@ -104,7 +104,7 @@ describe('홈 — 실제 API로 읽은 예약·문의 카드', () => {
   const row = (name: RegExp) => screen.findByRole('button', { name });
 
   it('대기 목록의 예약·문의 카드를 보이고, 수락하면 서버에 보낸 뒤 안내하고 목록을 다시 읽는다', async () => {
-    // 취소 문자 카드(D-143)는 실제 API에 수락 주소가 아직 없다 — 서버가 내려 줘도 보이지 않는다.
+    // 취소 문자 카드(D-143)도 같은 목록으로 온다.
     const cancelSms = { id: 'x2', kind: 'booking_revert_sms', status: 'pending', cardVersion: 1, expiresAt: '2026-12-10T02:00:00Z', customer: { name: '고객Y' }, appointment: { id: 'a9', startAt: '2026-12-10T02:00:00Z' }, smsText: '가짜 문구' };
     let pending: unknown[] = [booking, cancelSms, inquiry];
     const server = serve(({ method }) => {
@@ -114,13 +114,33 @@ describe('홈 — 실제 API로 읽은 예약·문의 카드', () => {
     });
     const user = home(server);
     expect(await row(/문의.*고객N/)).toBeInTheDocument();
-    expect(screen.queryByText(/고객Y/)).not.toBeInTheDocument();
+    expect(await row(/취소 문자.*고객Y/)).toBeInTheDocument();
     await user.click(await row(/예약.*고객K/));
     expect(server.writes()).toEqual([]); // 열어 보기만으로는 쓰지 않는다(ST-M5-4)
     await user.click(screen.getByRole('button', { name: '수락' }));
     expect(await screen.findByText('고객K님 예약을 넣었어요.')).toBeInTheDocument();
     expect(server.writes()).toMatchObject([{ url: '/api/actions/b1/accept', body: { cardVersion: 2, changes: {}, acceptSurface: 'web' } }]);
     expect(screen.queryByRole('button', { name: /고객K/ })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [{ willSend: true, reason: null, scheduledAt: null }, '취소 문자를 보냈어요.'],
+    [{ willSend: false, reason: 'original_not_sent', scheduledAt: null }, '손님에게 나간 문자가 없어서 취소 문자는 보내지 않았어요.'],
+    [{ willSend: false, reason: 'opted_out', scheduledAt: null }, '취소 문자를 보낼 수 없어요. 손님에게 직접 알려 주세요.'],
+  ])('취소 문자 카드 [수락]은 /accept에 빈 changes로 보내고 결과를 알린다 (%o)', async (confirmationSms, text) => {
+    const cancelSms = { id: 'x2', kind: 'booking_revert_sms', status: 'pending', cardVersion: 3, expiresAt: '2026-12-10T02:00:00Z', customer: { name: '고객Y' }, appointment: { id: 'a9', startAt: '2026-12-10T02:00:00Z' }, smsText: '가짜 문구' };
+    let pending: unknown[] = [cancelSms];
+    const server = serve(({ method }) => {
+      if (method === 'GET') return ok({ actions: pending, nextCursor: null });
+      pending = [];
+      return ok({ kind: 'booking_revert_sms', outcome: 'accepted', confirmationSms });
+    });
+    const user = home(server);
+    await user.click(await row(/취소 문자.*고객Y/));
+    expect(server.writes()).toEqual([]);
+    await user.click(screen.getByRole('button', { name: '수락' }));
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(server.writes()).toMatchObject([{ url: '/api/actions/x2/accept', body: { cardVersion: 3, changes: {}, acceptSurface: 'web' } }]);
   });
 
   const target: CardTarget = { appointmentId: 'a1', version: 1, startAt: '2026-12-22T01:00:00Z', durationMin: 60, menu: { id: 'm1', name: '수분 관리' } };

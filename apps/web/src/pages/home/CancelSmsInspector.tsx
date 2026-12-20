@@ -28,7 +28,10 @@ export function CancelSmsRow({ card }: { card: CancelSmsCard }) {
 
 /** 밤 안내는 사후 문자(D-139)와 같은 말로 한다 — 오늘·내일은 서버가 준 예정 시각으로 가른다. */
 function resultText(result: CancelSmsResult): string {
-  if (result.outcome === 'skipped') return '손님에게 나간 문자가 없어서 취소 문자는 보내지 않았어요.';
+  if (result.outcome === 'skipped') {
+    return result.reason === 'original_not_sent' ? '손님에게 나간 문자가 없어서 취소 문자는 보내지 않았어요.'
+      : '취소 문자를 보낼 수 없어요. 손님에게 직접 알려 주세요.';
+  }
   if (!result.scheduledFor) return '취소 문자를 보냈어요.';
   return `${shopDate(Date.parse(result.scheduledFor)) === shopDate(Date.now()) ? '오늘' : '내일'} 오전 8:00에 취소 문자를 보내요.`;
 }
@@ -59,7 +62,7 @@ export function CancelSmsInspector({ card, resolve, report, onDismiss }: {
         return;
       }
       retryKey.settle();
-      // ASSUMPTION(D-143): 만료는 409 CARD_EXPIRED, 수락 때 보낼 수 없게 된 경우(번호 없음·수신 거부 등)는 422로 온다고 본다.
+      // 만료는 409 CARD_EXPIRED. 보낼 수 없게 된 경우(번호 없음·수신 거부 등)는 200 skipped로 오고, 422는 본문 오류뿐이다.
       report({ alert: true, text: error.code === 'CARD_EXPIRED' ? '이미 지난 예약이에요.'
         : error.status === 422 ? '문자를 보낼 수 없어요. 손님에게 직접 알려 주세요.' : '이미 처리됐거나 바뀐 카드예요.' }, true);
     } finally { setSending(false); }
