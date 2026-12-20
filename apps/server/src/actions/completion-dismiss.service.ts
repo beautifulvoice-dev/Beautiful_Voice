@@ -24,7 +24,7 @@ import type { DatabaseService } from '../database.service';
  * 3초 안에 실행 취소하면 지운다(ST-M12-8). 보류 목록·다시 열기는 지금처럼 완료 카드만.
  * ASSUMPTION: 이유는 홈 카드에서만 받고 빼도 된다(옛 화면). "이미 처리함 → 캘린더에 넣기"는 화면이 수락(sendConfirmation false)으로 한다.
  */
-const HOME_KINDS = ['booking_registration', 'inquiry', 'booking_change', 'booking_cancel'];
+const HOME_KINDS = ['booking_registration', 'inquiry', 'booking_change', 'booking_cancel', 'booking_revert_sms'];
 const DISMISS_REASONS = ['already_handled', 'wrong_content', 'not_booking'] as const;
 type OwnerDismissReason = (typeof DISMISS_REASONS)[number];
 
@@ -62,7 +62,7 @@ export async function startDismissal(
     RETURNING version AS "cardVersion", to_char(undo_until AT TIME ZONE 'UTC', ${ISO}) AS "undoUntil"`, [shopId, card.id, request.reason ?? null]);
   if (isHome(card)) {
     await recordCardOutcome(client, shopId, {
-      cardId: card.id, cardKind: card.kind === 'booking_registration' ? 'booking' : card.kind as 'inquiry' | 'booking_change' | 'booking_cancel',
+      cardId: card.id, cardKind: card.kind === 'booking_registration' ? 'booking' : card.kind as 'inquiry' | 'booking_change' | 'booking_cancel' | 'booking_revert_sms',
       outcome: 'dismissed', actor: 'owner',
       ...(card.contactId === null || card.contactChannel === null ? {} : { contactId: card.contactId, channel: card.contactChannel }),
     });

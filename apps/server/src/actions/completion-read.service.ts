@@ -1,6 +1,6 @@
 import type {
   ActionCard, CompletionAction, ConfirmedDeduction, FollowUpAction, FollowUpCategory, CompletionActionWarning, CompletionDeduction, CompletionPlan,
-  CompletionPreview, CompletionWalletOverride, CustomerLinkCard, DismissedCompletionPage, HomeCard, PendingActionPage,
+  CancelSmsCard, CompletionPreview, CompletionWalletOverride, CustomerLinkCard, DismissedCompletionPage, HomeCard, PendingActionPage,
 } from '@bv/contracts';
 import { normalizePhone, validateCustomerPatch } from '@bv/customers';
 import { matchCompletion, type CompletionPass, type WalletOverride } from '@bv/scheduling/completion';
@@ -65,7 +65,7 @@ export async function listCompletionActions(
     ORDER BY "priorityRank" DESC, "sortAt" ASC, id ASC LIMIT $5`,
   [shopId, cursor?.rank ?? null, cursor?.at ?? null, cursor?.id ?? null, limit + 1]);
   // S05: 완료 계열 카드(순위 1 이상)를 다 내린 뒤 예약·문의 카드(순위 0)를 생긴 순서로 잇는다. 커서 순위 0 = 예약·문의 카드 안의 위치.
-  const completion = rows.map((row) => ({ card: toActionCard(row) as ActionCard | HomeCard | CustomerLinkCard, v: `${row.priorityRank}|${row.appointmentStartAt}` }));
+  const completion = rows.map((row) => ({ card: toActionCard(row) as ActionCard | HomeCard | CustomerLinkCard | CancelSmsCard, v: `${row.priorityRank}|${row.appointmentStartAt}` }));
   if (completion.length <= limit) {
     const after = cursor?.rank === 0 ? { at: cursor.at, id: cursor.id } : null;
     for (const { createdAt, ...card } of await listHomeCards(client, shopId, after, limit + 1 - completion.length)) {

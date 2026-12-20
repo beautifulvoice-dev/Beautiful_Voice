@@ -2,7 +2,7 @@ import type { PoolClient } from 'pg';
 import type { SourceChannel } from './source-channel';
 
 type ActionEvent =
-  | { eventType: 'pre_visit_dispatch' | 'post_visit_dispatch' | 'booking_confirmed_dispatch' | 'booking_changed_dispatch'; resultCode: 'provider_halt' | 'quiet_hours' | 'rate_limited' | 'template_invalid' | 'owner_phone_missing' | 'accepted' | 'failed' | 'unknown' | 'retry_scheduled' }
+  | { eventType: 'pre_visit_dispatch' | 'post_visit_dispatch' | 'booking_confirmed_dispatch' | 'booking_changed_dispatch' | 'booking_cancelled_dispatch'; resultCode: 'provider_halt' | 'quiet_hours' | 'rate_limited' | 'template_invalid' | 'owner_phone_missing' | 'accepted' | 'failed' | 'unknown' | 'retry_scheduled' }
   | { eventType: 'completion_promotion'; resultCode: 'skipped' | 'overdue' | 'created' | 'reopened' | 'rescheduled' | 'status_changed' }
   | { eventType: 'post_visit_queue'; resultCode: 'queued' | 'already_queued' | 'needs_input' | 'skipped' }
   | { eventType: 'completion_approval'; resultCode: 'approved' | 'target_changed' }
@@ -15,7 +15,9 @@ type ActionEvent =
   /** J2 등록 확정 문자를 만들었는지(queued) 건너뛰었는지(skipped, reason_code에 이유). trace는 예약 id. */
   | { eventType: 'booking_confirmation'; resultCode: 'queued' | 'skipped' }
   /** 변경 확정 문자(M7-R10, D-79): 같은 모양. */
-  | { eventType: 'booking_change_confirmation'; resultCode: 'queued' | 'skipped' };
+  | { eventType: 'booking_change_confirmation'; resultCode: 'queued' | 'skipped' }
+  /** 되돌리기 취소 문자(D-143): 카드 수락으로 만들었는지·건너뛰었는지. trace는 되돌린 예약 id. */
+  | { eventType: 'booking_cancel_confirmation'; resultCode: 'queued' | 'skipped' };
 
 /** Use the caller's shop-scoped transaction so the event rolls back with its action. */
 export async function recordActionLog(

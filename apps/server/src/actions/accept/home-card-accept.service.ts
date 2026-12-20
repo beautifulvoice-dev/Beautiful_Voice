@@ -1,5 +1,5 @@
 import type {
-  AcceptSurface, BookingAccepted, BookingAcceptPreview, BookingCancelAccepted, BookingCancelPreview, BookingChangeAccepted, BookingChangePreview, BookingChanges, BookingWarningItem, ConfirmationSmsPlan, InquiryReplied,
+  AcceptSurface, BookingAccepted, BookingAcceptPreview, BookingCancelAccepted, RevertSmsAccepted, BookingCancelPreview, BookingChangeAccepted, BookingChangePreview, BookingChanges, BookingWarningItem, ConfirmationSmsPlan, InquiryReplied,
 } from '@bv/contracts';
 import { toLocalParts, type CardFields } from '@bv/scheduling/card-acceptance';
 import type { PoolClient } from 'pg';
@@ -13,6 +13,7 @@ import { isSourceChannel, type SourceChannel } from '../../common/source-channel
 import { CustomerService, invalid, UUID } from '../../customers/customer.service';
 import type { DatabaseService } from '../../database.service';
 import { planBookingConfirmation } from '../../sms/booking-confirmation';
+import { queueRevertCancelSms, type RevertSmsPayload } from '../../sms/booking-revert-sms-card';
 import {
   blanksUnconfirmed, nameUnconfirmed, classifyCardAcceptance, notCleanReasons, phoneAsName, planAcceptance, readAcceptBody,
   type AcceptBody, type AcceptCard, type AcceptPlan,
@@ -41,7 +42,8 @@ interface LockedCard {
   /** 카드를 만든 연락의 표시 이름(#105 이름 확인). */
   contactName: string | null;
   customerId: string | null;
-  payload: HomeCardPayload | ChangeCancelPayload;
+  appointmentId: string | null;
+  payload: HomeCardPayload | ChangeCancelPayload | RevertSmsPayload;
 }
 
 interface CustomerRow { id: string; name: string; phone: string | null; active: boolean; version: number }
@@ -102,8 +104,50 @@ export class HomeCardAcceptService {
     return settled.accepted;
   }
 
-  async acceptCard(client: PoolClient, shopId: string, cardId: string, body: AcceptBody): Promise<BookingAccepted | BookingChangeAccepted | BookingCancelAccepted> {
-    if (isChangeCancelKind(await homeCardKind(client, shopId, cardId))) {
+  /**
+   * 되돌리기 취소 문자 카드(D-143, M7-R15). Tier 3 — 원장이 수락해야 취소 문자 한 통이 대기 줄에 들어간다.
+   * 판정 순서: (잠금) 처리됨·버전·만료 409 → 알림 수락 409 CARD_NOT_CLEAN(KIND) → 본문에 다른 칸 422 NOT_ALLOWED.
+   * 못 보내도(번호·수신 거부·원래 문자 실패·예약 시작) 카드는 닫고 이유를 confirmationSms.reason으로 돌려준다.
+   */
+  private async revertSms(client: PoolClient, shopId: string, cardId: string, body: AcceptBody): Promise<RevertSmsAccepted> {
+    const card = await lockCard(client, shopId, cardId);
+    assertOpen(card, body.cardVersion);
+    // ASSUMPTION(계약): 문자를 보내는 카드라 폰 알림 바로 수락은 받지 않는다 — 앱·웹에서 문구를 보고 수락(변경·취소 카드와 같음).
+    if (body.acceptSurface === 'notification') throw new ApiError(409, 'CARD_NOT_CLEAN', '앱에서 카드를 열어 수락해 주세요.', { reasons: ['KIND'] });
+    const extra = [
+      ...Object.keys(body.changes).map((key) => `changes.${key}`),
+      ...(body.targetAppointmentId !== undefined ? ['targetAppointmentId'] : []),
+      ...(body.clearedBlanks.length > 0 ? ['clearedBlanks'] : []),
+      ...(body.nameCheck !== undefined ? ['nameCheck'] : []),
+    ];
+    if (extra.length > 0) throw invalid(extra.map((field) => ({ field, code: 'NOT_ALLOWED' })));
+    const appointmentId = card.appointmentId!;
+    const confirmationSms = await queueRevertCancelSms(client, shopId, appointmentId, card.payload as RevertSmsPayload);
+    const { rows: [resolved] } = await client.query(`
+      UPDATE crm.action_cards SET status = 'resolved', resolved_at = clock_timestamp()
+       WHERE shop_id = $1 AND id = $2 AND status = 'pending' RETURNING version`, [shopId, card.id]);
+    if (!resolved) throw invalidTransition();
+    // 결과 기록은 되돌린 예약 값 그대로(고칠 칸이 없어 늘 그대로 수락). 수락 숫자 집계는 card_kind로 뺀다.
+    const { rows: [appointment] } = await client.query<{ version: number; startAt: Date; durationMin: number; menuId: string | null }>(`
+      SELECT version, start_at AS "startAt", duration_min AS "durationMin", menu_id AS "menuId"
+        FROM crm.appointment WHERE shop_id = $1 AND id = $2`, [shopId, appointmentId]);
+    const fields: CardFields = {
+      customer: { kind: 'customer', customerId: card.customerId! },
+      ...toLocalParts(appointment!.startAt, await shopTimeZone(client, shopId)), durationMin: appointment!.durationMin, menuId: appointment!.menuId,
+    };
+    await recordCardOutcome(client, shopId, {
+      cardId: card.id, cardKind: 'booking_revert_sms', actor: 'owner', outcome: 'accepted',
+      seenVersion: body.cardVersion, initial: fields, seen: fields, final: fields,
+      finalRef: { kind: 'appointment', id: appointmentId, version: appointment!.version }, acceptSurface: body.acceptSurface!,
+      elapsedMs: Math.max(0, Date.now() - card.createdAt.getTime()),
+    });
+    return { kind: 'booking_revert_sms', outcome: 'accepted', confirmationSms };
+  }
+
+  async acceptCard(client: PoolClient, shopId: string, cardId: string, body: AcceptBody): Promise<BookingAccepted | BookingChangeAccepted | BookingCancelAccepted | RevertSmsAccepted> {
+    const kind = await homeCardKind(client, shopId, cardId);
+    if (kind === 'booking_revert_sms') return this.revertSms(client, shopId, cardId, body);
+    if (isChangeCancelKind(kind)) {
       return this.changeCancel(client, shopId, cardId, body, 'accept') as Promise<BookingChangeAccepted | BookingCancelAccepted>;
     }
     const { card, seen, view } = await this.openBooking(client, shopId, cardId, body);
@@ -347,7 +391,7 @@ async function lockCard(client: PoolClient, shopId: string, cardId: string): Pro
   const { rows: [card] } = await client.query<LockedCard>(`
     SELECT c.id, c.kind, c.status, c.version, c.created_at AS "createdAt", c.contact_id AS "contactId", ic.channel AS "contactChannel",
       ic.sender_label AS "contactName",
-      c.customer_id AS "customerId", c.payload, coalesce(c.expires_at <= clock_timestamp(), false) AS expired
+      c.customer_id AS "customerId", c.appointment_id AS "appointmentId", c.payload, coalesce(c.expires_at <= clock_timestamp(), false) AS expired
     FROM crm.action_cards c
     LEFT JOIN crm.inbound_contact ic ON ic.shop_id = c.shop_id AND ic.id = c.contact_id
     WHERE c.shop_id = $1 AND c.id = $2 FOR UPDATE OF c`, [shopId, cardId]);

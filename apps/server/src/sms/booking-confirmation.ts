@@ -23,7 +23,7 @@ export interface BookingConfirmationOptions {
   now?: Date;
 }
 
-interface ConfirmationInputs {
+export interface ConfirmationInputs {
   version: number;
   customer_id: string;
   customer_name: string;
@@ -98,7 +98,7 @@ async function plan(
     return { willSend: false, reason, scheduledAt: null };
   };
   if (!options.send) return skip('turned_off');
-  const input = await readInputs(client, shopId, appointmentId, spec.slot);
+  const input = await readConfirmationInputs(client, shopId, appointmentId, spec.slot);
   if (!input || input.status !== 'scheduled') throw new Error('booking confirmation needs a scheduled appointment');
   if (!input.phone) return skip('missing_phone');
   const phone = normalizePhone(input.phone);
@@ -106,7 +106,7 @@ async function plan(
   if (phone.kind !== 'mobile') return skip('landline');
   if (!input.active || input.sms_opt_out) return skip('opted_out');
   if (!input.owner_contact_phone) return skip('missing_owner_phone');
-  const message = render(input, options.omitCustomerName === true, spec.slot);
+  const message = renderConfirmation(input, options.omitCustomerName === true, spec.slot);
   // 원장 번호는 위에서 걸렀다. 여기서 못 그리면 이름·매장 이름에 문자로 못 보내는 글자(이모지 등)가 있는 경우다(#254 리뷰).
   if (!message) return skip('unsendable_text');
 
@@ -155,7 +155,11 @@ async function preVisitSoon(client: PoolClient, shopId: string, appointmentId: s
   return (rowCount ?? 0) > 0;
 }
 
-function render(input: ConfirmationInputs, omitCustomerName: boolean, slot: ConfirmationKind['slot']): RenderedSms | null {
+/** 확정 문자 양식 칸. 취소(confirm_cancel)는 되돌리기 취소 문자 카드가 쓴다(booking-revert-sms-card.ts). */
+export type ConfirmationSlot = ConfirmationKind['slot'] | 'confirm_cancel';
+
+/** 매장 양식(없으면 기본 문구)으로 그린다. 원장 번호가 없거나 보낼 수 없는 글자가 있으면 null. */
+export function renderConfirmation(input: ConfirmationInputs, omitCustomerName: boolean, slot: ConfirmationSlot): RenderedSms | null {
   const template = input.template_body ?? DEFAULT_SMS_TEMPLATES[slot];
   const body = omitCustomerName ? template.replaceAll('{고객 이름}님, ', '') : template;
   const values = {
@@ -171,8 +175,8 @@ function render(input: ConfirmationInputs, omitCustomerName: boolean, slot: Conf
   return fallback.ok ? fallback.value : null;
 }
 
-async function readInputs(
-  client: PoolClient, shopId: string, appointmentId: string, slot: ConfirmationKind['slot'],
+export async function readConfirmationInputs(
+  client: PoolClient, shopId: string, appointmentId: string, slot: ConfirmationSlot,
 ): Promise<ConfirmationInputs | undefined> {
   const { rows: [input] } = await client.query<ConfirmationInputs>(`
     SELECT a.version, a.customer_id, a.start_at, a.status, a.menu_name_snapshot AS menu_name,
