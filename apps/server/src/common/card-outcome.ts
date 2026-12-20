@@ -115,7 +115,8 @@ function flowEvent(outcome: RecordedCardOutcome['outcome']): FlowEvent {
  * 카드 결과 사건의 trace(A10 L-R2). 받은 연락에서 시작한 카드는 그 연락의 trace_id(056) — 판정·카드 생성·말소와 한 줄로 읽힌다.
  * 받은 연락 줄이 없는 옛 흐름(B8-1: 연락 ID를 trace로 썼다)은 연락 ID, 손 입력 카드는 카드 ID.
  */
-async function traceOf(client: PoolClient, shopId: string, input: { contactId?: string; cardId: string }): Promise<string> {
+/** 카드 흐름의 trace: 연락에서 시작했으면 그 연락의 trace, 아니면 카드 id. */
+export async function traceOf(client: PoolClient, shopId: string, input: { contactId?: string; cardId: string }): Promise<string> {
   if (input.contactId === undefined) return input.cardId;
   const { rows: [contact] } = await client.query<{ trace_id: string }>(
     'SELECT trace_id FROM crm.inbound_contact WHERE shop_id = $1 AND id = $2', [shopId, input.contactId]);

@@ -22,6 +22,13 @@ describe('판정 요청 조립 (S10-2)', () => {
     assert.ok(request.user.endsWith(transcript.join('\n')));
   });
 
+  it('대본 안에서 말한 번호도 [연락처]로 가려서 보낸다(설계 8절)', () => {
+    const request = buildCallJudgmentRequest({ startedAt: new Date('2026-12-09T05:20:00Z'), timeZone: 'Asia/Seoul',
+      transcript: ['손님: 제 번호는 010-0000-0000이에요.', '원장: 네 내일 2시요.'] });
+    assert.doesNotMatch(request.user, /010-0000-0000/);
+    assert.match(request.user, /손님: 제 번호는 \[연락처\]이에요\.\n원장: 네 내일 2시요\./);
+  });
+
   it('발신 번호·매장 ID·고객 ID를 받을 칸이 없어 모델로 가지 않는다 (ST-M4-10)', () => {
     const input = {
       startedAt: new Date('2026-12-09T05:20:00Z'), timeZone: 'Asia/Seoul', transcript,

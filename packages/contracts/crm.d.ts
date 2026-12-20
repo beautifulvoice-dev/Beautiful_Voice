@@ -220,6 +220,13 @@ export interface Appointment extends AppointmentFields, LegacyAppointmentFields,
   overlappingAppointmentIds: string[];
 }
 
+/** GET 예약 목록·상세에서 includeUnlinked=true일 때의 읽기 응답. */
+export type CalendarReadAppointment = Omit<Appointment, 'customerId'> & { customerId: string | null };
+
+export type CalendarReadAppointmentListResponse = Omit<AppointmentListResponse, 'data'> & {
+  data: { appointments: CalendarReadAppointment[]; nextCursor: string | null };
+};
+
 /** 되돌리기 목록(GET appointments?revertible=true) 항목. 다른 응답의 Appointment에는 없다. */
 export interface RevertibleAppointment extends Appointment {
   /** 이 시각 전까지 되돌릴 수 있다(등록 때 DB 시각 + 24시간, 정각은 안 됨). */

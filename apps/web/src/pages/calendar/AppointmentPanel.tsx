@@ -127,6 +127,7 @@ function Body({
   const others = overlapIds.map((id) => appointments.find((x) => x.id === id)).filter((x) => x !== undefined);
   const [tab, setTab] = useState<PanelTab>(overlapIds.length > 0 ? initialTab : 'request');
   const scheduled = a.status === 'scheduled';
+  const unlinked = a.customerId === null;
   const [fixing, setFixing] = useState(false);
   // 더보기(예정 예약): 바꾸기·예약 취소를 보인다.
   const [more, setMore] = useState(false);
@@ -191,7 +192,7 @@ function Body({
             )}
           </span>
           <div className="flex shrink-0 items-center gap-2">
-            {phone && scheduled && moreButton('small')}
+            {phone && scheduled && !unlinked && moreButton('small')}
             {/* SEED CloseButton(폰은 Drawer) 대신 직접 닫는다 — 폰 시트에서 [X]가 안 닫히는 보고(QA-02), 다른 캘린더 시트와 같은 방식. */}
             <ActionButton
               variant="ghost"
@@ -292,7 +293,9 @@ function Body({
         )}
       </ResponsiveSidePanel.Body>
       <ResponsiveSidePanel.Footer className={sheetFootClass(phone)}>
-        {more && scheduled && onEdit ? (
+        {unlinked ? (
+          <p className="text-sm text-ink-soft">홈의 손님 확인 카드에서 고객을 연결하면 예약을 수정할 수 있어요.</p>
+        ) : more && scheduled && onEdit ? (
           <div role="group" aria-label="더보기" className="flex w-full gap-2">
             <ActionButton variant="neutralWeak" size={size} flexGrow={1} disabled={editDisabled} onClick={() => onEdit(a)}>
               바꾸기

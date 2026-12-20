@@ -103,6 +103,23 @@ describe('이름 확인(#105)', () => {
     const done = await accept(card, { nameCheck: { choice: 'rename', name: '합성누리' } });
     assert.equal(done.customerId, customer);
     assert.equal(await customerName(), '합성누리');
+    // 변경 기록(AC-AGT-17): 원장이 카드 흐름에서 그 고객을 고쳤다 — 전후 판만, 이름 값은 없다. 이어서 수락 사건.
+    const { rows } = await admin.query(`
+      SELECT e.event_type, e.result_code, e.actor, e.target_kind, e.target_id::text, e.before_ref, e.after_ref, e.reason_code,
+             e.causation_id = r.id AS chained, e.trace_id = c.trace_id AS on_contact_trace
+        FROM crm.event_log e JOIN crm.action_cards k ON k.id = $2 JOIN crm.inbound_contact c ON c.id = k.contact_id
+        LEFT JOIN crm.event_log r ON r.id = e.causation_id
+       WHERE e.shop_id = $1 AND e.event_type = 'customer.renamed'`, [shop, card.id]);
+    assert.equal(rows.length, 1);
+    const [log] = rows;
+    assert.deepEqual([log.result_code, log.actor, log.target_kind, log.target_id, log.reason_code, log.on_contact_trace],
+      ['renamed', 'owner', 'customer', customer, 'name_check', true]);
+    assert.equal(log.after_ref.version, log.before_ref.version + 1);
+    assert.doesNotMatch(JSON.stringify(log), /합성/, '이름은 기록에 없다');
+    const { rows: [next] } = await admin.query(`
+      SELECT n.event_type FROM crm.event_log n JOIN crm.event_log r ON r.id = n.causation_id
+       WHERE n.shop_id = $1 AND r.event_type = 'customer.renamed'`, [shop]);
+    assert.equal(next.event_type, 'card.accepted');
   });
 
   it('명단 이름 그대로를 고르면 이름은 그대로이고, 같은 연락처 이름은 다시 묻지 않는다. 이름 확인 없는 카드에 답을 보내면 422', async () => {
@@ -110,6 +127,8 @@ describe('이름 확인(#105)', () => {
     const first = await cardFrom('가람이 별명');
     await accept(first, { nameCheck: { choice: 'keep' } });
     assert.equal(await customerName(), '합성가람');
+    const { rowCount: logged } = await admin.query("SELECT 1 FROM crm.event_log WHERE shop_id = $1 AND event_type = 'customer.renamed'", [shop]);
+    assert.equal(logged, 0, '그대로 두면 변경 기록 없음');
     const again = await cardFrom('가람이 별명');
     assert.equal(again.nameMismatch, null);
     await rejects(accept(again, { nameCheck: { choice: 'keep' } }), 422, 'VALIDATION_FAILED');
