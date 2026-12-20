@@ -177,7 +177,8 @@ test('다른 매장 카드는 404, 버전이 다르면 409, 알림 수락·다�
 test('원래 예약 시각이 지나면 수락은 409 CARD_EXPIRED, 만료 작업이 알림 없이 닫는다(D-144)', async () => {
   const { appointment, cardId } = await cardFor();
   await admin.query("UPDATE crm.action_cards SET expires_at = now() - interval '1 minute' WHERE id = $1", [cardId]);
-  await rejects(accept(cardId), 409, 'CARD_EXPIRED');
+  // 위 UPDATE도 카드 version을 올린다 — 버전 충돌이 아니라 만료로 막히는지 보려고 지금 버전으로 수락한다.
+  await rejects(accept(cardId, { cardVersion: (await cardRow(cardId)).version }), 409, 'CARD_EXPIRED');
   await expireCards(db, shop);
   assert.deepEqual(await cardRow(cardId).then(({ status, dismiss_reason }) => ({ status, dismiss_reason })), { status: 'dismissed', dismiss_reason: 'expired' });
   const { rows: [outcome] } = await admin.query('SELECT outcome FROM crm.card_outcomes WHERE card_id = $1', [cardId]);
