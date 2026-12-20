@@ -41,6 +41,8 @@ const UNDO_MS = 3_000;
 const versionMessage = '그사이 다른 곳에서 내용이 바뀌었어요. 최신 상태를 다시 확인해 주세요.';
 /** 열어 둔 예약·문의 카드의 버전이 올라 상세를 새로 그렸다 — 입력하던 값이 말없이 사라지지 않게 알린다. */
 const cardChangedMessage = '새 연락으로 카드가 바뀌었어요. 바뀐 내용을 확인해 주세요. 입력하던 내용은 다시 채워 주세요.';
+/** 409 TARGET_CHANGED: 대상 예약이 바뀌어 서버가 카드 스냅샷을 고쳤다(카드 판 +1) — 새 연락 때문이 아니다. */
+const targetChangedMessage = '그사이 예약이 바뀌었어요. 지금 예약 내용을 확인해 주세요.';
 const warningText: Record<string, string> = {
   MENU_MISMATCH: '메뉴 불일치', INSUFFICIENT_BALANCE: '잔액 부족', INVALID_OVERRIDE: '차감 방법을 다시 골라 주세요',
   missing_phone: '전화번호를 채워 주세요', missing_template: '사후 문자 문구가 없어요',
@@ -150,8 +152,11 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
   const homeId = card && isHomeCard(card) ? card.id : undefined;
   const homeVersion = card && isHomeCard(card) ? card.cardVersion : undefined;
   const seen = useRef<{ id?: string; version?: number }>({});
+  // TARGET_CHANGED가 올린 카드 판: 이 판으로 다시 그릴 때는 "새 연락" 알림을 내지 않는다.
+  const targetBumped = useRef(new Map<string, number>());
   useEffect(() => {
-    if (homeId && seen.current.id === homeId && seen.current.version !== homeVersion) notify({ alert: true, text: cardChangedMessage });
+    if (homeId && seen.current.id === homeId && seen.current.version !== homeVersion
+      && targetBumped.current.get(homeId) !== homeVersion) notify({ alert: true, text: cardChangedMessage });
     seen.current = { id: homeId, version: homeVersion };
   }, [homeId, homeVersion]);
   // 결과를 모르는 수락: 상세가 닫히거나 카드가 목록에서 빠져도 최초 본문·키 그대로 다시 보낸다(설계 20 D14).
@@ -261,7 +266,11 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
         setAcceptErrors((all) => ({ ...all, [entry.cardId]: { request: entry.body, error,
           sourceVersion: all[entry.cardId]?.error.details.cardVersion === entry.body.cardVersion
             ? all[entry.cardId]!.sourceVersion : entry.body.cardVersion } }));
-        if (error.code === 'TARGET_CHANGED' && typeof error.details.cardVersion !== 'number') refreshList();
+        if (error.code === 'TARGET_CHANGED') {
+          notify({ alert: true, text: targetChangedMessage });
+          if (typeof error.details.cardVersion === 'number') targetBumped.current.set(entry.cardId, error.details.cardVersion);
+          else refreshList();
+        }
         return;
       }
       if (error.code === 'VERSION_CONFLICT') {
@@ -292,7 +301,9 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
     refreshList();
   }
   const acceptCard = (target: HomeCard, body: BookingAcceptRequest) => {
-    const name = body.nameCheck?.choice === 'rename' ? body.nameCheck.name : customerText(target.customer);
+    // 원장이 [수정]으로 넣은 이름(changes.customerName)도 안내에 쓴다 — 번호로 부르지 않게(QA 12/20).
+    const name = body.nameCheck?.choice === 'rename' ? body.nameCheck.name
+      : body.changes.customerName ?? customerText(target.customer);
     void sendAccept({ cardId: target.id, body, key: randomKey(), label: `${name}님` });
   };
   function sendOnce(slot: string, send: (key: string) => Promise<void>): Promise<void> {
