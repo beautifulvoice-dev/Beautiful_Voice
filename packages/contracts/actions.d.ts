@@ -189,9 +189,14 @@ export type CardActionConflict =
   /** S05 예약·문의 카드가 만료됐다(M5-R5). */
   | ErrorResponse<'CARD_EXPIRED'>
   /** S05 알림 수락(acceptSurface notification)인데 깨끗한 카드가 아니다(ST-M5-12·13). */
-  | (ErrorResponse<'CARD_NOT_CLEAN'> & { details: { reasons: ('WARNINGS' | 'BLANKS' | 'TIME_CHECK' | 'CHANGES' | 'MENU_CHECK' | 'KIND')[] } })
-  /** A6 대상 예약의 시각이 카드가 만들어질 때와 다르거나 예정 상태가 아니다. 카드는 그대로(목록의 targetChanged). */
-  | ErrorResponse<'TARGET_CHANGED'>
+  | (ErrorResponse<'CARD_NOT_CLEAN'> & { details: { reasons: ('WARNINGS' | 'BLANKS' | 'TIME_CHECK' | 'CHANGES' | 'MENU_CHECK' | 'NAME_CHECK' | 'KIND')[] } })
+  /**
+   * A6 대상 예약이 카드가 본 판과 다르다 — 원장이 손으로 바꿨다(D-158, 메모만 고쳐도). 수락을 한 번 막고 지금 예약(details.target)을 보인다.
+   * /accept는 카드의 대상을 지금 값으로 고치고 새 판(details.cardVersion)을 준다 — 그 판으로 다시 수락하면 통과. /preview는 카드를 고치지 않는다.
+   */
+  | (ErrorResponse<'TARGET_CHANGED'> & { details: { target?: CardTarget; cardVersion?: number } })
+  /** A6 대상 예약이 이미 예정이 아니다(취소·되돌림 등). 치우기만 된다(D-158). */
+  | ErrorResponse<'TARGET_CANCELLED'>
   /** S05 수락에서 채운 번호를 같은 매장의 다른 고객이 쓴다. 카드는 그대로. */
   | ErrorResponse<'PHONE_IN_USE'>
   | (ErrorResponse<'INVALID_TRANSITION'> & {
@@ -323,6 +328,11 @@ export interface BookingCard extends CardBase {
   menuText: string | null;
   /** "다녀간 예약"(AC-AGT-23) — 통화로 합의한 시각이 이미 지났다. 받은 뒤 48시간 만료, 수락하면 문자 없이 기록. */
   pastVisit: boolean;
+  /**
+   * "이름 확인"(#105, DEC-219) — 번호는 명단 고객과 같은데 폰 연락처 이름이 명단 이름과 다르다. 원장이 수락할 때 nameCheck로 한 번 고른다.
+   * 깨끗한 카드가 아니다(CARD_NOT_CLEAN NAME_CHECK). 같은 고객의 같은 연락처 이름에 "그대로"를 고른 적이 있으면 null.
+   */
+  nameMismatch: { rosterName: string; contactName: string } | null;
 }
 
 export interface InquiryCard extends CardBase {
@@ -346,7 +356,7 @@ interface CardTargetChoice {
   targetCandidates: CardTarget[];
   /** 후보로 맞은 예약 수(target이면 1). 5보다 크면 "그 밖에 N건". */
   candidateTotal: number;
-  /** target의 시각·상태가 카드가 만들어질 때와 다르다 — 수락하면 409 TARGET_CHANGED, 웹은 안내와 [치우기]만. */
+  /** target이 카드가 본 판과 다르거나 예정이 아니다 — 수락하면 409 TARGET_CHANGED(다시 수락 가능) 또는 TARGET_CANCELLED(치우기만), D-158. */
   targetChanged: boolean;
 }
 
@@ -443,6 +453,11 @@ export interface BookingAcceptRequest extends BookingAcceptPreviewRequest {
   acceptSurface: AcceptSurface;
   /** 원장이 "비우기"로 확인한 빈 칸. 남은 빈 칸이 모두 있어야 한다(M5-R17). */
   clearedBlanks?: BlankField[];
+  /**
+   * 카드에 nameMismatch가 있으면 필수(없으면 422 NAME_UNCONFIRMED). keep = 명단 이름 그대로(다시 묻지 않음),
+   * rename = 고객 이름을 name으로 고침(고객 화면 이름 고치기와 같은 검사·기록, AC-AGT-17). 이름 확인이 없는 카드에 보내면 422 NOT_ALLOWED.
+   */
+  nameCheck?: { choice: 'keep' } | { choice: 'rename'; name: string };
 }
 
 export interface ConfirmationSmsPlan {
@@ -529,6 +544,9 @@ export type BookingCardAccepted = BookingAccepted | BookingChangeAccepted | Book
 export interface InquiryReplied {
   status: 'resolved';
 }
+
+/** 422 NAME_UNCONFIRMED: 이름 확인 카드인데 nameCheck가 없다(#105). */
+export type NameUnconfirmed = ErrorResponse<'NAME_UNCONFIRMED'> & { details: { rosterName: string; contactName: string } };
 
 /** 422 BLANKS_UNCONFIRMED: 확인하지 않은 빈 칸. */
 export type BlanksUnconfirmed = ErrorResponse<'BLANKS_UNCONFIRMED'> & { details: { fields: BlankField[] } };

@@ -98,6 +98,9 @@ export function AutoAppliedPage({ api = autoAppliedApi }: { api?: typeof autoApp
                   </Badge.Root>
                   <p><strong>{item.customerName ?? '이름 미확인'}</strong> · {when(item.startAt)} · {item.menuName ?? '메뉴 없음'}</p>
                   <p className="text-ink-soft">{when(item.appliedAt)} 반영{!item.customerLinked && ' · 고객 확인 필요'}</p>
+                  {!item.customerLinked && item.customerLinkCardId && <Link
+                    to={`/home?card=${encodeURIComponent(item.customerLinkCardId)}`}
+                    className="inline-flex min-h-11 items-center font-semibold text-brand-text underline">누구인지 정하기</Link>}
                 </div>
                 {canUndo(item) && <ActionButton variant="neutralWeak" size="medium" aria-label={`${item.customerName ?? '이름 미확인'} 예약 되돌리기`} onClick={() => open(item)}>되돌리기</ActionButton>}
               </li>

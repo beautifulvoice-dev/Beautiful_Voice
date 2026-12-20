@@ -6,9 +6,9 @@
 // - rev.3.1: 예약 쓰기는 겹쳐도 저장되고 응답에 warnings가 온다. 정리 시간은 새 이름 cleanupMin으로만 보낸다.
 // - 공통 응답({ success, data, error })을 Accept로 고른다. 예약 목록은 서버가 늘 감싸 보내므로(#161) 직접 data를 읽는다.
 import type {
-  Appointment,
+  CalendarReadAppointment,
   AppointmentPreviewResponse,
-  AppointmentListResponse,
+  CalendarReadAppointmentListResponse,
   AppointmentRules,
   AppointmentSaved,
   BusinessHoursBody,
@@ -27,7 +27,7 @@ import { createHttpRevert } from './revertHttp';
 
 const REJECTS: readonly string[] = ['INVALID_TRANSITION', 'NO_CHANGE', 'VERSION_CONFLICT', 'NOT_FOUND'] satisfies SaveReject[];
 
-const toAppointment = (a: Appointment): CalendarAppointment => ({
+const toAppointment = (a: CalendarReadAppointment): CalendarAppointment => ({
   id: a.id,
   customerId: a.customerId,
   customerName: a.customerName,
@@ -112,7 +112,7 @@ export function createHttpCalendarApi(http: Http): CalendarApi {
   const reads: CalendarReads = {
     async appointments(from, to) {
       const items = await list(async (cursor) => {
-        const { data } = await http.get<AppointmentListResponse>(path('appointments'), { query: { from, to, cursor, limit: 100 } });
+        const { data } = await http.get<CalendarReadAppointmentListResponse>(path('appointments'), { query: { from, to, cursor, limit: 100, includeUnlinked: true } });
         return { items: data.appointments, nextCursor: data.nextCursor };
       });
       return items.map(toAppointment).map(remember);
@@ -192,7 +192,7 @@ export function createHttpCalendarApi(http: Http): CalendarApi {
     },
     async appointment(id) {
       try {
-        return remember(toAppointment(await http.get<Appointment>(path('appointments', id), { envelope: appointmentData })));
+        return remember(toAppointment(await http.get<CalendarReadAppointment>(path('appointments', id), { envelope: appointmentData, query: { includeUnlinked: true } })));
       } catch (err) {
         if (err instanceof HttpError && err.status === 404) return null;
         throw err;
@@ -217,7 +217,7 @@ export function createHttpCalendarApi(http: Http): CalendarApi {
       let version = versions.get(id);
       if (version === undefined) {
         try {
-          version = remember(toAppointment(await http.get<Appointment>(path('appointments', id), { envelope: appointmentData }))).version!;
+          version = remember(toAppointment(await http.get<CalendarReadAppointment>(path('appointments', id), { envelope: appointmentData }))).version!;
         } catch (err) {
           return toReject(err);
         }

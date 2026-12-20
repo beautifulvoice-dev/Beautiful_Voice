@@ -9,16 +9,16 @@ import { AutoAppliedPage } from '@/pages/home/AutoApplied';
 
 const confirmed: AutoAppliedItem = {
   appointmentId: 'auto-confirmed', appointmentVersion: 1, undoId: 'auto-confirmed', kind: 'naver_confirmed',
-  customerName: '합성 손님 A', customerLinked: true, startAt: '2099-12-20T01:00:00Z', appliedAt: '2099-12-19T00:00:00Z',
-  previousStartAt: null, menuName: '관리', revertibleUntil: '2099-12-20T00:00:00Z', customerLinkCardId: null,
+  customerName: '합성 손님 A', customerLinked: false, startAt: '2099-12-20T01:00:00Z', appliedAt: '2099-12-19T00:00:00Z',
+  previousStartAt: null, menuName: '관리', revertibleUntil: '2099-12-20T00:00:00Z', customerLinkCardId: 'link-card',
 };
 const cancelled: AutoAppliedItem = {
   ...confirmed, appointmentId: 'auto-cancelled', customerName: '합성 손님 B', kind: 'naver_cancelled',
-  undoId: null, revertibleUntil: null,
+  undoId: null, revertibleUntil: null, customerLinkCardId: null,
 };
 const expired: AutoAppliedItem = {
   ...confirmed, appointmentId: 'auto-expired', undoId: 'auto-expired', customerName: '합성 손님 C',
-  startAt: '2020-12-20T01:00:00Z', appliedAt: '2020-12-19T00:00:00Z', revertibleUntil: '2020-12-20T00:00:00Z',
+  customerLinkCardId: null, startAt: '2020-12-20T01:00:00Z', appliedAt: '2020-12-19T00:00:00Z', revertibleUntil: '2020-12-20T00:00:00Z',
 };
 
 const ok = (data: unknown) => new Response(JSON.stringify({ success: true, data, error: null }), {
@@ -41,6 +41,7 @@ describe('최근 자동 반영', () => {
     render(<MemoryRouter><AutoAppliedPage api={api} /></MemoryRouter>);
 
     expect(await screen.findByText('취소 반영')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '누구인지 정하기' })).toHaveAttribute('href', '/home?card=link-card');
     expect(screen.queryByRole('button', { name: '합성 손님 B 예약 되돌리기' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '합성 손님 C 예약 되돌리기' })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '합성 손님 A 예약 되돌리기' }));

@@ -191,6 +191,12 @@ describe('메뉴 맞추기 5단계 (M4-R9, D-155)', () => {
     assert.deepEqual(pick('복부 관리'), ['a', true]);
     assert.deepEqual(pick('여드름 관리'), ['c', true]);
   });
+  it('⑤ 한 글자 첫 낱말("등 관리"의 "등")을 빼고 다음 낱말("관리")을 첫 낱말로 삼지 않는다(dev 12/20)', () => {
+    const shop = [...menus, { id: 'e', name: '등 관리', aliases: [] }];
+    assert.deepEqual(matchMenu('얼굴 관리', shop), { menuId: null, menuText: '얼굴 관리', menuCheck: true });
+    assert.deepEqual(matchMenu('등 관리 받을게요', shop), { menuId: 'e', menuText: '등 관리 받을게요', menuCheck: true }, '④ 포함은 그대로');
+    assert.equal(matchMenu('복부 관리', shop).menuId, 'a', 'AC-AGT-19 그대로');
+  });
   it('후보가 여럿이거나 없으면 못 맞춤 — 적힌 이름 + 메뉴 확인', () => {
     assert.deepEqual(matchMenu('관리', menus), { menuId: null, menuText: '관리', menuCheck: true });
     assert.deepEqual(matchMenu('네일', menus), { menuId: null, menuText: '네일', menuCheck: true });

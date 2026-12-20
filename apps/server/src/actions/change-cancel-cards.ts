@@ -1,18 +1,21 @@
 // A6 예약 변경·취소 카드 — 대기 목록 모양, 수락 미리 보기·수락(계약 actions.openapi.yaml /accept·/accept/preview, ST-M5-6).
 // 카드는 판정 작업자(card-writer)가 대상 예약 스냅샷과 함께 만든다. 판정은 @bv/scheduling/booking-target-card(J1~J4)가 하고,
 // 예약 쓰기는 손 입력과 같은 도메인 함수(AppointmentM1Service.update·setStatus)가 한다(절대 규칙 4). 늘 원장 승인(Tier 2).
-// 판정 순서(계약): 본문 형식 422 → 409 VERSION_CONFLICT → 409 CARD_EXPIRED → (알림) 409 CARD_NOT_CLEAN(KIND) → 카드 값 422 → 409 TARGET_CHANGED.
+// 판정 순서(계약): 본문 형식 422 → 409 VERSION_CONFLICT → 409 CARD_EXPIRED → (알림) 409 CARD_NOT_CLEAN(KIND) → 카드 값 422 → 409 TARGET_CANCELLED·TARGET_CHANGED.
+// D-158: 대상 예약이 취소됐으면 치우기만(TARGET_CANCELLED). 원장이 손으로 바꿨으면 한 번 막고 지금 예약을 보인다(TARGET_CHANGED) —
+// 수락 쪽이 카드의 대상 스냅샷을 지금 값으로 고쳐(카드 판 +1) 새 cardVersion으로 다시 수락하면 통과한다.
 import type {
   BookingCancelAccepted, BookingCancelCard, BookingCancelPreview, BookingChangeAccepted, BookingChangeCard, BookingChangePreview,
   BookingWarningItem, CardTarget, ConfirmationSmsPlan,
 } from '@bv/contracts';
 import {
-  changeSeenFields, checkChangeCancelBody, isTargetChanged, type ChangeCancelCard, type TargetSnapshot,
+  changeSeenFields, checkChangeCancelBody, type ChangeCancelCard, type TargetSnapshot,
 } from '@bv/scheduling/booking-target-card';
 import { classifyAcceptance, toLocalParts, type CardFields } from '@bv/scheduling/card-acceptance';
 import type { PoolClient } from 'pg';
 import { slotWarnings, type AppointmentM1Service } from '../appointments-m1/appointment-m1.service';
 import { ApiError } from '../common/api-error';
+import { lockShopWrites } from '../common/shop-lock';
 import { invalid } from '../customers/customer.service';
 
 /** action_cards.payload의 변경·취소 카드 모양(card-writer가 쓴다). 시각은 ISO 문자열. */
@@ -37,6 +40,25 @@ interface StoredTarget { appointmentId: string; version: number; startAt: string
 interface LiveAppointment { id: string; version: number; startAt: Date; durationMin: number; status: string; menuId: string | null; menuName: string | null }
 
 export const isChangeCancelKind = (kind: string | null): kind is ChangeCancelPayload['kind'] => kind === 'booking_change' || kind === 'booking_cancel';
+
+/**
+ * 카드가 본 대상 스냅샷과 지금 예약을 견준다(D-158, AC-M5-17). 예정이 아니거나 없으면 cancelled(치우기만).
+ * 판(version)이 다르면 changed — 메모 같은 칸만 고쳐도 한 번 막는다. 같은 판이면 same.
+ */
+export function targetState(snapshot: { version: number }, current: { version: number; status: string } | null): 'same' | 'changed' | 'cancelled' {
+  if (current === null || current.status !== 'scheduled') return 'cancelled';
+  return current.version === snapshot.version ? 'same' : 'changed';
+}
+
+/** 409 TARGET_CHANGED. 수락(accept)은 이 오류를 받으면 카드 스냅샷을 고친 뒤 새 cardVersion을 details에 더해 돌려준다. */
+export class TargetChangedError extends ApiError<'TARGET_CHANGED'> {
+  constructor(readonly target: CardTarget, cardVersion?: number) {
+    super(409, 'TARGET_CHANGED', '그사이 예약이 바뀌었어요. 지금 예약 내용을 확인하고 다시 수락하거나 치워 주세요.',
+      cardVersion === undefined ? { target } : { target, cardVersion });
+  }
+}
+
+const targetCancelled = () => new ApiError(409, 'TARGET_CANCELLED', '예약이 이미 취소됐어요. 카드를 치워 주세요.');
 
 const date = (v: string | null) => v === null ? null : new Date(v);
 const snapshot = (t: StoredTarget): TargetSnapshot => ({ ...t, startAt: new Date(t.startAt) });
@@ -96,7 +118,7 @@ export async function toChangeCancelHomeCard(
   const live = await readAppointments(client, shopId, [payload.target, ...payload.candidates].flatMap((t) => t ? [t.appointmentId] : []));
   const now = (id: string) => live.get(id) ?? null;
   const target = card.target && now(card.target.appointmentId);
-  const targetChanged = card.target !== null && isTargetChanged(card.target, target && { ...target });
+  const targetChanged = card.target !== null && targetState(card.target, target) !== 'same';
   const candidates = card.candidates.flatMap((c) => { const a = now(c.appointmentId); return a && a.status === 'scheduled' ? [cardTarget(a)] : []; });
   const choice = {
     target: target ? cardTarget(target) : null, targetCandidates: card.target ? [] : candidates,
@@ -142,9 +164,9 @@ export async function settleChangeCancel(
   if (!checked.ok) throw invalid(checked.fields);
   const chosen = checked.target;
   const current = (await readAppointments(client, shopId, [chosen.appointmentId], true)).get(chosen.appointmentId) ?? null;
-  if (isTargetChanged(chosen, current && { ...current })) {
-    throw new ApiError(409, 'TARGET_CHANGED', '그사이 예약이 바뀌었어요. 카드를 치우고 캘린더에서 확인해 주세요.');
-  }
+  const state = targetState(chosen, current);
+  if (state === 'cancelled') throw targetCancelled();
+  if (state === 'changed') throw new TargetChangedError(cardTarget(current!));
   const target = current!;
   const send = body.changes.sendConfirmation ?? true;
   if (mode === 'preview') await client.query('SAVEPOINT change_cancel_preview');
@@ -183,4 +205,32 @@ export async function settleChangeCancel(
   }
   if (mode === 'preview') await client.query('ROLLBACK TO SAVEPOINT change_cancel_preview');
   return result;
+}
+
+/**
+ * D-158: 막힌 수락 뒤 카드의 대상 스냅샷을 지금 예약 값으로 고친다(카드 판 +1). 원장이 본 판(seenVersion)이 그대로이고
+ * 대상이 아직 예정일 때만. 같은 잠금 안에서 읽은 대상과 저장한 카드 판을 함께 돌려준다. 카드가 바뀌었거나 닫혔으면 null.
+ */
+export async function refreshCardTarget(
+  client: PoolClient, shopId: string, cardId: string, seenVersion: number, appointmentId: string,
+): Promise<{ target: CardTarget; cardVersion: number } | null> {
+  await lockShopWrites(client, shopId);
+  const { rows: [card] } = await client.query<{ payload: ChangeCancelPayload }>(`
+    SELECT payload FROM crm.action_cards
+     WHERE shop_id = $1 AND id = $2 AND status = 'pending' AND version = $3 AND kind IN ('booking_change', 'booking_cancel') FOR UPDATE`,
+  [shopId, cardId, seenVersion]);
+  if (!card) return null;
+  const current = (await readAppointments(client, shopId, [appointmentId], true)).get(appointmentId);
+  if (!current || current.status !== 'scheduled') throw targetCancelled();
+  const fresh: StoredTarget = { appointmentId, version: current.version, startAt: current.startAt.toISOString(),
+    durationMin: current.durationMin, status: current.status, menuId: current.menuId };
+  const payload: ChangeCancelPayload = {
+    ...card.payload,
+    target: card.payload.target?.appointmentId === appointmentId ? fresh : card.payload.target,
+    candidates: card.payload.candidates.map((c) => c.appointmentId === appointmentId ? fresh : c),
+  };
+  const { rows: [saved] } = await client.query<{ version: number }>(`
+    UPDATE crm.action_cards SET payload = $3, target_seen_version = CASE WHEN target_appointment_id = $4 THEN $5 ELSE target_seen_version END
+     WHERE shop_id = $1 AND id = $2 RETURNING version`, [shopId, cardId, payload, appointmentId, current.version]);
+  return { target: cardTarget(current), cardVersion: saved!.version };
 }

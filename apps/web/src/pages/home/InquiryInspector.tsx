@@ -6,7 +6,7 @@ import { ConfirmTitle } from '@/components/ConfirmTitle';
 import { channelText, customerText, type InquiryCard } from '@/features/cards/api';
 import { shopDate, shopTime } from '@/features/calendar/model';
 import { useIsPhone } from '@/lib/useLayout';
-import { when } from './BookingInspector';
+import { CustomerDeclinedBadge, when } from './BookingInspector';
 
 type Reply = InquiryCard['suggestedReply'];
 const SLOT = '{날짜·시간}';
@@ -71,6 +71,7 @@ export function InquiryInspector({ card, onOpened, onDismiss }: {
       <div className="space-y-4 p-4">
         <p className="text-sm text-ink-soft">{customerText(card.customer)} · {channelText(card.channel)} · {when.format(new Date(card.receivedAt))} 받음</p>
         <p className="text-sm">{card.summary}</p>
+        <CustomerDeclinedBadge card={card} />
         <Chip.RadioRoot aria-label="답장 템플릿" value={reply} onValueChange={(value) => setReply(value as Reply)} className="flex gap-2">
           {(Object.keys(REPLY_TEMPLATES) as Reply[]).map((key) => (
             <Chip.RadioItem key={key} value={key} variant="solid" size="medium">

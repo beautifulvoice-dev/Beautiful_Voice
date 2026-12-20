@@ -61,6 +61,15 @@ it('빈 칸이 없는 카드는 바로 수락되고, 그 전에는 캘린더에 
   await waitFor(() => expect(screen.queryByRole('button', { name: /고객K/ })).not.toBeInTheDocument());
 });
 
+it('다녀간 예약은 목록과 상세에 표시하고 문자 발송 안내를 바꾼다', async () => {
+  const booking = seedHomeCards(TODAY)[0] as BookingCard;
+  const { user } = setup([{ ...booking, pastVisit: true }]);
+  const panel = await openCard(/고객K.*다녀간 예약/, user);
+  expect(within(panel).getByText('다녀간 예약')).toBeInTheDocument();
+  expect(within(panel).getByText('수락하면 지난 예약으로 기록하고 확정 문자는 보내지 않아요.')).toBeInTheDocument();
+  expect(within(panel).queryByText('수락하면 확정 문자를 보내요.')).not.toBeInTheDocument();
+});
+
 it('번호가 없는 카드는 안내를 보이고, [수정]으로 번호를 채워 수락한다. 값 있는 칸은 [고치기]를 눌러야 바뀐다', async () => {
   const { accept, user } = setup();
   const panel = await openCard(/고객L/, user);
@@ -469,5 +478,29 @@ describe('메뉴 확인(D-155)', () => {
     const cards = createMockCards(() => null, seedHomeCards(TODAY));
     const suggested = cards.pending().find(({ id }) => id.endsWith('207'))!;
     await expect(cards.accept(suggested.id, { cardVersion: 1, changes: {} }, 'k1')).rejects.toEqual(new HttpError(422, 'VALIDATION_FAILED', { fields: [{ field: 'menu', code: 'REQUIRED' }] }));
+  });
+});
+
+describe('이름 확인(#105)', () => {
+  const seedWithMismatch = () => seedHomeCards(TODAY).map((card) => card.customer.name === '고객K'
+    ? { ...card, nameMismatch: { rosterName: '고객K', contactName: '합성연락처이름' } } as BookingCard : card);
+  const nameGroup = (panel: HTMLElement) => within(within(panel).getByRole('radiogroup', { name: '이름 고르기' }));
+
+  it('두 이름을 보이고, 고르기 전에는 수락할 수 없다. [연락처 이름으로 고치기]면 rename과 그 이름을 보낸다', async () => {
+    const { accept, user } = setup(seedWithMismatch());
+    const panel = await openCard(/고객K/, user);
+    expect(acceptButton()).toBeDisabled();
+    expect(within(panel).getByText('이름을 골라야 수락돼요.')).toBeInTheDocument();
+    await user.click(nameGroup(panel).getByRole('radio', { name: '연락처 이름으로 고치기 · 합성연락처이름' }));
+    await user.click(acceptButton());
+    expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: {}, nameCheck: { choice: 'rename', name: '합성연락처이름' } });
+  });
+
+  it('[명단 이름 그대로]면 keep을 보낸다. 이름 확인이 없는 카드에는 nameCheck를 보내지 않는다', async () => {
+    const { accept, user } = setup(seedWithMismatch());
+    const panel = await openCard(/고객K/, user);
+    await user.click(nameGroup(panel).getByRole('radio', { name: '명단 이름 그대로 · 고객K' }));
+    await user.click(acceptButton());
+    expect(accept.mock.calls[0]![1]).toEqual({ cardVersion: 1, changes: {}, nameCheck: { choice: 'keep' } });
   });
 });
