@@ -8,13 +8,13 @@ import { EmptyState, ErrorState } from '@/components/states/DataState';
 import { deductionText, expectedDeduction, followUpTitle, type ActionsApi } from '@/features/actions/api';
 import { formatPhone } from '@/features/customers/model';
 import { useActionsApi } from '@/features/actions/useActionsApi';
-import { acceptRejectText, confirmationSmsText, customerText, isChangeCancel, isHomeCard, type BookingAcceptRequest, type CardsApi, type DismissReason, type HomeCard, type HomePage } from '@/features/cards/api';
+import { acceptRejectText, confirmationSmsText, customerText, hasFieldError, isChangeCancel, isHomeCard, type BookingAcceptRequest, type CardsApi, type DismissReason, type HomeCard, type HomePage } from '@/features/cards/api';
 import { useCardsApi } from '@/features/cards/useCardsApi';
 import type { ContactsApi } from '@/features/contacts/api';
 import type { RevertApi } from '@/features/calendar/revert';
 import { shopDate, smsQuietHoursMorning } from '@/features/calendar/model';
 import { randomKey } from '@/features/settings/useSaveAction';
-import { HttpError } from '@/lib/http';
+import { HttpError, isRecord } from '@/lib/http';
 import { useRetryKey } from '@/lib/retryKey';
 import { useIsPhone } from '@/lib/useLayout';
 import { useLoad } from '@/lib/useLoad';
@@ -154,6 +154,11 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
     delete next[id];
     return next;
   });
+  const [nameError, setNameError] = useState<{ id: string; version: number; error: HttpError }>();
+  const currentNameError = nameError?.id === homeId && nameError?.version === homeVersion ? nameError?.error : undefined;
+  const reportedName = currentNameError?.code === 'NAME_UNCONFIRMED' ? currentNameError.details : undefined;
+  const nameMismatch = isRecord(reportedName) && typeof reportedName.rosterName === 'string' && typeof reportedName.contactName === 'string'
+    ? { rosterName: reportedName.rosterName, contactName: reportedName.contactName } : undefined;
   const orphans = Object.values(pendingAccepts).filter((entry) => entry.unknown && !cards.some(({ id }) => id === entry.cardId));
   const refreshList = () => { if (isLoading() || more.current) refreshAfter.current = true; else reload(); };
   // 예약 카드 수락에 성공하면 "최근 등록한 예약" 띠도 바로 다시 읽는다(설계 24 §8-1, 10초를 기다리지 않게).
@@ -171,6 +176,7 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
     try {
       const result = await cardsApi.accept(entry.cardId, entry.body, entry.key);
       put();
+      setNameError((prior) => prior?.id === entry.cardId ? undefined : prior);
       setAccepted((n) => n + 1);
       clearAcceptError(entry.cardId);
       setHidden((ids) => [...ids, entry.cardId]);
@@ -202,8 +208,11 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
         // 첫 요청이 저장됐을 수 있다 — 새 키로 저절로 다시 보내지 않고 목록을 다시 읽어 확인하게 한다(api-rules R5).
         notify({ alert: true, text: '수락 결과를 확인하지 못했어요. 목록을 다시 불러왔어요.' });
       } else if (error.status === 422) {
+        if (error.code === 'NAME_UNCONFIRMED' || (error.code === 'VALIDATION_FAILED' && hasFieldError(error, 'nameCheck.name'))) {
+          setNameError({ id: entry.cardId, version: entry.body.cardVersion, error });
+        }
         notify({ alert: true, text: acceptRejectText(error) });
-        if (error.code !== 'BLANKS_UNCONFIRMED') return;
+        if (error.code !== 'BLANKS_UNCONFIRMED' && error.code !== 'NAME_UNCONFIRMED') return;
         setReask((n) => n + 1);
       } else if (error.code === 'PHONE_IN_USE') {
         // 카드는 그대로 남는 실패(카드 계약 409) — 상세를 열어 두어 원장이 넣은 번호를 고칠 수 있게 한다(FollowUpInspector와 같은 문구).
@@ -219,8 +228,10 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
     }
     refreshList();
   }
-  const acceptCard = (target: HomeCard, body: BookingAcceptRequest) =>
-    void sendAccept({ cardId: target.id, body, key: randomKey(), label: `${customerText(target.customer)}님` });
+  const acceptCard = (target: HomeCard, body: BookingAcceptRequest) => {
+    const name = body.nameCheck?.choice === 'rename' ? body.nameCheck.name : customerText(target.customer);
+    void sendAccept({ cardId: target.id, body, key: randomKey(), label: `${name}님` });
+  };
   function sendOnce(slot: string, send: (key: string) => Promise<void>): Promise<void> {
     const key = unsettled.current.get(slot) ?? randomKey();
     unsettled.current.set(slot, key);
@@ -388,7 +399,10 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
           </div>
         )}
         {card && (card.kind === 'booking_registration'
-            ? <BookingInspector key={`${card.id}:${card.cardVersion}:${reask}`} card={card} pending={pendingAccepts[card.id]} api={cardsApi!}
+            ? <BookingInspector key={`${card.id}:${card.cardVersion}:${reask}`} card={nameMismatch ? { ...card, nameMismatch } : card}
+              renameRejected={currentNameError?.code === 'VALIDATION_FAILED'}
+              onRenameEdit={() => { if (currentNameError?.code === 'VALIDATION_FAILED') setNameError(undefined); }}
+              pending={pendingAccepts[card.id]} api={cardsApi!}
               onAccept={(body) => acceptCard(card, body)} onRetry={() => { const entry = pendingAccepts[card.id]; if (entry) void sendAccept(entry); }} onDismiss={(reason) => dismissCard(card, reason)} />
             : isChangeCancel(card) ? <ChangeCancelInspector key={`${card.id}:${cardError?.sourceVersion ?? card.cardVersion}`}
               card={card} api={cardsApi!} pending={pendingAccepts[card.id]} conflict={cardError}
