@@ -28,9 +28,13 @@ export const STATUS_CLASS: Partial<Record<AppointmentStatus, string>> = {
 /** 한 테두리를 본문과 정리 띠 위에 그려 모서리와 호버 색이 한 번에 바뀌게 한다. */
 export const CARD_FRAME = 'overflow-hidden rounded-lg after:pointer-events-none after:absolute after:inset-0 after:z-[3] after:rounded-[inherit] after:shadow-[inset_0_0_0_var(--calendar-card-line-width,1px)_var(--calendar-card-line),inset_0_0_12px_var(--calendar-card-glow,transparent)] motion-safe:after:transition-shadow focus-visible:[--calendar-card-line-width:2px] has-[:focus-visible]:[--calendar-card-line-width:2px]';
 
-export const CARD_FRAME_BRAND = '[--calendar-card-line:color-mix(in_srgb,var(--brand)_24%,transparent)] hover:[--calendar-card-line:color-mix(in_srgb,var(--brand)_68%,transparent)] focus-within:[--calendar-card-line:var(--brand)] data-[active=true]:[--calendar-card-line:var(--brand)]';
+// 예약 카드는 평소 테두리 없이 바탕색만 — 호버 때 테두리와 안쪽 음영이 함께 생긴다(겹침 카드의 호버 음영과 같은 방식).
+export const CARD_FRAME_BRAND = '[--calendar-card-line:transparent] hover:[--calendar-card-line:color-mix(in_srgb,var(--brand)_68%,transparent)] hover:[--calendar-card-glow:color-mix(in_srgb,var(--brand)_22%,transparent)] focus-within:[--calendar-card-line:var(--brand)] data-[active=true]:[--calendar-card-line:var(--brand)]';
 
 export const CARD_FRAME_NEUTRAL = '[--calendar-card-line:color-mix(in_srgb,var(--cal-done-text)_32%,transparent)] hover:[--calendar-card-line:color-mix(in_srgb,var(--cal-done-text)_70%,transparent)] focus-within:[--calendar-card-line:var(--cal-done-text)] data-[active=true]:[--calendar-card-line:var(--cal-done-text)]';
+
+/** 완료한 예약 — 평소 테두리 없음, 호버 때 테두리 + 음영. 관리 불가 시간(차단)은 위 NEUTRAL 그대로 테두리를 둔다. */
+export const CARD_FRAME_DONE = '[--calendar-card-line:transparent] hover:[--calendar-card-line:color-mix(in_srgb,var(--cal-done-text)_70%,transparent)] hover:[--calendar-card-glow:color-mix(in_srgb,var(--cal-done-text)_20%,transparent)] focus-within:[--calendar-card-line:var(--cal-done-text)] data-[active=true]:[--calendar-card-line:var(--cal-done-text)]';
 
 export const CARD_FRAME_CRITICAL = '[--calendar-card-line:color-mix(in_srgb,var(--cal-overlap)_28%,transparent)] [--calendar-card-glow:color-mix(in_srgb,var(--cal-overlap)_13%,transparent)] hover:[--calendar-card-glow:color-mix(in_srgb,var(--cal-overlap)_28%,transparent)] focus-within:[--calendar-card-line:var(--cal-overlap)] data-[active=true]:[--calendar-card-line:var(--cal-overlap)]';
 

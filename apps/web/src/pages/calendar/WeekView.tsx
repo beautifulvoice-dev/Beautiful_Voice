@@ -28,7 +28,7 @@ import {
 import { cardName } from '@/features/calendar/bookingText';
 import { blockPeriodText } from './BlockPanel';
 import { cn } from '@/lib/utils';
-import { CARD_FRAME, CARD_FRAME_BRAND, CARD_FRAME_CRITICAL, CARD_FRAME_NEUTRAL, cleanupClass, KIND_CLASS, OVERLAP_CLASS, STATUS_CLASS, STATUS_TONE } from './styles';
+import { CARD_FRAME, CARD_FRAME_BRAND, CARD_FRAME_CRITICAL, CARD_FRAME_DONE, CARD_FRAME_NEUTRAL, cleanupClass, KIND_CLASS, OVERLAP_CLASS, STATUS_CLASS, STATUS_TONE } from './styles';
 
 const WEEKDAY = ['월', '화', '수', '목', '금', '토', '일'];
 /** 0=월 … 6=일 */
@@ -248,7 +248,7 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
       // 감싸는 칸은 z를 두지 않는다 — 정리 띠가 다른 예약의 시술 영역을 가리지 않게, 시술 버튼만 위로 올린다(#171 리뷰).
       'absolute',
       CARD_FRAME,
-      overlap || a.status === 'no_show' ? CARD_FRAME_CRITICAL : a.status === 'completed' ? CARD_FRAME_NEUTRAL : CARD_FRAME_BRAND,
+      overlap || a.status === 'no_show' ? CARD_FRAME_CRITICAL : a.status === 'completed' ? CARD_FRAME_DONE : CARD_FRAME_BRAND,
       active && 'z-[3] [--calendar-card-line-width:2px]',
     );
     const cleanupButton = (stripHeight: number) => {
