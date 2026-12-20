@@ -5,6 +5,7 @@
 //   네이버 알림은 번호가 없어 다른 연락과 잇지 않는다(설계 4-1). 말소·스팸 등으로 닫힌 글·민감 글은 뺀다.
 //   우리 시스템이 보낸 문자(crm.sms_messages)도 같은 72시간 안에서 넣는다.
 // - 대기 카드·예정 예약(앞으로 14일)·메뉴(별칭 포함)·14일 안 휴무일.
+// - 통화(A11)는 받아쓴 글(transcript)을 지금 연락 본문으로 쓴다. 선별 입력은 없다(통화는 글 선별 규칙을 거치지 않는다).
 // - 카카오 묶음(bundle_id = 이 연락)이면 말풍선 글을 받은 순서대로 이어 한 건으로 판정하고, 묶음 말풍선은 앞 연락에 넣지 않는다(I-10).
 import { joinBubbles } from '@bv/judgment/bundle';
 import type { ContactChannel, ContextBundle, OpenCard, OpenCardKind, ThreadEntry } from '@bv/judgment/context';
@@ -14,7 +15,9 @@ import type { PoolClient } from 'pg';
 export interface LoadedContact {
   id: string;
   traceId: string;
-  channel: Exclude<ContactChannel, 'call'>;
+  channel: ContactChannel;
+  /** 번호가 있는 상대인지. 번호 없는 통화는 판정만 하고 카드를 만들지 않는다. */
+  hasPhone: boolean;
   direction: 'inbound' | 'outbound';
   occurredAt: Date;
   judgeAttempts: number;
@@ -24,7 +27,8 @@ export interface LoadedContact {
 
 export interface LoadedContext {
   contact: LoadedContact;
-  screening: ScreeningInput;
+  /** 통화면 null(글 선별 규칙을 거치지 않음). */
+  screening: ScreeningInput | null;
   bundle: ContextBundle;
 }
 
@@ -37,18 +41,20 @@ const OPEN_KINDS: OpenCardKind[] = ['booking_registration', 'inquiry', 'booking_
  */
 const SENSITIVE = /인증\s*번호|인증\s*코드|verification\s*code|OTP|승인\s*\d|\d+원\s*(?:승인|결제|출금|입금)|(?:출금|입금|잔액)\s*[:：]?\s*[\d,]+원|계좌\s*번호/i;
 
-/** 판정할 글 한 건의 맥락. 글이 없거나(말소) 통화면 null. */
+/** 판정할 연락 한 건의 맥락. 글·받아쓴 글이 없거나(말소·받아쓰기 전) 음성 기록이면 null. */
 export async function loadContext(client: PoolClient, shopId: string, contactId: string): Promise<LoadedContext | null> {
   const { rows: [row] } = await client.query<{
-    id: string; trace_id: string; channel: string; direction: 'inbound' | 'outbound'; raw_text: string | null;
+    id: string; trace_id: string; channel: string; direction: 'inbound' | 'outbound'; raw_text: string | null; transcript: string | null;
     counterpart_phone: string | null; sender_label: string | null; is_saved_contact: boolean | null;
     occurred_at: Date; filter_reason: string | null; judge_attempts: number; timezone: string; bundle_id: string | null;
   }>(`
-    SELECT c.id, c.trace_id, c.channel, c.direction, c.raw_text, c.counterpart_phone, c.sender_label, c.is_saved_contact,
+    SELECT c.id, c.trace_id, c.channel, c.direction, c.raw_text, c.transcript, c.counterpart_phone, c.sender_label, c.is_saved_contact,
            c.occurred_at, c.filter_reason, c.judge_attempts, s.timezone, c.bundle_id
       FROM crm.inbound_contact c JOIN crm.shop s ON s.id = c.shop_id
      WHERE c.shop_id = $1 AND c.id = $2 AND c.erased_at IS NULL`, [shopId, contactId]);
-  if (!row || row.channel === 'call' || row.channel === 'voice' || row.raw_text === null) return null;
+  if (!row || row.channel === 'voice') return null;
+  if (row.channel === 'call') row.raw_text = row.transcript;
+  if (row.raw_text === null) return null;
   const { rows: bubbles } = row.bundle_id !== row.id ? { rows: [{ id: row.id, raw_text: row.raw_text }] } : await client.query<{ id: string; raw_text: string | null }>(`
     SELECT id, raw_text FROM crm.inbound_contact WHERE shop_id = $1 AND bundle_id = $2 AND erased_at IS NULL ORDER BY occurred_at, id`, [shopId, row.id]);
 
@@ -137,8 +143,8 @@ export async function loadContext(client: PoolClient, shopId: string, contactId:
   const channel = row.channel as LoadedContact['channel'];
 
   return {
-    contact: { id: row.id, traceId: row.trace_id, channel, direction: row.direction, occurredAt: row.occurred_at, judgeAttempts: row.judge_attempts, bundleIds: bubbles.map((b) => b.id) },
-    screening: {
+    contact: { id: row.id, traceId: row.trace_id, channel, direction: row.direction, occurredAt: row.occurred_at, judgeAttempts: row.judge_attempts, bundleIds: bubbles.map((b) => b.id), hasPhone: phone !== null },
+    screening: channel === 'call' ? null : {
       channel, direction: row.direction, text, senderLabel: row.sender_label,
       sensitiveRedacted: row.filter_reason === 'sensitive_redacted' || SENSITIVE.test(text),
       knownCustomer: customerId !== null, isSavedContact: row.is_saved_contact, hasOpenCard: openCards.length > 0,

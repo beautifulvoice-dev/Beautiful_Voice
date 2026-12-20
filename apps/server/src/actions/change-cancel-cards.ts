@@ -15,6 +15,7 @@ import { classifyAcceptance, toLocalParts, type CardFields } from '@bv/schedulin
 import type { PoolClient } from 'pg';
 import { slotWarnings, type AppointmentM1Service } from '../appointments-m1/appointment-m1.service';
 import { ApiError } from '../common/api-error';
+import { lockShopWrites } from '../common/shop-lock';
 import { invalid } from '../customers/customer.service';
 
 /** action_cards.payload의 변경·취소 카드 모양(card-writer가 쓴다). 시각은 ISO 문자열. */
@@ -56,6 +57,8 @@ export class TargetChangedError extends ApiError<'TARGET_CHANGED'> {
       cardVersion === undefined ? { target } : { target, cardVersion });
   }
 }
+
+const targetCancelled = () => new ApiError(409, 'TARGET_CANCELLED', '예약이 이미 취소됐어요. 카드를 치워 주세요.');
 
 const date = (v: string | null) => v === null ? null : new Date(v);
 const snapshot = (t: StoredTarget): TargetSnapshot => ({ ...t, startAt: new Date(t.startAt) });
@@ -162,7 +165,7 @@ export async function settleChangeCancel(
   const chosen = checked.target;
   const current = (await readAppointments(client, shopId, [chosen.appointmentId], true)).get(chosen.appointmentId) ?? null;
   const state = targetState(chosen, current);
-  if (state === 'cancelled') throw new ApiError(409, 'TARGET_CANCELLED', '예약이 이미 취소됐어요. 카드를 치워 주세요.');
+  if (state === 'cancelled') throw targetCancelled();
   if (state === 'changed') throw new TargetChangedError(cardTarget(current!));
   const target = current!;
   const send = body.changes.sendConfirmation ?? true;
@@ -206,17 +209,19 @@ export async function settleChangeCancel(
 
 /**
  * D-158: 막힌 수락 뒤 카드의 대상 스냅샷을 지금 예약 값으로 고친다(카드 판 +1). 원장이 본 판(seenVersion)이 그대로이고
- * 대상이 아직 예정일 때만. 고친 뒤 카드 판, 못 고쳤으면 null(그사이 카드가 바뀌었거나 닫힘 — 원장은 목록을 다시 읽는다).
+ * 대상이 아직 예정일 때만. 같은 잠금 안에서 읽은 대상과 저장한 카드 판을 함께 돌려준다. 카드가 바뀌었거나 닫혔으면 null.
  */
 export async function refreshCardTarget(
   client: PoolClient, shopId: string, cardId: string, seenVersion: number, appointmentId: string,
-): Promise<number | null> {
-  const { rows: [card] } = await client.query<{ payload: ChangeCancelPayload; target_appointment_id: string | null }>(`
-    SELECT payload, target_appointment_id FROM crm.action_cards
+): Promise<{ target: CardTarget; cardVersion: number } | null> {
+  await lockShopWrites(client, shopId);
+  const { rows: [card] } = await client.query<{ payload: ChangeCancelPayload }>(`
+    SELECT payload FROM crm.action_cards
      WHERE shop_id = $1 AND id = $2 AND status = 'pending' AND version = $3 AND kind IN ('booking_change', 'booking_cancel') FOR UPDATE`,
   [shopId, cardId, seenVersion]);
-  const current = card && (await readAppointments(client, shopId, [appointmentId], true)).get(appointmentId);
-  if (!card || !current || current.status !== 'scheduled') return null;
+  if (!card) return null;
+  const current = (await readAppointments(client, shopId, [appointmentId], true)).get(appointmentId);
+  if (!current || current.status !== 'scheduled') throw targetCancelled();
   const fresh: StoredTarget = { appointmentId, version: current.version, startAt: current.startAt.toISOString(),
     durationMin: current.durationMin, status: current.status, menuId: current.menuId };
   const payload: ChangeCancelPayload = {
@@ -227,5 +232,5 @@ export async function refreshCardTarget(
   const { rows: [saved] } = await client.query<{ version: number }>(`
     UPDATE crm.action_cards SET payload = $3, target_seen_version = CASE WHEN target_appointment_id = $4 THEN $5 ELSE target_seen_version END
      WHERE shop_id = $1 AND id = $2 RETURNING version`, [shopId, cardId, payload, appointmentId, current.version]);
-  return saved!.version;
+  return { target: cardTarget(current), cardVersion: saved!.version };
 }
