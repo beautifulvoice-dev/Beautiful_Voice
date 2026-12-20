@@ -1,5 +1,5 @@
 import type { CustomerLinkCard, LinkCustomerRequest } from '@bv/contracts';
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
@@ -57,6 +57,30 @@ describe('홈 손님 확인 카드', () => {
     expect(await screen.findByText('예약에 고객을 연결했어요.')).toBeInTheDocument();
     expect(send.mock.calls[0]).toEqual([card.id, { cardVersion: 3, choice: { kind: 'create', name: card.guestName, phone: null } }, expect.any(String)]);
     expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+  });
+
+  it('목록 갱신에서 카드가 빠진 뒤에도 처음 요청과 같은 키와 본문으로 재확인한다', async () => {
+    const send = vi.fn<typeof linkCustomer>(async (_id, request) => success(request)).mockRejectedValueOnce(new NetworkError());
+    const { api, user } = setup(card, send, true);
+    const panel = await screen.findByRole('complementary', { name: '손님 확인 카드 상세' });
+    await user.click(within(panel).getByRole('button', { name: '나중에' }));
+    expect(await within(panel).findByRole('alert')).toBeInTheDocument();
+    api.list.mockResolvedValue({ items: [], nextCursor: null });
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(screen.queryByRole('complementary', { name: '손님 확인 카드 상세' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '다시 확인' }));
+    expect(await screen.findByText(/고객 확인 카드를 닫았어요/)).toBeInTheDocument();
+    expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+  });
+
+  it('신규 등록을 취소하면 후보 선택으로 돌아간다', async () => {
+    const send = vi.fn<typeof linkCustomer>();
+    const { user } = setup(card, send, true);
+    const panel = await screen.findByRole('complementary', { name: '손님 확인 카드 상세' });
+    await user.click(within(panel).getByRole('button', { name: '새 고객으로 등록' }));
+    await user.click(within(panel).getByRole('button', { name: '취소' }));
+    expect(within(panel).getByRole('radio', { name: /3210/ })).toBeInTheDocument();
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('다른 곳에서 연결을 마친 예약은 카드를 닫고 목록을 다시 읽는다', async () => {

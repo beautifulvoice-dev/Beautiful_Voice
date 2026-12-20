@@ -3,7 +3,6 @@ import { validateNewCustomer } from '@bv/customers';
 import { ActionButton, Badge, Field, TextField } from '@seed-design/react';
 import { useEffect, useRef, useState } from 'react';
 import { http, HttpError, isRecord, NetworkError, sessionPath } from '@/lib/http';
-import { useRetryKey } from '@/lib/retryKey';
 
 const date = new Intl.DateTimeFormat('ko-KR', {
   timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit',
@@ -29,11 +28,13 @@ function invalidField(error: HttpError, field: string) {
     isRecord(entry) && (entry.field === field || entry.field === `choice.${field}`));
 }
 
-export function CustomerLinkInspector({ card, send = linkCustomer, onFinished, onChanged }: {
+export type PendingLink = { id: string; label: string; body: LinkCustomerRequest; key: string; sending: boolean; unknown?: boolean };
+
+export function CustomerLinkInspector({ card, pending, onSubmit, onRetry }: {
   card: CustomerLinkCard;
-  send?: typeof linkCustomer;
-  onFinished: (text: string, error?: boolean) => void;
-  onChanged: () => void;
+  pending?: PendingLink;
+  onSubmit: (body: LinkCustomerRequest, onError: (error: unknown) => void) => void;
+  onRetry: (onError: (error: unknown) => void) => void;
 }) {
   const panel = useRef<HTMLElement>(null);
   useEffect(() => { panel.current?.focus(); }, []);
@@ -42,55 +43,23 @@ export function CustomerLinkInspector({ card, send = linkCustomer, onFinished, o
   const [name, setName] = useState(card.guestName);
   const [phone, setPhone] = useState('');
   const [errors, setErrors] = useState<{ name?: string; phone?: string; banner?: string }>({});
-  const [busy, setBusy] = useState(false);
-  const [retry, setRetry] = useState<LinkCustomerRequest>();
-  const sending = useRef(false);
-  const key = useRetryKey();
 
-  async function submit(body: LinkCustomerRequest) {
-    if (sending.current) return;
-    sending.current = true;
-    setBusy(true);
-    setErrors({});
-    try {
-      const result = await send(card.id, body, key.keyFor(JSON.stringify([card.id, body])));
-      key.settle();
-      onFinished(result.outcome === 'later' ? '고객 확인 카드를 닫았어요. 예약은 그대로 남아요.' : '예약에 고객을 연결했어요.');
-    } catch (error) {
-      if (error instanceof NetworkError || (error instanceof HttpError && error.status >= 500)) {
-        setRetry(body);
-        setErrors({ banner: '저장 결과를 확인하지 못했어요. 다시 확인해 주세요.' });
+  function showError(error: unknown) {
+    if (error instanceof HttpError) {
+      const name = invalidField(error, 'name') ? '이름을 확인해 주세요.' : undefined;
+      const phone = error.code === 'PHONE_IN_USE' ? '이미 등록된 전화번호예요.'
+        : invalidField(error, 'phone') ? '전화번호 형식을 확인해 주세요.' : undefined;
+      if (name || phone) {
+        setErrors({ name, phone });
         return;
       }
-      key.settle();
-      setRetry(undefined);
-      if (error instanceof HttpError) {
-        if (error.code === 'INVALID_TRANSITION' || error.status === 404) {
-          onFinished('그사이 예약이 바뀌었거나 이미 처리됐어요. 목록을 다시 불러왔어요.', true);
-          return;
-        }
-        if (error.code === 'VERSION_CONFLICT') {
-          setErrors({ banner: '그사이 카드 내용이 바뀌었어요. 다시 불러올게요.' });
-          onChanged();
-          return;
-        }
-        const name = invalidField(error, 'name') ? '이름을 확인해 주세요.' : undefined;
-        const phone = error.code === 'PHONE_IN_USE' ? '이미 등록된 전화번호예요.'
-          : invalidField(error, 'phone') ? '전화번호 형식을 확인해 주세요.' : undefined;
-        if (name || phone) {
-          setErrors({ name, phone });
-          return;
-        }
-      }
-      setErrors({ banner: '고객을 연결하지 못했어요. 다시 시도해 주세요.' });
-    } finally {
-      sending.current = false;
-      setBusy(false);
     }
+    setErrors({ banner: '고객을 연결하지 못했어요. 다시 시도해 주세요.' });
   }
 
   function choose(choice: LinkCustomerRequest['choice']) {
-    void submit({ cardVersion: card.cardVersion, choice });
+    setErrors({});
+    onSubmit({ cardVersion: card.cardVersion, choice }, showError);
   }
 
   function createCustomer() {
@@ -111,9 +80,11 @@ export function CustomerLinkInspector({ card, send = linkCustomer, onFinished, o
       <div className="space-y-4 p-4">
         <p className="text-sm"><strong>{card.guestName}</strong> · {when(card.startAt)}</p>
         <p className="text-sm text-ink-soft">캘린더에 들어간 네이버 예약이에요. 예약에 연결할 손님을 골라 주세요.</p>
-        {errors.banner && <p role="alert" className="text-sm text-critical-text">{errors.banner}</p>}
-        <fieldset disabled={busy || !!retry} className="space-y-3">
-          {card.candidates.length > 0 && <fieldset className="space-y-2">
+        {(pending?.unknown || errors.banner) && <p role="alert" className="text-sm text-critical-text">
+          {pending?.unknown ? '저장 결과를 확인하지 못했어요. 다시 확인해 주세요.' : errors.banner}
+        </p>}
+        <fieldset disabled={!!pending} className="space-y-3">
+          {!create && card.candidates.length > 0 && <fieldset className="space-y-2">
             <legend className="text-sm font-semibold">기존 고객 고르기</legend>
             {card.candidates.map((person) => <label key={person.id} className="flex min-h-11 items-center gap-2 text-sm">
               <input type="radio" name={`link-customer-${card.id}`} checked={candidate === person.id}
@@ -134,7 +105,10 @@ export function CustomerLinkInspector({ card, send = linkCustomer, onFinished, o
             </Field.Root>
           </>}
           <div className="grid gap-2">
-            {create ? <ActionButton type="button" variant="brandSolid" size="large" onClick={createCustomer}>등록하고 연결</ActionButton>
+            {create ? <>
+              <ActionButton type="button" variant="brandSolid" size="large" onClick={createCustomer}>등록하고 연결</ActionButton>
+              <ActionButton type="button" variant="neutralWeak" size="medium" onClick={() => { setCreate(false); setErrors({}); }}>취소</ActionButton>
+            </>
               : <>
                 {candidate && <ActionButton type="button" variant="brandSolid" size="large" onClick={() => choose({ kind: 'existing', customerId: candidate })}>선택한 고객 연결</ActionButton>}
                 <ActionButton type="button" variant="neutralWeak" size="medium" onClick={() => { setCreate(true); setCandidate(''); setErrors({}); }}>새 고객으로 등록</ActionButton>
@@ -142,8 +116,8 @@ export function CustomerLinkInspector({ card, send = linkCustomer, onFinished, o
             <ActionButton type="button" variant="ghost" size="medium" onClick={() => choose({ kind: 'later' })}>나중에</ActionButton>
           </div>
         </fieldset>
-        {retry && <ActionButton type="button" variant="brandSolid" size="large" loading={busy} disabled={busy}
-          onClick={() => void submit(retry)}>다시 확인</ActionButton>}
+        {pending?.unknown && <ActionButton type="button" variant="brandSolid" size="large" loading={pending.sending}
+          disabled={pending.sending} onClick={() => onRetry(showError)}>다시 확인</ActionButton>}
       </div>
     </aside>
   );
