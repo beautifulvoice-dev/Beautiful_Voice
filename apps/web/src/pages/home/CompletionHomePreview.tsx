@@ -21,6 +21,7 @@ import { useLoad } from '@/lib/useLoad';
 import { cn } from '@/lib/utils';
 import { BookingInspector, HomeCardRow, whenText, type PendingAccept } from './BookingInspector';
 import { ChangeCancelInspector } from './ChangeCancelInspector';
+import { CancelSmsInspector, CancelSmsRow } from './CancelSmsInspector';
 import { CustomerLinkInspector, CustomerLinkRow, linkCustomer, type PendingLink } from './CustomerLinkInspector';
 import { FollowUpInspector } from './FollowUpInspector';
 import { InquiryInspector } from './InquiryInspector';
@@ -125,8 +126,9 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
     requestAnimationFrame(() => (document.getElementById(rowId) ?? queueHeading.current)?.focus());
   };
   // 완료 카드 + S6-12 보완 카드([빈칸 채우기]·[다시 보내기]·병합 선택) + 예약·문의 카드(F01). 모르는 종류는 건너뛴다.
+  // 취소 문자 카드는 수락 창구가 있을 때만 보인다 — 실제 API에는 아직 없어 가짜 모드에서만 보인다(D-143).
   const cards = state.status === 'ok'
-    ? state.data.items.filter((item): item is ActionCard | HomeCard | CustomerLinkCard => !hidden.includes(item.id) && (isHomeCard(item) ? !!cardsApi
+    ? state.data.items.filter((item): item is ActionCard | HomeCard | CustomerLinkCard => !hidden.includes(item.id) && (isHomeCard(item) ? !!cardsApi && (item.kind !== 'booking_revert_sms' || !!cardsApi.resolveCancelSms)
       : item.kind === 'completion_cycle' || item.kind === 'sms_follow_up' || item.kind === 'choice' || item.kind === 'customer_link')) : [];
   // 그리지 못한 카드(웹이 모르는 종류)는 장수만 알린다 — 안 보인 채 만료되지 않게(v2.6.2 AC-WEB-1, DEC-025).
   const unshown = state.status === 'ok' ? state.data.items.filter(({ id }) => !hidden.includes(id)).length - cards.length : 0;
@@ -344,7 +346,7 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
     const timer = setTimeout(send, UNDO_MS);
     pendingDismiss.current.set(target.id, { timer, send });
     setHidden((ids) => [...ids, target.id]);
-    const label = isHomeCard(target) ? `${customerText(target.customer)}님 ${target.kind === 'inquiry' ? '문의' : '예약 카드'}` : `${target.customerName}님 완료 카드`;
+    const label = isHomeCard(target) ? `${customerText(target.customer)}님 ${target.kind === 'inquiry' ? '문의' : target.kind === 'booking_revert_sms' ? '취소 문자 카드' : '예약 카드'}` : `${target.customerName}님 완료 카드`;
     setUndoables((list) => [...list, { id: target.id, label }]);
     select((id) => id === target.id ? undefined : id);
     // 누른 [치우기]가 사라진다 — 키보드·화면 읽기 사용자가 3초 안에 닿게 [실행 취소](없으면 목록 제목)로 옮긴다.
@@ -433,7 +435,7 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
                 <li key={item.id}>
                   <button type="button" id={`completion-card-${item.id}`} aria-expanded={item.id === selected} onClick={() => { select(item.id); selectedHome.current = isHomeCard(item); notify(undefined); }}
                     className={`block min-h-20 w-full px-4 py-3 text-left ${item.id === selected ? 'bg-brand-weak ring-1 ring-inset ring-brand-line' : 'hover:bg-neutral-weak'}`}>
-                    {isHomeCard(item) ? <HomeCardRow card={item} /> : item.kind === 'customer_link' ? <CustomerLinkRow card={item} /> : <>
+                    {item.kind === 'booking_revert_sms' ? <CancelSmsRow card={item} /> : isHomeCard(item) ? <HomeCardRow card={item} /> : item.kind === 'customer_link' ? <CustomerLinkRow card={item} /> : <>
                     <span className="flex flex-wrap items-center gap-x-2 text-sm">
                       <strong className="text-base">{item.customerName}</strong> {item.menuName}
                       <time dateTime={item.appointmentStartAt} className="tabular-nums text-ink-soft">{date.format(new Date(item.appointmentStartAt))}</time>
@@ -478,6 +480,8 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
               card={card} api={cardsApi!} pending={pendingAccepts[card.id]} conflict={cardError}
               onAccept={(body) => acceptCard(card, body)} onRetry={() => { const entry = pendingAccepts[card.id]; if (entry) void sendAccept(entry); }}
               onDismiss={(cardVersion, reason) => dismissCard({ ...card, cardVersion }, reason)} />
+            : card.kind === 'booking_revert_sms' ? <CancelSmsInspector key={`${card.id}:${card.cardVersion}`} card={card}
+              resolve={(key) => cardsApi!.resolveCancelSms!(card.id, card.cardVersion, key)} report={report} onDismiss={() => dismissCard(card)} />
             : card.kind === 'inquiry' ? <InquiryInspector key={`${card.id}:${card.cardVersion}`} card={card} onOpened={() => completeInquiry(card)} onDismiss={(reason) => dismissCard(card, reason)} />
             : card.kind === 'customer_link' ? <CustomerLinkInspector key={`${card.id}:${card.cardVersion}`} card={card}
               pending={pendingLinks[card.id]}
