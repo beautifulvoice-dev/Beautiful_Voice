@@ -2,6 +2,7 @@ import { Navigate, type RouteObject } from 'react-router';
 import { AppShell } from '@/components/layout/AppShell';
 import { EmptyState } from '@/components/states/DataState';
 import { RequireSession } from '@/features/auth/RequireSession';
+import { AutoAppliedPage } from '@/pages/home/AutoApplied';
 import { CompletionHomePreview } from '@/pages/home/CompletionHomePreview';
 import { RecentBookingsPage } from '@/pages/home/RecentBookings';
 import { UnreadContactsPage } from '@/pages/home/UnreadContacts';
@@ -38,6 +39,7 @@ export const routes: RouteObject[] = [
       { path: 'home', element: <CompletionHomePreview /> },
       { path: 'home/contacts', element: <UnreadContactsPage /> },
       { path: 'home/recent', element: <RecentBookingsPage /> },
+      { path: 'home/auto-applied', element: <AutoAppliedPage /> },
       { path: 'calendar', element: <CalendarPage /> },
       {
         // 2단 배치(설계 2026-11-29 L1~L3): /customers·/customers/:id가 같은 틀(왼쪽 목록 | 오른쪽 칸)을 쓴다 —

@@ -391,6 +391,7 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
       )}
       <UnreadContactsBanner api={contacts} />
       <RecentBookingsBanner api={recent} refresh={accepted} />
+      <Link to="/home/auto-applied" className="mb-3 inline-flex min-h-11 items-center text-sm font-semibold text-brand-text">최근 자동 반영 보기</Link>
       {/* 웹 시트 12px 곡률, 안쪽은 1px 선으로만 나눈다(디자인 가이드 §3.2). */}
       <div className="grid items-start overflow-hidden rounded-xl border border-line md:grid-cols-[7fr_5fr]">
         <section aria-labelledby="completion-queue-heading" hidden={showMobileDetail}>
