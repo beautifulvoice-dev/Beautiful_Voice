@@ -20,7 +20,7 @@ import { ActionButton, Chip, RadioGroupItemHiddenInput, ResponsiveDialog, Search
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, Outlet, useLocation, useMatch, useNavigate, useParams } from 'react-router';
 import { PhoneShopName } from '@/components/layout/PhoneShopName';
-import { EmptyState, ErrorState } from '@/components/states/DataState';
+import { EmptyState, ErrorState, LoadingState, StaleNote } from '@/components/states/DataState';
 import { CustomerApiProvider, useCustomerApi } from '@/features/customers/api';
 import { formatPhone, foundByNeighborhood } from '@/features/customers/model';
 import { WalletApiProvider, useWalletApi } from '@/features/wallet/api';
@@ -44,7 +44,8 @@ export function CustomersPage() {
   const q = listState.q ?? '';
   const show: Show = listState.show ?? 'active';
   const load = useCallback(() => api.listPage(q, { active: show === 'active', limit: PAGE_SIZE }), [api, q, show]);
-  const { state, reload } = useLoad(load);
+  // 이미 본 목록은 기억했다가 먼저 보이고 뒤에서 새로 읽는다(readCache — 쓰기 뒤엔 버린다).
+  const { state, reload } = useLoad(load, false, `customers:list:${show}:${q}`);
   // 검색창 글자는 화면 상태 — 주소 상태(q)는 입력이 멈춘 뒤에만 바꾼다. 뒤로 가기 등으로 q가 바뀌면 따라간다.
   // 조합(IME) 중인지는 보지 않는다: 맥 크롬·안드로이드 한글 자판은 마지막 글자를 다음 키까지 조합 중으로 두어,
   // 조합이 끝나길 기다리면 "김민지"를 치고 멈춰도 찾지 않는다(#267 리뷰). 글자가 화면 상태라 주소를 바꿔도 조합은 깨지지 않는다.
@@ -138,6 +139,7 @@ export function CustomersPage() {
           <PhoneShopName />
           <h1 className="text-lg font-bold text-ink">고객</h1>
           {refreshing && <p className="text-sm text-ink-soft">찾는 중…</p>}
+          {state.status === 'ok' && <StaleNote refreshing={state.refreshing} failed={state.refreshFailed} onRetry={reload} />}
           {state.status === 'ok' && (
             <p className="text-sm text-ink-soft">
               {q ? `찾은 고객 ${count}` : `${show === 'inactive' ? '숨긴 고객' : '고객'} ${count}`}
@@ -167,7 +169,7 @@ export function CustomersPage() {
         </Chip.RadioItem>
       </Chip.RadioRoot>
 
-      {state.status === 'loading' && !refreshing && <p className="py-8 text-center text-sm text-ink-soft">불러오는 중…</p>}
+      {state.status === 'loading' && !refreshing && <LoadingState />}
       {state.status === 'error' && <ErrorState onRetry={reload} />}
       {state.status === 'ok' &&
         customers.length === 0 &&

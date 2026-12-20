@@ -23,7 +23,7 @@ import { HttpError, NetworkError } from '@/lib/http';
 import { useRetryKey } from '@/lib/retryKey';
 import { shortDate } from '@/features/calendar/bookingText';
 import { shopDate, shopTime } from '@/features/calendar/model';
-import { EmptyState, ErrorState } from '@/components/states/DataState';
+import { EmptyState, ErrorState, LoadingState, StaleNote } from '@/components/states/DataState';
 import { CustomerConflictError, NoteContentError, useCustomerApi, type VisitPage } from '@/features/customers/api';
 import {
   formatBirthdate, formatNoteTime, formatPhone, VISIT_STATUS_TEXT, type CustomerDetail, type CustomerNote, type Visit, type VisitDeduction,
@@ -42,7 +42,7 @@ export function CustomerDetailPage() {
   const { id = '' } = useParams();
   const api = useCustomerApi();
   const load = useCallback(() => api.get(id), [api, id]);
-  const { state, reload } = useLoad(load);
+  const { state, reload } = useLoad(load, false, `customers:detail:${id}`);
 
   return (
     <div className="flex flex-col gap-4 px-4 pt-6 pb-8 md:gap-0 md:px-0 md:pt-0 md:pb-0">
@@ -50,10 +50,12 @@ export function CustomerDetailPage() {
       <Link to="/customers" className="text-sm text-ink-soft md:hidden">
         ‹ 고객 목록
       </Link>
-      {state.status === 'loading' && <p className="py-8 text-center text-sm text-ink-soft">불러오는 중…</p>}
+      {state.status === 'loading' && <LoadingState />}
       {state.status === 'error' && <ErrorState onRetry={reload} />}
+      {state.status === 'ok' && <StaleNote refreshing={state.refreshing} failed={state.refreshFailed} onRetry={reload} />}
       {state.status === 'ok' && !state.data && <EmptyState title="없는 고객이에요" />}
-      {state.status === 'ok' && state.data && <CustomerView customer={state.data} onChanged={reload} />}
+      {/* 고객이 바뀌면 상세를 새로 만든다 — 기억한 고객으로 바로 바뀔 때 앞 고객의 기록 초안·지갑 입력이 남지 않게(#369 Codex P1). */}
+      {state.status === 'ok' && state.data && <CustomerView key={id} customer={state.data} onChanged={reload} />}
     </div>
   );
 }
@@ -537,7 +539,7 @@ function NotesCard({ customerId }: { customerId: string }) {
           </button>
         </p>
       ) : items === null ? (
-        <p className="text-sm text-ink-soft">불러오는 중…</p>
+        <LoadingState shape="line" />
       ) : items.length === 0 ? (
         <p className="text-sm text-ink-soft">아직 기록이 없어요</p>
       ) : (
@@ -668,7 +670,7 @@ function VisitListView({ list, what, render }: { list: VisitList; what: string; 
   const { page, failed } = list;
   return (
     <div className="flex flex-col gap-2">
-      {page === null && failed === null && <p className="text-sm text-ink-soft">불러오는 중…</p>}
+      {page === null && failed === null && <LoadingState shape="line" />}
       {page !== null && page.items.length === 0 && <p className="text-sm text-ink-soft">{what}이 없어요</p>}
       {page !== null && page.items.length > 0 && render(page.items)}
       {failed ? (

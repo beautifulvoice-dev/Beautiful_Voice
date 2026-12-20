@@ -48,6 +48,7 @@ import { useLoad } from '@/lib/useLoad';
 import { cn } from '@/lib/utils';
 import { AppointmentTimeField, DateField, TimeField } from '@/components/DateTimeFields';
 import { CalendarConfirmTitle, CalendarSheet, calendarIconButtonClass, sheetBodyClass, sheetFootClass, sheetHeadClass, titleClass } from './Sheet';
+import { LoadingState } from '@/components/states/DataState';
 
 export interface EntryStart {
   /** 매장 날짜 'YYYY-MM-DD'. */
@@ -683,14 +684,13 @@ function AppointmentForm({
   return (
     <>
       <ResponsiveSidePanel.Body onFocusCapture={onFieldFocus} className={cn(sheetBodyClass(phone), 'gap-2')} style={{ maskImage: 'none' }}>
-        {editing && !base && (
+        {editing && !base && !loadFailed && <LoadingState shape="line" label="예약을 불러오는 중…" />}
+        {editing && !base && loadFailed && (
           <p role="status" className="text-[15px] text-ink-soft">
-            {loadFailed ? '예약을 불러오지 못했어요. ' : '예약을 불러오는 중…'}
-            {loadFailed && (
-              <button type="button" className="font-bold underline" onClick={() => loadLatest(true)}>
-                다시 불러오기
-              </button>
-            )}
+            예약을 불러오지 못했어요.{' '}
+            <button type="button" className="font-bold underline" onClick={() => loadLatest(true)}>
+              다시 불러오기
+            </button>
           </p>
         )}
         {editing && base && conflict && !error && (
@@ -1056,10 +1056,11 @@ function AppointmentForm({
 }
 
 function BookingReadStatus({ label, status, retry }: { label: string; status: 'loading' | 'error'; retry: () => void }) {
+  if (status === 'loading') return <LoadingState shape="line" label={`${label} 정보를 불러오는 중…`} />;
   return (
     <p role="status" className="text-sm text-ink-soft">
-      {status === 'loading' ? `${label} 정보를 불러오는 중…` : `${label} 정보를 불러오지 못했어요. `}
-      {status === 'error' && <button type="button" className="underline" onClick={retry}>{label} 다시 불러오기</button>}
+      {`${label} 정보를 불러오지 못했어요. `}
+      <button type="button" className="underline" onClick={retry}>{label} 다시 불러오기</button>
     </p>
   );
 }

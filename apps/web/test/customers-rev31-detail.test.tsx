@@ -49,6 +49,23 @@ describe('고객 상세 — 기록 사항', () => {
     expect(screen.getByRole('region', { name: '정보' })).not.toHaveTextContent('특이사항');
   });
 
+  it('A에서 기록을 쓰다가 이미 본(캐시된) B로 바로 옮기면 초안이 따라오지 않고, 어느 고객에도 들어가지 않는다(#369 Codex P1)', async () => {
+    const api = createMemoryCustomerApi(seed());
+    const router = renderAt('/customers/c2', api);
+    await screen.findByRole('heading', { name: '합성 유선' });
+    await act(() => router.navigate('/customers/c1'));
+    const region = await notesRegion();
+    await userEvent.click(within(region).getByRole('button', { name: '+ 기록 추가' }));
+    await userEvent.type(within(region).getByLabelText('새 기록'), 'A에게 쓰던 합성 기록');
+
+    await act(() => router.navigate('/customers/c2'));
+    expect(screen.getByRole('heading', { name: '합성 유선' })).toBeInTheDocument(); // 캐시로 바로 바뀜
+    expect(screen.queryByLabelText('새 기록')).toBeNull();
+    expect(screen.queryByDisplayValue('A에게 쓰던 합성 기록')).toBeNull();
+    expect((await api.listNotes('c2')).items).toEqual([]);
+    expect((await api.listNotes('c1')).items.map((n) => n.content)).not.toContain('A에게 쓰던 합성 기록');
+  });
+
   it('[+ 추가]로 한 줄 쓰면 맨 위에 쌓이고, 빈 내용은 막는다', async () => {
     const api = createMemoryCustomerApi(seed());
     renderAt('/customers/c1', api);

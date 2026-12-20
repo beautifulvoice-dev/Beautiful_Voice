@@ -4,7 +4,7 @@ import { ActionButton, Badge } from '@seed-design/react';
 import { ChevronLeft } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
-import { EmptyState, ErrorState } from '@/components/states/DataState';
+import { EmptyState, ErrorState, LoadingState } from '@/components/states/DataState';
 import { reasonText, type ContactsApi, type UnreadContact } from '@/features/contacts/api';
 import { REJECTED_TEXT } from '@/features/settings/problems';
 import { useContactsApi } from '@/features/contacts/useContactsApi';
@@ -96,7 +96,7 @@ function ContactsScreen({ api }: { api: ContactsApi }) {
           <h1 id="unread-heading" className="border-b border-line bg-neutral-weak px-4 py-3 text-base font-bold">
             읽지 못한 연락 <span className="ml-2 tabular-nums text-brand-text">{state.status === 'ok' ? state.data.total : 0}</span>
           </h1>
-          {state.status === 'loading' && <p role="status" className="p-4 text-sm">불러오는 중이에요.</p>}
+          {state.status === 'loading' && <LoadingState label="불러오는 중이에요." />}
           {state.status === 'error' && <ErrorState onRetry={reload} />}
           {state.status === 'ok' && state.refreshFailed && (
             <p role="status" className="flex items-center justify-between border-b border-line px-4 py-2 text-sm">최신 목록을 불러오지 못했어요.

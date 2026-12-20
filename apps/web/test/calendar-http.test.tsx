@@ -478,3 +478,29 @@ describe('캘린더 화면의 독립 조회', () => {
     expect(screen.getByText('예약이 없어요')).toBeInTheDocument();
   });
 });
+
+describe('주 이동 — 이미 본 주 먼저 보이기(체감 로딩 12/21)', () => {
+  it('돌아온 주는 기억한 예약을 바로 보이며 "불러오는 중"을 함께 두고, 새로 읽기가 실패하면 그 값 + 실패 안내', async () => {
+    let resolveBack!: (reply: Response) => void;
+    const back = new Promise<Response>((resolve) => { resolveBack = resolve; });
+    const thrice = (make: () => Response) => [make(), make(), make()];
+    const { api } = fake({
+      'GET /appointments': [appointments([appt('a1')]), appointments(), () => back],
+      'GET /staff': thrice(() => staffList([staff('s1')])),
+      'GET /calendar-blocks': thrice(() => blocksPage()),
+      'GET /settings/business-hours': thrice(() => env(200, hours)),
+      'GET /closures': thrice(noClosures),
+    });
+    const router = renderCalendar(api);
+    expect(await screen.findByText('합성 고객')).toBeInTheDocument();
+    await act(() => router.navigate('/calendar?view=week&date=2026-12-08'));
+    await waitFor(() => expect(screen.queryByText('합성 고객')).not.toBeInTheDocument());
+
+    await act(() => router.navigate('/calendar?view=week&date=2026-12-01'));
+    expect(screen.getByText('합성 고객')).toBeInTheDocument(); // 기다리지 않고 바로
+    expect(screen.getByText('예약 불러오는 중…')).toBeInTheDocument();
+    await act(async () => { resolveBack(fail(503, 'UNAVAILABLE')); await back; });
+    expect(await screen.findByText(/예약 조회를 완료하지 못했어요/)).toBeInTheDocument();
+    expect(screen.getByText('합성 고객')).toBeInTheDocument();
+  });
+});

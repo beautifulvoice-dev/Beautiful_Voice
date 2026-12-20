@@ -18,7 +18,7 @@ import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { useShopName } from '@/components/layout/AppShell';
-import { ErrorState } from '@/components/states/DataState';
+import { ErrorState, LoadingState } from '@/components/states/DataState';
 import { useCalendarApi, useHasCalendarApiProvider } from '@/features/calendar/api';
 import { rejectText } from '@/features/calendar/bookingText';
 import {
@@ -100,7 +100,7 @@ function CalendarScreen() {
   const from = days[0]!;
   const to = days[days.length - 1]!;
 
-  const { data, loading, failed, reload, resources, appointmentsReady, availabilityReady } = useCalendarRead(api, from, to);
+  const { data, loading, failed, reload, resources, appointmentsReady, appointmentsLoading, availabilityReady } = useCalendarRead(api, from, to);
   // 연 예약은 주소에 둔다 — 고객 상세로 갔다가 뒤로 오면 다시 열린다(QA-11). 기록은 늘리지 않는다(replace).
   const openId = params.get('appointment');
   const setOpenId = (id: string | null) =>
@@ -329,7 +329,7 @@ function CalendarScreen() {
 
       {!phone && data && <StaffFilter staff={data.staff} unassigned={view === 'week' && data.appointments.some((a) => isShown(a) && a.staffId === null)} value={selectedStaff} onChange={setStaffId} />}
 
-      {loading && <p className="py-8 text-center text-sm text-ink-soft">불러오는 중…</p>}
+      {loading && <LoadingState shape="calendar" />}
       {failed && <ErrorState onRetry={reload} />}
       {resources.map(({ label, status, retry, note }) => status !== 'ok' && (
         <p key={label} role="status" className={cn('text-sm text-ink-soft', phone && 'px-5')}>
@@ -340,7 +340,7 @@ function CalendarScreen() {
       {shown && view === 'week' && (
         <>
           {phone && <WeekStrip days={days} data={shown} selected={date} today={today} appointmentsReady={appointmentsReady} onPick={(d) => go({ date: d })} onStep={step} />}
-          <WeekView
+          {appointmentsLoading ? <LoadingState shape="calendar" label="시간표를 불러오는 중…" /> : <WeekView
             days={phone ? [date] : days}
             data={shown}
             today={today}
@@ -353,7 +353,7 @@ function CalendarScreen() {
             phone={phone}
             focusDate={date}
             onEmpty={canEnter && availabilityReady ? (d, minute, lane) => newEntry({ date: d, time: hhmm(minute), staffId: lane }) : undefined}
-          />
+          />}
         </>
       )}
       {shown && view === 'month' && (

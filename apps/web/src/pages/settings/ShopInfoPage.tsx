@@ -8,7 +8,7 @@ import { ActionButton, Field, TextField } from '@seed-design/react';
 import { useCallback, useState } from 'react';
 import { Link } from 'react-router';
 import { useShopName } from '@/components/layout/AppShell';
-import { ErrorState } from '@/components/states/DataState';
+import { ErrorState, LoadingState } from '@/components/states/DataState';
 import { formatPhone } from '@/features/customers/model';
 import { FieldsInvalidError, useSettingsApi } from '@/features/settings/api';
 import { hoursSummary, weeklyDaysOf } from '@/features/settings/hours';
@@ -32,7 +32,7 @@ export function ShopInfoPage() {
       <Link to="/settings" className="text-sm text-ink-soft md:hidden">
         ‹ 설정
       </Link>
-      {state.status === 'loading' && <p className="py-8 text-center text-sm text-ink-soft">불러오는 중…</p>}
+      {state.status === 'loading' && <LoadingState />}
       {state.status === 'error' && <ErrorState onRetry={reload} />}
       {state.status === 'ok' && (
         <ShopInfoForm

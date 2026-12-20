@@ -106,7 +106,7 @@ export function CustomerLinkInspector({ card, pending, onSubmit, onRetry }: {
           </>}
           <div className="grid gap-2">
             {create ? <>
-              <ActionButton type="button" variant="brandSolid" size="large" onClick={createCustomer}>등록하고 연결</ActionButton>
+              <ActionButton type="button" variant="brandSolid" size="large" loading={pending?.sending} disabled={pending?.sending} onClick={createCustomer}>등록하고 연결</ActionButton>
               <ActionButton type="button" variant="neutralWeak" size="medium" onClick={() => { setCreate(false); setErrors({}); }}>취소</ActionButton>
             </>
               : <>
