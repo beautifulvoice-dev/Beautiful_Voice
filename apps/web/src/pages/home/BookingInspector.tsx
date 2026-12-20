@@ -66,6 +66,10 @@ export function HomeCardRow({ card }: { card: Exclude<HomeCard, { kind: 'booking
           <Badge.Root tone="warning" variant="weak" size="medium"><Badge.Label>이름 확인</Badge.Label></Badge.Root>
         )}
         {card.kind === 'booking_registration' && needsMenuCheck(card) && MENU_CHECK}
+        {/* 취소 카드는 요약에 날짜만 오는 일이 있어, 대상 예약이 하나로 정해졌으면 그 시각을 붙인다(12/21 사용자 QA). */}
+        {card.kind === 'booking_cancel' && card.target && (
+          <time dateTime={card.target.startAt} className="tabular-nums text-ink-soft">{whenText(card.target.startAt)} 예약</time>
+        )}
         {isChangeCancel(card) && <time dateTime={card.receivedAt} className="text-ink-soft">{whenText(card.receivedAt)} 받음</time>}
         <CustomerDeclinedBadge card={card} />
         {expiring && <Badge.Root tone="critical" variant="weak" size="medium"><Badge.Label>{expiring}</Badge.Label></Badge.Root>}

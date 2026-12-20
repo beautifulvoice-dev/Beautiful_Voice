@@ -46,6 +46,8 @@ describe('문자 양식 — 목록과 편집', () => {
   it('변수 칩을 누르면 커서 자리에 넣고, 미리보기는 샘플 값으로 바뀐다({{ }}는 글자 그대로)', async () => {
     renderAt('/settings/templates', createMemorySmsTemplateApi());
     const body = await editor();
+    // 원장이 알아듣는 말(12/21 사용자 QA UX-04) — "허용 변수" 대신.
+    expect(screen.getByText('문자에 자동으로 들어갈 내용 (누르면 커서 자리에 들어가요)')).toBeInTheDocument();
     await userEvent.clear(body);
     await userEvent.type(body, '안녕하세요 님 {{{{쿠폰}}');
     // "안녕하세요 " 뒤(6번째 글자)에 커서를 두고 칩을 누른다.

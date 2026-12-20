@@ -208,6 +208,13 @@ describe('홈 — 실제 API로 읽은 예약·문의 카드', () => {
     expect(server.writes()[0]!.body).toEqual({ cardVersion: 1, changes: {}, acceptSurface: 'web' });
   });
 
+  it('취소 카드 목록 줄에 대상 예약의 날짜와 시각을 보이고, 후보가 여럿이면 붙이지 않는다(12/21 사용자 QA)', async () => {
+    home(serve(() => ok({ actions: [cancel, { ...cancel, id: 'cancel2', customer: { ...booking.customer, name: '고객Z' }, target: null,
+      targetCandidates: [target, { ...target, appointmentId: 'a2' }], candidateTotal: 2 }], nextCursor: null })));
+    expect(within(await row(/예약 취소.*고객K/)).getByText('12. 22. (화) 오전 10:00 예약')).toBeInTheDocument();
+    expect(within(await row(/예약 취소.*고객Z/)).queryByText(/ 예약$/)).not.toBeInTheDocument();
+  });
+
   it.each([
     [booking, '예약 카드 상세'], [change, '예약 변경 카드 상세'], [inquiry, '문의 카드 상세'],
   ] as const)('거절 배지를 목록과 상세에 표시한다 ($kind)', async (card, label) => {

@@ -179,7 +179,7 @@ function TemplateEditor({
       </div>
 
       <div className="flex flex-col gap-2">
-        <p className="text-sm text-ink-soft">허용 변수 (누르면 커서 자리에 들어가요)</p>
+        <p className="text-sm text-ink-soft">문자에 자동으로 들어갈 내용 (누르면 커서 자리에 들어가요)</p>
         <div className="flex flex-wrap gap-2">
           {TEMPLATE_VARIABLES.map((v) => (
             <button

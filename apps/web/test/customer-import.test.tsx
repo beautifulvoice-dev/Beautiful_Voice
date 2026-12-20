@@ -13,6 +13,10 @@ import { createMemorySettingsApi, SettingsApiProvider } from '@/features/setting
 import { routes } from '@/routes';
 import { setTestWidth } from './setup';
 
+// jsdom에는 scrollIntoView가 없다 — 결과로 올리는지(UX-08)만 본다.
+const scrollIntoView = vi.fn();
+Element.prototype.scrollIntoView = scrollIntoView;
+
 const report: ImportReport = {
   ignoredColumns: ['비고'],
   totals: { rows: 5, customersCreated: 2, rowsMerged: 1, rowsSkippedExisting: 1, rowsWithErrors: 1, rowsWithWarnings: 1, passesCreated: 2, openingBalances: 3 },
@@ -86,7 +90,11 @@ describe('고객 장부 가져오기 — 미리 보기 → 가져오기', () => 
     const [file, key] = run.mock.calls[0]!;
     expect(file).toEqual({ fileName: '합성 장부.csv', content: '이름,전화번호\n고객A,010-0000-0001' });
     expect(key).toMatch(/.+/u);
-    expect(await screen.findByRole('heading', { name: '가져왔어요' })).toBeInTheDocument();
+    const done = await screen.findByRole('heading', { name: '가져왔어요' });
+    // 긴 미리 보기 아래에서 확정해도 결과 제목으로 올라가 포커스가 간다(12/21 사용자 QA UX-08).
+    expect(scrollIntoView.mock.contexts.at(-1)).toBe(done);
+    expect(done).toHaveFocus();
+    expect(screen.getByRole('link', { name: '고객 목록 보기' })).toHaveAttribute('href', '/customers');
   });
 
   it('같은 파일을 이미 가져왔으면 그때 날짜와 결과를 보인다', async () => {
