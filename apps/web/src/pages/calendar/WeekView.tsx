@@ -25,6 +25,7 @@ import {
   type CalendarBlock,
   UNASSIGNED_LANE,
 } from '@/features/calendar/model';
+import { cardName } from '@/features/calendar/bookingText';
 import { blockPeriodText } from './BlockPanel';
 import { cn } from '@/lib/utils';
 import { CARD_FRAME, CARD_FRAME_BRAND, CARD_FRAME_CRITICAL, CARD_FRAME_NEUTRAL, cleanupClass, KIND_CLASS, OVERLAP_CLASS, STATUS_CLASS, STATUS_TONE } from './styles';
@@ -205,7 +206,7 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
           <button key={a.id} type="button" onClick={() => onOpen(a)}
             className="flex min-w-0 gap-1 rounded px-1 py-0.5 text-left hover:bg-neutral-weak">
             <span className="shrink-0 tabular-nums">{shopTime(Date.parse(a.startAt))}</span>
-            <b className="truncate font-bold text-ink">{a.customerName}</b>
+            <b className="truncate font-bold text-ink">{cardName(a.customerName)}</b>
           </button>
         ))}
       </div>
@@ -316,7 +317,7 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
               {/* 칸 폭 8rem 이상: 이름 옆에 배지. 그보다 좁으면 배지는 따로 아랫줄 — 이름이 배지에 밀려 잘리지 않고,
                   칸 높이에 못 들어가면 그 줄이 통째로 숨는다(반쯤 잘린 배지 없음). 폰 칸은 늘 8rem보다 넓다. */}
               <span data-part="name" className="flex min-w-0 items-center gap-1 whitespace-nowrap">
-                <b className="min-w-0 truncate font-bold text-ink">{a.customerName}</b>
+                <b className="min-w-0 truncate font-bold text-ink">{cardName(a.customerName)}</b>
                 {badges && <span className="hidden shrink-0 @[8rem]:flex">{badges}</span>}
               </span>
               {badges && <span className="flex @[8rem]:hidden">{badges}</span>}
@@ -331,7 +332,7 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
           ) : (
             <>
               <b data-part="name" className="truncate font-bold whitespace-nowrap text-ink">
-                {a.customerName}
+                {cardName(a.customerName)}
               </b>
               <span className={cn('flex min-w-0 items-center gap-0.5 whitespace-nowrap', editing && 'order-first')}>
                 {/* 예정이면 시작 시각, 완료·노쇼·겹침이면 배지만(좁은 칸에 둘 다 넣으면 시각이 "1…"로 잘린다) */}

@@ -3,7 +3,7 @@
 // 흐름: ① 양식 내려받기 + 파일 고르기 → ② 서버 미리 보기(건수 + 문제 줄만) → ③ [N명 가져오기] 확인 → ④ 결과.
 import type { ImportJob, ImportReport } from '@bv/contracts';
 import { ActionButton, AlertDialog } from '@seed-design/react';
-import { useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { Link } from 'react-router';
 import { useCustomerImportApi, type CustomerImportApi, type ImportFile } from '@/features/customerImports/api';
 import { csvInvalidText, issueText, problemRows, readCsvFile, STATUS_TEXT, TEMPLATE_CSV } from '@/features/customerImports/model';
@@ -38,7 +38,14 @@ function ImportView({ api }: { api: CustomerImportApi }) {
   const [confirming, setConfirming] = useState(false);
   const [running, setRunning] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  const doneTitle = useRef<HTMLHeadingElement>(null);
   const retryKey = useRetryKey();
+  // 긴 미리 보기 아래에서 확정해도 결과를 놓치지 않게: 결과 제목으로 올리고 포커스를 옮긴다(12/21 사용자 QA UX-08).
+  useEffect(() => {
+    if (step.kind !== 'done') return;
+    doneTitle.current?.scrollIntoView({ block: 'start' });
+    doneTitle.current?.focus({ preventScroll: true });
+  }, [step.kind]);
 
   async function choose(event: ChangeEvent<HTMLInputElement>) {
     const picked = event.target.files?.[0];
@@ -106,13 +113,20 @@ function ImportView({ api }: { api: CustomerImportApi }) {
 
       {report && (
         <section aria-label={step.kind === 'done' ? '가져온 결과' : '미리 보기'} className="flex flex-col gap-3 rounded-xl border border-line bg-surface p-4">
-          <h2 className="text-base font-bold text-ink">
-            {step.kind === 'done'
-              ? step.job.alreadyImported
-                ? `이미 가져온 파일이에요 (${dateTime.format(new Date(step.job.createdAt))})`
-                : '가져왔어요'
-              : '가져오기 전에 확인해 주세요'}
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 ref={doneTitle} tabIndex={-1} className="scroll-mt-4 text-base font-bold text-ink outline-none">
+              {step.kind === 'done'
+                ? step.job.alreadyImported
+                  ? `이미 가져온 파일이에요 (${dateTime.format(new Date(step.job.createdAt))})`
+                  : '가져왔어요'
+                : '가져오기 전에 확인해 주세요'}
+            </h2>
+            {step.kind === 'done' && (
+              <ActionButton asChild variant="neutralWeak" size="small">
+                <Link to="/customers">고객 목록 보기</Link>
+              </ActionButton>
+            )}
+          </div>
           <p className="text-sm text-ink-soft">{step.kind === 'done' ? step.job.fileName : step.kind === 'previewed' ? step.file.fileName : ''}</p>
           <Totals report={report} />
           {report.ignoredColumns.length > 0 && (

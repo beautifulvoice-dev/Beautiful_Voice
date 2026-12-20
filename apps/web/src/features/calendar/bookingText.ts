@@ -13,6 +13,11 @@ export function shortDate(date: string): string {
   return `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}(${DAY_NAME[new Date(`${date}T00:00:00Z`).getUTCDay()]})`;
 }
 
+/** 캘린더 칸의 손님 이름. 이름 없이 번호를 이름으로 둔 손님(미-M6-8)은 좁은 칸에서 말줄임으로 잘리지 않게 뒷자리 4개만(12/21 사용자 QA UX-05). */
+export function cardName(name: string): string {
+  return /^0[\d-]{8,}$/.test(name) ? `손님 ${name.replace(/\D/g, '').slice(-4)}` : name;
+}
+
 /** 점유 미리보기: "14:00부터 15:10까지 박원장 일정이 잡혀요"(시술 + 정리, rev.3.1). */
 export function occupancyText(startAt: string, durationMin: number, cleanupMin: number, staffName: string | null): string {
   const occupied = occupancyOf({ start: new Date(startAt), durationMin, cleanupMin });

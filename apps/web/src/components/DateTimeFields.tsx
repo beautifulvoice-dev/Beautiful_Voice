@@ -2,7 +2,7 @@
 // 키보드로 치지 않고 누르기만. 날짜 = 달력 팝업(SEED DatePicker). 시각 = 정해진 목록 — 폰은 SEED WheelPicker, 웹은 펼치는 목록(SEED Select).
 import { ActionButton, DatePicker, dateOnOrAfter, dateOnOrBefore, Popover, Select, WheelPicker, type DatePickerConstraint } from '@seed-design/react';
 import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock } from 'lucide-react';
-import { useRef, useState, type RefObject } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { shortDate } from '@/features/calendar/bookingText';
 import { cn } from '@/lib/utils';
 
@@ -48,6 +48,20 @@ export function DateField({
 }) {
   const [open, setOpen] = useState(false);
   const headerRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  // 폰에서는 팝업 높이가 모자라 달 아래쪽이 가려진다 — 고른 날(없으면 오늘)이 보이게 팝업 안만 민다(12/21 사용자 QA UX-02).
+  // 칸이 이미 보이면(데스크톱) 움직이지 않는다. 위치 계산 뒤에 재도록 한 프레임 기다린다.
+  useEffect(() => {
+    if (!open) return;
+    const frame = requestAnimationFrame(() => {
+      const box = contentRef.current;
+      const day = box?.querySelector('[data-selected]') ?? box?.querySelector('[data-today]');
+      if (!box || !day) return;
+      const below = day.getBoundingClientRect().bottom - box.getBoundingClientRect().bottom;
+      if (below > 0) box.scrollTop += below + 12;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
   const empty = value === '';
   // 빈 칸이면 달력은 마지막으로 고를 수 있는 날(없으면 오늘)의 달에서 연다.
   const selectedDate = empty ? undefined : toPicker(value);
@@ -84,7 +98,7 @@ export function DateField({
       {open && (
         <Popover.Positioner container={popoverContainer}>
           {/* 열리는 동안에도 아래 폼 글자가 비치지 않게: 표면색 바탕을 못 박고 SEED 기본 열림 페이드(투명→불투명)는 끈다 — 커지는 움직임만 남긴다(QA 12/20). */}
-          <Popover.Content className="max-h-[var(--seed-popover-available-height)] w-[320px] max-w-[calc(100vw-32px)] overflow-y-auto overscroll-contain bg-surface p-3 [--seed-enter-opacity:1]">
+          <Popover.Content ref={contentRef} className="max-h-[var(--seed-popover-available-height)] w-[320px] max-w-[calc(100vw-32px)] overflow-y-auto overscroll-contain bg-surface p-3 [--seed-enter-opacity:1]">
             <DatePicker.Root
               value={selectedDate}
               defaultViewDate={viewDate}
