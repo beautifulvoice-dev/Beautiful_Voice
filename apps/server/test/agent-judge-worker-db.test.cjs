@@ -133,7 +133,7 @@ describe('맥락과 함께 모델 1회 — 멘토링 예시', () => {
     assert.deepEqual(r.structured.contextIds, [asked, replied, now]);
     assert.equal(r.structured.summary, '대기 카드 시각을 화요일로 변경 요청');
     assert.equal(r.structured.model.name, 'fake-model');
-    assert.deepEqual(await events(now), [{ result_code: 'card', reason_code: null, rule_version: 'text-2026-12-18' }]);
+    assert.deepEqual(await events(now), [{ result_code: 'card', reason_code: null, rule_version: request.ruleVersion }]);
   });
 
   it('72시간보다 오래된 연락도 예정 예약에 이어져 있으면 맥락에 들어간다 — 이어지지 않은 옛 연락·네이버 알림은 빠진다', async () => {

@@ -11,13 +11,27 @@ interface Case {
   thread?: { at: string; channel: string; from: string; text?: string; summary?: string }[];
   openCards?: Item[]; appointments?: Item[]; expect: ExpectedText;
 }
-const suite = JSON.parse(readFileSync(new URL('../eval/texts.json', import.meta.url), 'utf8')) as { now: string; cases: Case[] };
+const suite = JSON.parse(readFileSync(new URL('../eval/texts.json', import.meta.url), 'utf8')) as {
+  now: string; cases: Case[]; pendingDecision: { id: string; tag: string; text: string }[];
+};
 const LOCAL = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
 
 describe('글 평가 세트 첫판', () => {
-  it('20건, id가 겹치지 않는다', () => {
-    assert.equal(suite.cases.length, 20);
+  it('23건, id가 겹치지 않는다', () => {
+    assert.equal(suite.cases.length, 23);
     assert.equal(new Set(suite.cases.map((c) => c.id)).size, suite.cases.length);
+  });
+
+  it('답변 보류(M10-03)는 문자·통화 받아쓰기 모두 거절이 아니라 proposed로 채점한다', () => {
+    const deferrals = suite.cases.filter((c) => c.tag.includes('M10-03'));
+    assert.deepEqual([...new Set(deferrals.map((c) => c.channel))].sort(), ['call', 'sms']);
+    for (const c of deferrals) assert.deepEqual(c.expect.actions.map((a) => [a.refersTo, a.agreement]), [['c1', 'proposed']], c.id);
+  });
+
+  it('PM 결정 대기 사례는 채점 목록(cases)에 넣지 않는다', () => {
+    assert.ok(suite.pendingDecision.some((p) => p.tag.includes('M04-01')));
+    const ids = new Set(suite.cases.map((c) => c.id));
+    for (const p of suite.pendingDecision) assert.ok(!ids.has(p.id), p.id);
   });
 
   it('정답의 refersTo는 그 사례에 있는 카드·예약 이름이고, 값은 계약 안에 있다', () => {
