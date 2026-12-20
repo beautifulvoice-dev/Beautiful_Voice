@@ -21,6 +21,13 @@ describe('글 판정 평가 실행기', () => {
     assert.match(buildTextJudgmentRequest(caseBundle(suite, item)).user, /c1/);
     assert.doesNotMatch(buildTextJudgmentRequest(caseBundle(suite, item, false)).user, /c1:/);
   });
+  it('통화 뒤 이어지는 문자는 앞 통화의 요약과 함께 모델에 전달된다', () => {
+    const item = suite.cases.find((c) => c.id === 'X13')!;
+    const request = buildTextJudgmentRequest(caseBundle(suite, item));
+    assert.match(request.user, /통화 요약:.*2시 15분/);
+    const withoutContext = buildTextJudgmentRequest(caseBundle(suite, item, false));
+    assert.doesNotMatch(withoutContext.user, /2시 15분/);
+  });
   it('사례 시각은 매장 현지(+09:00)로 읽는다', () => {
     const item = suite.cases.find((c) => c.thread?.length)!;
     assert.equal(caseBundle(suite, item).thread[0]!.occurredAt.toISOString(), new Date(`${item.thread![0]!.at}:00+09:00`).toISOString());

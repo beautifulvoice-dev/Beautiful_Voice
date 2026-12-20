@@ -10,7 +10,7 @@ export interface TextCase {
   channel: ContactChannel;
   from?: 'customer' | 'owner';
   text: string;
-  thread?: { at: string; channel: ContactChannel; from: 'customer' | 'owner' | 'system'; text: string }[];
+  thread?: { at: string; channel: ContactChannel; from: 'customer' | 'owner' | 'system'; text?: string; summary?: string }[];
   openCards?: { key: string; kind: OpenCardKind; startAt: string | null; menuName: string | null }[];
   appointments?: { key: string; startAt: string; menuName: string | null }[];
   expect: ExpectedText;
@@ -27,7 +27,7 @@ export function caseBundle(suite: TextSuite, item: TextCase, withContext = true)
     timeZone: suite.timeZone,
     current: { id: `${item.id}-now`, occurredAt: now, channel: item.channel, from: item.from ?? 'customer', text: item.text },
     thread: !withContext ? [] : (item.thread ?? []).map((t, i) => ({
-      id: `${item.id}-t${i}`, occurredAt: local(t.at), channel: t.channel, from: t.from, text: t.text, summary: null,
+      id: `${item.id}-t${i}`, occurredAt: local(t.at), channel: t.channel, from: t.from, text: t.channel === 'call' ? null : t.text ?? null, summary: t.summary ?? null,
     })),
     // 대기 카드·예정 예약의 id를 사례 key(c1·b1)로 둔다 — 직렬화가 같은 순서로 c1·b1 이름을 붙이므로 답의 refersTo를 그대로 견준다.
     openCards: !withContext ? [] : (item.openCards ?? []).map((c) => ({
