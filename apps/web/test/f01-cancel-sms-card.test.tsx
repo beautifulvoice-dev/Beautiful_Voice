@@ -40,7 +40,8 @@ it.each<[CancelSmsResult, string]>([
   [{ outcome: 'queued', scheduledFor: null }, '취소 문자를 보냈어요.'],
   [{ outcome: 'queued', scheduledFor: shopIso(today, '08:00') }, '오늘 오전 8:00에 취소 문자를 보내요.'],
   [{ outcome: 'queued', scheduledFor: shopIso(addDays(today, 1), '08:00') }, '내일 오전 8:00에 취소 문자를 보내요.'],
-  [{ outcome: 'skipped', reason: 'ORIGINAL_NOT_SENT' }, '손님에게 나간 문자가 없어서 취소 문자는 보내지 않았어요.'],
+  [{ outcome: 'skipped', reason: 'original_not_sent' }, '손님에게 나간 문자가 없어서 취소 문자는 보내지 않았어요.'],
+  [{ outcome: 'skipped', reason: 'missing_phone' }, '취소 문자를 보낼 수 없어요. 손님에게 직접 알려 주세요.'],
 ])('[수락]하면 결과를 한 줄로 알리고 카드가 목록에서 빠진다(%#)', async (result, text) => {
   const { cards, resolve, user } = setup();
   cards.cancelSmsResult = result;

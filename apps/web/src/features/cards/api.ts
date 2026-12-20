@@ -1,5 +1,5 @@
 // 홈의 예약·문의 카드(F01) 화면이 쓰는 모양 — 카드·목록은 S05 계약(@bv/contracts actions) 그대로, 요청·결과는 화면이 쓰는 칸만.
-import type { BlankField, BookingAccepted, BookingAcceptPreview, BookingAcceptPreviewRequest, BookingAcceptRequest as AcceptBody, BookingCard, BookingChanges, BookingChangeCard, BookingCancelCard, BookingChangeAccepted, BookingCancelAccepted, BookingChangePreview, BookingCancelPreview, CardChannel, CardCustomer, ConfirmationSmsPlan, HomeCard as ContractHomeCard, Page, PendingActionPage } from '@bv/contracts';
+import type { BlankField, BookingAccepted, CancelSmsCard, BookingAcceptPreview, BookingAcceptPreviewRequest, BookingAcceptRequest as AcceptBody, BookingCard, BookingChanges, BookingChangeCard, BookingCancelCard, BookingChangeAccepted, BookingCancelAccepted, BookingChangePreview, BookingCancelPreview, CardChannel, CardCustomer, ConfirmationSmsPlan, HomeCard as ContractHomeCard, Page, PendingActionPage } from '@bv/contracts';
 import type { DismissRequest } from '@bv/contracts';
 import { formatPhone } from '@/features/customers/model';
 import type { HttpError } from '@/lib/http';
@@ -14,18 +14,14 @@ export type HomeCard = ContractHomeCard | CancelSmsCard;
 
 /**
  * 취소 문자 카드(D-143·D-144, M7-F13): 카드 수락으로 넣은 예약을 되돌렸는데 손님이 확정·사전 안내 문자를 이미 받았을 때 한 장.
- * ASSUMPTION(D-143): 계약은 아직 없다(서버 담당이 정한다) — 종류 이름·칸·수락 결과는 웹 가정이고, 정해지면 여기와 어댑터만 맞춘다.
+ * 계약 actions.openapi.yaml CancelSmsCard. 만료 시각(expiresAt)은 되돌린 예약 시각 — 지나면 알림 없이 만료(D-144). smsText는 서버가 그린 글 그대로.
  */
-export interface CancelSmsCard extends Pick<BookingCard, 'id' | 'status' | 'cardVersion' | 'expiresAt'> {
-  kind: 'booking_revert_sms';
-  customer: Pick<CardCustomer, 'name'>;
-  /** 되돌린 예약. 만료 시각(expiresAt, 계약의 카드 공통 칸)은 이 예약 시각과 같다 — 지나면 알림 없이 만료(D-144). */
-  appointment: { id: string; startAt: string };
-  /** 서버가 만든 발송 문구 그대로 — 웹은 보여 주기만 한다. */
-  smsText: string;
-}
-/** 쌓음(밤이면 scheduledFor에 다음 08:00), 또는 원래 문자가 끝내 나가지 않아 보내지 않음. */
-export type CancelSmsResult = { outcome: 'queued'; scheduledFor: string | null } | { outcome: 'skipped'; reason: 'ORIGINAL_NOT_SENT' };
+export type { CancelSmsCard } from '@bv/contracts';
+/**
+ * 쌓음(밤이면 scheduledFor에 다음 08:00), 또는 보내지 않음과 그 이유(원래 문자가 끝내 나가지 않음 original_not_sent,
+ * 번호 없음·수신 거부·예약이 먼저 시작 등). 서버 수락 결과(RevertSmsAccepted.confirmationSms)를 어댑터가 바꾼다.
+ */
+export type CancelSmsResult = { outcome: 'queued'; scheduledFor: string | null } | { outcome: 'skipped'; reason: NonNullable<ConfirmationSmsPlan['reason']> };
 
 /** 홈 목록 한 쪽: 완료·보완 카드에 예약·문의 카드가 같은 목록으로 섞여 온다(M5-R1). 순서는 서버가 정한다. */
 export type HomePage = Page<PendingActionPage['items'][number] | CancelSmsCard>;
@@ -53,8 +49,8 @@ export interface CardsApi {
   complete(id: string, cardVersion: number, key: string): Promise<void>;
   /** 예약·문의 카드 [치우기] — 3초 실행 취소가 지난 뒤에만 보낸다(S3-R3). */
   dismiss(id: string, cardVersion: number, key: string, reason?: DismissReason): Promise<void>;
-  /** 취소 문자 카드 [수락]. 실제 API에는 아직 없다 — 이 창구가 없으면 홈이 그 카드를 보이지 않는다(없는 주소를 부르지 않는다). */
-  resolveCancelSms?(id: string, cardVersion: number, key: string): Promise<CancelSmsResult>;
+  /** 취소 문자 카드 [수락](POST /accept, 원장 승인 뒤에만 취소 문자 한 통, Tier 3). */
+  resolveCancelSms(id: string, cardVersion: number, key: string): Promise<CancelSmsResult>;
 }
 
 const BLANK_FIELDS: BlankField[] = ['customerName', 'customerPhone', 'menu'];
