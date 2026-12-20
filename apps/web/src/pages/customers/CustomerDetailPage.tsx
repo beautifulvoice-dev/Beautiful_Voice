@@ -54,7 +54,8 @@ export function CustomerDetailPage() {
       {state.status === 'error' && <ErrorState onRetry={reload} />}
       {state.status === 'ok' && <StaleNote refreshing={state.refreshing} failed={state.refreshFailed} onRetry={reload} />}
       {state.status === 'ok' && !state.data && <EmptyState title="없는 고객이에요" />}
-      {state.status === 'ok' && state.data && <CustomerView customer={state.data} onChanged={reload} />}
+      {/* 고객이 바뀌면 상세를 새로 만든다 — 기억한 고객으로 바로 바뀔 때 앞 고객의 기록 초안·지갑 입력이 남지 않게(#369 Codex P1). */}
+      {state.status === 'ok' && state.data && <CustomerView key={id} customer={state.data} onChanged={reload} />}
     </div>
   );
 }
