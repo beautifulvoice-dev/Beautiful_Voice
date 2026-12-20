@@ -7,7 +7,7 @@ import { buildCallJudgmentRequest, readJudgmentAnswer } from '../src/call-judgme
 import { scoreCall, type ExpectedAction } from './score.ts';
 import { failText, readSuite, suitePath } from './suite-file.ts';
 
-interface EvalCall { id: string; tag: string; transcript: string[]; expect: ExpectedAction[] }
+interface EvalCall { id: string; tag: string; startedAt?: string; transcript: string[]; expect: ExpectedAction[] }
 const suite = readSuite<{ startedAt: string; timeZone: string; calls: EvalCall[] }>(suitePath(process.argv.slice(2), new URL('./calls.json', import.meta.url)).path);
 
 const { BV_JUDGMENT_BASE_URL: base, BV_JUDGMENT_API_KEY: key, BV_JUDGMENT_MODEL: model } = process.env;
@@ -18,7 +18,7 @@ if (!base || !key || !model) {
 const structured = process.env.BV_JUDGMENT_STRUCTURED !== '0';
 
 async function judge(call: EvalCall): Promise<string> {
-  const request = buildCallJudgmentRequest({ startedAt: new Date(suite.startedAt), timeZone: suite.timeZone, transcript: call.transcript });
+  const request = buildCallJudgmentRequest({ startedAt: new Date(call.startedAt ?? suite.startedAt), timeZone: suite.timeZone, transcript: call.transcript });
   const system = structured ? request.system : `${request.system}\n\nJSON 스키마:\n${JSON.stringify(request.jsonSchema)}`;
   const res = await fetch(`${base!.replace(/\/$/, '')}/chat/completions`, {
     method: 'POST',
