@@ -49,6 +49,37 @@ ALTER TABLE crm.action_cards DROP CONSTRAINT action_cards_outcome_kind;
 ALTER TABLE crm.action_cards ADD CONSTRAINT action_cards_outcome_kind CHECK (outcome IS NULL
   OR kind IN ('booking_registration', 'inquiry', 'booking_change', 'booking_cancel', 'customer_link', 'booking_revert_sms'));
 
+-- 칸 모양(최신 정의는 058). 연락에서 온 카드가 아니라 summary·receivedAt이 없으니 ELSE가 아닌 제 갈래를 둔다.
+ALTER TABLE crm.action_cards DROP CONSTRAINT action_cards_columns_by_kind;
+ALTER TABLE crm.action_cards ADD CONSTRAINT action_cards_columns_by_kind CHECK ((CASE
+  WHEN kind IN ('completion_cycle', 'sms_follow_up', 'choice') THEN
+    customer_id IS NOT NULL AND appointment_id IS NOT NULL AND appointment_version IS NOT NULL
+    AND contact_id IS NULL AND payload IS NULL AND expires_at IS NULL AND cardinality(contact_ids) = 0
+    AND target_appointment_id IS NULL
+  WHEN kind = 'booking_revert_sms' THEN
+    customer_id IS NOT NULL AND appointment_id IS NOT NULL AND appointment_version IS NOT NULL AND expires_at IS NOT NULL
+    AND contact_id IS NULL AND cardinality(contact_ids) = 0 AND target_appointment_id IS NULL
+    AND source_action_card_id IS NULL AND source_sms_id IS NULL AND follow_up_reason IS NULL AND confirmed_deduction IS NULL
+    AND conflicting_customer_id IS NULL AND initial_deduction IS NULL AND jsonb_typeof(payload) = 'object'
+  ELSE
+    source_action_card_id IS NULL AND source_sms_id IS NULL AND follow_up_reason IS NULL AND confirmed_deduction IS NULL
+    AND conflicting_customer_id IS NULL AND initial_deduction IS NULL
+    AND jsonb_typeof(payload) = 'object' AND jsonb_typeof(payload->'summary') = 'string'
+    AND jsonb_typeof(payload->'receivedAt') = 'string'
+    AND CASE
+      WHEN kind IN ('booking_registration', 'inquiry') THEN
+        appointment_id IS NULL AND appointment_version IS NULL AND expires_at IS NOT NULL AND target_appointment_id IS NULL
+      WHEN kind IN ('booking_change', 'booking_cancel') THEN
+        appointment_id IS NULL AND appointment_version IS NULL AND expires_at IS NOT NULL
+      WHEN kind = 'customer_link' THEN
+        appointment_id IS NOT NULL AND appointment_version IS NOT NULL AND expires_at IS NOT NULL
+        AND target_appointment_id IS NULL
+      WHEN kind IN ('follow_up', 'command_confirm') THEN
+        appointment_id IS NULL AND appointment_version IS NULL AND contact_id IS NULL AND cardinality(contact_ids) = 0
+        AND expires_at IS NULL AND target_appointment_id IS NULL
+    END
+END) IS TRUE);
+
 -- 3. 앱 서버(되돌리기 트랜잭션)가 카드를 만든다. 058의 제한 정책에 새 종류를 더한다.
 DROP POLICY app_insert_cards ON crm.action_cards;
 CREATE POLICY app_insert_cards ON crm.action_cards AS RESTRICTIVE FOR INSERT TO bv_app

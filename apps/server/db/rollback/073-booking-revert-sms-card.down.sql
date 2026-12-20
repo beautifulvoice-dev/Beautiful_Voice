@@ -16,6 +16,32 @@ ALTER TABLE crm.action_cards DROP CONSTRAINT action_cards_outcome_kind;
 ALTER TABLE crm.action_cards ADD CONSTRAINT action_cards_outcome_kind CHECK (outcome IS NULL
   OR kind IN ('booking_registration', 'inquiry', 'booking_change', 'booking_cancel', 'customer_link'));
 
+-- columns_by_kind도 058 정의로.
+ALTER TABLE crm.action_cards DROP CONSTRAINT action_cards_columns_by_kind;
+ALTER TABLE crm.action_cards ADD CONSTRAINT action_cards_columns_by_kind CHECK ((CASE
+  WHEN kind IN ('completion_cycle', 'sms_follow_up', 'choice') THEN
+    customer_id IS NOT NULL AND appointment_id IS NOT NULL AND appointment_version IS NOT NULL
+    AND contact_id IS NULL AND payload IS NULL AND expires_at IS NULL AND cardinality(contact_ids) = 0
+    AND target_appointment_id IS NULL
+  ELSE
+    source_action_card_id IS NULL AND source_sms_id IS NULL AND follow_up_reason IS NULL AND confirmed_deduction IS NULL
+    AND conflicting_customer_id IS NULL AND initial_deduction IS NULL
+    AND jsonb_typeof(payload) = 'object' AND jsonb_typeof(payload->'summary') = 'string'
+    AND jsonb_typeof(payload->'receivedAt') = 'string'
+    AND CASE
+      WHEN kind IN ('booking_registration', 'inquiry') THEN
+        appointment_id IS NULL AND appointment_version IS NULL AND expires_at IS NOT NULL AND target_appointment_id IS NULL
+      WHEN kind IN ('booking_change', 'booking_cancel') THEN
+        appointment_id IS NULL AND appointment_version IS NULL AND expires_at IS NOT NULL
+      WHEN kind = 'customer_link' THEN
+        appointment_id IS NOT NULL AND appointment_version IS NOT NULL AND expires_at IS NOT NULL
+        AND target_appointment_id IS NULL
+      WHEN kind IN ('follow_up', 'command_confirm') THEN
+        appointment_id IS NULL AND appointment_version IS NULL AND contact_id IS NULL AND cardinality(contact_ids) = 0
+        AND expires_at IS NULL AND target_appointment_id IS NULL
+    END
+END) IS TRUE);
+
 -- kind_payload_check는 058 정의로: booking_revert_sms 갈래를 빼면 그 종류 줄은 CASE가 NULL → IS TRUE 실패로 막힌다.
 ALTER TABLE crm.action_cards DROP CONSTRAINT action_cards_kind_payload_check;
 ALTER TABLE crm.action_cards ADD CONSTRAINT action_cards_kind_payload_check CHECK (kind IN (
