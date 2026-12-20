@@ -1,4 +1,5 @@
 import type { JsonSuccess } from '@bv/contracts';
+import { readCache } from './readCache';
 
 // 웹 공통 HTTP 요청부(설계 05 D1). 같은 출처 상대 경로, 경로·쿼리 인코딩, JSON·빈 204, 취소 신호, 오류 {code,message,details} 해석.
 // 세션 쿠키(HttpOnly)는 브라우저가 붙인다. 화면 문구는 고르지 않는다 — 기능 어댑터·화면이 code를 보고 고른다.
@@ -145,7 +146,15 @@ export function createHttp(fetcher: Fetcher = (input, init) => fetch(input, init
   }
   return {
     get: (path, options) => request('GET', path, options),
-    send: (method, path, options) => request(method, path, options),
+    // 쓰기는 앞뒤로 조회 캐시를 버린다 — 쓰는 동안 시작한 조회가 쓰기 전 값을 기억하지 않게.
+    send: async (method, path, options) => {
+      readCache.clear();
+      try {
+        return await request(method, path, options);
+      } finally {
+        readCache.clear();
+      }
+    },
   };
 }
 

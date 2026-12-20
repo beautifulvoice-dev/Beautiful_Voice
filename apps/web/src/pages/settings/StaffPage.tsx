@@ -5,7 +5,7 @@ import type { Staff } from '@bv/contracts';
 import { ActionButton, ResponsiveDialog, Switch } from '@seed-design/react';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
-import { EmptyState, ErrorState } from '@/components/states/DataState';
+import { EmptyState, ErrorState, LoadingState } from '@/components/states/DataState';
 import { useSettingsApi, VersionConflictError } from '@/features/settings/api';
 import { LAST_STAFF_TEXT } from '@/features/settings/messages';
 import { canHideStaff } from '@/features/settings/rules';
@@ -60,7 +60,7 @@ export function StaffPage() {
           </ActionButton>
         )}
       </div>
-      {state.status === 'loading' && <p className="py-8 text-center text-sm text-ink-soft">불러오는 중…</p>}
+      {state.status === 'loading' && <LoadingState />}
       {state.status === 'error' && <ErrorState onRetry={reload} />}
       {/* 담당자 필수 선택(설계 RS1·RS2): 활성 담당자 2명 이상일 때만 — 명세 §3.2 "0~1명이면 담당자 UI 숨김". */}
       {staff && staff.filter((s) => s.active).length >= 2 && <RequireStaffSwitch />}

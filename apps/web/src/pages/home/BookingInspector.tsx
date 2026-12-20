@@ -14,6 +14,7 @@ import { useIsPhone } from '@/lib/useLayout';
 import { useLoad } from '@/lib/useLoad';
 import type { DismissReason } from '@/features/cards/api';
 import { DismissCardButton } from './DismissCardButton';
+import { LoadingState } from '@/components/states/DataState';
 
 export const when = new Intl.DateTimeFormat('ko-KR', {
   timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit',
@@ -349,7 +350,7 @@ function Blank({ title, note, edit = '수정', value, onChange, children }: {
 
 export function MenuPick({ api, value, onChange, suggested }: { api: InspectorApi; value: string; onChange: (id: string) => void; suggested?: string }) {
   const { state, reload } = useLoad(useCallback(() => api.menus(), [api]));
-  if (state.status === 'loading') return <p role="status" className="text-sm text-ink-soft">메뉴를 불러오는 중이에요.</p>;
+  if (state.status === 'loading') return <LoadingState shape="line" label="메뉴를 불러오는 중이에요." />;
   if (state.status === 'error') return <p className="text-sm">메뉴를 불러오지 못했어요. <ActionButton type="button" variant="ghost" size="small" onClick={reload}>다시 시도</ActionButton></p>;
   if (!state.data.length) return <p className="text-sm text-ink-soft">등록된 메뉴가 없어요. 비우기를 골라 주세요.</p>;
   return (

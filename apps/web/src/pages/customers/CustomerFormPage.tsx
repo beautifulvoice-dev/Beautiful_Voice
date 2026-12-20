@@ -11,7 +11,7 @@ import { useCallback, useEffect, useId, useState, type ReactNode, type Synthetic
 import { Link, useNavigate, useParams } from 'react-router';
 import { ConfirmTitle } from '@/components/ConfirmTitle';
 import { DateField } from '@/components/DateTimeFields';
-import { EmptyState, ErrorState } from '@/components/states/DataState';
+import { EmptyState, ErrorState, LoadingState } from '@/components/states/DataState';
 import { CustomerConflictError, CustomerPhoneInUseError, CustomerValidationError, useCustomerApi } from '@/features/customers/api';
 import { formatPhone, shopToday, type Customer } from '@/features/customers/model';
 import { NetworkError } from '@/lib/http';
@@ -47,7 +47,7 @@ export function CustomerFormPage() {
   const load = useCallback(() => (id ? api.get(id) : Promise.resolve(null)), [api, id]);
   const { state, reload } = useLoad(load);
 
-  if (state.status === 'loading') return <p className="py-8 text-center text-sm text-ink-soft">불러오는 중…</p>;
+  if (state.status === 'loading') return <LoadingState />;
   if (state.status === 'error') return <ErrorState onRetry={reload} />;
   if (id && !state.data) return <EmptyState title="없는 고객이에요" />;
   return (

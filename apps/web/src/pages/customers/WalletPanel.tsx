@@ -17,6 +17,7 @@ import { useLoad } from '@/lib/useLoad';
 import { cn } from '@/lib/utils';
 import { CancelDeductDialog, EditEntryDialog, HidePassDialog, IssuePassDialog, PrimaryPassDialog, RecordEntryDialog, VoidEntryDialog } from './WalletDialogs';
 import { DetailSection } from './DetailSection';
+import { LoadingState } from '@/components/states/DataState';
 
 type EntryAction = 'cancel' | 'edit' | 'void';
 type PassAction = 'primary' | 'hide';
@@ -66,7 +67,7 @@ export function WalletPanel({ customerId }: { customerId: string }) {
     >
       <p className="mb-3 text-sm text-ink-soft">항목을 누르면 내역이 열려요</p>
       {notice && <p role="status" className="mb-3 text-sm text-ink">{notice}</p>}
-      {state.status === 'loading' && <p className="text-sm text-ink-soft">불러오는 중…</p>}
+      {state.status === 'loading' && <LoadingState shape="line" />}
       {(state.status === 'error' || (state.status === 'ok' && state.refreshFailed)) && (
         <p role="status" className="text-sm text-ink-soft">
           지갑을 불러오지 못했어요.{' '}
@@ -222,7 +223,7 @@ function History({ customerId, item, title, onAct, pass, onPassAct }: {
           </button>
         </p>
       ) : items === null ? (
-        <p className="py-1 text-sm text-ink-soft">불러오는 중…</p>
+        <LoadingState shape="line" />
       ) : items.length === 0 ? (
         <p className="py-1 text-sm text-ink-soft">아직 내역이 없어요</p>
       ) : (

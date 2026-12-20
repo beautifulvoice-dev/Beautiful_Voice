@@ -1,8 +1,13 @@
 import '@testing-library/jest-dom/vitest';
-import { cleanup } from '@testing-library/react';
+import { cleanup, configure } from '@testing-library/react';
 import { afterEach } from 'vitest';
+import { readCache } from '@/lib/readCache';
 
 afterEach(cleanup);
+// 화면 코드를 나눠 불러온다(routes lazy) — 파일의 첫 테스트는 그 화면 묶음을 처음 변환하느라 병렬 실행 중 1초(기본)를 넘길 수 있다.
+configure({ asyncUtilTimeout: 3000 });
+// 조회 캐시는 모듈 전역이다 — 앞 테스트에서 본 목록이 다음 테스트에 먼저 보이지 않게.
+afterEach(() => readCache.clear());
 
 // jsdom에는 ResizeObserver가 없다 — SEED 부품(SegmentedControl 표시 막대 등)이 크기를 잴 때 쓴다. 테스트에서는 아무것도 안 하는 판으로.
 class NoopResizeObserver {

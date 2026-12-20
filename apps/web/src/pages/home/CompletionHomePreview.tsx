@@ -4,7 +4,7 @@ import { ActionButton, AlertDialog, Badge, Field, Select, TextField } from '@see
 import { Check, ChevronDown, ChevronLeft } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { EmptyState, ErrorState } from '@/components/states/DataState';
+import { EmptyState, ErrorState, LoadingState } from '@/components/states/DataState';
 import { deductionText, expectedDeduction, followUpTitle, type ActionsApi } from '@/features/actions/api';
 import { formatPhone } from '@/features/customers/model';
 import { useActionsApi } from '@/features/actions/useActionsApi';
@@ -435,7 +435,7 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
               <ActionButton variant="neutralWeak" size="small" loading={entry.sending} onClick={() => void sendAccept(entry)}>다시 확인</ActionButton>
             </p>
           ))}
-          {state.status === 'loading' && <p role="status" className="p-4 text-sm">불러오는 중이에요.</p>}
+          {state.status === 'loading' && <LoadingState label="불러오는 중이에요." />}
           {state.status === 'error' && <ErrorState onRetry={reload} />}
           {!showMobileDetail && state.status === 'ok' && state.refreshFailed && (
             <p role="status" className="border-b border-line px-4 py-3 text-sm">최신 목록을 불러오지 못했어요.</p>
@@ -726,7 +726,7 @@ function Inspector({ api, card: latestCard, report, onDismiss }: {
           </div>
         </section>
         {notice && <p role={notice.alert ? 'alert' : 'status'} className="text-sm text-critical-text">{notice.text}</p>}
-        <ActionButton variant="brandSolid" size="large" className="w-full rounded-lg" disabled={!canApprove} onClick={requestApprove}>수락</ActionButton>
+        <ActionButton variant="brandSolid" size="large" className="w-full rounded-lg" loading={sending} disabled={!canApprove} onClick={requestApprove}>수락</ActionButton>
         {/* 상세를 연 때의 버전으로 치운다 — 그사이 바뀌었으면 서버가 409로 알려 목록을 다시 불러온다. */}
         {!sending && <ActionButton variant="ghost" size="medium" className="w-full" onClick={() => onDismiss(card)}>치우기</ActionButton>}
         <AlertDialog.Root open={confirming} onOpenChange={setConfirming}>

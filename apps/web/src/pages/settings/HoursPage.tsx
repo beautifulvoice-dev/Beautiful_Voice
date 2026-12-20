@@ -5,7 +5,7 @@ import type { BusinessHours, Closure } from '@bv/contracts';
 import { ActionButton, Callout, Switch } from '@seed-design/react';
 import { useCallback, useId, useState } from 'react';
 import { Link } from 'react-router';
-import { ErrorState } from '@/components/states/DataState';
+import { ErrorState, LoadingState } from '@/components/states/DataState';
 import { SettingsNotFoundError, useSettingsApi } from '@/features/settings/api';
 import {
   CLOSE_TIMES,
@@ -42,7 +42,7 @@ export function HoursPage() {
         ‹ 설정
       </Link>
       <h1 className="text-xl font-semibold text-ink">영업시간</h1>
-      {state.status === 'loading' && <p className="py-8 text-center text-sm text-ink-soft">불러오는 중…</p>}
+      {state.status === 'loading' && <LoadingState />}
       {state.status === 'error' && <ErrorState onRetry={reload} />}
       {state.status === 'ok' && <HoursForm initial={state.data[0]} closures={state.data[1]} reload={reload} />}
     </div>

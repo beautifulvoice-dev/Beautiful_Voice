@@ -5,7 +5,7 @@ import { ChevronLeft } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { ConfirmTitle } from '@/components/ConfirmTitle';
-import { EmptyState, ErrorState } from '@/components/states/DataState';
+import { EmptyState, ErrorState, LoadingState } from '@/components/states/DataState';
 import { shortDate } from '@/features/calendar/bookingText';
 import { shopDate, shopTime } from '@/features/calendar/model';
 import { REVERT_REJECT_TEXT, REVERT_WARNING_TEXT, useRevertApi, type RevertApi, type RevertibleBooking } from '@/features/calendar/revert';
@@ -122,7 +122,7 @@ function RecentScreen({ api }: { api: RevertApi }) {
       <section aria-labelledby="recent-heading" className="overflow-hidden rounded-xl border border-line">
         <h1 id="recent-heading" className="border-b border-line bg-neutral-weak px-4 py-3 text-base font-bold">최근 등록한 예약</h1>
         <p className="border-b border-line px-4 py-2 text-sm text-ink-soft">카드를 수락해 등록한 예약은 24시간 안에 되돌릴 수 있어요. 그 뒤에는 캘린더에서 직접 고쳐 주세요.</p>
-        {state.status === 'loading' && <p role="status" className="p-4 text-sm">불러오는 중이에요.</p>}
+        {state.status === 'loading' && <LoadingState label="불러오는 중이에요." />}
         {state.status === 'error' && <ErrorState onRetry={reload} />}
         {state.status === 'ok' && state.refreshFailed && (
           <p role="status" className="flex items-center justify-between border-b border-line px-4 py-2 text-sm">최신 목록을 불러오지 못했어요.

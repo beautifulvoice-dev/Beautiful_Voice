@@ -4,7 +4,7 @@ import { useCallback, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import type { AutoAppliedItem } from '@bv/contracts';
 import { ConfirmTitle } from '@/components/ConfirmTitle';
-import { EmptyState, ErrorState } from '@/components/states/DataState';
+import { EmptyState, ErrorState, LoadingState } from '@/components/states/DataState';
 import { shortDate } from '@/features/calendar/bookingText';
 import { shopDate, shopTime } from '@/features/calendar/model';
 import { autoAppliedApi, autoAppliedUndoError } from '@/features/cards/autoAppliedApi';
@@ -84,7 +84,7 @@ export function AutoAppliedPage({ api = autoAppliedApi }: { api?: typeof autoApp
       <section aria-labelledby="auto-applied-title" className="overflow-hidden rounded-xl border border-line">
         <h1 id="auto-applied-title" className="border-b border-line bg-neutral-weak px-4 py-3 text-base font-bold">최근 자동 반영</h1>
         <p className="border-b border-line px-4 py-2 text-sm text-ink-soft">최근 7일간 자동으로 반영한 네이버 예약과 취소 내역이에요.</p>
-        {state.status === 'loading' && <p role="status" className="p-4 text-sm">불러오는 중이에요.</p>}
+        {state.status === 'loading' && <LoadingState label="불러오는 중이에요." />}
         {state.status === 'error' && <ErrorState onRetry={reload} />}
         {state.status === 'ok' && state.refreshFailed && <ErrorState onRetry={reload} />}
         {state.status === 'ok' && (state.data.items.length === 0

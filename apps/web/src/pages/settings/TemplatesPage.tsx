@@ -4,7 +4,7 @@
 import { ActionButton } from '@seed-design/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
-import { EmptyState, ErrorState } from '@/components/states/DataState';
+import { EmptyState, ErrorState, LoadingState } from '@/components/states/DataState';
 import { randomKey } from '@/features/settings/useSaveAction';
 import { SmsTemplateConflictError, SmsTemplateInvalidError, useSmsTemplateApi, type SmsTemplateApi } from '@/features/smsTemplates/api';
 import { TEMPLATE_ORDER, TEMPLATE_TEXT, TEMPLATE_VARIABLES, type SmsTemplate } from '@/features/smsTemplates/model';
@@ -32,7 +32,7 @@ function TemplatesView({ api, rules }: { api: SmsTemplateApi; rules: TemplateRul
   // 저장한 행으로 목록을 갱신한다(다시 불러오지 않아도 미리보기·version이 맞게).
   const [saved, setSaved] = useState<Record<string, SmsTemplate>>({});
 
-  if (state.status === 'loading') return <p className="py-8 text-center text-sm text-ink-soft">불러오는 중…</p>;
+  if (state.status === 'loading') return <LoadingState />;
   if (state.status === 'error') return <ErrorState onRetry={reload} />;
   const templates = TEMPLATE_ORDER.map((k) => state.data.find((t) => t.key === k))
     .filter((t): t is SmsTemplate => t !== undefined)

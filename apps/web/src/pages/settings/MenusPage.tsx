@@ -6,7 +6,7 @@ import type { ResourceField } from '@bv/scheduling/shop-settings';
 import { ActionButton, QuantityPicker, ResponsiveDialog } from '@seed-design/react';
 import { useCallback, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { EmptyState, ErrorState } from '@/components/states/DataState';
+import { EmptyState, ErrorState, LoadingState } from '@/components/states/DataState';
 import { useSettingsApi, VersionConflictError } from '@/features/settings/api';
 import { DURATION_RANGE, menuSummaryText, parsePriceText, PREP_RANGE, priceText, type MinutesRange } from '@/features/settings/menus';
 import { PREP_HELP_TEXT, PRICE_ERROR_TEXT, PRICE_HELP_TEXT } from '@/features/settings/messages';
@@ -58,7 +58,7 @@ export function MenusPage() {
           </ActionButton>
         )}
       </div>
-      {state.status === 'loading' && <p className="py-8 text-center text-sm text-ink-soft">불러오는 중…</p>}
+      {state.status === 'loading' && <LoadingState />}
       {state.status === 'error' && <ErrorState onRetry={reload} />}
       {menus && <MenuList menus={menus} reload={reload} onEdit={(id) => openSheet({ kind: 'edit', id })} />}
       <MenuSheet

@@ -6,7 +6,7 @@ import type { Closure } from '@bv/contracts';
 import { ActionButton, Badge, ResponsiveDialog, SegmentedControl, SegmentedControlItemHiddenInput } from '@seed-design/react';
 import { useCallback, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { EmptyState, ErrorState } from '@/components/states/DataState';
+import { EmptyState, ErrorState, LoadingState } from '@/components/states/DataState';
 import { shopToday } from '@/features/customers/model';
 import { useSettingsApi } from '@/features/settings/api';
 import { groupClosures, KIND_TEXT, noLocalChanges, toClosureInput, withLocalChanges, type ClosureDraft, type LocalChanges } from '@/features/settings/closures';
@@ -44,7 +44,7 @@ export function ClosuresPage() {
           </ActionButton>
         )}
       </div>
-      {state.status === 'loading' && <p className="py-8 text-center text-sm text-ink-soft">불러오는 중…</p>}
+      {state.status === 'loading' && <LoadingState />}
       {state.status === 'error' && <ErrorState onRetry={reload} />}
       {closures && (
         <ClosureList
