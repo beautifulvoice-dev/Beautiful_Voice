@@ -70,6 +70,64 @@ it('다녀간 예약은 목록과 상세에 표시하고 문자 발송 안내를
   expect(within(panel).queryByText('수락하면 확정 문자를 보내요.')).not.toBeInTheDocument();
 });
 
+it.each([
+  ['명단 이름 그대로 · 고객K', { choice: 'keep' }, '고객K'],
+  ['연락처 이름으로 고치기 · 고객별칭', { choice: 'rename', name: '고객누리' }, '고객누리'],
+] as const)('이름 확인 카드에서 %s 선택을 수락 요청에 담는다', async (choice, nameCheck, savedName) => {
+  const card = seedHomeCards(TODAY)[0] as BookingCard;
+  const nameMismatch = { rosterName: '고객K', contactName: '고객별칭' };
+  const { accept, create, user } = setup([{ ...card, nameMismatch }]);
+
+  const panel = await openCard(/고객K.*이름 확인/, user);
+  expect(acceptButton()).toBeDisabled();
+  expect(accept).not.toHaveBeenCalled();
+  expect(create).not.toHaveBeenCalled();
+
+  await user.click(within(panel).getByRole('radio', { name: choice }));
+  if (nameCheck.choice === 'rename') {
+    const field = within(panel).getByRole('textbox', { name: '사용할 고객 이름' });
+    expect(field).toHaveValue(nameMismatch.contactName);
+    await user.clear(field);
+    expect(acceptButton()).toBeDisabled();
+    await user.type(field, '고객누리');
+  }
+  await user.click(acceptButton());
+
+  expect(accept).toHaveBeenCalledWith(card.id, { cardVersion: 1, changes: {}, nameCheck }, expect.any(String));
+  expect(await screen.findByText(`${savedName}님 예약을 넣었어요.`)).toBeInTheDocument();
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ customerName: savedName }));
+});
+
+it('이름 형식 오류를 받은 뒤 입력을 유지하고 올바른 이름으로 다시 수락한다', async () => {
+  const card = seedHomeCards(TODAY)[0] as BookingCard;
+  const { accept, user } = setup([{ ...card, nameMismatch: { rosterName: '고객K', contactName: '고객별칭' } }]);
+  accept.mockRejectedValueOnce(new HttpError(422, 'VALIDATION_FAILED', { fields: [{ field: 'nameCheck.name', code: 'NAME_REQUIRED' }] }));
+  const panel = await openCard(/고객K.*이름 확인/, user);
+  await user.click(within(panel).getByRole('radio', { name: /연락처 이름으로 고치기/ }));
+  await user.click(acceptButton());
+  expect(await within(panel).findByText('서버에서 이름을 확인하지 못했어요. 이름을 다시 적어 주세요.')).toBeInTheDocument();
+  const field = within(panel).getByRole('textbox', { name: '사용할 고객 이름' });
+  expect(field).toHaveValue('고객별칭');
+  expect(acceptButton()).toBeDisabled();
+  await user.clear(field);
+  await user.type(field, '고객누리');
+  await user.click(acceptButton());
+  expect(await screen.findByText('고객누리님 예약을 넣었어요.')).toBeInTheDocument();
+});
+
+it('서버에서 이름을 다시 확인하라고 하면 카드를 다시 읽고 이전 선택을 비운다', async () => {
+  const card = seedHomeCards(TODAY)[0] as BookingCard;
+  const { accept, user } = setup([{ ...card, nameMismatch: { rosterName: '고객K', contactName: '고객별칭' } }]);
+  accept.mockRejectedValueOnce(new HttpError(422, 'NAME_UNCONFIRMED'));
+  const panel = await openCard(/고객K.*이름 확인/, user);
+  await user.click(within(panel).getByRole('radio', { name: '명단 이름 그대로 · 고객K' }));
+  await user.click(acceptButton());
+
+  expect(await screen.findByText('명단 이름과 폰 연락처 이름이 달라요. 사용할 이름을 골라 주세요.')).toBeInTheDocument();
+  await waitFor(() => expect(acceptButton()).toBeDisabled());
+  expect(screen.getByRole('radio', { name: '명단 이름 그대로 · 고객K' })).not.toBeChecked();
+});
+
 it('번호가 없는 카드는 안내를 보이고, [수정]으로 번호를 채워 수락한다. 값 있는 칸은 [고치기]를 눌러야 바뀐다', async () => {
   const { accept, user } = setup();
   const panel = await openCard(/고객L/, user);
@@ -333,9 +391,12 @@ it('예약 카드 [치우기]: 바로 목록에서 빠지고, 3초 안에 [실�
     await act(async () => { vi.advanceTimersByTime(3_200); });
     expect(dismiss).not.toHaveBeenCalled();
     panel = await openCard(/고객K/, user);
+    await user.click(within(panel).getByText('치우기 이유 (선택)'));
+    await user.selectOptions(within(panel).getByRole('combobox', { name: '치우는 이유' }), 'wrong_content');
     await user.click(within(panel).getByRole('button', { name: '치우기' }));
+    expect(dismiss).not.toHaveBeenCalled();
     await act(async () => { vi.advanceTimersByTime(3_000); });
-    expect(dismiss).toHaveBeenCalledWith(expect.stringMatching(/201$/), 1, expect.any(String));
+    expect(dismiss).toHaveBeenCalledWith(expect.stringMatching(/201$/), 1, expect.any(String), 'wrong_content');
     expect(create).not.toHaveBeenCalled();
     expect(cards.pending().some(({ id }) => id.endsWith('201'))).toBe(false);
   } finally {

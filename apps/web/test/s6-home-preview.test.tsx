@@ -1,11 +1,16 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, render as renderView, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
 import { createMockActions } from '@/features/actions/mockApi';
 import type { HomePage } from '@/features/cards/api';
 import { HttpError, NetworkError } from '@/lib/http';
 import { CompletionHomePreview } from '@/pages/home/CompletionHomePreview';
 import { setTestWidth } from './setup';
+
+function render(view: Parameters<typeof renderView>[0]) {
+  return renderView(<MemoryRouter>{view}</MemoryRouter>);
+}
 
 // 홈 목록에는 예약·문의 카드(F01)도 섞인다 — 완료·보완 카드만 이름 칸이 있다.
 const nameOf = (item: HomePage['items'][number]) => ('customerName' in item ? item.customerName : undefined);

@@ -1,5 +1,6 @@
 // 홈의 예약·문의 카드(F01) 화면이 쓰는 모양 — 카드·목록은 S05 계약(@bv/contracts actions) 그대로, 요청·결과는 화면이 쓰는 칸만.
 import type { BlankField, BookingAccepted, BookingAcceptPreview, BookingAcceptPreviewRequest, BookingAcceptRequest as AcceptBody, BookingCard, BookingChanges, BookingChangeCard, BookingCancelCard, BookingChangeAccepted, BookingCancelAccepted, BookingChangePreview, BookingCancelPreview, CardChannel, CardCustomer, ConfirmationSmsPlan, HomeCard as ContractHomeCard, Page, PendingActionPage } from '@bv/contracts';
+import type { DismissRequest } from '@bv/contracts';
 import { formatPhone } from '@/features/customers/model';
 import type { HttpError } from '@/lib/http';
 
@@ -40,6 +41,8 @@ export type BookingPreview = Pick<BookingAcceptPreview, 'kind' | 'blanks' | 'war
 export type CardAcceptResult = BookingAcceptResult | BookingChangeAccepted | BookingCancelAccepted;
 export type CardPreview = BookingPreview | BookingChangePreview | BookingCancelPreview;
 
+export type DismissReason = NonNullable<DismissRequest['reason']>;
+
 export interface CardsApi {
   /** 지금 고친 값으로 수락하면 어떻게 되는지 묻는다(S05 preview). 아무것도 저장하지 않는다. */
   preview(id: string, request: BookingAcceptPreviewRequest): Promise<CardPreview>;
@@ -49,7 +52,7 @@ export interface CardsApi {
   /** 문의 카드 [문자 앱 열기] = 답장하러 감 → 완료(정본 M5-R10, D-117). */
   complete(id: string, cardVersion: number, key: string): Promise<void>;
   /** 예약·문의 카드 [치우기] — 3초 실행 취소가 지난 뒤에만 보낸다(S3-R3). */
-  dismiss(id: string, cardVersion: number, key: string): Promise<void>;
+  dismiss(id: string, cardVersion: number, key: string, reason?: DismissReason): Promise<void>;
   /** 취소 문자 카드 [수락]. 실제 API에는 아직 없다 — 이 창구가 없으면 홈이 그 카드를 보이지 않는다(없는 주소를 부르지 않는다). */
   resolveCancelSms?(id: string, cardVersion: number, key: string): Promise<CancelSmsResult>;
 }
@@ -91,9 +94,14 @@ export const expiringText = (expiresAt: string, now = Date.now()) => {
   return left > 0 && left < 2 * 60 * 60 * 1000 ? `곧 사라져요 · ${sentAt.format(new Date(expiresAt))}까지` : null;
 };
 
+export function hasFieldError({ details }: HttpError, field: string): boolean {
+  return Array.isArray(details.fields) && details.fields.some((item) => item?.field === field);
+}
+
 /** 수락 422(카드는 그대로) → 원장에게 보일 안내. VALIDATION_FAILED는 details.fields[{ field, code }](api-rules R5). */
 export function acceptRejectText({ code, details }: HttpError): string {
   if (code === 'BLANKS_UNCONFIRMED') return '비어 있는 칸을 다시 확인해 주세요.';
+  if (code === 'NAME_UNCONFIRMED') return '명단 이름과 폰 연락처 이름이 달라요. 사용할 이름을 골라 주세요.';
   const fields = Array.isArray(details.fields) ? (details.fields as { field?: unknown; code?: unknown }[]) : [];
   if (fields.some((f) => f?.code === 'CUSTOMER_LOCKED')) return '명단에 있는 손님의 이름·번호는 고객 화면에서 고쳐 주세요.';
   if (fields.some((f) => f?.field === 'startAt' && f.code === 'REQUIRED')) return '날짜·시각을 골라 주세요.';

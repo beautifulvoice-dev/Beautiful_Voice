@@ -67,9 +67,11 @@ describe('예약·문의 카드 HTTP 어댑터', () => {
     const { cards, sent } = serve(() => ok({ status: 'resolved' }));
     await cards.complete('q1', 1, 'key-2');
     await cards.dismiss('b1', 2, 'key-3');
+    await cards.dismiss('b2', 4, 'key-4', 'wrong_content');
     expect(sent.map(({ url, body, headers }) => [url, body, headers['Idempotency-Key']])).toEqual([
       ['/api/actions/q1/reply', { cardVersion: 1 }, 'key-2'],
       ['/api/actions/b1/dismiss', { mode: 'soft', cardVersion: 2 }, 'key-3'],
+      ['/api/actions/b2/dismiss', { mode: 'soft', cardVersion: 4, reason: 'wrong_content' }, 'key-4'],
     ]);
   });
 
