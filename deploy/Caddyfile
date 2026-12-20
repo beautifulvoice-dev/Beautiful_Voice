@@ -1,10 +1,24 @@
 {$BV_WEB_SITE_ADDRESS::80} {
+    # 응답을 그때그때 압축한다(zstd·gzip — JS 1MB가 gzip으로 약 320KB). brotli는 Caddy 기본판에 없고,
+    # 미리 압축한 파일(precompressed)은 2.10.2에서 Range 없이도 206을 돌려줘(캐시 API가 206을 못 담음) 쓰지 않는다.
+    encode zstd gzip
+
     handle /api/* {
         reverse_proxy api:3000
     }
 
+    # 빌드 파일(이름에 해시가 붙음): 1년 캐시. 없는 파일은 index.html로 돌리지 않고 404 — 지운 옛 조각이 HTML로 1년 캐시되지 않게.
+    handle /assets/* {
+        root * /srv
+        @exists file
+        header @exists Cache-Control "public, max-age=31536000, immutable"
+        file_server
+    }
+
+    # index.html과 그 밖의 파일: 매번 확인(no-cache) — 새 배포가 바로 보이게.
     handle {
         root * /srv
+        header Cache-Control "no-cache"
         try_files {path} /index.html
         file_server
     }
