@@ -19,7 +19,7 @@ function home(cards: HomeCard[]) {
 afterEach(() => { vi.useRealTimers(); });
 
 it('AC-WEB-1 아는 카드는 서버가 준 순서로 보이고, 모르는 종류는 그리지 않고 장수만 알린다', async () => {
-  home([bookingK, { ...bookingL, id: 'x1', kind: 'customer_link' } as unknown as HomeCard]);
+  home([bookingK, { ...bookingL, id: 'x1', kind: 'future_card' } as unknown as HomeCard]);
   await screen.findByRole('button', { name: /고객K/ });
   const rows = screen.getAllByRole('listitem').map((row) => row.textContent ?? '');
   expect(rows.findIndex((text) => text.includes('고객K'))).toBe(0);
