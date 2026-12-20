@@ -231,8 +231,10 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
   }
   function sendCard(cardsApi: CardsApi, action: 'complete' | 'dismiss', target: HomeCard, reason?: DismissReason): Promise<void> {
     const slot = `${action}:${target.id}:${target.cardVersion}${reason ? `:${reason}` : ''}`;
-    return sendOnce(slot, (key) => action === 'complete'
-      ? cardsApi.complete(target.id, target.cardVersion, key) : cardsApi.dismiss(target.id, target.cardVersion, key, reason));
+    return sendOnce(slot, (key) => {
+      if (action === 'complete') return cardsApi.complete(target.id, target.cardVersion, key);
+      return reason ? cardsApi.dismiss(target.id, target.cardVersion, key, reason) : cardsApi.dismiss(target.id, target.cardVersion, key);
+    });
   }
   // 문의 [문자 앱 열기] → 완료로 내림(D-117). 실패해도 문자 앱은 이미 열렸다 — 목록을 다시 읽어 맞춘다.
   function completeInquiry(target: HomeCard) {
