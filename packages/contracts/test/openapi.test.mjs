@@ -95,8 +95,8 @@ test('차단 목록은 날짜 범위로 조회하고 다음 페이지 커서를 
 
 test('예약 목록은 날짜·커서로 조회하고 공통 JSON으로 성공·오류를 돌려준다', () => {
   const list = crm.paths['/api/appointments'].get;
-  assert.deepEqual(list.parameters.map(({ name, required }) => [name, required === true]),
-    [['from', false], ['to', false], ['revertible', false], ['cursor', false], ['limit', false]]);
+  assert.deepEqual(list.parameters.map((p) => p.$ref ? resolve(crm, p.$ref) : p).map(({ name, required }) => [name, required === true]),
+    [['includeUnlinked', false], ['from', false], ['to', false], ['revertible', false], ['cursor', false], ['limit', false]]);
   assert.deepEqual(list.parameters.find(({ name }) => name === 'revertible').schema.enum, [true]);
   const schema = list.responses['200'].content['application/json'].schema;
   assert.deepEqual(schema.required, ['success', 'data', 'error']);
@@ -287,8 +287,18 @@ test('응답 스키마는 모든 칸을 보낸다(값이 없으면 null) — crm
   const pairs = [['Menu', 'MenuFields'], ['Customer', 'CustomerFields'], ['Appointment', 'AppointmentFields'], ['CalendarBlock', 'CalendarBlockPatchable']];
   for (const [res, fields] of pairs) {
     const required = crm.components.schemas[res].allOf.flatMap((p) => p.required ?? []);
-    const props = Object.keys(crm.components.schemas[fields].properties);
+    const definition = crm.components.schemas[fields];
+    const props = [...Object.keys(definition.properties), ...(definition.allOf ?? []).flatMap((part) => Object.keys(resolve(crm, part.$ref).properties))];
     assert.deepEqual(props.filter((k) => !required.includes(k)), [], res);
+  }
+});
+
+test('고객 미연결 예약은 명시한 읽기 계약에서만 customerId null을 허용한다', () => {
+  const sch = crm.components.schemas;
+  assert.deepEqual(sch.CalendarReadAppointment.allOf.at(-1).properties.customerId.type, ['string', 'null']);
+  assert.equal(sch.AppointmentFields.properties.customerId.type, 'string');
+  for (const path of ['/api/appointments', '/api/appointments/{appointmentId}']) {
+    assert.ok(crm.paths[path].get.parameters.some((p) => p.$ref === '#/components/parameters/IncludeUnlinkedAppointments'));
   }
 });
 
@@ -331,7 +341,7 @@ test('메뉴 기본 시간·가격 범위는 서버 검사와 DB CHECK(015)와 �
 
 test('S3 rev.3.1: 예약 쓰기 응답은 warnings를 싣고, 시간 범위는 시술 5~600·정리 0~180', () => {
   const s = crm.components.schemas;
-  const fields = s.AppointmentFields.properties;
+  const fields = s.AppointmentCommonFields.properties;
   assert.deepEqual([fields.durationMin.minimum, fields.durationMin.maximum, fields.cleanupMin.minimum, fields.cleanupMin.maximum], [5, 600, 0, 180]);
   assert.deepEqual(s.BookingWarning.properties.code.enum, ['OVERLAP_APPOINTMENT', 'OVERLAP_BLOCK', 'OUTSIDE_BUSINESS_HOURS', 'CLOSED_DAY',
     'PRE_VISIT_ALREADY_SENT', 'LINKED_DEDUCTION_REMAINS', 'POST_VISIT_ALREADY_SENT',
@@ -408,7 +418,7 @@ test('S10 카드 동작: 보류 목록·치우기·실행 취소·다시 열기�
   assert.deepEqual(schemas.CardVersionRequest.required, ['cardVersion']);
   assert.equal(actions.paths['/api/actions/{id}/reopen'].post.responses['200'].content['application/json'].schema.$ref,
     '#/components/schemas/CompletionAction');
-  assert.deepEqual(schemas.CardActionConflict.allOf[1].properties.code.enum, ['VERSION_CONFLICT', 'INVALID_TRANSITION', 'UNDO_EXPIRED', 'CARD_EXPIRED', 'CARD_NOT_CLEAN', 'PHONE_IN_USE', 'TARGET_CHANGED']);
+  assert.deepEqual(schemas.CardActionConflict.allOf[1].properties.code.enum, ['VERSION_CONFLICT', 'INVALID_TRANSITION', 'UNDO_EXPIRED', 'CARD_EXPIRED', 'CARD_NOT_CLEAN', 'PHONE_IN_USE', 'TARGET_CHANGED', 'TARGET_CANCELLED']);
   assert.deepEqual(schemas.DismissedCompletion.properties.dismissReason.enum, ['user']);
   for (const s of ['CardVersionRequest', 'DismissRequest', 'ResolveBatchRequest']) assert.equal(schemas[s].additionalProperties, false, s);
   assert.deepEqual(schemas.ResolveBatchRequest.required, ['mode', 'dateScope']);
@@ -777,7 +787,7 @@ test('S05 예약·문의 카드: 같은 대기 목록에 섞이고, 수락·문�
   // 알림 바로 수락은 예약 카드에만 뜻이 있다(#229 리뷰).
   assert.ok(s.BookingCard.allOf[1].required.includes('quickAcceptable'));
   assert.ok(!base.includes('quickAcceptable'));
-  assert.deepEqual(s.BookingCard.allOf[1].required, ['kind', 'startAt', 'durationMin', 'menu', 'menuCheck', 'menuText', 'timeCheck', 'warnings', 'quickAcceptable', 'pastVisit']);
+  assert.deepEqual(s.BookingCard.allOf[1].required, ['kind', 'startAt', 'durationMin', 'menu', 'menuCheck', 'menuText', 'timeCheck', 'warnings', 'quickAcceptable', 'pastVisit', 'nameMismatch']);
   // 답장 문구 모양은 서버 구현 때 정한다 — 읽는 곳 없는 replyDraft는 뺐다(#229 리뷰).
   assert.deepEqual(s.InquiryCard.allOf[1].required, ['kind', 'askedStartAt', 'suggestedReply']);
   // 카드 경고는 CRM BookingWarning과 같은 모양(#229 리뷰)
@@ -833,7 +843,7 @@ test('S05 수락 본문은 하나의 object라 빈 칸 확인(clearedBlanks)과 
   assert.equal(validate({ cardVersion: 3, changes: {}, acceptSurface: 'web', clearedBlanks: ['startAt'] }), false, '날짜·시각은 비울 수 없다');
   const accept = actions.paths['/api/actions/{id}/accept'].post;
   assert.deepEqual(accept.responses['422'].content['application/json'].schema.oneOf.map(({ $ref }) => $ref.split('/').pop()),
-    ['BlanksUnconfirmed', 'AcceptValidationFailed', 'IdempotencyKeyReused']);
+    ['BlanksUnconfirmed', 'NameUnconfirmed', 'AcceptValidationFailed', 'IdempotencyKeyReused']);
   // 422 입력 오류는 공통 R5 모양 details.fields[{field, code}]
   const fieldItem = s.AcceptValidationFailed.allOf[1].properties.details.properties.fields.items;
   assert.deepEqual(fieldItem.required, ['field', 'code']);
@@ -871,14 +881,14 @@ test('S05 처음 보는 손님(customer.id null) 카드·미리 보기 응답이
   const card = {
     id, status: 'pending', cardVersion: 1, channel: 'sms', receivedAt: at, expiresAt: at, summary: '예약 요청', customerDeclined: false,
     customer: newCustomer,
-    kind: 'booking_registration', quickAcceptable: false, startAt: at, durationMin: null, menu: null, menuCheck: false, menuText: null, timeCheck: null, warnings: [], pastVisit: false,
+    kind: 'booking_registration', quickAcceptable: false, startAt: at, durationMin: null, menu: null, menuCheck: false, menuText: null, timeCheck: null, warnings: [], pastVisit: false, nameMismatch: null,
   };
   const bookingCard = ajv.compile(inline(s.BookingCard));
   assert.ok(bookingCard(card), JSON.stringify(bookingCard.errors));
   // 원장 명령으로 생긴 문의 카드는 channel도 null이다(ST-M5-2).
   const inquiryCard = ajv.compile(inline(s.InquiryCard));
   const inquiry = { ...card, channel: null, kind: 'inquiry', askedStartAt: null, suggestedReply: 'other_time' };
-  for (const k of ['startAt', 'durationMin', 'menu', 'menuCheck', 'menuText', 'timeCheck', 'warnings', 'quickAcceptable', 'pastVisit']) delete inquiry[k];
+  for (const k of ['startAt', 'durationMin', 'menu', 'menuCheck', 'menuText', 'timeCheck', 'warnings', 'quickAcceptable', 'pastVisit', 'nameMismatch']) delete inquiry[k];
   assert.ok(inquiryCard(inquiry), JSON.stringify(inquiryCard.errors));
   const preview = ajv.compile(inline(s.BookingAcceptPreview));
   const created = {
@@ -976,15 +986,16 @@ test('A6 변경·취소 카드: 같은 목록·같은 수락 주소, 대상은 �
   const conflict = s.CardActionConflict;
   assert.ok(conflict.allOf[1].properties.code.enum.includes('TARGET_CHANGED'));
   for (const reason of ['KIND', 'MENU_CHECK']) assert.ok(conflict.allOf[1].properties.details.properties.reasons.items.enum.includes(reason), reason);
-  // 수락 막힘은 version이 아니라 시각·상태로 — 메모만 고친 예약은 막지 않는다(옵마 리뷰)
   const acceptDoc = actions.paths['/api/actions/{id}/accept'].post.description;
-  assert.match(acceptDoc, /시각\(startAt·durationMin\)이 바뀌었거나 예정 상태가 아니면\s+409 TARGET_CHANGED/);
-  assert.match(acceptDoc, /메모·담당자처럼 시각·상태 밖의 칸만 바뀐 것은 막지 않습니다/);
+  // D-158: 취소됐으면 치우기만, 손으로 바꿨으면 한 번 막고 새 판으로 다시 수락.
+  assert.match(acceptDoc, /예정이 아니면\(취소·되돌림\) 409 TARGET_CANCELLED/);
+  assert.match(acceptDoc, /details\.cardVersion으로 알려 줍니다/);
+  assert.match(acceptDoc, /메모만 고쳐도\) 409 TARGET_CHANGED/);
   assert.match(actions.paths['/api/actions/{id}/preview'].post.description, /targetAppointmentId가 없으면 422 REQUIRED/);
   assert.equal(s.BookingAcceptRequest.properties.targetAppointmentId.$ref, undefined, '$ref 옆 description은 3.0에서 무시돼 펼쳐 적는다');
   assert.match(conflict.description, /모르는 code·reason/);
   // 대상 고르기 422가 먼저, 잠금 안 대상 재확인 409가 마지막(리뷰 🟡2)
-  assert.match(actions.paths['/api/actions/{id}/accept'].post.description, /409 PHONE_IN_USE\n\s*→ \(변경·취소 카드\) 잠금 안에서 대상 예약을 다시 읽어 409 TARGET_CHANGED/);
+  assert.match(actions.paths['/api/actions/{id}/accept'].post.description, /409 PHONE_IN_USE\n\s*→ \(변경·취소 카드\) 잠금 안에서 대상 예약을 다시 읽어 409 TARGET_CANCELLED·TARGET_CHANGED/);
   assert.ok(s.AcceptValidationFailed.allOf[1].properties.details.properties.fields.items.properties.code.enum.includes('NOT_ALLOWED'));
   // 만료(D-144·D-157)
   assert.match(s.CardBase.properties.expiresAt.description, /취소 카드는 대상 예약 시각\(D-144\)/);

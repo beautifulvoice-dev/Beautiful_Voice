@@ -1,5 +1,5 @@
 import type {
-  Appointment, AppointmentListResponse, AppointmentSaved, AppointmentStatus, AppointmentStatusPatch, BookingWarning,
+  Appointment, CalendarReadAppointment, CalendarReadAppointmentListResponse, AppointmentSaved, AppointmentStatus, AppointmentStatusPatch, BookingWarning,
   ConfirmationSmsPlan, CustomerAppointment, CustomerAppointmentListResponse, RevertibleAppointment, RevertibleAppointmentListResponse,
   UndoBlockedDetails, VisitDeduction,
 } from '@bv/contracts';
@@ -35,14 +35,27 @@ export class AppointmentM1Service {
     return (await withConflicts(client, shopId, [row]))[0]!;
   }
 
+  async findForCalendar(client: PoolClient, shopId: string, id: string, includeUnlinked: unknown): Promise<CalendarReadAppointment> {
+    if (!readIncludeUnlinked(includeUnlinked)) return this.find(client, shopId, id);
+    if (!UUID.test(id)) throw appointmentNotFound();
+    const { rows: [row] } = await client.query<ViewRow<string | null>>(
+      `${CALENDAR_VIEW_SELECT} WHERE a.shop_id = $1 AND a.id = $2`, [shopId, id]);
+    if (!row) throw appointmentNotFound();
+    return (await withConflicts(client, shopId, [row]))[0]!;
+  }
+
   async list(client: PoolClient, shopId: string, query: {
-    from: unknown; to: unknown; revertible?: unknown; cursor?: string | string[]; limit?: string | string[];
-  }): Promise<AppointmentListResponse | RevertibleAppointmentListResponse> {
-    if (query.revertible !== undefined) return this.listRevertible(client, shopId, query);
+    from: unknown; to: unknown; revertible?: unknown; includeUnlinked?: unknown; cursor?: string | string[]; limit?: string | string[];
+  }): Promise<CalendarReadAppointmentListResponse | RevertibleAppointmentListResponse> {
+    const includeUnlinked = readIncludeUnlinked(query.includeUnlinked);
+    if (query.revertible !== undefined) {
+      if (includeUnlinked) throw invalid([{ field: 'includeUnlinked', code: 'NOT_ALLOWED' }]);
+      return this.listRevertible(client, shopId, query);
+    }
     const range = readCalendarRange(query.from, query.to);
     const limit = parseLimit(query.limit);
     const cursor = decodeTimestampCursor(query.cursor);
-    const rows = await calendarRows(client, shopId, range, cursor, limit + 1);
+    const rows = await calendarRows(client, shopId, range, cursor, limit + 1, includeUnlinked);
     const { items, nextCursor } = toPage(rows, limit, (row) => ({ v: row.start_cursor, id: row.id }));
     return { success: true, data: { appointments: await withConflicts(client, shopId, items), nextCursor }, error: null };
   }
@@ -97,7 +110,7 @@ export class AppointmentM1Service {
     const limit = parseLimit(query.limit);
     const cursor = decodeTimestampCursor(query.cursor);
     const { rows } = await client.query<ViewRow & { until_cursor: string; revertible_until: Date }>(
-      `SELECT * FROM (SELECT ${VIEW_COLUMNS} ${REVERT_COLUMNS} ${VIEW_FROM} ${REVERT_JOIN}
+      `SELECT * FROM (SELECT ${VIEW_COLUMNS}, c.name AS customer_name ${REVERT_COLUMNS} ${VIEW_FROM} ${REVERT_JOIN}
         WHERE a.shop_id = $1 AND a.revertible_until > clock_timestamp()) v
         WHERE v.state = 'ok'
           AND ($2::timestamptz IS NULL OR v.revertible_until < $2::timestamptz OR (v.revertible_until = $2::timestamptz AND v.id > $3::uuid))
@@ -598,10 +611,18 @@ async function assertRevertible(client: PoolClient, shopId: string, id: string):
 // 메뉴 이름은 예약에 저장한 스냅샷(015)이다 — 메뉴 이름이 나중에 바뀌어도 예약 카드는 그대로.
 const VIEW_COLUMNS = `to_char(a.start_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS start_cursor,
               a.id, a.customer_id, a.menu_id, a.staff_id, a.start_at, a.duration_min, a.cleanup_min, a.memo, a.status,
-              a.version, a.created_at, a.updated_at, c.name AS customer_name, a.menu_name_snapshot AS menu_name`;
+              a.version, a.created_at, a.updated_at, a.menu_name_snapshot AS menu_name`;
 const VIEW_FROM = `FROM crm.appointment a
          JOIN crm.customer c ON c.shop_id = a.shop_id AND c.id = a.customer_id`;
-const VIEW_SELECT = `SELECT ${VIEW_COLUMNS} ${VIEW_FROM}`;
+const VIEW_SELECT = `SELECT ${VIEW_COLUMNS}, c.name AS customer_name ${VIEW_FROM}`;
+const CALENDAR_VIEW_SELECT = `SELECT ${VIEW_COLUMNS}, COALESCE(c.name, a.guest_name) AS customer_name
+  FROM crm.appointment a LEFT JOIN crm.customer c ON c.shop_id = a.shop_id AND c.id = a.customer_id`;
+
+function readIncludeUnlinked(value: unknown): boolean {
+  if (value === undefined) return false;
+  if (value === 'true') return true;
+  throw invalid([{ field: 'includeUnlinked', code: 'INVALID_VALUE' }]);
+}
 
 export function versionConflict(currentVersion: number): ApiError<'VERSION_CONFLICT'> {
   return new ApiError(409, 'VERSION_CONFLICT', '다른 곳에서 먼저 고쳤습니다. 새로 불러와 주세요.', { currentVersion });
@@ -610,14 +631,14 @@ interface StoredRow {
   customer_id: string; menu_id: string | null; staff_id: string | null; start_at: Date; duration_min: number; cleanup_min: number;
   memo: string | null; status: AppointmentStatus; version: number;
 }
-interface ViewRow extends StoredRow { id: string; created_at: Date; updated_at: Date; customer_name: string; menu_name: string | null }
+interface ViewRow<T extends string | null = string> extends Omit<StoredRow, 'customer_id'> { customer_id: T; id: string; created_at: Date; updated_at: Date; customer_name: string; menu_name: string | null }
 
 async function calendarRows(
   client: PoolClient, shopId: string, range: { from: string; to: string },
-  cursor: CursorPosition | null = null, limit: number | null = null,
+  cursor: CursorPosition | null = null, limit: number | null = null, includeUnlinked = false,
 ) {
-  const { rows } = await client.query<ViewRow & { start_cursor: string }>(
-    `${VIEW_SELECT}
+  const { rows } = await client.query<ViewRow<string | null> & { start_cursor: string }>(
+    `${includeUnlinked ? CALENDAR_VIEW_SELECT : VIEW_SELECT}
       WHERE a.shop_id = $1
         AND a.occupied && tstzrange($2::date::timestamp AT TIME ZONE 'Asia/Seoul',
                                     ($3::date + 1)::timestamp AT TIME ZONE 'Asia/Seoul', '[)')
@@ -638,7 +659,7 @@ function endOf(f: Fields): number {
 }
 
 /** 조회 행에 겹침 표시(차단 blockedBy·예약 overlappingAppointmentIds)를 붙인다 — 조회 시점 계산, 행에 저장하지 않는다(09 D5). */
-async function withConflicts(client: PoolClient, shopId: string, rows: ViewRow[]): Promise<Appointment[]> {
+async function withConflicts<T extends string | null>(client: PoolClient, shopId: string, rows: ViewRow<T>[]): Promise<(Omit<Appointment, 'customerId'> & { customerId: T })[]> {
   const ids = rows.map((r) => r.id);
   const [blockedBy, overlapping] = [await blockedByOf(client, shopId, ids), await overlappingOf(client, shopId, ids)];
   return rows.map((r) => toAppointment(r, blockedBy.get(r.id), overlapping.get(r.id)));
@@ -660,7 +681,7 @@ async function overlappingOf(client: PoolClient, shopId: string, ids: string[]):
   return out;
 }
 
-function toAppointment(r: ViewRow, blockedBy: string[] = [], overlappingAppointmentIds: string[] = []): Appointment {
+function toAppointment<T extends string | null>(r: ViewRow<T>, blockedBy: string[] = [], overlappingAppointmentIds: string[] = []): Omit<Appointment, 'customerId'> & { customerId: T } {
   return {
     id: r.id, customerId: r.customer_id, menuId: r.menu_id, staffId: r.staff_id, startAt: r.start_at.toISOString(),
     // prepMin은 S3 전환 기간의 옛 이름(= cleanupMin) — 웹 전환(③)·배포 뒤 지운다.

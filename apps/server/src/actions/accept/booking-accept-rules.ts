@@ -17,6 +17,8 @@ export interface AcceptBody {
   acceptSurface?: AcceptSurface;
   clearedBlanks: BlankField[];
   targetAppointmentId?: string;
+  /** #105 이름 확인 답. 카드에 nameMismatch가 있을 때만. */
+  nameCheck?: { choice: 'keep' } | { choice: 'rename'; name: string };
 }
 
 /** 수락 판정에 쓰는 카드 값. customer는 지금 붙을 고객(기존 고객이면 id·이름·번호, 처음 보는 손님이면 카드에 적힌 값). */
@@ -30,6 +32,8 @@ export interface AcceptCard {
   consult?: boolean;
   timeCheck: { ruleStartAt: string | null; modelStartAt: string | null } | null;
   customer: { id: string | null; name: string | null; phone: string | null };
+  /** #105: 붙을 기존 고객의 명단 이름과 연락처 이름이 다르다(name-check.ts). */
+  nameMismatch: { rosterName: string; contactName: string } | null;
 }
 
 export interface AcceptPlan {
@@ -47,9 +51,15 @@ export interface AcceptPlan {
   sendConfirmation: boolean;
   /** 확인하지 않은(clearedBlanks에 없는) 빈 칸. 수락이면 0개여야 한다. */
   blanks: BlankField[];
+  /** #105: 이름 확인이 필요한데 답이 없다. 수락이면 false여야 한다(422 NAME_UNCONFIRMED). */
+  nameUnconfirmed: boolean;
+  /** #105 rename: 기존 고객 이름을 이 이름으로 고친다(고객 쓰기와 같은 검사). 아니면 null. */
+  renameTo: string | null;
+  /** #105 keep: 명단 이름 그대로 — 이 연락처 이름은 다시 묻지 않는다. */
+  keepContactName: string | null;
 }
 
-const BODY_KEYS = ['cardVersion', 'changes', 'acceptSurface', 'clearedBlanks', 'targetAppointmentId'];
+const BODY_KEYS = ['cardVersion', 'changes', 'acceptSurface', 'clearedBlanks', 'targetAppointmentId', 'nameCheck'];
 const PREVIEW_KEYS = ['cardVersion', 'changes', 'targetAppointmentId'];
 const CHANGE_KEYS = ['customerId', 'customerName', 'customerPhone', 'startAt', 'durationMin', 'menuId', 'memo', 'sendConfirmation'];
 const SURFACES: readonly AcceptSurface[] = ['web', 'app', 'notification'];
@@ -62,7 +72,7 @@ export function readAcceptBody(input: unknown, mode: 'accept' | 'preview'): Acce
   const bad = (field: string) => errors.push({ field, code: 'INVALID' });
   if (!isObject(input)) throw invalid([{ field: '', code: 'INVALID' }]);
   for (const key of Object.keys(input)) if (!(mode === 'accept' ? BODY_KEYS : PREVIEW_KEYS).includes(key)) bad(key);
-  const { cardVersion, changes: rawChanges, acceptSurface, clearedBlanks, targetAppointmentId } = input;
+  const { cardVersion, changes: rawChanges, acceptSurface, clearedBlanks, targetAppointmentId, nameCheck: rawNameCheck } = input;
   if (!Number.isSafeInteger(cardVersion) || (cardVersion as number) < 1) bad('cardVersion');
   const changes: BookingChanges = {};
   if (!isObject(rawChanges)) bad('changes');
@@ -105,8 +115,17 @@ export function readAcceptBody(input: unknown, mode: 'accept' | 'preview'): Acce
     } else bad('clearedBlanks');
   }
   if (targetAppointmentId !== undefined && !isUuid(targetAppointmentId)) bad('targetAppointmentId');
+  let nameCheck: AcceptBody['nameCheck'];
+  if (rawNameCheck !== undefined) {
+    if (isObject(rawNameCheck) && rawNameCheck.choice === 'keep' && Object.keys(rawNameCheck).length === 1) nameCheck = { choice: 'keep' };
+    else if (isObject(rawNameCheck) && rawNameCheck.choice === 'rename' && Object.keys(rawNameCheck).length === 2 && typeof rawNameCheck.name === 'string') {
+      const name = validateCustomerPatch({ name: rawNameCheck.name });
+      if (name.ok && name.value.name) nameCheck = { choice: 'rename', name: name.value.name }; else bad('nameCheck.name');
+    } else bad('nameCheck');
+  }
   if (errors.length > 0) throw invalid(errors);
   return {
+    ...(nameCheck !== undefined && { nameCheck }),
     cardVersion: cardVersion as number, changes, clearedBlanks: cleared,
     ...(mode === 'accept' && { acceptSurface: acceptSurface as AcceptSurface }),
     ...(targetAppointmentId !== undefined && { targetAppointmentId: targetAppointmentId as string }),
@@ -118,13 +137,14 @@ export function readAcceptBody(input: unknown, mode: 'accept' | 'preview'): Acce
  * 메뉴가 빈 카드는 알림에서 고른 menuId 하나만 바꿀 수 있다(ST-M5-33, M5-R18). 빈 배열이면 깨끗하다.
  */
 export function notCleanReasons(card: AcceptCard, changes: BookingChanges, warnings: readonly BookingWarningItem[]) {
-  const reasons: ('WARNINGS' | 'BLANKS' | 'TIME_CHECK' | 'CHANGES' | 'MENU_CHECK')[] = [];
+  const reasons: ('WARNINGS' | 'BLANKS' | 'TIME_CHECK' | 'CHANGES' | 'MENU_CHECK' | 'NAME_CHECK')[] = [];
   if (warnings.length > 0) reasons.push('WARNINGS');
   if (card.customer.name === null || card.customer.phone === null || card.startAt === null && card.timeCheck === null) reasons.push('BLANKS');
   if (card.timeCheck !== null) reasons.push('TIME_CHECK');
   const changed = Object.keys(changes).filter((key) => !(key === 'menuId' && card.menuId === null));
   if (changed.length > 0) reasons.push('CHANGES');
   if (card.menuCheck) reasons.push('MENU_CHECK');
+  if (card.nameMismatch !== null) reasons.push('NAME_CHECK');
   return reasons;
 }
 
@@ -149,6 +169,8 @@ export function planAcceptance(card: AcceptCard, body: AcceptBody): AcceptPlan {
   }
   // D-163: 추천 메뉴("메뉴 확인" + 메뉴 있음)는 원장이 메뉴를 한 번 눌러야 수락된다. 못 맞춘 메뉴는 빈 칸으로 묻는다(D-164).
   if (card.menuCheck && card.menuId !== null && changes.menuId === undefined) errors.push({ field: 'menuId', code: 'REQUIRED' });
+  // #105: 이름 확인이 없는 카드에 이름 답을 보내면 받지 않는다.
+  if (card.nameMismatch === null && body.nameCheck !== undefined) errors.push({ field: 'nameCheck', code: 'NOT_ALLOWED' });
 
   const blank: Record<BlankField, boolean> = {
     customerName: !existing && card.customer.name === null,
@@ -184,7 +206,15 @@ export function planAcceptance(card: AcceptCard, body: AcceptBody): AcceptPlan {
     customerName, customerPhone, nameCleared: customerName === null,
     memo, sendConfirmation: changes.sendConfirmation !== false,
     blanks: BLANKS.filter((field) => blank[field] && !filled[field] && !cleared.has(field)),
+    nameUnconfirmed: card.nameMismatch !== null && body.nameCheck === undefined,
+    renameTo: body.nameCheck?.choice === 'rename' ? body.nameCheck.name : null,
+    keepContactName: card.nameMismatch !== null && body.nameCheck?.choice === 'keep' ? card.nameMismatch.contactName : null,
   };
+}
+
+/** #105 이름 확인 누락. 어느 이름이 맞는지 한 번 골라야 수락된다. */
+export function nameUnconfirmed(mismatch: { rosterName: string; contactName: string }): ApiError<'NAME_UNCONFIRMED'> {
+  return new ApiError(422, 'NAME_UNCONFIRMED', '명단 이름과 폰 연락처 이름이 달라요. 어느 이름이 맞는지 골라 주세요.', { ...mismatch });
 }
 
 /** 빈 칸 확인 누락(M5-R17). details.fields에 확인하지 않은 칸을 모두 담는다. */

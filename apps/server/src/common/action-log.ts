@@ -63,6 +63,8 @@ export type FlowEvent =
   | { eventType: 'sms.queued'; resultCode: 'queued' | 'skipped' }
   | { eventType: 'sms.result'; resultCode: 'sent' | 'failed' | 'skipped' }
   | { eventType: 'undo.applied'; resultCode: 'reverted' }
+  // #105 이름 확인에서 [연락처 이름으로 고치기](AC-AGT-17). 대상 = 고객, 전후 = 고객 판. 이름은 넣지 않는다. 사유 name_check.
+  | { eventType: 'customer.renamed'; resultCode: 'renamed' }
   // A8 네이버 확정 자동 등록·네이버에서 끝난 취소 반영(N-R9·N-R10). 사유 naver_confirmed·naver_cancelled.
   | { eventType: 'appointment.auto_applied'; resultCode: 'created' | 'cancelled' }
   | { eventType: 'naver.job_result'; resultCode: 'done' | 'failed' | 'stopped' }

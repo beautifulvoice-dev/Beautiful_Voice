@@ -8,7 +8,7 @@ import { EmptyState, ErrorState } from '@/components/states/DataState';
 import { deductionText, expectedDeduction, followUpTitle, type ActionsApi } from '@/features/actions/api';
 import { formatPhone } from '@/features/customers/model';
 import { useActionsApi } from '@/features/actions/useActionsApi';
-import { acceptRejectText, confirmationSmsText, customerText, isHomeCard, type BookingAcceptRequest, type CardsApi, type HomeCard, type HomePage } from '@/features/cards/api';
+import { acceptRejectText, confirmationSmsText, customerText, isChangeCancel, isHomeCard, type BookingAcceptRequest, type CardsApi, type HomeCard, type HomePage } from '@/features/cards/api';
 import { useCardsApi } from '@/features/cards/useCardsApi';
 import type { ContactsApi } from '@/features/contacts/api';
 import type { RevertApi } from '@/features/calendar/revert';
@@ -19,7 +19,8 @@ import { useRetryKey } from '@/lib/retryKey';
 import { useIsPhone } from '@/lib/useLayout';
 import { useLoad } from '@/lib/useLoad';
 import { cn } from '@/lib/utils';
-import { BookingInspector, HomeCardRow, type PendingAccept } from './BookingInspector';
+import { BookingInspector, HomeCardRow, whenText, type PendingAccept } from './BookingInspector';
+import { ChangeCancelInspector } from './ChangeCancelInspector';
 import { CustomerLinkInspector, CustomerLinkRow, linkCustomer } from './CustomerLinkInspector';
 import { FollowUpInspector } from './FollowUpInspector';
 import { InquiryInspector } from './InquiryInspector';
@@ -156,12 +157,23 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
   const [pendingAccepts, setPendingAccepts] = useState<Record<string, PendingAccept>>({});
   // 서버가 빈 칸을 다르게 봤을 때(422 BLANKS_UNCONFIRMED) 상세를 새로 열어 빈 칸 확인을 처음부터 다시 받는다.
   const [reask, setReask] = useState(0);
+  const [acceptErrors, setAcceptErrors] = useState<Record<string, { request: BookingAcceptRequest; sourceVersion: number; error: HttpError }>>({});
+  const activeAccepts = useRef(new Set<string>());
+  const errorEntry = card && isHomeCard(card) ? acceptErrors[card.id] : undefined;
+  const cardError = errorEntry && (errorEntry.sourceVersion === homeVersion || errorEntry.request.cardVersion === homeVersion || errorEntry.error.details.cardVersion === homeVersion)
+    ? errorEntry : undefined;
+  const clearAcceptError = (id: string) => setAcceptErrors((all) => {
+    const next = { ...all };
+    delete next[id];
+    return next;
+  });
   const orphans = Object.values(pendingAccepts).filter((entry) => entry.unknown && !cards.some(({ id }) => id === entry.cardId));
   const refreshList = () => { if (isLoading() || more.current) refreshAfter.current = true; else reload(); };
   // 예약 카드 수락에 성공하면 "최근 등록한 예약" 띠도 바로 다시 읽는다(설계 24 §8-1, 10초를 기다리지 않게).
   const [accepted, setAccepted] = useState(0);
   async function sendAccept(entry: PendingAccept) {
-    if (!cardsApi || entry.sending) return;
+    if (!cardsApi || entry.sending || activeAccepts.current.has(entry.cardId)) return;
+    activeAccepts.current.add(entry.cardId);
     const put = (next?: PendingAccept) => setPendingAccepts((all) => {
       const rest = { ...all };
       delete rest[entry.cardId];
@@ -173,9 +185,14 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
       const result = await cardsApi.accept(entry.cardId, entry.body, entry.key);
       put();
       setAccepted((n) => n + 1);
-      // 웹 수동 저장처럼 겹쳐도 넣고 알린다(rev.3.1 §4.2) — 원장이 수락한 것이므로 확인 카드로 되돌리지 않는다.
-      const overlap = result.warnings.length ? ` 겹치는 일정·시간 경고 ${result.warnings.length}건이 있어요.` : '';
-      notify({ text: `${entry.label} 예약을 넣었어요.${overlap}`, calendarDate: shopDate(Date.parse(result.startAt)), sub: confirmationSmsText(result.confirmationSms) });
+      clearAcceptError(entry.cardId);
+      setHidden((ids) => [...ids, entry.cardId]);
+      const overlap = result.kind !== 'booking_cancel' && result.warnings.length ? ` 겹치는 일정·시간 경고 ${result.warnings.length}건이 있어요.` : '';
+      const text = result.kind === 'booking_cancel' ? `${entry.label} 예약을 취소했어요.`
+        : result.kind === 'booking_change' ? `${entry.label} 예약을 변경했어요. ${whenText(result.previousStartAt)} → ${whenText(result.startAt)}.${overlap}`
+        : `${entry.label} 예약을 넣었어요.${overlap}`;
+      notify({ text, calendarDate: result.kind !== 'booking_cancel' ? shopDate(Date.parse(result.startAt)) : undefined,
+        sub: confirmationSmsText(result.confirmationSms) });
       close();
     } catch (error) {
       if (!(error instanceof HttpError) || error.status >= 500) {
@@ -184,6 +201,13 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
         return;
       }
       put();
+      if (error.code === 'TARGET_CHANGED' || error.code === 'TARGET_CANCELLED') {
+        setAcceptErrors((all) => ({ ...all, [entry.cardId]: { request: entry.body, error,
+          sourceVersion: all[entry.cardId]?.error.details.cardVersion === entry.body.cardVersion
+            ? all[entry.cardId]!.sourceVersion : entry.body.cardVersion } }));
+        if (error.code === 'TARGET_CHANGED' && typeof error.details.cardVersion !== 'number') refreshList();
+        return;
+      }
       if (error.code === 'VERSION_CONFLICT') {
         // 같은 카드를 열어 둔 채 다시 불러온다 — 상세는 카드 버전이 바뀌면 새로 열린다.
         notify({ alert: true, text: cardChangedMessage });
@@ -203,6 +227,8 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
         notify({ alert: true, text: error.code === 'CARD_EXPIRED' ? '시간이 지나 만료된 카드예요.' : '이미 처리됐거나 바뀐 카드예요.' });
         close();
       }
+    } finally {
+      activeAccepts.current.delete(entry.cardId);
     }
     refreshList();
   }
@@ -374,6 +400,10 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
         {card && (card.kind === 'booking_registration'
             ? <BookingInspector key={`${card.id}:${card.cardVersion}:${reask}`} card={card} pending={pendingAccepts[card.id]} api={cardsApi!}
               onAccept={(body) => acceptCard(card, body)} onRetry={() => { const entry = pendingAccepts[card.id]; if (entry) void sendAccept(entry); }} onDismiss={() => dismissCard(card)} />
+            : isChangeCancel(card) ? <ChangeCancelInspector key={`${card.id}:${cardError?.sourceVersion ?? card.cardVersion}`}
+              card={card} api={cardsApi!} pending={pendingAccepts[card.id]} conflict={cardError}
+              onAccept={(body) => acceptCard(card, body)} onRetry={() => { const entry = pendingAccepts[card.id]; if (entry) void sendAccept(entry); }}
+              onDismiss={(cardVersion) => dismissCard({ ...card, cardVersion })} />
             : card.kind === 'inquiry' ? <InquiryInspector key={`${card.id}:${card.cardVersion}`} card={card} onOpened={() => completeInquiry(card)} onDismiss={() => dismissCard(card)} />
             : card.kind === 'customer_link' ? <CustomerLinkInspector key={`${card.id}:${card.cardVersion}`} card={card} send={sendCustomerLink}
               onChanged={refreshList} onFinished={(text, alert) => {

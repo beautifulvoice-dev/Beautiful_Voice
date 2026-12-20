@@ -74,6 +74,10 @@ describe('통화 합의 바로 반영', () => {
     const { rows: sms } = await admin.query("SELECT kind FROM crm.sms_messages WHERE shop_id = $1 AND kind <> 'pre_visit_auto'", [shop]);
     assert.deepEqual(sms, [], '확정 문자는 보내지 않는다');
     assert.deepEqual(await autoEvents(), [['applied', null, made.id]], '넣은 예약을 기록에 남긴다');
+    const { rows: [judgment] } = await admin.query(`SELECT previous.event_type FROM crm.event_log applied
+      JOIN crm.event_log previous ON previous.shop_id = applied.shop_id AND previous.id = applied.causation_id
+      WHERE applied.shop_id = $1 AND applied.event_type = 'appointment.auto_applied'`, [shop]);
+    assert.equal(judgment?.event_type, 'judgment.completed');
   });
 
   it('스위치가 꺼져 있으면 지금처럼 등록 카드', async () => {

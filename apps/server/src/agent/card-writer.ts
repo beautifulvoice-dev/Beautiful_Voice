@@ -118,8 +118,9 @@ async function autoApply(client: PoolClient, shopId: string, judged: JudgedConta
   return true;
 }
 
-function logAutoApply(client: PoolClient, shopId: string, judged: JudgedContact, resultCode: 'applied' | 'skipped',
+async function logAutoApply(client: PoolClient, shopId: string, judged: JudgedContact, resultCode: 'applied' | 'skipped',
   extra: { target?: { kind: 'appointment'; id: string }; reasonCode?: string }): Promise<string> {
+  await judged.recordJudgment?.();
   return recordFlowEvent(client, shopId, judged.contact.traceId, { eventType: 'appointment.auto_applied', resultCode }, {
     actor: 'agent', channel: judged.contact.channel, contactId: judged.contact.id, ruleVersion: judged.request.ruleVersion, ...extra,
   });
@@ -213,8 +214,9 @@ function whenOf(op: CardWhen): { startAt: string | null; timeCheck: { ruleStartA
   return { startAt: iso(op.startAt), timeCheck: op.timeCheck && { ruleStartAt: iso(op.timeCheck.ruleStartAt), modelStartAt: iso(op.timeCheck.modelStartAt) } };
 }
 
-function log(client: PoolClient, shopId: string, judged: JudgedContact,
+async function log(client: PoolClient, shopId: string, judged: JudgedContact,
   event: { eventType: 'card.created'; resultCode: 'created' }, cardId: string): Promise<string> {
+  await judged.recordJudgment?.();
   return recordFlowEvent(client, shopId, judged.contact.traceId, event, {
     actor: 'agent', channel: judged.contact.channel, contactId: judged.contact.id, target: { kind: 'action_card', id: cardId }, ruleVersion: judged.request.ruleVersion,
   });

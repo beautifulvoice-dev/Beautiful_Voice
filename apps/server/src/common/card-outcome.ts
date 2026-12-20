@@ -76,8 +76,7 @@ export async function recordCardOutcome(client: PoolClient, shopId: string, inpu
     a ? JSON.stringify(a.finalRef) : null]);
   if (rowCount !== 1) throw new Error(`card ${input.cardId} not found in this shop`);
 
-  // 받은 연락에서 시작한 흐름은 연락 ID가 trace다(B8-1). 손 입력 카드는 카드 ID로 묶는다.
-  await recordFlowEvent(client, shopId, input.contactId ?? input.cardId, flowEvent(outcome), {
+  await recordFlowEvent(client, shopId, await traceOf(client, shopId, input), flowEvent(outcome), {
     actor: input.actor,
     channel: input.channel,
     contactId: input.contactId,
@@ -110,4 +109,16 @@ function flowEvent(outcome: RecordedCardOutcome['outcome']): FlowEvent {
     case 'expired': return { eventType: 'card.expired', resultCode: 'expired' };
     case 'superseded': return { eventType: 'card.superseded', resultCode: 'superseded' };
   }
+}
+
+/**
+ * 카드 결과 사건의 trace(A10 L-R2). 받은 연락에서 시작한 카드는 그 연락의 trace_id(056) — 판정·카드 생성·말소와 한 줄로 읽힌다.
+ * 받은 연락 줄이 없는 옛 흐름(B8-1: 연락 ID를 trace로 썼다)은 연락 ID, 손 입력 카드는 카드 ID.
+ */
+/** 카드 흐름의 trace: 연락에서 시작했으면 그 연락의 trace, 아니면 카드 id. */
+export async function traceOf(client: PoolClient, shopId: string, input: { contactId?: string; cardId: string }): Promise<string> {
+  if (input.contactId === undefined) return input.cardId;
+  const { rows: [contact] } = await client.query<{ trace_id: string }>(
+    'SELECT trace_id FROM crm.inbound_contact WHERE shop_id = $1 AND id = $2', [shopId, input.contactId]);
+  return contact?.trace_id ?? input.contactId;
 }
