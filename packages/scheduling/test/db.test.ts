@@ -155,8 +155,11 @@ describe("appointment 배타 제약 (PostgreSQL)", { skip: !DB_URL && "TEST_DATA
     const results = await Promise.all(attempts);
     const rejected = results.filter((r) => r !== "ok");
     assert.equal(results.length - rejected.length, 2);
-    // 연결 수 초과 같은 인프라 오류가 거절로 섞이지 않았는지: 거절 98건 모두 배타 제약 위반이어야 한다.
-    for (const err of rejected) assert.match(err, /appointment_no_overlap_per_lane/);
+    // 연결 수 초과 같은 인프라 오류가 거절로 섞이지 않았는지: 거절 98건은 배타 제약 위반이어야 한다.
+    // 단, 잠금 없이 동시에 넣으면 PostgreSQL이 서로의 미확정 줄을 기다리는 배타 검사에서 교착(40P01)을 감지해 한쪽을
+    // 되돌릴 수 있다 — 이것도 겹침을 막은 거절이다(실제 쓰기는 lockShopWrites로 매장 단위 직렬화라 교착이 없다).
+    // CI에서 가끔 98건 중 하나가 교착으로 와서 실패하던 것(12/21 #368).
+    for (const err of rejected) assert.match(err, /appointment_no_overlap_per_lane|deadlock detected/);
     assert.equal(count(), 2);
   });
 });
