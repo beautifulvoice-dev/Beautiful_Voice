@@ -95,8 +95,8 @@ test('차단 목록은 날짜 범위로 조회하고 다음 페이지 커서를 
 
 test('예약 목록은 날짜·커서로 조회하고 공통 JSON으로 성공·오류를 돌려준다', () => {
   const list = crm.paths['/api/appointments'].get;
-  assert.deepEqual(list.parameters.map(({ name, required }) => [name, required === true]),
-    [['from', false], ['to', false], ['revertible', false], ['cursor', false], ['limit', false]]);
+  assert.deepEqual(list.parameters.map((p) => p.$ref ? resolve(crm, p.$ref) : p).map(({ name, required }) => [name, required === true]),
+    [['includeUnlinked', false], ['from', false], ['to', false], ['revertible', false], ['cursor', false], ['limit', false]]);
   assert.deepEqual(list.parameters.find(({ name }) => name === 'revertible').schema.enum, [true]);
   const schema = list.responses['200'].content['application/json'].schema;
   assert.deepEqual(schema.required, ['success', 'data', 'error']);
@@ -287,8 +287,18 @@ test('응답 스키마는 모든 칸을 보낸다(값이 없으면 null) — crm
   const pairs = [['Menu', 'MenuFields'], ['Customer', 'CustomerFields'], ['Appointment', 'AppointmentFields'], ['CalendarBlock', 'CalendarBlockPatchable']];
   for (const [res, fields] of pairs) {
     const required = crm.components.schemas[res].allOf.flatMap((p) => p.required ?? []);
-    const props = Object.keys(crm.components.schemas[fields].properties);
+    const definition = crm.components.schemas[fields];
+    const props = [...Object.keys(definition.properties), ...(definition.allOf ?? []).flatMap((part) => Object.keys(resolve(crm, part.$ref).properties))];
     assert.deepEqual(props.filter((k) => !required.includes(k)), [], res);
+  }
+});
+
+test('고객 미연결 예약은 명시한 읽기 계약에서만 customerId null을 허용한다', () => {
+  const sch = crm.components.schemas;
+  assert.deepEqual(sch.CalendarReadAppointment.allOf.at(-1).properties.customerId.type, ['string', 'null']);
+  assert.equal(sch.AppointmentFields.properties.customerId.type, 'string');
+  for (const path of ['/api/appointments', '/api/appointments/{appointmentId}']) {
+    assert.ok(crm.paths[path].get.parameters.some((p) => p.$ref === '#/components/parameters/IncludeUnlinkedAppointments'));
   }
 });
 
@@ -331,7 +341,7 @@ test('메뉴 기본 시간·가격 범위는 서버 검사와 DB CHECK(015)와 �
 
 test('S3 rev.3.1: 예약 쓰기 응답은 warnings를 싣고, 시간 범위는 시술 5~600·정리 0~180', () => {
   const s = crm.components.schemas;
-  const fields = s.AppointmentFields.properties;
+  const fields = s.AppointmentCommonFields.properties;
   assert.deepEqual([fields.durationMin.minimum, fields.durationMin.maximum, fields.cleanupMin.minimum, fields.cleanupMin.maximum], [5, 600, 0, 180]);
   assert.deepEqual(s.BookingWarning.properties.code.enum, ['OVERLAP_APPOINTMENT', 'OVERLAP_BLOCK', 'OUTSIDE_BUSINESS_HOURS', 'CLOSED_DAY',
     'PRE_VISIT_ALREADY_SENT', 'LINKED_DEDUCTION_REMAINS', 'POST_VISIT_ALREADY_SENT',
