@@ -7,6 +7,8 @@ import { channelText, customerText, type InquiryCard } from '@/features/cards/ap
 import { shopDate, shopTime } from '@/features/calendar/model';
 import { useIsPhone } from '@/lib/useLayout';
 import { CustomerDeclinedBadge, when } from './BookingInspector';
+import type { DismissReason } from '@/features/cards/api';
+import { DismissCardButton } from './DismissCardButton';
 
 type Reply = InquiryCard['suggestedReply'];
 const SLOT = '{날짜·시간}';
@@ -30,7 +32,7 @@ export function InquiryInspector({ card, onOpened, onDismiss }: {
   card: InquiryCard;
   /** 문자 앱을 열기 직전에 부른다 — 완료 요청은 홈이 보낸다. */
   onOpened: () => void;
-  onDismiss: () => void;
+  onDismiss: (reason?: DismissReason) => void;
 }) {
   const panel = useRef<HTMLElement>(null);
   useEffect(() => { panel.current?.focus(); }, []);
@@ -94,7 +96,7 @@ export function InquiryInspector({ card, onOpened, onDismiss }: {
           {canOpenSms && <ActionButton variant="brandSolid" size="large" disabled={!phone} onClick={() => guard('open')}>문자 앱 열기</ActionButton>}
         </div>
         {canOpenSms && !phone && <p className="text-sm text-ink-soft">번호가 없어 문자 앱을 열 수 없어요.</p>}
-        <ActionButton variant="ghost" size="medium" className="w-full" onClick={onDismiss}>치우기</ActionButton>
+        <DismissCardButton onDismiss={onDismiss} />
         <AlertDialog.Root open={asking !== undefined} onOpenChange={(next) => !next && setAsking(undefined)}>
           <AlertDialog.Backdrop />
           <AlertDialog.Positioner>

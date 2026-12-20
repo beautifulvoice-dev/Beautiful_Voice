@@ -391,9 +391,12 @@ it('예약 카드 [치우기]: 바로 목록에서 빠지고, 3초 안에 [실�
     await act(async () => { vi.advanceTimersByTime(3_200); });
     expect(dismiss).not.toHaveBeenCalled();
     panel = await openCard(/고객K/, user);
+    await user.click(within(panel).getByText('치우기 이유 (선택)'));
+    await user.selectOptions(within(panel).getByRole('combobox', { name: '치우는 이유' }), 'wrong_content');
     await user.click(within(panel).getByRole('button', { name: '치우기' }));
+    expect(dismiss).not.toHaveBeenCalled();
     await act(async () => { vi.advanceTimersByTime(3_000); });
-    expect(dismiss).toHaveBeenCalledWith(expect.stringMatching(/201$/), 1, expect.any(String));
+    expect(dismiss).toHaveBeenCalledWith(expect.stringMatching(/201$/), 1, expect.any(String), 'wrong_content');
     expect(create).not.toHaveBeenCalled();
     expect(cards.pending().some(({ id }) => id.endsWith('201'))).toBe(false);
   } finally {

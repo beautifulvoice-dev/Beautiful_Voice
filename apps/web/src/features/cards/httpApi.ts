@@ -39,8 +39,8 @@ export function createHttpCardsApi(http: Http): CardsApi {
       const body: CardVersionRequest = { cardVersion };
       await post(id, 'reply', body, key);
     },
-    async dismiss(id, cardVersion, key) {
-      const body: DismissRequest = { mode: 'soft', cardVersion };
+    async dismiss(id, cardVersion, key, reason) {
+      const body: DismissRequest = { mode: 'soft', cardVersion, ...(reason && { reason }) };
       await post(id, 'dismiss', body, key);
     },
   };

@@ -1,5 +1,6 @@
 // 홈의 예약·문의 카드(F01) 화면이 쓰는 모양 — 카드·목록은 S05 계약(@bv/contracts actions) 그대로, 요청·결과는 화면이 쓰는 칸만.
 import type { BlankField, BookingAccepted, BookingAcceptPreview, BookingAcceptPreviewRequest, BookingAcceptRequest as AcceptBody, BookingCard, BookingChanges, BookingChangeCard, BookingCancelCard, BookingChangeAccepted, BookingCancelAccepted, BookingChangePreview, BookingCancelPreview, CardChannel, CardCustomer, ConfirmationSmsPlan, HomeCard, PendingActionPage } from '@bv/contracts';
+import type { DismissRequest } from '@bv/contracts';
 import { formatPhone } from '@/features/customers/model';
 import type { HttpError } from '@/lib/http';
 
@@ -23,6 +24,8 @@ export type BookingPreview = Pick<BookingAcceptPreview, 'kind' | 'blanks' | 'war
 export type CardAcceptResult = BookingAcceptResult | BookingChangeAccepted | BookingCancelAccepted;
 export type CardPreview = BookingPreview | BookingChangePreview | BookingCancelPreview;
 
+export type DismissReason = NonNullable<DismissRequest['reason']>;
+
 export interface CardsApi {
   /** 지금 고친 값으로 수락하면 어떻게 되는지 묻는다(S05 preview). 아무것도 저장하지 않는다. */
   preview(id: string, request: BookingAcceptPreviewRequest): Promise<CardPreview>;
@@ -32,7 +35,7 @@ export interface CardsApi {
   /** 문의 카드 [문자 앱 열기] = 답장하러 감 → 완료(정본 M5-R10, D-117). */
   complete(id: string, cardVersion: number, key: string): Promise<void>;
   /** 예약·문의 카드 [치우기] — 3초 실행 취소가 지난 뒤에만 보낸다(S3-R3). */
-  dismiss(id: string, cardVersion: number, key: string): Promise<void>;
+  dismiss(id: string, cardVersion: number, key: string, reason?: DismissReason): Promise<void>;
 }
 
 const BLANK_FIELDS: BlankField[] = ['customerName', 'customerPhone', 'menu'];

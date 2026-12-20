@@ -8,7 +8,7 @@ import { EmptyState, ErrorState } from '@/components/states/DataState';
 import { deductionText, expectedDeduction, followUpTitle, type ActionsApi } from '@/features/actions/api';
 import { formatPhone } from '@/features/customers/model';
 import { useActionsApi } from '@/features/actions/useActionsApi';
-import { acceptRejectText, confirmationSmsText, customerText, hasFieldError, isChangeCancel, isHomeCard, type BookingAcceptRequest, type CardsApi, type HomeCard, type HomePage } from '@/features/cards/api';
+import { acceptRejectText, confirmationSmsText, customerText, hasFieldError, isChangeCancel, isHomeCard, type BookingAcceptRequest, type CardsApi, type DismissReason, type HomeCard, type HomePage } from '@/features/cards/api';
 import { useCardsApi } from '@/features/cards/useCardsApi';
 import type { ContactsApi } from '@/features/contacts/api';
 import type { RevertApi } from '@/features/calendar/revert';
@@ -301,9 +301,12 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
       throw error;
     });
   }
-  function sendCard(cardsApi: CardsApi, action: 'complete' | 'dismiss', target: HomeCard): Promise<void> {
-    return sendOnce(`${action}:${target.id}:${target.cardVersion}`, (key) => action === 'complete'
-      ? cardsApi.complete(target.id, target.cardVersion, key) : cardsApi.dismiss(target.id, target.cardVersion, key));
+  function sendCard(cardsApi: CardsApi, action: 'complete' | 'dismiss', target: HomeCard, reason?: DismissReason): Promise<void> {
+    const slot = `${action}:${target.id}:${target.cardVersion}${reason ? `:${reason}` : ''}`;
+    return sendOnce(slot, (key) => {
+      if (action === 'complete') return cardsApi.complete(target.id, target.cardVersion, key);
+      return reason ? cardsApi.dismiss(target.id, target.cardVersion, key, reason) : cardsApi.dismiss(target.id, target.cardVersion, key);
+    });
   }
   // 문의 [문자 앱 열기] → 완료로 내림(D-117). 실패해도 문자 앱은 이미 열렸다 — 목록을 다시 읽어 맞춘다.
   function completeInquiry(target: HomeCard) {
@@ -321,11 +324,11 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
     setUndoables((list) => list.filter((undo) => undo.id !== id));
   };
   // 완료 카드도 같은 [치우기]·3초 실행 취소(D-133). 서버 S10 dismiss는 3초가 지난 뒤 한 번만 보낸다.
-  function dismissCard(target: HomeCard | CompletionAction) {
+  function dismissCard(target: HomeCard | CompletionAction, reason?: DismissReason) {
     if (pendingDismiss.current.has(target.id)) return;
     const request = !isHomeCard(target)
       ? () => sendOnce(`dismiss:${target.id}:${target.cardVersion}`, (key) => api.dismiss(target.id, target.cardVersion, key))
-      : cardsApi && (() => sendCard(cardsApi, 'dismiss', target));
+      : cardsApi && (() => sendCard(cardsApi, 'dismiss', target, reason));
     if (!request) return;
     const send = () => {
       clearTimeout(timer);
@@ -470,12 +473,12 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
               renameRejected={currentNameError?.code === 'VALIDATION_FAILED'}
               onRenameEdit={() => { if (currentNameError?.code === 'VALIDATION_FAILED') setNameError(undefined); }}
               pending={pendingAccepts[card.id]} api={cardsApi!}
-              onAccept={(body) => acceptCard(card, body)} onRetry={() => { const entry = pendingAccepts[card.id]; if (entry) void sendAccept(entry); }} onDismiss={() => dismissCard(card)} />
+              onAccept={(body) => acceptCard(card, body)} onRetry={() => { const entry = pendingAccepts[card.id]; if (entry) void sendAccept(entry); }} onDismiss={(reason) => dismissCard(card, reason)} />
             : isChangeCancel(card) ? <ChangeCancelInspector key={`${card.id}:${cardError?.sourceVersion ?? card.cardVersion}`}
               card={card} api={cardsApi!} pending={pendingAccepts[card.id]} conflict={cardError}
               onAccept={(body) => acceptCard(card, body)} onRetry={() => { const entry = pendingAccepts[card.id]; if (entry) void sendAccept(entry); }}
-              onDismiss={(cardVersion) => dismissCard({ ...card, cardVersion })} />
-            : card.kind === 'inquiry' ? <InquiryInspector key={`${card.id}:${card.cardVersion}`} card={card} onOpened={() => completeInquiry(card)} onDismiss={() => dismissCard(card)} />
+              onDismiss={(cardVersion, reason) => dismissCard({ ...card, cardVersion }, reason)} />
+            : card.kind === 'inquiry' ? <InquiryInspector key={`${card.id}:${card.cardVersion}`} card={card} onOpened={() => completeInquiry(card)} onDismiss={(reason) => dismissCard(card, reason)} />
             : card.kind === 'customer_link' ? <CustomerLinkInspector key={`${card.id}:${card.cardVersion}`} card={card}
               pending={pendingLinks[card.id]}
               onSubmit={(body, onError) => void sendLink({ id: card.id, label: card.guestName, body, key: randomKey(), sending: false }, onError)}
