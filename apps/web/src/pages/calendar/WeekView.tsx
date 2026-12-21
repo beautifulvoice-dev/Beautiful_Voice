@@ -197,9 +197,10 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
   const offGridStrip = (d: string, side: 'before' | 'after', ids: readonly string[]) => {
     const items = ids.map((id) => appt.get(id)!).sort((a, b) => a.startAt.localeCompare(b.startAt));
     if (!items.length) return null;
+    // 높이는 회색 한 시간 칸까지 — 더 길면 안에서 밀어 본다. 영업시간 첫·끝 시각 줄과 그 카드를 덮지 않게(12/22 리허설 F3).
     return (
       <div role="group" aria-label={`${Number(d.slice(8, 10))}일 영업시간 ${side === 'before' ? '전' : '후'} 예약 ${items.length}건`}
-        data-kind="off-grid" className={cn('absolute inset-x-0 z-[4] flex max-h-full flex-col gap-px overflow-y-auto bg-surface/90 p-0.5 text-[13px] shadow-sm',
+        data-kind="off-grid" style={{ maxHeight: hourPx }} className={cn('absolute inset-x-0 z-[4] flex flex-col gap-px overflow-y-auto bg-surface/90 p-0.5 text-[13px] shadow-sm',
           side === 'before' ? 'top-0' : 'bottom-0')}>
         <span className="px-1 font-semibold text-ink-soft">{side === 'before' ? '▲' : '▼'} 영업시간 외 예약 {items.length}건</span>
         {items.map((a) => (

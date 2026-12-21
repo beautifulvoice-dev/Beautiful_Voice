@@ -17,7 +17,7 @@
 import type { CustomerPage } from '@/features/customers/api';
 import type { CustomerListItem } from '@/features/customers/model';
 import { ActionButton, Chip, RadioGroupItemHiddenInput, ResponsiveDialog, SearchInput } from '@seed-design/react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Outlet, useLocation, useMatch, useNavigate, useParams } from 'react-router';
 import { PhoneShopName } from '@/components/layout/PhoneShopName';
 import { EmptyState, ErrorState, LoadingState, StaleNote } from '@/components/states/DataState';
@@ -28,6 +28,7 @@ import { formatValue, type WalletSummary as WalletSummaryData } from '@/features
 import { useLoad } from '@/lib/useLoad';
 import { CustomerForm } from './CustomerFormPage';
 import { DialogHeader } from '@/components/DialogHeader';
+import { UnsavedChangesDialog } from '@/components/UnsavedChangesDialog';
 
 type Show = 'active' | 'inactive';
 const PAGE_SIZE = 50;
@@ -116,9 +117,19 @@ export function CustomersPage() {
   const { id: openId } = useParams();
   // 등록 저장 중에는 창을 닫지 않는다 — 응답 전에 닫으면 저장됐는지 모른 채 입력이 사라진다(휴무·메뉴·담당자 창과 같은 규칙, #159 리뷰).
   const [addSaving, setAddSaving] = useState(false);
+  // 입력한 채 Esc·배경·X로 닫으면 먼저 묻는다(예약 창과 같은 확인 창, 12/22 리허설 F1).
+  const [addDirty, setAddDirty] = useState(false);
+  const [askingClose, setAskingClose] = useState(false);
+  const lastAddInput = useRef<HTMLElement | null>(null);
+  const leaveAdd = () => {
+    setAskingClose(false);
+    setAddDirty(false);
+    navigate('/customers', { replace: true, state: location.state });
+  };
   const closeAdd = () => {
     if (addSaving) return;
-    navigate('/customers', { replace: true, state: location.state });
+    if (addDirty) setAskingClose(true);
+    else leaveAdd();
   };
 
   const addButton = (
@@ -201,10 +212,11 @@ export function CustomersPage() {
       <ResponsiveDialog.Root open={adding} onOpenChange={(open) => !open && closeAdd()}>
         <ResponsiveDialog.Positioner>
           <ResponsiveDialog.Backdrop />
-          <ResponsiveDialog.Content>
+          <ResponsiveDialog.Content onFocusCapture={(event) => { lastAddInput.current = event.target as HTMLElement; }}>
             <DialogHeader title="고객 등록" onClose={closeAdd} disabled={addSaving} />
             {/* 열 때마다 새로 만든다 — 지난번 입력이 남지 않게(#61 리뷰). 저장하면 그 고객 상세로 간다. Body·Footer는 폼이 그린다. */}
-            {adding && <CustomerForm initial={null} onCancel={closeAdd} inDialog onSavingChange={setAddSaving} />}
+            {adding && <CustomerForm initial={null} onCancel={closeAdd} inDialog onSavingChange={setAddSaving} onDirtyChange={setAddDirty} />}
+            <UnsavedChangesDialog open={askingClose} leaving={false} returnFocus={lastAddInput} onKeep={() => setAskingClose(false)} onDiscard={leaveAdd} />
           </ResponsiveDialog.Content>
         </ResponsiveDialog.Positioner>
       </ResponsiveDialog.Root>
