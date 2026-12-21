@@ -87,7 +87,9 @@ export function planRoute(input: RouteInput): RoutePlan {
     // ASSUMPTION: 원장이 제안하고 손님 답을 기다리는 중(proposed)은 카드를 만들지 않고 맥락으로 둔다(승인 후보 카드 K-R7은 원장 발신 근거 규칙과 함께 따로).
     if (action.agreement === 'proposed') continue;
     // ASSUMPTION(O4): 손님이 거절하면 대기 카드에 참조만 더한다. 자동으로 닫지 않는다(원장이 치움).
-    if (action.agreement === 'declined') {
+    // 단, 예정 예약 취소("목요일 거 취소해 주세요")에 모델이 declined를 붙여도 취소 카드는 만든다 — 지시문이 "취소할게요"를
+    // declined 예로 들어 모델이 자주 그렇게 낸다. 건너뛰면 원장이 손님의 취소를 못 본다(합성 평가 X20·Y01).
+    if (action.agreement === 'declined' && !(action.kind === 'booking_cancel' && card === null && cancelsAppointment(action))) {
       if (card) refer(card.id, 'declined');
       continue;
     }
@@ -175,6 +177,11 @@ export function planRoute(input: RouteInput): RoutePlan {
     }
     ops.push({ op: 'create_registration', actionKey: action.key, summary: changeRequest ? `기존 일정 변경 요청 · ${action.summary}` : action.summary,
       nameHint: action.nameHint, durationMin: action.durationMin, changeRequest, ...when, ...menu });
+  }
+
+  /** 대기 카드가 아닌 예정 예약을 짚은 취소인가(b*를 가리키거나, 대상 단서로 예약을 하나 이상 찾음). */
+  function cancelsAppointment(action: ResolvedAction): boolean {
+    return appointmentOf(action) !== null || matchTargetAppointment(input.appointments, hintOf(action), input.receivedAt, input.timeZone).kind !== 'none';
   }
 }
 
