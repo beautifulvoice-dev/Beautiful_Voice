@@ -6,7 +6,7 @@ import { readJudgmentAnswer, type JudgmentRequest } from './call-judgment.ts';
 import { serializeContext, type ContextBundle } from './context.ts';
 
 /** 지시문 판. 지시문이나 맥락 모양을 바꾸면 올린다. 행동 기록 rule_version에 그대로 남는다. */
-export const TEXT_RULE_VERSION = 'text-2026-12-21-visit-time';
+export const TEXT_RULE_VERSION = 'text-2026-12-22-owner-refused';
 
 export interface TextJudgmentRequest extends JudgmentRequest {
   openItemMap: Record<string, string>;
@@ -45,6 +45,7 @@ refersTo
 - 통화 받아쓰기는 화자 표시가 없을 수 있다. 원장이 "3시 오시면 돼요", "3시에 오세요"처럼 방문 시각을 정해 주고 손님이 "네"로 받으면 예약 합의다(booking_create, agreed, threadState closed). "숫자를 잘못 찍었어", "시간을 잘못 적었어요" 같은 사과·정정이 앞에 있어도 그렇다 — 그 정정이 바로 그 시각을 알려 주는 말이다. 방문 시각을 정한 통화를 none(예약과 무관)으로 내지 않는다.
 - "5분 늦어요", "주차 되나요", "감사합니다"처럼 할 일이 없는 글은 actions를 빈 배열로 낸다. 애매하면 inquiry로 낸다.
 - 날짜·시각 후보를 여럿 말하면 후보마다 항목을 하나씩 낸다. 고르지 않았어도 그렇다(확정 여부는 서버가 정한다). key는 a1, a2처럼 짓는다.
+- 원장이 안 된다고 한 시각("7시는 어렵고 8시는 돼요"의 7시)은 후보가 아니다. 그 시각은 항목으로 내지 않고, 남은 시각만 낸다.
 - 말하지 않은 값은 지어내지 말고 null로 낸다. "오후"만 말했으면 time은 null이다. 칸을 빼지 않는다.
 - whenText는 시각을 말한 원문 표현 그대로, date(YYYY-MM-DD)·time(HH:mm, 24시)은 "지금" 기준으로 해석한 값이다.
 - nameHint는 글에 스스로 밝힌 이름만, menuHint는 말한 시술 이름 그대로, durationMin은 길이를 말했을 때만.
