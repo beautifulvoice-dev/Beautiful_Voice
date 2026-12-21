@@ -38,7 +38,10 @@ describe('가명 로그 → 평가 세트', () => {
     const { rows, skipped } = readLog(parseCsv(CSV));
     assert.deepEqual(skipped, [8]);
     const { texts, calls } = buildSuites(rows, ['수분관리']);
-    assert.deepEqual(texts.cases.map((c) => c.tag), ['sms·create', 'kakao·change', 'sms·none']);
+    // 통화도 글 세트에 들어간다 — 서버는 받아쓴 통화를 글 판정으로 잰다.
+    assert.deepEqual(texts.cases.map((c) => c.tag), ['sms·create', 'kakao·change', 'sms·none', 'call·cancel']);
+    const call = texts.cases.find((c) => c.channel === 'call')!;
+    assert.deepEqual(call.expect, { actions: [{ kind: 'booking_cancel', target: { date: '2026-12-12', time: '11:00' } }] });
     assert.equal(calls.calls.length, 1);
     assert.deepEqual(calls.calls[0]!.transcript, ['원장: 네 합성 매장입니다.', '손님: 내일 예약 취소할게요.']);
     assert.deepEqual(calls.calls[0]!.expect, [{ kind: 'booking_cancel', target: { date: '2026-12-12', time: '11:00' } }]);
@@ -92,10 +95,10 @@ describe('가명 로그 → 평가 세트', () => {
     const dir = mkdtempSync(join(tmpdir(), 'bv-log-'));
     writeFileSync(join(dir, 'log.csv'), CSV);
     const out = execFileSync(process.execPath, [new URL('../eval/from-log.ts', import.meta.url).pathname, '--file', join(dir, 'log.csv'), '--out', join(dir, 'out')], { encoding: 'utf8' });
-    assert.match(out, /글 사례 3 · 통화 사례 1/);
+    assert.match(out, /글 사례 4 · 통화 사례 1/);
     assert.doesNotMatch(out, /수분관리|바꿀/);
     const written = JSON.parse(readFileSync(join(dir, 'out', 'log-texts.json'), 'utf8')) as { cases: unknown[] };
-    assert.equal(written.cases.length, 3);
+    assert.equal(written.cases.length, 4);
     // 결과 폴더가 저장소 안이면 쓰지 않는다.
     assert.throws(() => execFileSync(process.execPath, [new URL('../eval/from-log.ts', import.meta.url).pathname, '--file', join(dir, 'log.csv'), '--out', new URL('../eval/tmp-out', import.meta.url).pathname], { stdio: 'pipe' }));
     // 저장소 밖 링크가 저장소 안을 가리켜도 막는다 — 파일도 빈 폴더도 남기지 않는다.

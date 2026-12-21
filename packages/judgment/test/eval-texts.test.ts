@@ -17,15 +17,17 @@ const suite = JSON.parse(readFileSync(new URL('../eval/texts.json', import.meta.
 const LOCAL = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
 
 describe('글 평가 세트 첫판', () => {
-  it('24건, id가 겹치지 않는다', () => {
-    assert.equal(suite.cases.length, 24);
+  it('41건, id가 겹치지 않는다', () => {
+    assert.equal(suite.cases.length, 41);
     assert.equal(new Set(suite.cases.map((c) => c.id)).size, suite.cases.length);
   });
 
   it('답변 보류(M10-03)는 문자·통화 받아쓰기 모두 거절이 아니라 proposed로 채점한다', () => {
-    const deferrals = suite.cases.filter((c) => c.tag.includes('M10-03'));
+    const deferrals = suite.cases.filter((c) => c.tag.includes('M10-03') && c.openCards?.length);
     assert.deepEqual([...new Set(deferrals.map((c) => c.channel))].sort(), ['call', 'sms']);
     for (const c of deferrals) assert.deepEqual(c.expect.actions.map((a) => [a.refersTo, a.agreement]), [['c1', 'proposed']], c.id);
+    // 대기 카드가 없는 보류(A12·HA3)도 거절이 아니라 proposed다.
+    for (const c of suite.cases.filter((x) => x.tag.includes('M10-03') && !x.openCards?.length)) assert.equal(c.expect.actions[0]?.agreement, 'proposed', c.id);
   });
 
   it('PM 결정 대기 사례는 채점 목록(cases)에 넣지 않는다', () => {
@@ -48,8 +50,8 @@ describe('글 평가 세트 첫판', () => {
   });
 
   it('시각은 매장 현지 표기이고 앞 연락은 지금보다 앞이다', () => {
-    const now = suite.now.slice(0, 16);
     for (const c of suite.cases) {
+      const now = ((c as { now?: string }).now ?? suite.now).slice(0, 16);
       for (const t of c.thread ?? []) {
         assert.match(t.at, LOCAL, c.id);
         assert.ok(t.at < now, c.id);
@@ -61,6 +63,15 @@ describe('글 평가 세트 첫판', () => {
 
   it('실제 번호처럼 보이는 글이 없다(합성 자료만)', () => {
     assert.doesNotMatch(readFileSync(new URL('../eval/texts.json', import.meta.url), 'utf8'), /01[016789][\s-]?\d{3,4}[\s-]?\d{4}/);
+  });
+});
+
+describe('평가 세트 종류 고르게', () => {
+  it('변경·취소·문의·할 일 없음이 각각 3건 이상, 통화 받아쓰기도 있다', () => {
+    const count = (kind: string) => suite.cases.filter((c) => c.expect.actions.some((a) => a.kind === kind)).length;
+    for (const kind of ['booking_change', 'booking_cancel', 'inquiry']) assert.ok(count(kind) >= 3, kind);
+    assert.ok(suite.cases.filter((c) => c.expect.actions.length === 0).length >= 3);
+    assert.ok(suite.cases.filter((c) => c.channel === 'call').length >= 10);
   });
 });
 

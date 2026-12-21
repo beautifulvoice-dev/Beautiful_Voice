@@ -1,4 +1,6 @@
 // 합성 통화 10개 채점(S10-2 회귀). 모델 키가 필요해 CI에서는 돌리지 않는다.
+// 주의: 옛 통화 지시문(call-judgment.ts) 회귀용이다. 서버는 받아쓴 통화도 글 판정 지시문으로 판정하므로(judge-worker),
+// 판정 정확도(통과선 95%)는 eval:texts로 잰다 — 통화 사례(channel: call)가 그 세트에 들어 있다.
 // 실행: BV_JUDGMENT_BASE_URL=… BV_JUDGMENT_API_KEY=… BV_JUDGMENT_MODEL=… pnpm --filter @bv/judgment eval:calls
 // OpenAI 호환 /chat/completions를 부른다. 구조화 출력을 못 받는 모델은 BV_JUDGMENT_STRUCTURED=0(지시문에 스키마를 붙임).
 // 주드 S04 공통 호출부가 생기면 이 최소 호출을 그것으로 바꾼다.
