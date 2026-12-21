@@ -17,8 +17,8 @@ const suite = JSON.parse(readFileSync(new URL('../eval/texts.json', import.meta.
 const LOCAL = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
 
 describe('글 평가 세트 첫판', () => {
-  it('23건, id가 겹치지 않는다', () => {
-    assert.equal(suite.cases.length, 23);
+  it('24건, id가 겹치지 않는다', () => {
+    assert.equal(suite.cases.length, 24);
     assert.equal(new Set(suite.cases.map((c) => c.id)).size, suite.cases.length);
   });
 
