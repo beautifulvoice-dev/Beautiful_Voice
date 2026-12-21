@@ -17,8 +17,8 @@ const suite = JSON.parse(readFileSync(new URL('../eval/texts.json', import.meta.
 const LOCAL = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
 
 describe('글 평가 세트 첫판', () => {
-  it('41건, id가 겹치지 않는다', () => {
-    assert.equal(suite.cases.length, 41);
+  it('44건, id가 겹치지 않는다', () => {
+    assert.equal(suite.cases.length, 44);
     assert.equal(new Set(suite.cases.map((c) => c.id)).size, suite.cases.length);
   });
 
@@ -31,9 +31,14 @@ describe('글 평가 세트 첫판', () => {
   });
 
   it('PM 결정 대기 사례는 채점 목록(cases)에 넣지 않는다', () => {
-    assert.ok(suite.pendingDecision.some((p) => p.tag.includes('M04-01')));
     const ids = new Set(suite.cases.map((c) => c.id));
     for (const p of suite.pendingDecision) assert.ok(!ids.has(p.id), p.id);
+  });
+
+  it('묻는 말은 날짜·구체적 시각이 다 있으면 등록, 시각이 없으면 문의로 채점한다(D-181)', () => {
+    const kind = (id: string) => suite.cases.find((c) => c.id === id)?.expect.actions.map((a) => a.kind);
+    assert.deepEqual([kind('P01'), kind('P02')], [['booking_create'], ['booking_create']]);
+    assert.deepEqual([kind('P03'), kind('X02')], [['inquiry'], ['inquiry']]);
   });
 
   it('정답의 refersTo는 그 사례에 있는 카드·예약 이름이고, 값은 계약 안에 있다', () => {

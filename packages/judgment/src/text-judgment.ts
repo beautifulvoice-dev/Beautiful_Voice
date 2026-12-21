@@ -6,7 +6,7 @@ import { readJudgmentAnswer, type JudgmentRequest } from './call-judgment.ts';
 import { serializeContext, type ContextBundle } from './context.ts';
 
 /** 지시문 판. 지시문이나 맥락 모양을 바꾸면 올린다. 행동 기록 rule_version에 그대로 남는다. */
-export const TEXT_RULE_VERSION = 'text-2026-12-21-visit-time';
+export const TEXT_RULE_VERSION = 'text-2026-12-21-availability';
 
 export interface TextJudgmentRequest extends JudgmentRequest {
   openItemMap: Record<string, string>;
@@ -25,6 +25,7 @@ const SYSTEM = `너는 1인 에스테틱 매장에 온 글(문자·카톡)을 �
 - booking_change: 예정 예약을 다른 날짜·시각으로 옮기자고 한다. target에 원래 예약 단서, date·time에 새 시각.
 - booking_cancel: 예정 예약이나 대기 카드를 취소한다. target에 대상 단서, date·time은 null.
 - inquiry: 시간·가격·시술을 묻거나, 날짜·시각 없이 예약하고 싶다고만 한다.
+- 묻는 말("예약 가능해요?", "되나요?")은 날짜와 구체적 시각이 둘 다 있으면 booking_create다(agreement requested) — "12월 22일 오전 11시 예약 가능해요?", "내일 3시 되나요?". 구체적 시각이 없으면 inquiry다 — "몇 시에 돼요?", "토요일 오후 시간 되나요?", "내일 오후에 관리 되나요?". 구체적 시각은 "3시", "11시 반"처럼 시를 말한 것이고, "오후"·"저녁"만으로는 아니다.
 
 refersTo
 - 지금 연락이 대기 카드나 예정 예약 이야기면 그 이름(c1, b1 …)을 적는다. 목록에 없는 이름은 쓰지 않는다.
