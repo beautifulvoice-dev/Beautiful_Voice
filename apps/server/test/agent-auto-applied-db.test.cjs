@@ -23,7 +23,7 @@ before(async () => {
 after(async () => {
   try {
     await db.onModuleDestroy();
-    for (const t of ['idempotency_key', 'sms_messages', 'event_log', 'action_cards', 'appointment', 'inbound_contact']) await admin.query(`DELETE FROM crm.${t} WHERE shop_id = $1`, [shop]);
+    for (const t of ['idempotency_key', 'sms_messages', 'event_log', 'action_cards', 'appointment', 'inbound_contact', 'customer']) await admin.query(`DELETE FROM crm.${t} WHERE shop_id = $1`, [shop]);
     await admin.query('DELETE FROM crm.shop WHERE id = $1', [shop]);
   } finally {
     await admin.end();
@@ -111,5 +111,16 @@ describe('최근 자동 반영·되돌리기', () => {
     const rest = await list({ cursor: page.nextCursor });
     assert.equal(rest.items.length, 3);
     await assert.rejects(list({ since: 'yesterday' }), (e) => e.status === 422);
+  });
+
+  it('신청 카드를 수락해 고객에 붙은 네이버 예약도 같은 이름·시각 취소 알림으로 취소한다(리허설 F4)', async () => {
+    const d = new Date(Date.now() + 7 * 86_400_000);
+    const start = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 6, 0));
+    const { rows: [customer] } = await admin.query("INSERT INTO crm.customer (shop_id, name, created_source) VALUES ($1, '합성수락', 'manual') RETURNING id", [shop]);
+    const { rows: [appointment] } = await admin.query(`INSERT INTO crm.appointment (shop_id, customer_id, start_at, duration_min, cleanup_min, created_source)
+      VALUES ($1, $2, $3, 60, 0, 'naver') RETURNING id`, [shop, customer.id, start]);
+    await notify(text(7, '합성수락', '예약이 취소되었습니다.'));
+    const { rows: [after] } = await admin.query('SELECT status FROM crm.appointment WHERE id = $1', [appointment.id]);
+    assert.equal(after.status, 'cancelled');
   });
 });

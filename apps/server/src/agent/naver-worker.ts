@@ -164,13 +164,18 @@ export class NaverWorker {
     return { status: 'structured', filterReason: null, code: 'naver_confirmed' };
   }
 
-  /** N-R10: 열쇠 또는 (이름, 시각)으로 살아 있는 네이버 예약이 하나면 취소한다. 여럿이면 취소 카드, 없으면 맥락. */
+  /**
+   * N-R10: 열쇠 또는 (이름, 시각)으로 살아 있는 네이버 예약이 하나면 취소한다. 여럿이면 취소 카드, 없으면 맥락.
+   * 이름은 손님 칸(guest_name, 자동 확정 뒤 고객을 정하기 전)과 연결된 고객 이름을 함께 본다 — 네이버 신청 카드를 수락해
+   * 만든 예약은 열쇠·guest_name 없이 고객에 바로 붙기 때문이다(리허설 F4, ST-M9-1·AC-3-1-2).
+   */
   private async cancelled(client: PoolClient, shopId: string, contact: LoadedContact, slot: Slot): Promise<End> {
     const key = slot.name === null ? null : naverBookingKey(this.secret, shopId, slot.name, slot.startAt, slot.menu);
     const { rows } = await client.query<{ id: string; version: number }>(`
       SELECT id, version FROM crm.appointment
        WHERE shop_id = $1 AND created_source = 'naver' AND status = 'scheduled' AND start_at = $2
-         AND (($3::bytea IS NOT NULL AND naver_booking_key = $3) OR ($4::text IS NOT NULL AND guest_name = $4))
+         AND (($3::bytea IS NOT NULL AND naver_booking_key = $3) OR ($4::text IS NOT NULL AND guest_name = $4)
+              OR ($4::text IS NOT NULL AND customer_id IN (SELECT c.id FROM crm.customer c WHERE c.shop_id = $1 AND c.name = $4)))
        ORDER BY id LIMIT 2`, [shopId, slot.startAt, key, slot.name]);
     if (rows.length === 1) {
       await this.appointments.cancelFromNaver(client, shopId, rows[0]!.id, rows[0]!.version);
