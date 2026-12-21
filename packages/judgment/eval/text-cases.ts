@@ -8,6 +8,8 @@ export interface TextCase {
   tag: string;
   /** 이 사례의 '지금'. 없으면 세트의 now(실제 로그 사례는 받은 시각마다 다르다). */
   now?: string;
+  /** 이 사례의 휴무일. 없으면 세트의 closedDates. */
+  closedDates?: string[];
   knownCustomer: boolean;
   channel: ContactChannel;
   from?: 'customer' | 'owner';
@@ -37,30 +39,42 @@ export function caseBundle(suite: TextSuite, item: TextCase, withContext = true)
     })),
     appointments: !withContext ? [] : (item.appointments ?? []).map((a) => ({ id: a.key, startAt: local(a.startAt), menuName: a.menuName })),
     menuNames: suite.menuNames,
-    closedDates: suite.closedDates,
+    closedDates: item.closedDates ?? suite.closedDates,
     knownCustomer: item.knownCustomer,
   };
 }
 
-/** 여러 번 돌린 결과 요약. 손님 글·모델 답 글은 넣지 않는다(정오답·칸 이름만). */
-export interface RunSummary { cases: number; correct: number; refersToRight: number; refersToTotal: number; formatErrors: number; flips: number; p95Ms: number | null }
+/** 한 번 돌린 한 사례. wrong: 원본 칸 채점(null이면 답을 못 받음), cardWrong: 카드 기준 채점, infra: 공급자 오류·시간 초과로 답을 못 받음. */
+export interface RunRow { id: string; wrong: string[] | null; refersToWrong: boolean | null; ms: number; infra?: boolean; cardWrong?: string[] | null }
 
-export function summarize(
-  suite: TextSuite, runs: readonly (readonly { id: string; wrong: string[] | null; refersToWrong: boolean | null; ms: number }[])[],
-): RunSummary {
+/** 여러 번 돌린 결과 요약. 손님 글·모델 답 글은 넣지 않는다(정오답·칸 이름만). */
+export interface RunSummary {
+  cases: number; correct: number; refersToRight: number; refersToTotal: number; formatErrors: number; flips: number; p95Ms: number | null;
+  /** 공급자 오류·시간 초과(다시 물어도 실패). 판정 정확도 분모에는 들어가고, 아래 answered에서는 빠진다. */
+  infraErrors: number;
+  /** 답을 받은 회차(공급자 실패 뺌). */
+  answered: number;
+  /** 원장에게 뜨는 카드가 정답과 같은 회차. */
+  cardCorrect: number;
+}
+
+export function summarize(suite: TextSuite, runs: readonly (readonly RunRow[])[]): RunSummary {
   const all = runs.flat();
-  const sorted = all.map((r) => r.ms).sort((a, b) => a - b);
-  const flips = suite.cases.filter((c) => new Set(runs.map((run) => {
-    const r = run.find((x) => x.id === c.id);
-    return r?.wrong === null ? 'format' : (r?.wrong ?? []).join(',');
-  })).size > 1).length;
+  const sorted = all.filter((r) => !r.infra).map((r) => r.ms).sort((a, b) => a - b);
+  // 흔들림은 답을 받은 회차끼리만 견준다(공급자 실패는 판정이 흔들린 게 아니다).
+  const flips = suite.cases.filter((c) => new Set(runs.map((run) => run.find((x) => x.id === c.id)).filter((r) => r !== undefined && !r.infra)
+    .map((r) => (r!.wrong === null ? 'format' : r!.wrong.join(',')))).size > 1).length;
+  const infraErrors = all.filter((r) => r.infra).length;
   return {
     cases: all.length,
     correct: all.filter((r) => r.wrong !== null && r.wrong.length === 0).length,
     refersToRight: all.filter((r) => r.refersToWrong === false).length,
     refersToTotal: all.filter((r) => r.refersToWrong !== null).length,
-    formatErrors: all.filter((r) => r.wrong === null).length,
+    formatErrors: all.filter((r) => r.wrong === null && !r.infra).length,
     flips,
     p95Ms: sorted.length === 0 ? null : sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)]!,
+    infraErrors,
+    answered: all.length - infraErrors,
+    cardCorrect: all.filter((r) => r.cardWrong !== undefined && r.cardWrong !== null && r.cardWrong.length === 0).length,
   };
 }

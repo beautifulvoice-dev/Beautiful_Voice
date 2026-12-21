@@ -1,6 +1,6 @@
 // 가명 처리한 실제 연락 로그(CSV) → 평가 세트 둘(글 texts·통화 calls). 모델은 부르지 않는다.
 // 실행: pnpm --filter @bv/judgment eval:from-log --file <저장소 밖 CSV> --out <저장소 밖 폴더> [--appointments <예약 CSV>] [--menus "수분관리,윤곽관리"]
-// 그다음: eval:texts --file <폴더>/log-texts.json · eval:calls --file <폴더>/log-calls.json
+// 그다음: eval:texts --file <폴더>/log-texts.json (통화 포함, 서버와 같은 판정 길) · eval:calls --file <폴더>/log-calls.json (옛 통화 지시문)
 // - 읽기·쓰기 모두 저장소 밖만(공개 저장소, 12/19 PM). 화면에는 건수만 찍고 본문은 찍지 않는다.
 // - 정답(실제로 생긴 일)이 빈 줄은 사례로 만들지 않고, 같은 사람의 앞 연락(맥락)으로만 쓴다.
 // - 맥락: 같은 가명 ID 또는 같은 대화 묶음 ID의 앞 연락(14일 안, 최근 10개). 예약 CSV가 있으면 그 시각에 있던 그 손님의 예정 예약(b1…)도 넣는다.
@@ -177,9 +177,10 @@ export function buildSuites(rows: readonly LogRow[], menuNames: string[], appoin
     if (row.from !== 'customer' || row.label === null) return;
     const id = `L${String(i + 1).padStart(4, '0')}`;
     const tag = `${row.channel}·${row.label}`;
+    // 통화는 글 세트에도 넣는다 — 서버(judge-worker)는 받아쓴 통화를 글 판정 지시문으로 판정한다(X22~X24와 같은 길).
+    // 통화 세트(log-calls.json)는 옛 통화 지시문 비교용으로만 남긴다.
     if (row.channel === 'call') {
       calls.push({ id, tag, startedAt: new Date(ms(row.at)).toISOString(), transcript: row.text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean), expect: callExpect(row) });
-      return;
     }
     const linked = (p: LogRow) => p.person === row.person || (row.thread !== null && p.thread === row.thread);
     const thread = rows.slice(0, i).filter((p) => linked(p) && ms(row.at) - ms(p.at) <= 14 * DAY_MS).slice(-10)
