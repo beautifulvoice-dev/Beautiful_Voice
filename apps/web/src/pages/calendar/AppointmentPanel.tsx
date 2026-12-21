@@ -56,9 +56,11 @@ interface Props {
   /** 예약 바꾸기(W3 편집)를 연다. 없으면 더보기가 꺼진다(저장할 곳이 없는 시안). */
   onEdit?: (a: CalendarAppointment) => void;
   editDisabled?: boolean;
+  /** [바꾸기]를 눌러 편집이 열리기를 기다리는 중 — 버튼에 도는 표시를 둔다. */
+  editPending?: boolean;
 }
 
-export function AppointmentPanel({ appointment: a, staffName, appointments, blocks, initialTab = 'request', onClose, onStatus, onEdit, editDisabled = false }: Props) {
+export function AppointmentPanel({ appointment: a, staffName, appointments, blocks, initialTab = 'request', onClose, onStatus, onEdit, editDisabled = false, editPending = false }: Props) {
   return (
     <CalendarSheet open={a !== null} onClose={onClose}>
       {a && (
@@ -73,6 +75,7 @@ export function AppointmentPanel({ appointment: a, staffName, appointments, bloc
           onClose={onClose}
           onEdit={onEdit}
           editDisabled={editDisabled}
+          editPending={editPending}
         />
       )}
     </CalendarSheet>
@@ -108,6 +111,7 @@ function Body({
   onClose,
   onEdit,
   editDisabled,
+  editPending,
 }: {
   a: CalendarAppointment;
   staffName: Props['staffName'];
@@ -118,6 +122,7 @@ function Body({
   onClose: () => void;
   onEdit: Props['onEdit'];
   editDisabled: boolean;
+  editPending: boolean;
 }) {
   const phone = useIsPhone();
   const [time, cleanup] = appointmentPanelTime(a);
@@ -297,7 +302,7 @@ function Body({
           <p className="text-sm text-ink-soft">홈의 손님 확인 카드에서 고객을 연결하면 예약을 수정할 수 있어요.</p>
         ) : more && scheduled && onEdit ? (
           <div role="group" aria-label="더보기" className="flex w-full gap-2">
-            <ActionButton variant="neutralWeak" size={size} flexGrow={1} disabled={editDisabled} onClick={() => onEdit(a)}>
+            <ActionButton variant="neutralWeak" size={size} flexGrow={1} disabled={editDisabled} loading={editPending} onClick={() => onEdit(a)}>
               바꾸기
             </ActionButton>
             <ActionButton variant="neutralWeak" size={size} flexGrow={1} disabled={busy} onClick={() => setConfirmCancel(true)}>

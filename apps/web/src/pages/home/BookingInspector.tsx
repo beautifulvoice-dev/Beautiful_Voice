@@ -56,9 +56,6 @@ export function HomeCardRow({ card }: { card: Exclude<HomeCard, { kind: 'booking
           <Badge.Label>{card.kind === 'inquiry' ? '문의' : card.kind === 'booking_change' ? '예약 변경' : card.kind === 'booking_cancel' ? '예약 취소' : '예약'}</Badge.Label>
         </Badge.Root>
         <strong className="text-base">{customerText(card.customer)}</strong>
-        {card.kind === 'booking_registration' && card.startAt && (
-          <time dateTime={card.startAt} className="tabular-nums text-ink-soft">{whenText(card.startAt)}</time>
-        )}
         {card.kind === 'booking_registration' && card.timeCheck && (
           <Badge.Root tone="warning" variant="weak" size="medium"><Badge.Label>시간 확인</Badge.Label></Badge.Root>
         )}
@@ -75,7 +72,12 @@ export function HomeCardRow({ card }: { card: Exclude<HomeCard, { kind: 'booking
         <CustomerDeclinedBadge card={card} />
         {expiring && <Badge.Root tone="critical" variant="weak" size="medium"><Badge.Label>{expiring}</Badge.Label></Badge.Root>}
       </span>
-      <span className="mt-1 block text-sm text-ink-soft">{channelText(card.channel)} · {status}</span>
+      {/* 예약 카드는 요약 줄에 날짜·시각을 둔다 — "문자 · 메뉴 비어 있음"만으로는 어느 예약인지 몰라 상세를 열어야 했다(12/21 사용자 QA). */}
+      <span className="mt-1 block text-sm text-ink-soft">
+        {channelText(card.channel)} · {card.kind === 'booking_registration' && !card.timeCheck && (
+          card.startAt ? <><time dateTime={card.startAt} className="tabular-nums">{whenText(card.startAt)}</time> · </> : '날짜·시각 비어 있음 · '
+        )}{status}
+      </span>
     </>
   );
 }
@@ -92,6 +94,7 @@ export interface PendingAccept {
 
 type InspectorApi = Pick<CardsApi, 'preview' | 'menus'>;
 
+const BLANK_NAME: Record<BlankField, string> = { customerName: '이름', customerPhone: '전화번호', menu: '메뉴' };
 const NO_CALENDAR = { data: { appointments: [], blocks: [], businessHours: null }, startAt: '' };
 const CUSTOM = 'custom';
 
@@ -175,7 +178,15 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
     : fresh ? `${fresh.confirmationSms.willSend ? '수락하면 ' : ''}${confirmationSmsText(fresh.confirmationSms)}`
     : finalPhone ? null : '번호가 없어 문자를 못 보내요.';
   // D-163: 추천으로 넣은 메뉴는 원장이 메뉴를 한 번 눌러야 [수락]이 켜진다(시간 확인과 같은 방식).
-  const canAccept = (!mismatch || !!nameCheck) && !!startAt && !!(finalName || finalPhone) && need.every((field) => cleared.includes(field)) && (!(menuCheck && card.menu) || !!menuId) && !waitingFresh && !pending;
+  // [수락]이 꺼진 이유를 버튼 옆에 쉬운 말로 남긴다(12/21 사용자 QA) — 수락 조건은 바로 아래 canAccept 그대로다.
+  const left = [
+    mismatch && !nameCheck && (nameChoice === 'rename' ? '사용할 이름 적기' : '이름 고르기'),
+    !startAt && '날짜·시각 고르기',
+    !finalName && !finalPhone && '이름이나 번호 채우기',
+    ...need.filter((field) => !cleared.includes(field)).map((field) => field === 'menu' && menuCheck ? '메뉴 [비우기]나 [메뉴 고르기]' : `${BLANK_NAME[field]} [비우기]나 [수정] 고르기`),
+    menuCheck && card.menu && !menuId && '메뉴 고르기',
+  ].filter((item): item is string => !!item);
+  const canAccept = left.length === 0 && !waitingFresh && !pending;
   // 묶음 이름은 낭독기가 "메뉴 확인" 한 번만 읽게 한다(보이는 제목 "메뉴"는 그대로).
   const menuTitle = <span className="flex items-center gap-2"><span aria-hidden>메뉴</span> {MENU_CHECK}</span>;
   const menuNote = card.menuText && <p className="text-sm">연락에 적힌 시술명: {card.menuText}</p>;
@@ -307,7 +318,9 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
         ) : (
           <div className="grid gap-2">
             <ActionButton variant="brandSolid" size="large" className="w-full rounded-lg" disabled={!canAccept} loading={pending?.sending}
+              aria-describedby={left.length ? `accept-left-${card.id}` : undefined}
               onClick={() => canAccept && onAccept({ cardVersion: card.cardVersion, changes, ...(need.length ? { clearedBlanks: need } : {}), ...(nameCheck ? { nameCheck } : {}) })}>수락</ActionButton>
+            {!pending && left.length > 0 && <p id={`accept-left-${card.id}`} className="text-sm text-ink-soft">수락하려면 남은 것: {left.join(' · ')}</p>}
             {!pending && <DismissCardButton onDismiss={onDismiss} />}
           </div>
         )}

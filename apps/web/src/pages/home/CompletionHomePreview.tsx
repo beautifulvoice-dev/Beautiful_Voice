@@ -1,4 +1,4 @@
-import type { ActionCard, CompletionAction, CompletionPreviewRequest, CompletionResolveRequest, CompletionWalletOverride, CustomerLinkCard } from '@bv/contracts';
+import type { ActionCard, CompletionAction, CompletionPreviewRequest, CompletionResolveRequest, CompletionResolveResult, CompletionWalletOverride, CustomerLinkCard } from '@bv/contracts';
 import type { CompletionPlan } from '@bv/contracts';
 import { ActionButton, AlertDialog, Badge, Field, Select, TextField } from '@seed-design/react';
 import { Check, ChevronDown, ChevronLeft } from 'lucide-react';
@@ -105,7 +105,12 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
   // [치우기] 3초 실행 취소(S3-R3): 화면에서만 먼저 빼고 3초가 지나야 서버에 보낸다 — 취소하면 아무것도 바뀌지 않는다.
   // 카드마다 따로 센다: 다른 카드를 치워도 앞 카드의 3초와 [실행 취소]는 그대로다.
   const [hidden, setHidden] = useState<string[]>([]);
-  const [undoables, setUndoables] = useState<{ id: string; label: string }[]>([]);
+  // done = 3초가 지나 보냈다. [실행 취소]만 빼고 줄은 남긴다 — 줄이 빠지면 목록이 올라와 같은 자리를 누른 손가락에 다른 카드가 열린다(12/21 사용자 QA).
+  // 남은 줄은 원장이 다음 카드를 고를 때 치운다.
+  const [undoables, setUndoables] = useState<{ id: string; label: string; done?: true }[]>([]);
+  useEffect(() => {
+    if (selected !== undefined) setUndoables((list) => list.some((undo) => undo.done) ? list.filter((undo) => !undo.done) : list);
+  }, [selected]);
   const pendingDismiss = useRef(new Map<string, { timer: ReturnType<typeof setTimeout>; send: () => void }>());
   useEffect(() => {
     const waiting = pendingDismiss.current;
@@ -341,10 +346,15 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
       .finally(refreshList);
   }
   const unhide = (id: string) => setHidden((ids) => ids.filter((other) => other !== id));
+  // [실행 취소]에 있던 포커스가 버튼과 함께 사라지지 않게 목록 제목으로 옮긴다.
+  const keepFocus = (id: string) => { if (document.activeElement?.id === undoId(id)) queueHeading.current?.focus(); };
   const dropUndo = (id: string) => {
-    // [실행 취소]에 있던 포커스가 버튼과 함께 사라지지 않게 목록 제목으로 옮긴다.
-    if (document.activeElement?.id === undoId(id)) queueHeading.current?.focus();
+    keepFocus(id);
     setUndoables((list) => list.filter((undo) => undo.id !== id));
+  };
+  const settleUndo = (id: string) => {
+    keepFocus(id);
+    setUndoables((list) => list.map((undo) => undo.id === id ? { ...undo, done: true } : undo));
   };
   // 완료 카드도 같은 [치우기]·3초 실행 취소(D-133). 서버 S10 dismiss는 3초가 지난 뒤 한 번만 보낸다.
   function dismissCard(target: HomeCard | CompletionAction, reason?: DismissReason) {
@@ -356,9 +366,10 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
     const send = () => {
       clearTimeout(timer);
       pendingDismiss.current.delete(target.id);
-      dropUndo(target.id);
+      settleUndo(target.id);
       request()
         .catch((error: unknown) => {
+          dropUndo(target.id);
           unhide(target.id);
           notify({ alert: true, text: error instanceof HttpError && error.status < 500 ? '그사이 바뀐 카드예요. 목록을 다시 불러왔어요.' : '치우지 못했어요. 다시 눌러 주세요.' });
         })
@@ -433,10 +444,11 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
             </p>
           )}
           {undoables.map((undo) => (
-            <p key={undo.id} role="status" className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3 text-sm">
+            // 3초가 지나도 같은 높이로 남는다(위 done 설명).
+            <p key={undo.id} role="status" className="flex min-h-14 flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2 text-sm">
               {undo.label}를 치웠어요.
-              <ActionButton id={undoId(undo.id)} aria-label={`${undo.label} 치우기 실행 취소`} variant="neutralWeak" size="small"
-                onClick={() => undoDismiss(undo.id)}>실행 취소</ActionButton>
+              {!undo.done && <ActionButton id={undoId(undo.id)} aria-label={`${undo.label} 치우기 실행 취소`} variant="neutralWeak" size="small"
+                onClick={() => undoDismiss(undo.id)}>실행 취소</ActionButton>}
             </p>
           ))}
           {orphans.map((entry) => (
@@ -522,6 +534,19 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
       </div>
     </div>
   );
+}
+
+/** 수락 응답의 확정 차감 한 줄: "횟수권 1회 차감 · 남은 4회", "선불금 50,000원 차감 · 잔액 100,000원". 남은 값이 없으면(null) 뒤쪽을 뺀다. */
+export function settledText(
+  deduction: Extract<CompletionResolveResult, { outcome: 'resolved' }>['deduction'],
+  passes?: { id: string; name: string }[],
+): string {
+  if (deduction.instrument === 'skipped') return '차감 없음';
+  if (deduction.instrument === 'pass') {
+    const name = passes?.find(({ id }) => id === deduction.passId)?.name ?? '횟수권';
+    return `${name} ${deduction.quantity}회 차감${deduction.remainingSessions === null ? '' : ` · 남은 ${deduction.remainingSessions}회`}`;
+  }
+  return `선불금 ${deduction.quantity.toLocaleString('ko-KR')}원 차감${deduction.prepaidBalance === null ? '' : ` · 잔액 ${deduction.prepaidBalance.toLocaleString('ko-KR')}원`}`;
 }
 
 const undoId = (cardId: string) => `undo-dismiss-${cardId}`;
@@ -638,13 +663,17 @@ function Inspector({ api, card: latestCard, report, onDismiss }: {
       const morning = smsQuietHoursMorning(Date.now());
       if (result.outcome === 'needs_input') report({ alert: true, text: '같은 번호의 고객이 있어요. 전화번호를 다시 확인해 주세요.' });
       else if (result.outcome === 'failed') report({ alert: true, text: '예약이 바뀌어 처리하지 못했어요.' }, true);
-      else report({ text: result.message.status === 'needs_input'
-        ? '예약을 완료했어요. 문자를 보내려면 빠진 정보를 채워 주세요.'
-        : result.message.status === 'skipped' ? '예약을 완료했어요. 문자는 보내지 않았어요.'
+      else {
+      // 수락 뒤 차감 결과(수단·남은 횟수·잔액)를 함께 알린다(12/21 사용자 QA). 보완 카드 응답(follow_up)에는 차감이 없어 문자 안내만 둔다.
+      const done = result.outcome === 'resolved' ? `예약을 완료했어요 · ${settledText(result.deduction, wallet?.passes)}.` : '예약을 완료했어요.';
+      report({ text: result.message.status === 'needs_input'
+        ? `${done} 문자를 보내려면 빠진 정보를 채워 주세요.`
+        : result.message.status === 'skipped' ? `${done} 문자는 보내지 않았어요.`
         // M8-R9·D-139·D-152: 밤에 수락해 새로 대기 등록된 사후 문자는 다음 08:00에 나간다 — 수락 직후 안내만 바꾼다(자정 전 "내일", 자정 뒤 "오늘").
         // shortcut: 응답에 발송 예정 시각이 없어 기기 시계로 판정한다(21:00·08:00 앞뒤로 시계 오차만큼 어긋날 수 있다). 정확해야 하면 수락 응답에 예정 시각을 싣는다.
-        : result.message.status === 'queued' && morning ? `예약을 완료했어요. ${morning} 오전 8:00에 사후 문자를 보내요.`
-        : '예약을 완료하고 문자를 보낼 준비를 했어요.' }, true);
+        : result.message.status === 'queued' && morning ? `${done} ${morning} 오전 8:00에 사후 문자를 보내요.`
+        : `${done} 사후 문자를 보낼 준비를 했어요.` }, true);
+      }
     } catch (error) {
       if (error instanceof HttpError && error.status < 500) retryKey.settle();
       if (error instanceof HttpError && error.code === 'VERSION_CONFLICT') report({ alert: true, text: versionMessage }, true);

@@ -118,6 +118,14 @@ function CalendarScreen() {
   // 관리 불가 시간 보기·지우기(W4). 창구가 지원할 때만 칸을 누를 수 있다.
   const [blockId, setBlockId] = useState<string | null>(null);
   const [entry, setEntry] = useState<EntryStart | null>(null);
+  // W2 [바꾸기]: 주소에서 연 예약(appointment)이 빠진 뒤에 편집을 연다. 같이 열면 폰 편집창이 뒤로가기용 기록을
+  // 아직 안 바뀐 주소(예약 열림)로 넣어 상세가 다시 열리고, 편집은 그 뒤에 숨어 [바꾸기]만 회색으로 멈췄다(12/21 사용자 QA).
+  const [editNext, setEditNext] = useState<EntryStart | null>(null);
+  useEffect(() => {
+    if (!editNext || openId !== null) return;
+    setEntry(editNext);
+    setEditNext(null);
+  }, [editNext, openId]);
   // 닫히면 누른 예약 칸으로 초점을 돌려준다(키보드 사용자, 설계 §6).
   const opener = useRef<HTMLElement | null>(null);
   const setOpen = (a: CalendarAppointment | null) => {
@@ -391,12 +399,13 @@ function CalendarScreen() {
         onClose={() => setOpen(null)}
         onStatus={changeStatus}
         editDisabled={entry !== null}
+        editPending={editNext !== null}
         // W2 바꾸기 → 같은 자리에서 W3 편집(설계 06 D4). 닫으면 이 예약 보기로 돌아온다.
         onEdit={
           canEnter
             ? (a) => {
                 setOpenId(null);
-                setEntry({ date: shopDate(Date.parse(a.startAt)), time: null, staffId: a.staffId, editId: a.id });
+                setEditNext({ date: shopDate(Date.parse(a.startAt)), time: null, staffId: a.staffId, editId: a.id });
               }
             : undefined
         }
@@ -418,9 +427,10 @@ function CalendarScreen() {
           if (saved) savedNotice(saved);
         }}
       />
-      {/* 패널이 열려 있으면 알림을 웹 패널 왼쪽이나 폰 시트 위쪽에 둔다. */}
+      {/* 패널이 열려 있으면 알림을 웹 패널 왼쪽이나 폰 시트 위쪽에 둔다.
+          폰은 떠 있는 `+ 예약`(bottom-24 + 52px) 위에 둔다 — 겹치면 알림이 사라지는 순간 [되돌리기]를 누른 손가락이 예약 넣기를 연다(12/21 사용자 QA). */}
       <Snackbar.Region
-        className={cn('!pointer-events-none md:!bottom-0', open || entry ? '!top-0 !bottom-auto md:!top-auto' : '!bottom-[74px]')}
+        className={cn('!pointer-events-none md:!bottom-0', open || entry ? '!top-0 !bottom-auto md:!top-auto' : phone && canEnter ? '!bottom-[156px]' : '!bottom-[74px]')}
         style={open || entry ? { right: phone ? undefined : PANEL_WIDTH } : undefined}
       >
         <Snackbar.Renderer />

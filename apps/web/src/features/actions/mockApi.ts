@@ -130,7 +130,9 @@ export function createMockActions(homeCards: () => HomeCard[] = () => []): Actio
       const result: CompletionResolveResult = cardId === id(6)
         ? { outcome: 'failed', cardStatus: 'failed', reason: 'TARGET_CHANGED', cardVersion }
         : { outcome: 'resolved', cardStatus: 'resolved', cardVersion, appointmentStatus: 'completed',
-          deduction: { ...applied, prepaidBalance: null, remainingSessions: null },
+          // 가짜 지갑(위 wallet) 기준 남은 값 — 실제 서버는 차감 거래의 balanceAfter를 싣는다.
+          deduction: { ...applied, prepaidBalance: applied.instrument === 'prepaid' ? 20_000 - applied.quantity : null,
+            remainingSessions: applied.instrument === 'pass' ? 6 - applied.quantity : null },
           message: reason ? { status: 'needs_input', reason, followUpCardId: id(99) } : { status: 'queued' } };
       pending.delete(cardId);
       replays.set(key, result);
