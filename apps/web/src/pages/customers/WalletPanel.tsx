@@ -177,7 +177,8 @@ function WalletCards({ customerId, summary, open, saved, onToggle, onAct, onPass
   );
 }
 
-const ROW_ACTION = 'min-h-11 text-sm font-semibold text-brand-text underline sm:min-h-0';
+// 폰은 손가락으로 누르기 쉽게 44px 높이·너비의 테두리 버튼, 사이 8px(12/21 사용자 QA). 웹은 밑줄 글자 그대로.
+const ROW_ACTION = 'inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-line px-3 text-sm font-semibold text-brand-text sm:min-h-0 sm:min-w-0 sm:rounded-none sm:border-0 sm:px-0 sm:underline';
 
 function History({ customerId, item, title, onAct, pass, onPassAct }: {
   customerId: string; item: WalletItem; title: string; onAct: (action: EntryAction, entry: WalletEntry) => void;
@@ -239,7 +240,7 @@ function History({ customerId, item, title, onAct, pass, onPassAct }: {
                 <strong className={cn('tabular-nums', e.signedDelta < 0 ? 'text-ink' : 'text-brand-text')}>{formatDelta(e.unitType, e.signedDelta)}</strong>
                 {e.memo && <span className="text-ink-soft">{e.memo}</span>}
                 {reversed && <span className="text-ink-soft">취소됨</span>}
-                <span className="ml-auto flex gap-3">
+                <span className="ml-auto flex gap-2 max-sm:mt-1 max-sm:w-full max-sm:justify-end sm:gap-3">
                   {canCancel(e) && <button type="button" className={ROW_ACTION} aria-label={`${row} 취소`} onClick={() => onAct('cancel', e)}>차감취소</button>}
                   {/* 되돌린 차감 한 쌍(차감취소 거래와 그 원래 차감)은 고치지도 지우지도 못한다(D-149). */}
                   {e.label !== 'deduct_cancel' && !reversed && (

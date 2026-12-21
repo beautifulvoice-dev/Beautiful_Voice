@@ -9,9 +9,10 @@ import { CalendarApiProvider, createMemoryCalendarApi, type AppointmentChange, t
 import { seedCalendar } from '@/features/calendar/mockData';
 import { createMemoryCustomerApi, CustomerApiProvider } from '@/features/customers/api';
 import { routes } from '@/routes';
+import { setTestWidth } from './setup';
 
-function renderAt(calendar: CalendarApi) {
-  const router = createMemoryRouter(routes, { initialEntries: ['/calendar?view=week&date=2026-11-18'] });
+function renderAt(calendar: CalendarApi, path = '/calendar?view=week&date=2026-11-18') {
+  const router = createMemoryRouter(routes, { initialEntries: [path] });
   render(
     <SessionLoaderProvider value={async () => ({ shopId: 'shop-1' })}>
       <CalendarApiProvider value={calendar}>
@@ -277,4 +278,19 @@ describe('되돌릴 수 있는 예약의 메뉴 고르기(D-148)', () => {
     await waitFor(() => expect(within(sheet).getByRole('group', { name: '시술 시간' })).toHaveTextContent('120분'));
     expect(within(sheet).queryByText(NOTICE)).not.toBeInTheDocument();
   });
+});
+
+// 12/21 사용자 QA: 폰에서 [바꾸기]를 누르면 상세가 그대로 남고 버튼만 회색으로 멈췄다 — 편집창이 뒤로가기 기록을
+// 아직 예약이 열린 주소로 넣어 상세가 다시 열렸다. 주소에서 예약이 빠진 뒤에 편집을 연다.
+it('폰: [바꾸기]를 누르면 상세가 닫히고 예약 바꾸기 시트가 열린다', async () => {
+  setTestWidth(390);
+  renderAt(createMemoryCalendarApi(seedCalendar('2026-11-18')), '/calendar?view=week&date=2026-11-17');
+  const tuesday = await screen.findByRole('region', { name: '11월 17일' });
+  await userEvent.click(within(tuesday).getByRole('button', { name: /최유나/ }));
+  const panel = await screen.findByRole('dialog', { name: '최유나' });
+  await userEvent.click(within(panel).getByRole('button', { name: '더보기' }));
+  await userEvent.click(within(panel).getByRole('button', { name: '바꾸기' }));
+  const sheet = await screen.findByRole('dialog', { name: '예약 바꾸기' });
+  await waitFor(() => expect(sheet.querySelector('#entry-time')).toHaveTextContent('11:30'));
+  expect(screen.queryByRole('dialog', { name: '최유나' })).not.toBeInTheDocument();
 });

@@ -111,8 +111,10 @@ export function DateField({
               locale="ko-KR"
               weekStartsOn={1}
               visibleRange="month"
-              className="shrink-0 [&>[data-wheel-open]]:hidden [&>[class*='wheelContainer']]:static"
+              // 첫 자식 = 머리글(달 이름·이전/다음 달). 폰에서 팝업 안을 밀어 28~31일을 볼 때도 가려지지 않게 위에 붙인다(12/21 사용자 QA).
+              className="shrink-0 [&>[data-wheel-open]]:hidden [&>[class*='wheelContainer']]:static [&>:first-child]:sticky [&>:first-child]:-top-3 [&>:first-child]:z-10 [&>:first-child]:bg-surface"
             >
+              {/* 폰에서 팝업 안을 밀어 28~31일을 볼 때도 달 이름·이전/다음 달 버튼이 가려지지 않게 머리글을 위에 붙인다(12/21 사용자 QA). */}
               <DatePicker.Header ref={headerRef} leftIcon={<ChevronLeft />} rightIcon={<ChevronRight />} headerIcon={<ChevronDown />} />
               <DatePicker.Calendar leftIcon={<ChevronLeft />} rightIcon={<ChevronRight />} />
               <DatePicker.Wheel>

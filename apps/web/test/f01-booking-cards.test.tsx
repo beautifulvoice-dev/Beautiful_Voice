@@ -130,14 +130,20 @@ it('서버에서 이름을 다시 확인하라고 하면 카드를 다시 읽고
 
 it('번호가 없는 카드는 안내를 보이고, [수정]으로 번호를 채워 수락한다. 값 있는 칸은 [고치기]를 눌러야 바뀐다', async () => {
   const { accept, user } = setup();
+  // 목록 요약 줄에 날짜·시각을 함께 보인다(12/21 사용자 QA).
+  expect(await screen.findByRole('button', { name: /고객L.*네이버 · \d+\. \d+\..*2:00 · 수분 관리/ })).toBeInTheDocument();
   const panel = await openCard(/고객L/, user);
   expect(within(panel).getByText('번호가 없어 문자를 못 보내요.')).toBeInTheDocument();
+  // [수락]이 꺼진 이유를 버튼 아래에 알린다(12/21 사용자 QA).
+  expect(acceptButton()).toBeDisabled();
+  expect(acceptButton()).toHaveAccessibleDescription('수락하려면 남은 것: 전화번호 [비우기]나 [수정] 고르기');
   expect(within(panel).queryByRole('textbox', { name: '이름' })).not.toBeInTheDocument();
   await user.click(blankOf(panel, '전화번호가 비어 있어요').getByRole('radio', { name: '수정' }));
   // 번호 입력 칸이 비어 있는 동안은 문자 줄을 감추고, 번호를 치면 미리 보기 판정을 따른다.
   expect(within(panel).queryByText('번호가 없어 문자를 못 보내요.')).not.toBeInTheDocument();
   await user.type(within(panel).getByRole('textbox', { name: '전화번호' }), '010-0000-0203');
   expect(await within(panel).findByText('수락하면 확정 문자를 보내요.')).toBeInTheDocument();
+  expect(within(panel).queryByText(/수락하려면 남은 것/)).not.toBeInTheDocument();
   await user.click(within(panel).getByRole('button', { name: '이름 고치기' }));
   const name = within(panel).getByRole('textbox', { name: '이름' });
   await user.clear(name);
@@ -401,6 +407,11 @@ it('예약 카드 [치우기]: 바로 목록에서 빠지고, 3초 안에 [실�
     expect(dismiss).toHaveBeenCalledWith(expect.stringMatching(/201$/), 1, expect.any(String), 'wrong_content');
     expect(create).not.toHaveBeenCalled();
     expect(cards.pending().some(({ id }) => id.endsWith('201'))).toBe(false);
+    // 3초가 지나도 안내 줄은 [실행 취소]만 빼고 남는다 — 줄이 빠져 목록이 올라오면 같은 자리를 누른 손가락에 다른 카드가 열린다(12/21 사용자 QA).
+    expect(screen.getByText('고객K님 예약 카드를 치웠어요.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /실행 취소/ })).not.toBeInTheDocument();
+    await openCard(/고객L/, user);
+    expect(screen.queryByText('고객K님 예약 카드를 치웠어요.')).not.toBeInTheDocument();
   } finally {
     vi.useRealTimers();
   }
