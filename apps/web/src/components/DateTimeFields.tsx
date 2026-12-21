@@ -2,7 +2,7 @@
 // 키보드로 치지 않고 누르기만. 날짜 = 달력 팝업(SEED DatePicker). 시각 = 정해진 목록 — 폰은 SEED WheelPicker, 웹은 펼치는 목록(SEED Select).
 import { ActionButton, DatePicker, dateOnOrAfter, dateOnOrBefore, Popover, Select, WheelPicker, type DatePickerConstraint } from '@seed-design/react';
 import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock } from 'lucide-react';
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { shortDate } from '@/features/calendar/bookingText';
 import { cn } from '@/lib/utils';
 
@@ -259,6 +259,16 @@ export function AppointmentTimeField({
     setShowOutside(outsideHours);
     setFocusedTime(null);
   };
+  // 열 때 고른 시각(없으면 목록 처음 = 영업 시작) 근처로 스크롤한다 — 00시부터 다시 찾지 않게(사용자 QA U03).
+  // 목록이 화면에 붙고 팝오버 높이가 정해진 다음 프레임에 맞춘다.
+  // 목록이 새로 붙을 때만(열기·범위 바꾸기) 부른다 — 고정 함수라 다시 그릴 때마다 스크롤을 되돌리지 않는다.
+  const scrollToCurrent = useCallback((box: HTMLDivElement | null) => {
+    if (!box) return;
+    requestAnimationFrame(() => {
+      const target = box.querySelector<HTMLElement>('[tabindex="0"]');
+      if (target) box.scrollTop = target.offsetTop - (box.clientHeight - target.offsetHeight) / 2;
+    });
+  }, []);
   return (
     <Popover.Root
       open={open}
@@ -300,9 +310,10 @@ export function AppointmentTimeField({
             ) : (
               <div
                 key={showOutside ? 'outside' : 'regular'}
+                ref={scrollToCurrent}
                 role="listbox"
                 aria-label={showOutside ? '영업시간 외 시작 시각' : '시작 시각'}
-                className="min-h-0 overflow-y-auto overscroll-contain touch-pan-y"
+                className="relative min-h-0 overflow-y-auto overscroll-contain touch-pan-y"
                 onKeyDown={(event) => {
                   const index = Array.from(event.currentTarget.children).indexOf(event.target as HTMLElement);
                   const next = {

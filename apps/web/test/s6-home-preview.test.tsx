@@ -49,6 +49,26 @@ it('폰에서 상세를 연 뒤 목록으로 돌아오면 골랐던 카드에 �
   await waitFor(() => expect(screen.getByRole('button', { name: /고객A/ })).toHaveFocus());
 });
 
+it('PC에서 연 카드를 다시 누르거나 Esc를 누르면 상세가 닫히고 그 카드에 초점이 돌아온다(사용자 QA U08)', async () => {
+  render(<CompletionHomePreview api={createMockActions()} />);
+  const user = await open('고객A');
+  await user.click(screen.getByRole('button', { name: /고객A/, expanded: true }));
+  expect(screen.getByRole('button', { name: /고객A/ })).toHaveAttribute('aria-expanded', 'false');
+  await open('고객A');
+  expect(screen.getByRole('button', { name: /고객A/ })).toHaveAttribute('aria-expanded', 'true');
+  await user.keyboard('{Escape}');
+  expect(screen.getByRole('button', { name: /고객A/ })).toHaveAttribute('aria-expanded', 'false');
+  await waitFor(() => expect(screen.getByRole('button', { name: /고객A/ })).toHaveFocus());
+});
+
+it('상세의 입력칸에서 누른 Esc로는 상세를 닫지 않는다 — 고치던 값이 사라지지 않게', async () => {
+  render(<CompletionHomePreview api={createMockActions()} />);
+  const user = await open('고객A');
+  await user.click(screen.getByLabelText('고객 이름'));
+  await user.keyboard('{Escape}');
+  expect(screen.getByRole('button', { name: /고객A/ })).toHaveAttribute('aria-expanded', 'true');
+});
+
 it('다음 쪽이 실패하면 기존 목록을 유지하고 같은 커서로 이어 본 뒤 자동 갱신에도 새 쪽을 유지한다', async () => {
   const api = createMockActions();
   const initial = await api.list();
@@ -588,3 +608,4 @@ it('완료 카드 [치우기](D-133): 바로 빠지고 3초 안에 [실행 취�
     vi.useRealTimers();
   }
 });
+

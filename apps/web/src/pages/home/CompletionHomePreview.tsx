@@ -127,6 +127,17 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
     select(undefined);
     requestAnimationFrame(() => (document.getElementById(rowId) ?? queueHeading.current)?.focus());
   };
+  // PC 옆 상세도 Esc로 닫는다(사용자 QA U08). 입력칸·열린 선택 메뉴 안의 Esc는 그쪽 몫이라 건드리지 않는다.
+  useEffect(() => {
+    if (selected === undefined) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if ((event.target as HTMLElement | null)?.closest('input, textarea, select, [role="dialog"], [role="listbox"]')) return;
+      returnToQueue();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  });
   // 완료 카드 + S6-12 보완 카드([빈칸 채우기]·[다시 보내기]·병합 선택) + 예약·문의 카드(F01). 모르는 종류는 건너뛴다.
   const cards = state.status === 'ok'
     ? state.data.items.filter((item): item is ActionCard | HomeCard | CustomerLinkCard => !hidden.includes(item.id) && (isHomeCard(item) ? !!cardsApi
@@ -443,7 +454,7 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
             <ul className="divide-y divide-line">
               {cards.map((item) => (
                 <li key={item.id}>
-                  <button type="button" id={`completion-card-${item.id}`} aria-expanded={item.id === selected} onClick={() => { select(item.id); selectedHome.current = isHomeCard(item); notify(undefined); }}
+                  <button type="button" id={`completion-card-${item.id}`} aria-expanded={item.id === selected} onClick={() => { if (item.id === selected) { returnToQueue(); return; } select(item.id); selectedHome.current = isHomeCard(item); notify(undefined); }}
                     className={`block min-h-20 w-full px-4 py-3 text-left ${item.id === selected ? 'bg-brand-weak ring-1 ring-inset ring-brand-line' : 'hover:bg-neutral-weak'}`}>
                     {item.kind === 'booking_revert_sms' ? <CancelSmsRow card={item} /> : isHomeCard(item) ? <HomeCardRow card={item} /> : item.kind === 'customer_link' ? <CustomerLinkRow card={item} /> : <>
                     <span className="flex flex-wrap items-center gap-x-2 text-sm">
