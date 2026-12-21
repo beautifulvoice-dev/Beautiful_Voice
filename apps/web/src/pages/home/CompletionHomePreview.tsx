@@ -132,12 +132,12 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
     if (selected === undefined) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
-      if ((event.target as HTMLElement | null)?.closest('input, textarea, select, [role="dialog"], [role="listbox"]')) return;
+      if ((event.target as HTMLElement | null)?.closest('input, textarea, select, [role="dialog"], [role="alertdialog"], [role="listbox"]')) return;
       returnToQueue();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  });
+  }, [selected, returnToQueue]);
   // 완료 카드 + S6-12 보완 카드([빈칸 채우기]·[다시 보내기]·병합 선택) + 예약·문의 카드(F01). 모르는 종류는 건너뛴다.
   const cards = state.status === 'ok'
     ? state.data.items.filter((item): item is ActionCard | HomeCard | CustomerLinkCard => !hidden.includes(item.id) && (isHomeCard(item) ? !!cardsApi

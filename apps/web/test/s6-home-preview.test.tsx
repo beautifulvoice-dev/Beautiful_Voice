@@ -317,6 +317,22 @@ it('1,000만 원을 넘는 금액은 한 번 확인한 뒤에만 수락한다', 
   expect(resolve.mock.calls[0]?.[1].walletOverride).toEqual({ instrument: 'prepaid', amount: 10_000_001 });
 });
 
+it('큰 값 확인창에서 Esc로 취소하면 확인창만 닫히고 상세와 고친 값은 남는다(#374 리뷰)', async () => {
+  render(<CompletionHomePreview api={createMockActions()} />);
+  const user = await open('고객B');
+  await user.click(screen.getByRole('button', { name: '변경' }));
+  const amount = screen.getByLabelText('차감 금액');
+  await user.clear(amount);
+  await user.type(amount, '10000001');
+  await waitFor(() => expect(button()).toBeEnabled());
+  await user.click(button());
+  await screen.findByRole('alertdialog');
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  expect(screen.getByRole('complementary', { name: /카드 상세/ })).toBeInTheDocument();
+  expect(screen.getByLabelText('차감 금액')).toHaveValue('10000001');
+});
+
 it('메뉴가 없는 예약은 "null" 없이 시각과 관리 완료만 보인다', async () => {
   render(<CompletionHomePreview api={createMockActions()} />);
   await open('고객F');
