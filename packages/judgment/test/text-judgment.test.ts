@@ -129,7 +129,7 @@ describe('글 판정 요청과 답 읽기', () => {
   it('요청에 판, 맥락, 스키마가 들어가고 지시문이 새 칸을 설명한다', () => {
     assert.equal(request.ruleVersion, TEXT_RULE_VERSION);
     assert.ok(request.user.startsWith(`ruleVersion: ${TEXT_RULE_VERSION}\n지금: `));
-    for (const word of ['refersTo', 'agreement', 'threadState', '5분 늦어요', '앞선 후보 시각을 기존 예약 target으로 옮기지 않는다', '답변 보류', '원장이 안 된다고 한 시각', '구체적 시각이 없으면 inquiry', '이 규칙이 아니다']) assert.ok(request.system.includes(word), word);
+    for (const word of ['refersTo', 'agreement', 'threadState', '5분 늦어요', '앞선 후보 시각을 기존 예약 target으로 옮기지 않는다', '답변 보류', '원장이 안 된다고 한 시각', '구체적 시각이 없으면 inquiry', '이 규칙이 아니다', 'target은 null로 두지 않는다']) assert.ok(request.system.includes(word), word);
   });
 
   it('예시의 답: 대기 카드 c1을 가리키는 등록 항목 → 서버가 실제 카드 ID로 바꾼다', () => {
