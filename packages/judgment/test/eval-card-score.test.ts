@@ -43,6 +43,12 @@ describe('카드 기준 채점', () => {
     assert.deepEqual(score('N12', two), ['cards:count(1≠2)']);
   });
 
+  it('서버가 말(whenText)을 다르게 읽어 시각 확인 카드가 되면, 모델 날짜·시각이 정답과 같아도 오답이다(#376 리뷰)', () => {
+    const same = { date: '2026-12-22', time: '11:00' };
+    assert.deepEqual(score('X14', result(action(same))), []);
+    assert.notDeepEqual(score('X14', result(action({ ...same, whenText: '다음주 수요일 오전 11시' }))), []);
+  });
+
   it('정답에 시각을 적지 않았으면 카드 시각은 보지 않는다', () => {
     assert.deepEqual(score('X03', result(action({ date: '2026-12-22', time: '14:00', refersTo: 'c1' }))), []);
   });

@@ -32,8 +32,10 @@ const identity = (base: RouteBase) => Object.fromEntries([...base.openCards, ...
 type Shape = [string, string, string, string];
 
 function shapeOf(op: CardOp, timeZone: string, want?: { date: string; time: string }): Shape {
-  const at = 'startAt' in op ? op.startAt ?? op.timeCheck?.modelStartAt ?? null : null;
-  const [date, time] = at === null ? ['-', '-'] : new Intl.DateTimeFormat('sv-SE', {
+  // 서버가 모델 시각과 다르게 읽은 카드(timeCheck)는 원장에게 '시각 확인' 카드로 간다 — 모델 시각으로 복원해 정상 카드와 같게 보지 않는다(#376 리뷰).
+  const check = 'timeCheck' in op && op.timeCheck != null;
+  const at = 'startAt' in op ? op.startAt ?? null : null;
+  const [date, time] = check ? ['시각 확인', '시각 확인'] : at === null ? ['-', '-'] : new Intl.DateTimeFormat('sv-SE', {
     timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   }).format(at).split(' ') as [string, string];
   const dated = op.op === 'create_registration' || op.op === 'update_registration' || op.op === 'create_change';
