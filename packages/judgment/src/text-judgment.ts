@@ -6,7 +6,7 @@ import { readJudgmentAnswer, type JudgmentRequest } from './call-judgment.ts';
 import { serializeContext, type ContextBundle } from './context.ts';
 
 /** 지시문 판. 지시문이나 맥락 모양을 바꾸면 올린다. 행동 기록 rule_version에 그대로 남는다. */
-export const TEXT_RULE_VERSION = 'text-2026-12-20-deferral';
+export const TEXT_RULE_VERSION = 'text-2026-12-21-visit-time';
 
 export interface TextJudgmentRequest extends JudgmentRequest {
   openItemMap: Record<string, string>;
@@ -42,6 +42,7 @@ refersTo
 규칙
 - 같은 연락 안에서 아직 잡히지 않은 시간 후보를 정정해 최종 시각으로 처음 예약하면 booking_create다. “아니”, “대신”, “다른 시간” 같은 정정 표현만으로 booking_change로 보지 않는다. 이미 확정된 예약을 옮긴다는 말이나 그 예약을 가리키는 맥락이 있을 때 booking_change로 낸다. 앞선 후보 시각을 기존 예약 target으로 옮기지 않는다.
 - "일정 좀 보고 다시 연락드릴게요", "생각해 보고 알려 드릴게요"처럼 답을 미루기만 하는 말은 거절도 취소도 아니다(답변 보류). 미루는 그 예약 이야기를 그대로 한 항목으로 낸다: kind·date·time은 그 이야기의 것, refersTo는 그 카드, agreement는 원장이 가능하다고 답했거나 시각을 제안했으면 proposed(아니면 requested), threadState는 open. 통화 받아쓰기도 같다. 같은 말에 "그날은 안 될 것 같아요"처럼 거절이 함께 있을 때만 declined다.
+- 통화 받아쓰기는 화자 표시가 없을 수 있다. 원장이 "3시 오시면 돼요", "3시에 오세요"처럼 방문 시각을 정해 주고 손님이 "네"로 받으면 예약 합의다(booking_create, agreed, threadState closed). "숫자를 잘못 찍었어", "시간을 잘못 적었어요" 같은 사과·정정이 앞에 있어도 그렇다 — 그 정정이 바로 그 시각을 알려 주는 말이다. 방문 시각을 정한 통화를 none(예약과 무관)으로 내지 않는다.
 - "5분 늦어요", "주차 되나요", "감사합니다"처럼 할 일이 없는 글은 actions를 빈 배열로 낸다. 애매하면 inquiry로 낸다.
 - 날짜·시각 후보를 여럿 말하면 후보마다 항목을 하나씩 낸다. 고르지 않았어도 그렇다(확정 여부는 서버가 정한다). key는 a1, a2처럼 짓는다.
 - 말하지 않은 값은 지어내지 말고 null로 낸다. "오후"만 말했으면 time은 null이다. 칸을 빼지 않는다.
