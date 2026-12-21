@@ -12,13 +12,13 @@ interface Case {
   openCards?: Item[]; appointments?: Item[]; expect: ExpectedText;
 }
 const suite = JSON.parse(readFileSync(new URL('../eval/texts.json', import.meta.url), 'utf8')) as {
-  now: string; cases: Case[]; pendingDecision: { id: string; tag: string; text: string }[];
+  now: string; cases: Case[];
 };
 const LOCAL = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
 
 describe('글 평가 세트 첫판', () => {
-  it('41건, id가 겹치지 않는다', () => {
-    assert.equal(suite.cases.length, 41);
+  it('45건, id가 겹치지 않는다', () => {
+    assert.equal(suite.cases.length, 45);
     assert.equal(new Set(suite.cases.map((c) => c.id)).size, suite.cases.length);
   });
 
@@ -30,10 +30,13 @@ describe('글 평가 세트 첫판', () => {
     for (const c of suite.cases.filter((x) => x.tag.includes('M10-03') && !x.openCards?.length)) assert.equal(c.expect.actions[0]?.agreement, 'proposed', c.id);
   });
 
-  it('PM 결정 대기 사례는 채점 목록(cases)에 넣지 않는다', () => {
-    assert.ok(suite.pendingDecision.some((p) => p.tag.includes('M04-01')));
-    const ids = new Set(suite.cases.map((c) => c.id));
-    for (const p of suite.pendingDecision) assert.ok(!ids.has(p.id), p.id);
+  it('D-181: 날짜와 구체적 시각이 다 있는 묻는 말은 등록, 시각이 없으면 문의로 채점한다', () => {
+    const d181 = suite.cases.filter((c) => c.tag.includes('D-181'));
+    assert.ok(d181.length >= 4);
+    for (const c of d181) {
+      const [a] = c.expect.actions;
+      assert.equal(a?.kind, a?.time ? 'booking_create' : 'inquiry', c.id);
+    }
   });
 
   it('정답의 refersTo는 그 사례에 있는 카드·예약 이름이고, 값은 계약 안에 있다', () => {

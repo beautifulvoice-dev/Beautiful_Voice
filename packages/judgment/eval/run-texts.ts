@@ -1,6 +1,6 @@
 // 글 판정 평가 세트(texts.json) 채점 — 모델 비교(설계 5-1) 확인용. 모델 키가 필요해 CI에서는 돌리지 않는다.
 // 실행: BV_LLM_BASE_URL=… BV_LLM_API_KEY=… BV_LLM_MODEL=… pnpm --filter @bv/judgment eval:texts [--runs 3] [--no-context]
-// 서버와 같은 환경 변수 이름(BV_LLM_*)을 쓴다. OpenAI 호환 /chat/completions, 온도 0.1(설계 5-1).
+// 서버와 같은 환경 변수 이름(BV_LLM_*)을 쓴다. OpenAI 호환 /chat/completions, 온도 0.1(설계 5-1), 서버(llm-client)처럼 strict 구조화 출력.
 // 구조화 출력을 못 받는 모델은 BV_LLM_STRUCTURED=0(지시문에 스키마를 붙임).
 // 공급자 오류·시간 초과(기본 25초, BV_EVAL_TIMEOUT_MS)는 한 번 다시 묻고, 그래도 실패하면 판정 오답과 따로 센다.
 // 원본 칸 채점과 함께 카드 기준 채점(card-score.ts — 원장에게 뜨는 카드가 같은지)도 낸다.
@@ -38,7 +38,7 @@ async function ask(system: string, user: string, schema: unknown): Promise<strin
     body: JSON.stringify({
       model, temperature: 0.1,
       messages: [{ role: 'system', content: structured ? system : `${system}\n\nJSON 스키마:\n${JSON.stringify(schema)}` }, { role: 'user', content: user }],
-      ...(structured ? { response_format: { type: 'json_schema', json_schema: { name: 'judgment', schema } } } : {}),
+      ...(structured ? { response_format: { type: 'json_schema', json_schema: { name: 'judgment', strict: true, schema } } } : {}),
     }),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);

@@ -1,5 +1,5 @@
 {
-  "_note": "A4 글 판정 채점용 합성 사례 첫판 20건(실제 손님·대화 아님). 지금은 모두 2026-12-17(목) 20:05 서울, 12/21(월) 휴무. 시각은 매장 현지(+09:00) 표기. 정답에 적힌 칸만 채점한다. 정답 기준은 에이전트 설계 4-4·6절과 9절. X21~X23은 12/20 통합 QA에서 본 답변 보류 오판을, X24는 12/21 실제 통화 재측정에서 본 사과·정정 뒤 시각 합의 누락을 합성 문장으로 옮긴 것(통화는 받아쓴 글을 같은 판정기에 넣는다). N11~HA2는 12/20 #363 튜닝 때 기대 결과를 먼저 고정하고 쓴 독립 합성 통화(지금 2026-12-21 12:00, 휴무 없음), Y01~Y03은 변경·취소·문의를 보강한 합성 사례. pendingDecision은 PM 결정 대기라 채점하지 않는다.",
+  "_note": "A4 글 판정 채점용 합성 사례 첫판 20건(실제 손님·대화 아님). 지금은 모두 2026-12-17(목) 20:05 서울, 12/21(월) 휴무. 시각은 매장 현지(+09:00) 표기. 정답에 적힌 칸만 채점한다. 정답 기준은 에이전트 설계 4-4·6절과 9절. X21~X23은 12/20 통합 QA에서 본 답변 보류 오판을, X24는 12/21 실제 통화 재측정에서 본 사과·정정 뒤 시각 합의 누락을 합성 문장으로 옮긴 것(통화는 받아쓴 글을 같은 판정기에 넣는다). N11~HA2는 12/20 #363 튜닝 때 기대 결과를 먼저 고정하고 쓴 독립 합성 통화(지금 2026-12-21 12:00, 휴무 없음), Y01~Y03은 변경·취소·문의를 보강한 합성 사례. D01~D04는 D-181(날짜와 구체적 시각이 다 있는 묻는 말은 등록 카드, 시각이 없으면 문의) 합성 사례.",
   "now": "2026-12-17T20:05:00+09:00",
   "timeZone": "Asia/Seoul",
   "closedDates": ["2026-12-21"],
@@ -37,10 +37,10 @@
       "knownCustomer": true, "channel": "kakao", "text": "오늘 예약돼 있는데 주차도 되나요?",
       "appointments": [{ "key": "b1", "startAt": "2026-12-17T20:30", "menuName": "수분관리" }],
       "expect": { "actions": [] } },
-    { "id": "X08", "tag": "대기 등록 카드 취소",
+    { "id": "X08", "tag": "대기 등록 카드 취소 — \"취소할게요\"는 지시문상 declined, 카드에 \"손님이 거절함\"(D-176)",
       "knownCustomer": true, "channel": "sms", "text": "죄송한데 토요일 거 취소할게요",
       "openCards": [{ "key": "c1", "kind": "booking_registration", "startAt": "2026-12-19T14:00", "menuName": "수분관리" }],
-      "expect": { "actions": [{ "kind": "booking_cancel", "refersTo": "c1", "target": { "date": "2026-12-19" } }] } },
+      "expect": { "actions": [{ "kind": "booking_cancel", "refersTo": "c1", "agreement": "declined", "target": { "date": "2026-12-19" } }] } },
     { "id": "X09", "tag": "원장 제안을 손님이 거절",
       "knownCustomer": true, "channel": "sms", "text": "아 그날은 안 될 것 같아요 다음에 다시 연락드릴게요",
       "thread": [
@@ -136,12 +136,10 @@
     {"id": "HA2", "tag": "통화 받아쓰기 · 손님 요청 뒤 원장이 확인 후 연락 — 원장 답 대기", "now": "2026-12-21T12:00:00+09:00", "closedDates": [], "knownCustomer": true, "channel": "call", "text": "손님: 이번 주 금요일 오후 5시로 예약하고 싶어요.\n원장: 확인하고 다시 연락드릴게요.", "expect": {"actions": [{"kind": "booking_create", "date": "2026-12-25", "time": "17:00", "agreement": "requested"}]}},
     {"id": "Y01", "tag": "통화 받아쓰기(화자 표시 없음) · 예정 예약 취소", "knownCustomer": true, "channel": "call", "text": "여보세요 네 합성 뷰티입니다 토요일 2시 수분관리 예약한 사람인데요 일이 생겨서 취소해야 할 것 같아요 아 네 취소해 드릴게요", "appointments": [{"key": "b1", "startAt": "2026-12-19T14:00", "menuName": "수분관리"}], "expect": {"actions": [{"kind": "booking_cancel", "refersTo": "b1", "target": {"date": "2026-12-19", "time": "14:00"}}]}},
     {"id": "Y02", "tag": "영업시간 문의 — 날짜·시각 없음", "knownCustomer": false, "channel": "kakao", "text": "저녁 늦게도 관리 받을 수 있나요? 보통 몇 시까지 하세요?", "expect": {"actions": [{"kind": "inquiry"}]}},
-    {"id": "Y03", "tag": "예정 예약 '그거'를 다른 요일 같은 시각으로", "knownCustomer": true, "channel": "sms", "text": "다음 주 화요일 3시 예약 있잖아요, 그거 수요일 같은 시간으로 바꿀 수 있을까요?", "appointments": [{"key": "b1", "startAt": "2026-12-22T15:00", "menuName": "윤곽관리"}], "expect": {"actions": [{"kind": "booking_change", "date": "2026-12-23", "time": "15:00", "refersTo": "b1", "agreement": "requested"}]}}
-  ],
-  "pendingDecision": [
-    { "id": "P01", "tag": "날짜·시각을 말한 '예약 가능해요?' — 문의인지 등록인지 PM 답 대기(M04-01, BVphaseweb#189)",
-      "knownCustomer": false, "channel": "sms", "text": "12월 22일 화 오전 11시 예약 가능해요?",
-      "current": "booking_create (X01과 같은 기준)",
-      "note": "답이 오기 전에는 채점하지 않고 동작도 바꾸지 않는다. 답이 오면 cases로 옮긴다." }
+    {"id": "Y03", "tag": "예정 예약 '그거'를 다른 요일 같은 시각으로", "knownCustomer": true, "channel": "sms", "text": "다음 주 화요일 3시 예약 있잖아요, 그거 수요일 같은 시간으로 바꿀 수 있을까요?", "appointments": [{"key": "b1", "startAt": "2026-12-22T15:00", "menuName": "윤곽관리"}], "expect": {"actions": [{"kind": "booking_change", "date": "2026-12-23", "time": "15:00", "refersTo": "b1", "agreement": "requested"}]}},
+    {"id": "D01", "tag": "날짜·구체적 시각 있는 '예약 가능해요?' — 등록 카드(D-181, 옛 P01)", "knownCustomer": false, "channel": "sms", "text": "12월 22일 화 오전 11시 예약 가능해요?", "expect": {"actions": [{"kind": "booking_create", "date": "2026-12-22", "time": "11:00", "refersTo": null, "agreement": "requested"}]}},
+    {"id": "D02", "tag": "'내일 3시 되나요?' — 등록 카드(D-181)", "knownCustomer": true, "channel": "sms", "text": "내일 3시 되나요? 수분관리 받고 싶어요", "expect": {"actions": [{"kind": "booking_create", "date": "2026-12-18", "time": "15:00", "agreement": "requested"}]}},
+    {"id": "D03", "tag": "구체적 시각 없이 '토요일 오후 시간 되나요?' — 문의(D-181, ST-M4-25)", "knownCustomer": true, "channel": "kakao", "text": "토요일 오후에 시간 되나요?", "expect": {"actions": [{"kind": "inquiry"}]}},
+    {"id": "D04", "tag": "'몇 시에 돼요?' — 문의(D-181, ST-M4-25)", "knownCustomer": false, "channel": "sms", "text": "다음 주 월요일에 윤곽관리 받고 싶은데 몇 시에 돼요?", "expect": {"actions": [{"kind": "inquiry"}]}}
   ]
 }

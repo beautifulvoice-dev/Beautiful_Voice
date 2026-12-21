@@ -146,6 +146,21 @@ describe('planRoute — 설계 6절 표', () => {
       [{ op: 'add_reference', cardId: 'card-1', note: 'declined' }]);
   });
 
+  it('예정 예약 취소에 declined가 붙어도 취소 카드를 만든다(X20) — 대기 카드·대상 없는 거절은 그대로', () => {
+    const appointments = [appt('ap-1', '2026-12-19T14:00'), appt('ap-2', '2026-12-24T12:00')];
+    const toB2 = planRoute(base({ appointments, actions: [action({ kind: 'booking_cancel', agreement: 'declined', refersTo: 'b2', refersToId: { kind: 'appointment', id: 'ap-2' } })] })).ops[0];
+    assert.deepEqual(toB2?.op === 'create_cancel' && toB2.target?.id, 'ap-2');
+    const byDate = planRoute(base({ appointments, actions: [action({ kind: 'booking_cancel', agreement: 'declined', target: { whenText: '목요일', date: '2026-12-24', time: null } })] })).ops[0];
+    assert.deepEqual(byDate?.op === 'create_cancel' && byDate.target?.id, 'ap-2');
+    // 대기 등록 카드를 가리키면 거절 표시(D-176), 예정 예약도 대기 카드도 없으면 카드 없음(전과 같음).
+    const openCards = [{ id: 'card-1', kind: 'booking_registration' as const, startAt: at('2026-12-19T14:00') }];
+    assert.deepEqual(planRoute(base({ openCards, actions: [action({ kind: 'booking_cancel', agreement: 'declined', refersTo: 'c1', refersToId: { kind: 'card', id: 'card-1' } })] })).ops,
+      [{ op: 'add_reference', cardId: 'card-1', note: 'declined' }]);
+    assert.deepEqual(planRoute(base({ actions: [action({ kind: 'booking_cancel', agreement: 'declined' })] })).ops, []);
+    // 변경·등록의 거절은 여전히 카드를 만들지 않는다.
+    assert.deepEqual(planRoute(base({ appointments, actions: [action({ kind: 'booking_change', agreement: 'declined', refersTo: 'b2', refersToId: { kind: 'appointment', id: 'ap-2' } })] })).ops, []);
+  });
+
   it('답변 보류(M10-03): 대기 등록 카드를 가리킨 proposed는 카드를 건드리지 않는다 — "손님이 거절함" 표시 없음', () => {
     const openCards = [{ id: 'card-1', kind: 'booking_registration' as const, startAt: at('2026-12-23T17:00') }];
     const plan = planRoute(base({ openCards, actions: [action({
