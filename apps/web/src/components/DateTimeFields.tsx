@@ -78,8 +78,8 @@ export function DateField({
     : undefined;
   const dateLabel = empty ? placeholder : plain ? plainDate(value) : `${toPicker(value).year}년 ${shortDate(value)}`;
   return (
-    // 예약 시트는 칸 아래로만 연다(11/22). 생년월일·휴무는 창 가운데 칸이라 아래가 모자라면 위로 뒤집는다.
-    <Popover.Root open={open} onOpenChange={setOpen} placement="bottom-start" flip={plain}>
+    // 아래로 열되 자리가 모자라면 위로 뒤집는다. 예약 시트도 같다(12/22 옵마 결정, 11/22 "아래로만"을 바꿈 — 리허설 F2).
+    <Popover.Root open={open} onOpenChange={setOpen} placement="bottom-start" flip>
       <Popover.Trigger asChild>
         <button id={id} type="button" className={fieldButton} aria-label={empty ? `${name} · 달력 열기` : `${name} ${dateLabel} · 달력 열기`} aria-describedby={describedBy}>
           {empty ? (

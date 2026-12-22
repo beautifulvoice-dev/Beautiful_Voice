@@ -863,7 +863,8 @@ function AppointmentForm({
             </label>
             <DateField
               id="entry-date"
-              popoverContainer={popoverContainer}
+              // PC에서는 화면에 바로 띄운다(차단 폼과 같다) — 창 안에 두면 위로 열릴 때 달 이름이 앱 머리띠에 가린다(리허설 F2).
+              popoverContainer={phone ? popoverContainer : undefined}
               value={date}
               onChange={(d) => {
                 touched(setDate)(d);
