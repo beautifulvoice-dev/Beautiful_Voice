@@ -12,6 +12,7 @@ import { lockShopWrites } from '../../common/shop-lock';
 import { isSourceChannel, type SourceChannel } from '../../common/source-channel';
 import { CustomerService, invalid, UUID } from '../../customers/customer.service';
 import type { DatabaseService } from '../../database.service';
+import { queueNaverConfirm } from '../../naver/naver-confirm';
 import { planBookingConfirmation } from '../../sms/booking-confirmation';
 import { queueRevertCancelSms, type RevertSmsPayload } from '../../sms/booking-revert-sms-card';
 import {
@@ -168,7 +169,10 @@ export class HomeCardAcceptService {
              -- #105 "명단 이름 그대로": 같은 고객·같은 연락처 이름은 다시 묻지 않는다(name-check.ts).
              payload = CASE WHEN $3::text IS NULL THEN payload
                             ELSE payload || jsonb_build_object('nameKept', $3::text, 'nameKeptCustomer', $4::text) END
-       WHERE shop_id = $1 AND id = $2 AND status = 'pending' RETURNING version`, [shopId, card.id, plan.keepContactName, written.customerId]);
+                       -- D-127: 네이버 확정 뒤에 보낼 문자. 실행기가 성공을 남기면 releaseHeldConfirmation이 읽는다.
+                       || coalesce($5::jsonb, '{}'::jsonb)
+       WHERE shop_id = $1 AND id = $2 AND status = 'pending' RETURNING version`, [shopId, card.id, plan.keepContactName, written.customerId,
+      written.smsHeld ? JSON.stringify({ heldConfirmation: { omitCustomerName: plan.nameCleared } }) : null]);
     if (!settled) throw invalidTransition();
     const timeZone = await shopTimeZone(client, shopId);
     const judged = classifyCardAcceptance(seen, body.changes, {
@@ -301,13 +305,21 @@ export class HomeCardAcceptService {
     if (written.menuCheck && written.menuText && plan.menuId !== null) await learnMenuAlias(client, shopId, plan.menuId, written.menuText);
     // 다녀간 예약은 기록으로만 남기고 문자를 보내지 않는다(AC-AGT-23) — 스위치와 상관없이 turned_off.
     const pastVisit = (card.payload as { pastVisit?: boolean }).pastVisit === true;
+    // 네이버 예약 요청이면 네이버에서도 확정한다(ST-M9-11). 확정 문자는 그 확정이 성공한 뒤에 잡는다(D-127) — 여기서는 보낼 수 있는지만 본다.
+    const naverQueued = !pastVisit && await queueNaverConfirm(client, shopId, {
+      cardId: card.id, contactId: card.contactId, appointmentId: saved.id, appointmentVersion: saved.version, startAt: plan.startAt,
+    });
+    if (naverQueued) await client.query('SAVEPOINT naver_sms_hold');
     const confirmationSms = await planBookingConfirmation(client, shopId, saved.id, {
       send: plan.sendConfirmation && !pastVisit, omitCustomerName: plan.nameCleared,
     });
+    // ASSUMPTION: 응답은 "보낼 예정"(willSend) 그대로다. "네이버 확정 뒤 발송" 표시는 계약에 칸이 생기면 넣는다.
+    const smsHeld = naverQueued && confirmationSms.willSend;
+    if (smsHeld) await client.query('ROLLBACK TO SAVEPOINT naver_sms_hold');
     return {
       appointmentId: saved.id, appointmentVersion: saved.version, customerId: customer.id,
       startAt: new Date(saved.startAt).toISOString(), durationMin,
-      warnings: saved.warnings.filter(isSlotWarning), confirmationSms,
+      warnings: saved.warnings.filter(isSlotWarning), confirmationSms, smsHeld,
       customer: { id: customer.id, name: customer.name, phone: customer.phone, action },
     };
   }
