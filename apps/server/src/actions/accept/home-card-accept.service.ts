@@ -13,7 +13,7 @@ import { isSourceChannel, type SourceChannel } from '../../common/source-channel
 import { CustomerService, invalid, UUID } from '../../customers/customer.service';
 import type { DatabaseService } from '../../database.service';
 import { queueNaverConfirm } from '../../naver/naver-confirm';
-import { confirmHeldSms, createTimeMismatchCard, type NaverFollowUpPayload } from '../../naver/naver-follow-up';
+import { APPLY_FAILED, confirmHeldSms, createNaverFollowUpCard, TIME_MISMATCH, type NaverFollowUpPayload } from '../../naver/naver-follow-up';
 import { planBookingConfirmation } from '../../sms/booking-confirmation';
 import { queueRevertCancelSms, type RevertSmsPayload } from '../../sms/booking-revert-sms-card';
 import {
@@ -308,16 +308,17 @@ export class HomeCardAcceptService {
     // ASSUMPTION: 응답은 "보낼 예정"(willSend) 그대로다. "네이버 확정 뒤 발송" 표시는 계약에 칸이 생기면 넣는다.
     const smsHeld = naver?.result === 'queued' && confirmationSms.willSend;
     if (smsHeld) await client.query('ROLLBACK TO SAVEPOINT naver_sms_hold');
-    if (naver?.result === 'time_changed') {
-      // D-186: 시각을 고친 수락은 네이버가 확정하지 않으니 문자를 잡지 않고(건너뜀 기록도 되돌린다) 후속 조치 카드에 보류한다.
-      // [네이버에서 확정했어요] 때 번호·수신 거부·시각을 다시 판정하므로 원장의 끄기만 카드에 남긴다.
+    if (naver && naver.result !== 'queued') {
+      // D-186·D-179: 시각을 고쳤거나 처리할 실행기가 없으면 네이버가 확정하지 않으니 문자를 잡지 않고(건너뜀 기록도 되돌린다)
+      // 후속 조치 카드에 보류한다. [네이버에서 확정했어요] 때 번호·수신 거부·시각을 다시 판정하므로 원장의 끄기만 카드에 남긴다.
       await client.query('ROLLBACK TO SAVEPOINT naver_sms_hold');
-      await createTimeMismatchCard(client, shopId, {
-        sourceCardId: card.id, appointmentId: saved.id, customerId: customer.id, requestedStartAt: naver.requestedStartAt,
+      const reason = naver.result === 'time_changed' ? TIME_MISMATCH : APPLY_FAILED;
+      await createNaverFollowUpCard(client, shopId, {
+        reason, sourceCardId: card.id, appointmentId: saved.id, customerId: customer.id, requestedStartAt: naver.requestedStartAt,
         send: plan.sendConfirmation, omitCustomerName: plan.nameCleared,
       });
       // 미리 보기·수락 응답도 "지금은 안 보냄"으로 알린다. 끈 경우는 turned_off 그대로.
-      if (plan.sendConfirmation) confirmationSms = { willSend: false, reason: 'naver_time_mismatch', scheduledAt: null };
+      if (plan.sendConfirmation) confirmationSms = { willSend: false, reason, scheduledAt: null };
     }
     return {
       appointmentId: saved.id, appointmentVersion: saved.version, customerId: customer.id,

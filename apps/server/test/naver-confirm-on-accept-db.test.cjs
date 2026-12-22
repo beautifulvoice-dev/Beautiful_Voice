@@ -20,8 +20,7 @@ const admin = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL 
 const db = new DatabaseService();
 const service = new HomeCardAcceptService(new AppointmentM1Service(), new CustomerService(new CustomerSmsSync()));
 const on = randomUUID(); // 가상 화면에 연결된 매장
-const off = randomUUID(); // 네이버 연결이 없는 매장
-const shops = [on, off];
+const shops = [on];
 let day = 3;
 
 before(async () => {
@@ -155,21 +154,7 @@ test('확정 작업을 넣지 않는 경우는 지금처럼 문자를 바로 잡
     assert.deepEqual(await jobs(on, result.appointmentId), []);
     assert.equal((await sms(result.appointmentId)).length, 1);
   });
-  await t.test('네이버 연결이 없는 매장(실제 매장, D-180)', async () => {
-    const result = await accept(await card({ shop: off }));
-    assert.deepEqual(await jobs(off, result.appointmentId), []);
-    assert.equal((await sms(result.appointmentId)).length, 1);
-  });
-  await t.test('live 매장 — 처리할 실행기가 아직 없다', async () => {
-    await admin.query("UPDATE crm.naver_connection SET write_mode = 'live' WHERE shop_id = $1", [on]);
-    try {
-      const result = await accept(await card());
-      assert.deepEqual(await jobs(on, result.appointmentId), []);
-      assert.equal((await sms(result.appointmentId)).length, 1);
-    } finally {
-      await admin.query("UPDATE crm.naver_connection SET write_mode = 'test_account' WHERE shop_id = $1", [on]);
-    }
-  });
+  // 연결 없음·쓰기 꺼짐·live 매장은 naver-apply-failed-db.test.cjs(D-179).
   await t.test('원장이 시각을 고쳐 수락', async () => {
     const c = await card();
     const result = await accept(c, { startAt: new Date(Date.parse(c.startAt) + 2 * 3_600_000).toISOString() });
