@@ -56,6 +56,13 @@ export function naverKeySecretFromEnv(env: NodeJS.ProcessEnv = process.env): Buf
   return Buffer.alloc(32, 7);
 }
 
+/**
+ * 알림 속 이름과 같은 예약(매장은 $1). 손님을 정하기 전이면 guest_name, 카드 수락·손님 연결 뒤에는 고객 이름을 본다.
+ * 취소·변경 대상 찾기가 서로 어긋나지 않게 조건을 여기 한곳에 둔다(#383 리뷰).
+ */
+const sameName = (name: '$2' | '$4') => `(guest_name = ${name}::text
+  OR customer_id IN (SELECT c.id FROM crm.customer c WHERE c.shop_id = $1 AND c.name = ${name}::text))`;
+
 export class NaverWorker {
   private readonly appointments = new AppointmentM1Service();
   /** 이번 처리에서 판정 사건을 이미 남긴 연락. 처리를 시작할 때 비운다(트랜잭션이 되돌려지면 사건도 없다). */
@@ -174,8 +181,7 @@ export class NaverWorker {
     const { rows } = await client.query<{ id: string; version: number }>(`
       SELECT id, version FROM crm.appointment
        WHERE shop_id = $1 AND created_source = 'naver' AND status = 'scheduled' AND start_at = $2
-         AND (($3::bytea IS NOT NULL AND naver_booking_key = $3) OR ($4::text IS NOT NULL AND guest_name = $4)
-              OR ($4::text IS NOT NULL AND customer_id IN (SELECT c.id FROM crm.customer c WHERE c.shop_id = $1 AND c.name = $4)))
+         AND (($3::bytea IS NOT NULL AND naver_booking_key = $3) OR ${sameName('$4')})
        ORDER BY id LIMIT 2`, [shopId, slot.startAt, key, slot.name]);
     if (rows.length === 1) {
       await this.appointments.cancelFromNaver(client, shopId, rows[0]!.id, rows[0]!.version);
@@ -203,7 +209,7 @@ export class NaverWorker {
     const { rows } = await client.query<{ appointmentId: string; version: number; startAt: Date; durationMin: number; status: string; menuId: string | null }>(`
       SELECT id AS "appointmentId", version, start_at AS "startAt", duration_min AS "durationMin", status, menu_id AS "menuId"
         FROM crm.appointment
-       WHERE shop_id = $1 AND created_source = 'naver' AND status = 'scheduled' AND guest_name = $2
+       WHERE shop_id = $1 AND created_source = 'naver' AND status = 'scheduled' AND ${sameName('$2')}
          AND (CASE WHEN $3 THEN start_at = $4 ELSE start_at >= clock_timestamp() END)
        ORDER BY start_at, id LIMIT 5`, [shopId, slot.name, sameStart, slot.startAt]);
     return rows.map((r) => ({ ...r, startAt: r.startAt.toISOString() }));
