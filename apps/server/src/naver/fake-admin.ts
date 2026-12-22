@@ -2,7 +2,8 @@ import { createServer, type Server } from 'node:http';
 
 // 시험용 가상 네이버 관리 화면(정본 ST-M9-33: 실제 로그인이 안 되면 네이버 쓰기는 시험용 화면에서 보인다).
 // 실행기 절차 판 fake-1과 같은 글자·모양이다. 상태는 메모리에만 있고, 손님 정보 없이 합성 예약 번호·시각만 다룬다.
-// 실제 네이버와 무관하다. 실행기 프로세스 안에서 127.0.0.1에만 연다(BV_NAVER_FAKE_ADMIN=1).
+// 실제 네이버와 무관하다. 실행기 프로세스 안에서 기본은 127.0.0.1에만 연다(BV_NAVER_FAKE_ADMIN=1).
+// 시연 때는 읽기 전용 보기 화면(/view)만 Caddy가 로그인한 원장에게 보여 준다(deploy/Caddyfile /api/demo/naver).
 
 interface Booking { ref: string; day: string; time: string; status: '확정대기' | '확정' | '취소' }
 
@@ -46,7 +47,31 @@ function schedulePage(state: FakeAdmin, day: string): string {
     fetch('/api/press?' + new URLSearchParams({ date: '${day}', time: b.dataset.t }), { method: 'POST' }).then(() => location.reload()));</script></body>`;
 }
 
-export function startFakeAdmin(port = 0): Promise<FakeAdmin> {
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date());
+const shift = (day: string, days: number) => new Date(Date.parse(`${day}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+
+/** 시연용 보기 화면(읽기 전용, 2초마다 새로 고침). 실행기는 이 화면을 쓰지 않는다. 누를 버튼이 없고 링크는 날짜 옮기기뿐이다. */
+function viewPage(state: FakeAdmin, day: string): string {
+  const bookings = state.bookings.filter((b) => b.day === day).sort((a, b) => a.time.localeCompare(b.time))
+    .map((b) => `<tr><td>${b.time}</td><td>${esc(b.ref)}</td><td class="${b.status === '확정' ? 'ok' : b.status === '취소' ? 'off' : 'wait'}">${b.status}</td></tr>`).join('');
+  const slots: string[] = [];
+  for (let m = 9 * 60; m < 22 * 60; m += 30) {
+    const time = `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+    const blocked = state.blocked.has(`${day} ${time}`);
+    slots.push(`<li class="${blocked ? 'blocked' : ''}"><b>${time}</b> ${blocked ? '예약 불가' : '예약 가능'}</li>`);
+  }
+  return `<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="refresh" content="2">
+  <title>가상 예약 화면 ${day}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:760px;margin:24px auto;padding:0 16px;color:#1f2328}
+  .note{background:#fff4d6;border-radius:8px;padding:8px 12px}nav{display:flex;gap:16px;align-items:center;margin:16px 0}nav b{font-size:20px}
+  table{border-collapse:collapse;width:100%}td{border-bottom:1px solid #ddd;padding:6px}ul{list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+  li{border:1px solid #ddd;border-radius:8px;padding:8px 10px}li.blocked{background:#ffe1df;border-color:#e5534b;color:#8f1d17}.ok{color:#116329}.wait{color:#8a5a00}.off{color:#6b7280}</style>
+  <p class="note">시연용 가상 화면이에요. 실제 네이버가 아니에요.</p>
+  <nav><a href="?date=${shift(day, -1)}">이전 날</a><b>${day}</b><a href="?date=${shift(day, 1)}">다음 날</a></nav>
+  <h2>예약</h2>${bookings ? `<table>${bookings}</table>` : '<p>예약이 없어요.</p>'}<h2>예약 시간</h2><ul>${slots.join('')}</ul></html>`;
+}
+
+/** host는 시연 때만 넓힌다(컨테이너 안 Caddy가 /view를 읽게). 기본은 이 프로세스 안에서만 열린다. */
+export function startFakeAdmin(port = 0, host = '127.0.0.1'): Promise<FakeAdmin> {
   const state = { bookings: [], blocked: new Set<string>() } as unknown as FakeAdmin;
   state.server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://fake');
@@ -56,6 +81,9 @@ export function startFakeAdmin(port = 0): Promise<FakeAdmin> {
     const day = q('date');
     if (req.method === 'GET' && url.pathname === '/bookings' && DAY.test(day)) return send(200, bookingsPage(state, day));
     if (req.method === 'GET' && url.pathname === '/schedule' && DAY.test(day)) return send(200, schedulePage(state, day));
+    if (req.method === 'GET' && url.pathname === '/view') {
+      return send(200, viewPage(state, DAY.test(day) && Number.isFinite(Date.parse(day)) ? day : today()));
+    }
     if (req.method === 'GET' && url.pathname === '/state') {
       return send(200, JSON.stringify({ bookings: state.bookings, blocked: [...state.blocked].sort() }), 'application/json');
     }
@@ -81,7 +109,7 @@ export function startFakeAdmin(port = 0): Promise<FakeAdmin> {
       default: return send(404, '');
     }
   });
-  return new Promise((resolve) => state.server.listen(port, '127.0.0.1', () => {
+  return new Promise((resolve) => state.server.listen(port, host, () => {
     const address = state.server.address();
     state.url = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : port}`;
     resolve(state);
