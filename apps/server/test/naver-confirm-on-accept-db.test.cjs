@@ -11,7 +11,7 @@ const { CustomerService } = require('../dist/customers/customer.service.js');
 const { CustomerSmsSync } = require('../dist/customers/customer-sms-sync.js');
 const { createHomeCard } = require('../dist/actions/home-cards.js');
 const { HomeCardAcceptService } = require('../dist/actions/accept/home-card-accept.service.js');
-const { releaseHeldConfirmation } = require('../dist/naver/naver-confirm.js');
+const { releaseHeldConfirmations } = require('../dist/naver/naver-confirm.js');
 const { startFakeAdmin } = require('../dist/naver/fake-admin.js');
 const { runNaverOnce } = require('../dist/naver/naver-runner.js');
 
@@ -71,6 +71,15 @@ const finish = (job, status) => admin.query(status === 'succeeded'
   : "UPDATE crm.naver_job SET status = 'failed', reason_code = 'target_not_found', finished_at = now() WHERE id = $1", [job.id])
   .then(() => status === 'succeeded' && admin.query("UPDATE crm.naver_job SET status = 'succeeded', result_code = 'applied', lease_until = NULL, finished_at = now() WHERE id = $1", [job.id]));
 
+/** 실행기가 쓰는 두 역할: 매장 범위는 bv_app, 훑기는 bv_system. */
+const both = {
+  withShop: (shop, run) => db.withShop(shop, run),
+  async withSystem(run) {
+    await admin.query('BEGIN');
+    try { await admin.query('SET LOCAL ROLE bv_system'); const r = await run(admin); await admin.query('COMMIT'); return r; } catch (e) { await admin.query('ROLLBACK'); throw e; }
+  },
+};
+
 test('요청 카드 수락: 확정 작업 하나, 문자는 네이버 확정이 성공한 뒤 한 통', async () => {
   const c = await card();
   const result = await accept(c);
@@ -80,11 +89,11 @@ test('요청 카드 수락: 확정 작업 하나, 문자는 네이버 확정이 
   assert.deepEqual([job.kind, job.status, job.naver_booking_ref, job.source_card_id, job.slot_start_at.toISOString()], ['confirm_request', 'queued', 'SYN-1001', c.id, c.startAt]);
   assert.equal(job.deadline_at.getTime() - c.occurredAt.getTime(), 4 * 60_000);
   assert.deepEqual(await sms(result.appointmentId), [], '확정 전에는 문자가 없다');
-  await releaseHeldConfirmation(db, on, job.id);
+  await releaseHeldConfirmations(both);
   assert.deepEqual(await sms(result.appointmentId), [], '작업이 끝나기 전에는 불러도 보내지 않는다');
   await finish(job, 'succeeded');
-  await releaseHeldConfirmation(db, on, job.id);
-  await releaseHeldConfirmation(db, on, job.id);
+  await releaseHeldConfirmations(both);
+  await releaseHeldConfirmations(both);
   assert.equal((await sms(result.appointmentId)).length, 1);
 });
 
@@ -92,18 +101,44 @@ test('네이버 확정이 실패하면 문자는 나가지 않는다(D-127)', as
   const result = await accept(await card());
   const [job] = await jobs(on, result.appointmentId);
   await finish(job, 'failed');
-  await releaseHeldConfirmation(db, on, job.id);
+  await releaseHeldConfirmations(both);
   assert.deepEqual(await sms(result.appointmentId), []);
 });
 
-test('확정 전에 예약이 취소됐으면 성공해도 문자를 잡지 않는다. 다른 매장으로는 풀 수 없다', async () => {
+test('문자를 잡다가 한 번 실패해도(DB 끊김·재시작) 다음 차례에 한 통 잡는다(#386 리뷰)', async (t) => {
   const result = await accept(await card());
   const [job] = await jobs(on, result.appointmentId);
   await finish(job, 'succeeded');
-  await releaseHeldConfirmation(db, off, job.id);
+  t.mock.method(console, 'error', () => {});
+  // 문자를 넣은 뒤 커밋 전에 끊긴 경우: 문자도 표시 지우기도 되돌려진다.
+  const broken = { ...both, withShop: (shop, run) => db.withShop(shop, async (client) => {
+    const value = await run(client);
+    if (value === undefined) throw new Error('합성 끊김');
+    return value;
+  }) };
+  assert.equal(await releaseHeldConfirmations(broken), 1);
   assert.deepEqual(await sms(result.appointmentId), []);
+  assert.equal(await releaseHeldConfirmations(both), 0);
+  assert.equal((await sms(result.appointmentId)).length, 1);
+  const { rows: [{ held }] } = await admin.query("SELECT payload ? 'heldConfirmation' AS held FROM crm.action_cards WHERE id = $1", [job.source_card_id]);
+  assert.equal(held, false);
+});
+
+test('하루가 지난 확정은 뒤늦게 문자를 보내지 않는다', async () => {
+  const result = await accept(await card());
+  const [job] = await jobs(on, result.appointmentId);
+  await finish(job, 'succeeded');
+  await admin.query("UPDATE crm.naver_job SET finished_at = now() - interval '25 hours' WHERE id = $1", [job.id]);
+  await releaseHeldConfirmations(both);
+  assert.deepEqual(await sms(result.appointmentId), []);
+});
+
+test('확정 전에 예약이 취소됐으면 성공해도 문자를 잡지 않는다', async () => {
+  const result = await accept(await card());
+  const [job] = await jobs(on, result.appointmentId);
+  await finish(job, 'succeeded');
   await admin.query("UPDATE crm.appointment SET status = 'cancelled' WHERE id = $1", [result.appointmentId]);
-  await releaseHeldConfirmation(db, on, job.id);
+  await releaseHeldConfirmations(both);
   assert.deepEqual(await sms(result.appointmentId), []);
 });
 
@@ -159,17 +194,14 @@ test('끝까지: 수락 → 실행기가 가상 화면에서 확정 → 확정 �
   try {
     await fetch(`${fake.url}/api/request?ref=SYN-1001&date=${kst.slice(0, 10)}&time=15:00`, { method: 'POST' });
     const result = await accept(c);
-    const system = { async withSystem(run) {
-      await admin.query('BEGIN');
-      try { await admin.query('SET LOCAL ROLE bv_system'); const r = await run(admin); await admin.query('COMMIT'); return r; } catch (e) { await admin.query('ROLLBACK'); throw e; }
-    } };
     const port = { async openPage() { const context = await browser.newContext(); return { page: await context.newPage(), close: () => context.close() }; } };
     const status = async () => (await jobs(on, result.appointmentId))[0].status;
     for (let i = 0; i < 10 && await status() === 'queued'; i += 1) {
-      await runNaverOnce(system, port, { adminBaseUrl: fake.url, onConfirmed: (job) => releaseHeldConfirmation(db, job.shopId, job.id) });
+      await runNaverOnce(both, port, { adminBaseUrl: fake.url });
     }
     assert.equal(await status(), 'succeeded');
     assert.equal(fake.bookings[0].status, '확정');
+    await releaseHeldConfirmations(both);
     assert.equal((await sms(result.appointmentId)).length, 1);
   } finally {
     await browser.close();

@@ -15,8 +15,6 @@ export interface NaverRunnerConfig extends ClaimOptions {
   adminBaseUrl: string;
   /** ASSUMPTION: 매장 시간대는 아직 모두 서울이다. 매장 시간대를 bv_system에 열면 작업에서 읽는다. */
   timeZone?: string;
-  /** 요청 확정이 성공한 뒤 부른다(보류한 확정 문자, D-127). 실패해도 작업 결과는 그대로다. */
-  onConfirmed?: (job: ClaimedNaverJob) => Promise<void>;
 }
 
 export async function runNaverOnce(
@@ -32,13 +30,7 @@ export async function runNaverOnce(
     const { outcome, info } = await runRecipe({
       page: session.page, job, adminBaseUrl: config.adminBaseUrl, timeZone: config.timeZone ?? 'Asia/Seoul', previousHeld,
     });
-    const finished = await finishNaverJob(db, job, outcome, info);
-    if (finished === 'succeeded' && job.kind === 'confirm_request') {
-      await config.onConfirmed?.(job).catch((error: unknown) => {
-        console.error('naver confirmation sms failed', error instanceof Error ? error.name : 'unknown');
-      });
-    }
-    return finished;
+    return await finishNaverJob(db, job, outcome, info);
   } catch {
     return finishNaverJob(db, job, { status: 'failed', reason: 'runner_error', retryable: true });
   } finally {

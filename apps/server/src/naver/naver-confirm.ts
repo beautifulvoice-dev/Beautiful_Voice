@@ -9,7 +9,7 @@ import { planBookingConfirmation } from '../sms/booking-confirmation';
 // - 네이버가 이미 확정한 알림에서 만든 카드는 넣지 않는다(3-3-R1). 요청인지는 카드를 만든 알림을 같은 규칙으로 다시 읽어 안다.
 // - 실행기가 다루는 시험 계정(test_account) 매장만 넣는다. 연결이 없거나 off·live면 처리할 실행기가 없어 문자만 보류되므로 넣지 않는다(D-180).
 //   live를 여는 날 naver-runner.main.ts의 writeModes와 함께 넓힌다.
-// - 확정 문자는 네이버 확정이 성공한 뒤에 잡는다(D-127). 실행기가 성공을 남긴 다음 releaseHeldConfirmation을 부른다.
+// - 확정 문자는 네이버 확정이 성공한 뒤에 잡는다(D-127). 실행기가 releaseHeldConfirmations로 푼다.
 // ASSUMPTION: 확정에 실패하면 문자는 보류된 채이고 작업 줄(failed·blocked)만 남는다. "네이버 반영 실패" 후속 조치 카드(D-178)는 다음 PR.
 
 const DEADLINE_MS = 4 * 60_000;
@@ -44,17 +44,51 @@ export async function queueNaverConfirm(client: PoolClient, shopId: string, inpu
   return rowCount === 1;
 }
 
-/** 요청 확정이 성공한 작업의 보류 문자를 대기 줄에 넣는다. 두 번 불러도 한 통이다(등록 확정 문자는 예약마다 하나). */
-export async function releaseHeldConfirmation(db: Pick<DatabaseService, 'withShop'>, shopId: string, jobId: string): Promise<void> {
+/** 이보다 오래된 확정은 뒤늦게 문자를 보내지 않는다(#386 리뷰). */
+const RELEASE_WITHIN = '1 day';
+
+/**
+ * 네이버 확정이 성공했는데 아직 풀지 않은 보류 문자를 모두 대기 줄에 넣는다. 실행기가 성공 직후와 30초마다 부른다.
+ * 성공을 남긴 뒤 문자를 잡다가 실패하거나 실행기가 꺼져도, 카드의 heldConfirmation이 남아 있으니 다음에 다시 한다.
+ * 한 건의 실패가 다른 건을 막지 않는다. 실패한 건수를 돌려준다.
+ */
+export async function releaseHeldConfirmations(db: Pick<DatabaseService, 'withShop' | 'withSystem'>): Promise<number> {
+  const shops = await db.withSystem(async (client) => (await client.query<{ id: string }>(
+    "SELECT shop_id AS id FROM crm.naver_connection WHERE status = 'connected' AND write_mode = 'test_account' ORDER BY shop_id")).rows);
+  let failed = 0;
+  for (const shop of shops) {
+    // 매장 쓰기 잠금은 풀 것이 있을 때만 잡는다.
+    const jobs = await db.withShop(shop.id, async (client) => (await client.query<{ id: string }>(`
+      SELECT j.id FROM crm.naver_job j JOIN crm.action_cards c ON c.shop_id = j.shop_id AND c.id = j.source_card_id
+       WHERE j.shop_id = $1 AND j.kind = 'confirm_request' AND j.status = 'succeeded'
+         AND j.finished_at > clock_timestamp() - interval '${RELEASE_WITHIN}' AND c.payload ? 'heldConfirmation'
+       ORDER BY j.finished_at, j.id`, [shop.id])).rows);
+    for (const job of jobs) {
+      try {
+        await release(db, shop.id, job.id);
+      } catch (error) {
+        failed += 1;
+        console.error('naver confirmation sms failed', error instanceof Error ? error.name : 'unknown');
+      }
+    }
+  }
+  return failed;
+}
+
+/** 문자를 잡고 카드의 보류 표시를 지운다 — 한 트랜잭션이라 문자 없이 표시만 사라지지 않는다. 두 번 불러도 한 통이다. */
+async function release(db: Pick<DatabaseService, 'withShop'>, shopId: string, jobId: string): Promise<void> {
   await db.withShop(shopId, async (client) => {
     await lockShopWrites(client, shopId);
-    const { rows: [held] } = await client.query<{ appointmentId: string; omitCustomerName: boolean }>(`
-      SELECT a.id AS "appointmentId", coalesce((c.payload->'heldConfirmation'->>'omitCustomerName')::boolean, false) AS "omitCustomerName"
+    const { rows: [held] } = await client.query<{ cardId: string; appointmentId: string; scheduled: boolean; omitCustomerName: boolean }>(`
+      SELECT c.id AS "cardId", a.id AS "appointmentId", a.status = 'scheduled' AS scheduled,
+             coalesce((c.payload->'heldConfirmation'->>'omitCustomerName')::boolean, false) AS "omitCustomerName"
         FROM crm.naver_job j
         JOIN crm.action_cards c ON c.shop_id = j.shop_id AND c.id = j.source_card_id
         JOIN crm.appointment a ON a.shop_id = j.shop_id AND a.id = j.target_id
-       WHERE j.shop_id = $1 AND j.id = $2 AND j.kind = 'confirm_request' AND j.status = 'succeeded'
-         AND c.payload ? 'heldConfirmation' AND a.status = 'scheduled'`, [shopId, jobId]);
-    if (held) await planBookingConfirmation(client, shopId, held.appointmentId, { send: true, omitCustomerName: held.omitCustomerName });
+       WHERE j.shop_id = $1 AND j.id = $2 AND j.status = 'succeeded' AND c.payload ? 'heldConfirmation'`, [shopId, jobId]);
+    if (!held) return;
+    // 그 사이 취소한 예약이면 문자 없이 표시만 지운다.
+    if (held.scheduled) await planBookingConfirmation(client, shopId, held.appointmentId, { send: true, omitCustomerName: held.omitCustomerName });
+    await client.query("UPDATE crm.action_cards SET payload = payload - 'heldConfirmation' WHERE shop_id = $1 AND id = $2", [shopId, held.cardId]);
   });
 }

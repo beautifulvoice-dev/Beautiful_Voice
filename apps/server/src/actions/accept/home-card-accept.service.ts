@@ -169,7 +169,7 @@ export class HomeCardAcceptService {
              -- #105 "명단 이름 그대로": 같은 고객·같은 연락처 이름은 다시 묻지 않는다(name-check.ts).
              payload = CASE WHEN $3::text IS NULL THEN payload
                             ELSE payload || jsonb_build_object('nameKept', $3::text, 'nameKeptCustomer', $4::text) END
-                       -- D-127: 네이버 확정 뒤에 보낼 문자. 실행기가 성공을 남기면 releaseHeldConfirmation이 읽는다.
+                       -- D-127: 네이버 확정 뒤에 보낼 문자. 실행기가 성공을 남기면 releaseHeldConfirmations가 읽는다.
                        || coalesce($5::jsonb, '{}'::jsonb)
        WHERE shop_id = $1 AND id = $2 AND status = 'pending' RETURNING version`, [shopId, card.id, plan.keepContactName, written.customerId,
       written.smsHeld ? JSON.stringify({ heldConfirmation: { omitCustomerName: plan.nameCleared } }) : null]);
