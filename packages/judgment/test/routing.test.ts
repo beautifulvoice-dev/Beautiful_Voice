@@ -21,12 +21,38 @@ describe('readWhen — 서버가 날짜 다시 읽기', () => {
     ['1/3 10:30', '2027-01-03', '10:30'],
     ['20일 4시', '2026-12-20', '16:00'],
     ['15일', '2027-01-15', null],
+    // 날짜 숫자와 요일을 함께 말함 — 맞으면 가까운 요일이 아니라 숫자의 날
+    ['29일 화요일 5시 반', '2026-12-29', '17:30'],
+    ['화요일 29일 5시 반', '2026-12-29', '17:30'],
+    ['29일 날 5시 반에 화요일', '2026-12-29', '17:30'],
+    ['27일 일요일', '2026-12-27', null],
+    ['24일 목요일 2시', '2026-12-24', '14:00'],
+    ['5일 화요일 2시', '2027-01-05', '14:00'],
     ['3일 뒤 오전 10시', '2026-12-20', '10:00'],
+    // 쌍점으로 쓴 시각도 "시"와 같은 규칙 — 0을 붙이면 24시간 표기
+    ['20일 4:30', '2026-12-20', '16:30'],
+    ['20일 오후 4:30', '2026-12-20', '16:30'],
+    ['내일 새벽 4:30', '2026-12-18', '04:30'],
+    ['내일 04:30', '2026-12-18', '04:30'],
+    ['내일 0:30', '2026-12-18', '00:30'],
+    ['내일 16:30', '2026-12-18', '16:30'],
+    ['내일 8:30', '2026-12-18', '08:30'],
+    // 달력에 없는 날
+    ['2월 30일 2시', null, '14:00'],
     ['아무 때나', null, null],
   ];
   for (const [text, date, time] of cases) {
     it(`${text} → ${date} ${time}`, () => assert.deepEqual(readWhen(text, NOW, TZ), { date, time }));
   }
+  it('일요일에 말한 "이번주 화요일"은 다가오는 화요일, 평일에 말하면 그 주 그대로', () => {
+    const sunday = at('2026-12-20T12:00');
+    assert.equal(readWhen('이번주 화요일 7시', sunday, TZ).date, '2026-12-22');
+    assert.equal(readWhen('이번주 일요일', sunday, TZ).date, '2026-12-20');
+    assert.equal(readWhen('이번주 화요일', NOW, TZ).date, '2026-12-15');
+  });
+  it('다음 달에 없는 날은 다음 달 초로 넘기지 않는다', () => {
+    assert.equal(readWhen('30일', at('2027-01-31T12:00'), TZ).date, null);
+  });
   it('현지 시각 ↔ UTC', () => {
     assert.equal(fromLocal('2026-12-19', '14:00', TZ).toISOString(), '2026-12-19T05:00:00.000Z');
     assert.equal(fromLocal('2026-07-01', '09:00', 'America/New_York').toISOString(), '2026-07-01T13:00:00.000Z');
@@ -39,6 +65,14 @@ describe('readCardWhen — 모델 값과 견주기', () => {
       { startAt: at('2026-12-19T14:00'), timeCheck: null });
     assert.deepEqual(readCardWhen({ whenText: '다음주 화요일 3시', date: '2026-12-15', time: '15:00' }, { receivedAt: NOW, timeZone: TZ }),
       { startAt: null, timeCheck: { ruleStartAt: at('2026-12-22T15:00'), modelStartAt: at('2026-12-15T15:00') } });
+  });
+  it('날짜 숫자와 요일이 맞으면 확인 없이 그 시각, 어긋나면 timeCheck', () => {
+    const read = (whenText: string) => readCardWhen({ whenText, date: '2026-12-29', time: '17:30' }, { receivedAt: NOW, timeZone: TZ });
+    assert.deepEqual(read('29일 화요일 5시 반'), { startAt: at('2026-12-29T17:30'), timeCheck: null });
+    assert.deepEqual(read('29일 월요일 5시 반'),
+      { startAt: null, timeCheck: { ruleStartAt: at('2026-12-21T17:30'), modelStartAt: at('2026-12-29T17:30') } });
+    // 받은 날과 같은 요일(목)이어도 어긋남을 놓치지 않는다
+    assert.deepEqual(read('29일 목요일 5시 반').timeCheck?.ruleStartAt, at('2026-12-24T17:30'));
   });
   it('규칙이 못 읽으면 모델 값 그대로, 날짜만 있으면 시각 없음', () => {
     assert.deepEqual(readCardWhen({ whenText: '그때 그 시간', date: '2026-12-19', time: '14:00' }, { receivedAt: NOW, timeZone: TZ }).startAt, at('2026-12-19T14:00'));
