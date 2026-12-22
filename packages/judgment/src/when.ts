@@ -104,8 +104,8 @@ function realDate(date: string): string | null {
 
 function readTime(text: string): string | null {
   const clock = new RegExp(`(${HALF_DAY})?\\s*(?<!\\d)([01]?\\d|2[0-3]):([0-5]\\d)(?!\\d)`).exec(text);
-  // "04:30"처럼 0을 붙여 쓴 시각은 24시간 표기다.
-  if (clock) return clock[1] === undefined && clock[2]!.startsWith('0') ? `${clock[2]}:${clock[3]}` : toClock(clock[1], Number(clock[2]), Number(clock[3]));
+  // "04:30"·"0:30"처럼 0으로 시작하는 시각은 24시간 표기다.
+  if (clock) return clock[1] === undefined && clock[2]!.startsWith('0') ? `${clock[2]!.padStart(2, '0')}:${clock[3]}` : toClock(clock[1], Number(clock[2]), Number(clock[3]));
   const spoken = new RegExp(`(${HALF_DAY})?\\s*(\\d{1,2})\\s*시(?:\\s*(반)|\\s*(\\d{1,2})\\s*분)?`).exec(text);
   if (!spoken) return null;
   const hour = Number(spoken[2]);
