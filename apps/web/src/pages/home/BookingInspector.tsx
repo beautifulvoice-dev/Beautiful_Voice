@@ -43,7 +43,7 @@ export function CustomerDeclinedBadge({ card }: { card: HomeCard }) {
 }
 
 /** 홈 목록의 예약·문의 카드 한 줄. */
-export function HomeCardRow({ card }: { card: Exclude<HomeCard, { kind: 'booking_revert_sms' }> }) {
+export function HomeCardRow({ card }: { card: Exclude<HomeCard, { kind: 'booking_revert_sms' | 'follow_up' }> }) {
   const status = card.kind !== 'booking_registration' ? card.summary
     : card.timeCheck ? '날짜를 확인해 주세요'
     : card.warnings.length ? '겹치는 일정이 있어요'
