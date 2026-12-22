@@ -10,7 +10,7 @@
 // |           | 그 밖 → 고객 없이 이름만 가진 예약 + 같은 시각의 대기 네이버 카드 대체 + 손님 묻기 카드 (N-R3·N-R6)
 // | 예약 신청 | 등록 카드(채널 네이버)
 // | 예약 취소 | 열쇠 또는 (이름, 시각)으로 살아 있는 네이버 예약이 하나면 수락 없이 취소(사전 안내도 취소, N-R10). 여럿이거나 이름을 고쳐 수락한 예약이면 취소 카드
-// | 예약 변경 | 같은 이름의 앞으로의 네이버 예약이 있으면 변경 카드, 없으면 새 시각으로 등록 카드
+// | 예약 변경 | 같은 이름의 앞으로의 네이버 예약이 있으면 변경 카드(이미 새 시각이면 중복으로 끝냄, D-186 뒤), 없으면 새 시각으로 등록 카드
 // | 날짜 없음 | context naver_without_slot · 꼴 불일치 → 등록 카드(시각 없음)
 //
 // 기록에는 사유 코드만. 손님 이름·글은 넣지 않는다(059가 예약 이력에서도 guest_name을 뺀다).
@@ -192,6 +192,15 @@ export class NaverWorker {
   private async changed(client: PoolClient, shopId: string, contact: LoadedContact, slot: Slot): Promise<End> {
     const { found } = await this.targets(client, shopId, slot, false);
     if (found.length === 0) return this.registrationCard(client, shopId, contact, slot, 'naver_change_no_target');
+    // 대상이 하나이고 이미 새 시각이며 시술도 다르지 않으면(시각을 고쳐 수락한 뒤 원장이 네이버를 맞춘 경우, D-186) 반영할 것이 없다.
+    // 후보가 여럿이면 어느 예약의 변경인지 모르므로 지금처럼 카드(#397 리뷰).
+    // ASSUMPTION: 길이는 알림에 없어 비교하지 않는다. 시술은 한쪽이라도 모르면 다르지 않다고 본다.
+    // 그 예약의 naver_time_mismatch 후속 카드는 건드리지 않는다(정본 미정).
+    const only = found.length === 1 ? found[0]! : null;
+    if (only?.startAt === new Date(slot.startAt).toISOString()) {
+      const { menuId } = await this.menuOf(client, shopId, slot.menu);
+      if (menuId === null || only.menuId === null || only.menuId === menuId) return { status: 'ignored', filterReason: 'naver_duplicate', code: 'naver_duplicate' };
+    }
     return this.changeCancelCard(client, shopId, contact, slot, 'booking_change', found);
   }
 
