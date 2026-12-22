@@ -10,7 +10,8 @@ import { createMockCards, seedHomeCards } from '@/features/cards/mockApi';
 import { CompletionHomePreview } from '@/pages/home/CompletionHomePreview';
 
 const seed = seedHomeCards('2026-12-07');
-const [bookingK, , bookingL, , inquiryN, inquiryOther] = seed as [HomeCard, HomeCard, HomeCard, HomeCard, HomeCard, HomeCard];
+type Seeded = Exclude<HomeCard, { kind: 'follow_up' }>; // 만료 시각이 있는 카드
+const [bookingK, , bookingL, , inquiryN, inquiryOther] = seed as [Seeded, Seeded, Seeded, Seeded, Seeded, Seeded];
 
 function home(cards: HomeCard[]) {
   const mock = createMockCards(() => null, cards);

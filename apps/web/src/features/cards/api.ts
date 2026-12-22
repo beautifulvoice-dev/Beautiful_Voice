@@ -1,5 +1,5 @@
 // 홈의 예약·문의 카드(F01) 화면이 쓰는 모양 — 카드·목록은 S05 계약(@bv/contracts actions) 그대로, 요청·결과는 화면이 쓰는 칸만.
-import type { BlankField, BookingAccepted, CancelSmsCard, BookingAcceptPreview, BookingAcceptPreviewRequest, BookingAcceptRequest as AcceptBody, BookingCard, BookingChanges, BookingChangeCard, BookingCancelCard, BookingChangeAccepted, BookingCancelAccepted, BookingChangePreview, BookingCancelPreview, CardChannel, CardCustomer, ConfirmationSmsPlan, HomeCard as ContractHomeCard, Page, PendingActionPage } from '@bv/contracts';
+import type { BlankField, BookingAccepted, CancelSmsCard, BookingAcceptPreview, BookingAcceptPreviewRequest, BookingAcceptRequest as AcceptBody, BookingCard, BookingChanges, BookingChangeCard, BookingCancelCard, BookingChangeAccepted, BookingCancelAccepted, BookingChangePreview, BookingCancelPreview, CardChannel, CardCustomer, ConfirmationSmsPlan, HomeCard as ContractHomeCard, NaverFollowUpCard, Page, PendingActionPage } from '@bv/contracts';
 import type { DismissRequest } from '@bv/contracts';
 import { formatPhone } from '@/features/customers/model';
 import type { HttpError } from '@/lib/http';
@@ -10,13 +10,13 @@ export type ChangeCancelCard = BookingChangeCard | BookingCancelCard;
 export const isChangeCancel = (card: HomePage['items'][number]): card is ChangeCancelCard =>
   card.kind === 'booking_change' || card.kind === 'booking_cancel';
 
-export type HomeCard = ContractHomeCard | CancelSmsCard;
+export type HomeCard = ContractHomeCard | CancelSmsCard | NaverFollowUpCard;
 
 /**
  * 취소 문자 카드(D-143·D-144, M7-F13): 카드 수락으로 넣은 예약을 되돌렸는데 손님이 확정·사전 안내 문자를 이미 받았을 때 한 장.
  * 계약 actions.openapi.yaml CancelSmsCard. 만료 시각(expiresAt)은 되돌린 예약 시각 — 지나면 알림 없이 만료(D-144). smsText는 서버가 그린 글 그대로.
  */
-export type { CancelSmsCard } from '@bv/contracts';
+export type { CancelSmsCard, NaverFollowUpCard } from '@bv/contracts';
 /**
  * 쌓음(밤이면 scheduledFor에 다음 08:00), 또는 보내지 않음과 그 이유(원래 문자가 끝내 나가지 않음 original_not_sent,
  * 번호 없음·수신 거부·예약이 먼저 시작 등). 서버 수락 결과(RevertSmsAccepted.confirmationSms)를 어댑터가 바꾼다.
@@ -24,7 +24,7 @@ export type { CancelSmsCard } from '@bv/contracts';
 export type CancelSmsResult = { outcome: 'queued'; scheduledFor: string | null } | { outcome: 'skipped'; reason: NonNullable<ConfirmationSmsPlan['reason']> };
 
 /** 홈 목록 한 쪽: 완료·보완 카드에 예약·문의 카드가 같은 목록으로 섞여 온다(M5-R1). 순서는 서버가 정한다. */
-export type HomePage = Page<PendingActionPage['items'][number] | CancelSmsCard>;
+export type HomePage = Page<PendingActionPage['items'][number]>;
 
 /** 원장이 손댄 칸만 보낸다 — 서버가 카드 값과 비교해 "그대로 / 고쳐서 수락"을 가른다. acceptSurface('web')는 HTTP 어댑터가 붙인다. */
 export type BookingAcceptRequest = Omit<AcceptBody, 'acceptSurface'>;
@@ -51,6 +51,8 @@ export interface CardsApi {
   dismiss(id: string, cardVersion: number, key: string, reason?: DismissReason): Promise<void>;
   /** 취소 문자 카드 [수락](POST /accept, 원장 승인 뒤에만 취소 문자 한 통, Tier 3). */
   resolveCancelSms(id: string, cardVersion: number, key: string): Promise<CancelSmsResult>;
+  /** 네이버 후속 조치 카드 [네이버에서 확정했어요](POST /accept) — 보류한 확정 문자를 그때 다시 판정해 한 통(D-186). 결과 모양은 취소 문자와 같다. */
+  confirmNaverFollowUp(id: string, cardVersion: number, key: string): Promise<CancelSmsResult>;
 }
 
 const BLANK_FIELDS: BlankField[] = ['customerName', 'customerPhone', 'menu'];
@@ -59,7 +61,15 @@ export const remainingBlanks = (card: BookingCard, changes: BookingChanges): Bla
   !(field === 'menu' ? changes.menuId ?? card.menu : field === 'customerName' ? changes.customerName ?? card.customer.name : changes.customerPhone ?? card.customer.phone));
 
 export const isHomeCard = (item: HomePage['items'][number]): item is HomeCard =>
-  item.kind === 'booking_registration' || item.kind === 'inquiry' || isChangeCancel(item) || item.kind === 'booking_revert_sms';
+  item.kind === 'booking_registration' || item.kind === 'inquiry' || isChangeCancel(item) || item.kind === 'booking_revert_sms'
+  // 네이버 후속 조치는 아는 이유만 그린다 — 모르는 reason은 목록에서 건너뛴다(계약 NaverFollowUpCard.reason, 장수만 알림).
+  || (item.kind === 'follow_up' && item.reason in NAVER_FOLLOW_UP_LABEL);
+
+/** 네이버 후속 조치 카드 이름(치우기 실행 취소 줄 등). ASSUMPTION: 정본에 없는 웹 초안 낱말. */
+export const NAVER_FOLLOW_UP_LABEL: Record<NaverFollowUpCard['reason'], string> = {
+  naver_time_mismatch: '네이버 시각 맞춤 카드',
+  naver_apply_failed: '네이버 반영 실패 카드',
+};
 
 const CHANNEL_TEXT: Record<string, string> = { sms: '문자', call: '통화', naver: '네이버', naver_talktalk: '네이버 톡톡', kakao: '카카오톡' };
 // ASSUMPTION: 원장 명령으로 생긴 카드(channel null)의 표시 낱말은 정본에 없어 모르는 값과 같은 "기타"로 둔다.
@@ -76,6 +86,9 @@ const SMS_SKIPPED: Partial<Record<NonNullable<ConfirmationSmsPlan['reason']>, st
   landline: '문자를 받을 수 없는 번호라 확정 문자를 보내지 않아요.',
   opted_out: '문자 수신을 거부한 손님이라 확정 문자를 보내지 않아요.',
   missing_owner_phone: '매장 연락 번호가 없어 확정 문자를 보내지 못해요. 설정에서 채워 주세요.',
+  naver_time_mismatch: '시각을 고쳐서 확정 문자는 네이버에서 시각을 맞춘 뒤 보내요.',
+  // ASSUMPTION: 웹 초안 문구(D-179). 네이버에 확정할 수 없는 매장이라 원장이 직접 확정한 뒤 보낸다.
+  naver_apply_failed: '네이버에 확정하지 못해 확정 문자는 네이버에서 직접 확정한 뒤 보내요.',
 };
 
 /** 확정 문자 한 줄(수락 전 미리 보기·수락 결과 공용) — 예약은 들어가도 문자가 안 나가면 이유를 알린다(ST-M5-16). 밤 수락은 08:00(ST-M5-23). */

@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import { createHttpActionsApi } from '@/features/actions/httpApi';
-import { acceptRejectText } from '@/features/cards/api';
+import { acceptRejectText, confirmationSmsText } from '@/features/cards/api';
 import { createHttpCardsApi } from '@/features/cards/httpApi';
 import { createHttp, HttpError, NetworkError, type Fetcher } from '@/lib/http';
 import { CompletionHomePreview } from '@/pages/home/CompletionHomePreview';
@@ -141,6 +141,61 @@ describe('홈 — 실제 API로 읽은 예약·문의 카드', () => {
     await user.click(screen.getByRole('button', { name: '수락' }));
     expect(await screen.findByText(text)).toBeInTheDocument();
     expect(server.writes()).toMatchObject([{ url: '/api/actions/x2/accept', body: { cardVersion: 3, changes: {}, acceptSurface: 'web' } }]);
+  });
+
+  // D-186: 네이버 요청 시각을 고쳐 수락해 확정 문자를 보류한 카드. [네이버에서 확정했어요] = /accept, [치우기] = /dismiss.
+  const naverFollowUp = { id: 'n1', kind: 'follow_up', reason: 'naver_time_mismatch', status: 'pending', cardVersion: 1, summary: '네이버에서 시각을 맞춰 주세요',
+    receivedAt: '2026-12-09T00:00:00Z', customer: { name: '고객W' }, appointment: { id: 'a7', startAt: '2026-12-10T08:00:00Z' },
+    requestedStartAt: '2026-12-10T06:00:00Z', smsHeld: true };
+  it('네이버 후속 조치 카드 [네이버에서 확정했어요]는 /accept에 빈 changes로 보내고 확정 문자 결과를 알린다', async () => {
+    let pending: unknown[] = [naverFollowUp];
+    const server = serve(({ method }) => {
+      if (method === 'GET') return ok({ actions: pending, nextCursor: null });
+      pending = [];
+      return ok({ kind: 'follow_up', outcome: 'accepted', confirmationSms: { willSend: true, reason: null, scheduledAt: null } });
+    });
+    const user = home(server);
+    await user.click(await row(/네이버.*고객W.*네이버에서 시각을 맞춰 주세요/));
+    expect(screen.getByText('손님 요청')).toBeInTheDocument();
+    expect(server.writes()).toEqual([]);
+    await user.click(screen.getByRole('button', { name: '네이버에서 확정했어요' }));
+    expect(await screen.findByText('확정 문자를 보냈어요.')).toBeInTheDocument();
+    expect(server.writes()).toMatchObject([{ url: '/api/actions/n1/accept', body: { cardVersion: 1, changes: {}, acceptSurface: 'web' } }]);
+  });
+
+  it('네이버 반영 실패 카드(D-179)는 예약 시각만 보이고, [네이버에서 확정했어요]의 못 보낸 결과를 알린다', async () => {
+    const failed = { ...naverFollowUp, id: 'n2', reason: 'naver_apply_failed', summary: '네이버 반영 실패 — 네이버에서 직접 확정해 주세요' };
+    const server = serve(({ method }) => method === 'GET' ? ok({ actions: [failed], nextCursor: null })
+      : ok({ kind: 'follow_up', outcome: 'accepted', confirmationSms: { willSend: false, reason: 'opted_out', scheduledAt: null } }));
+    const user = home(server);
+    await user.click(await row(/고객W.*네이버 반영 실패/));
+    expect(screen.getByText('네이버에 확정하지 못했어요. 네이버에서 직접 확정한 뒤 눌러 주세요. 그때 확정 문자를 보내요.')).toBeInTheDocument();
+    expect(screen.getByText('예약')).toBeInTheDocument();
+    expect(screen.queryByText('손님 요청')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '네이버에서 확정했어요' }));
+    expect(await screen.findByText('확인했어요. 확정 문자는 보낼 수 없어요. 손님에게 직접 알려 주세요.')).toBeInTheDocument();
+    expect(server.writes()).toMatchObject([{ url: '/api/actions/n2/accept', body: { cardVersion: 1, changes: {}, acceptSurface: 'web' } }]);
+  });
+
+  it('네이버 요청 수락의 확정 문자 한 줄은 보류 이유별로 다르다(D-186·D-179)', () => {
+    expect(confirmationSmsText({ willSend: false, reason: 'naver_time_mismatch', scheduledAt: null })).toBe('시각을 고쳐서 확정 문자는 네이버에서 시각을 맞춘 뒤 보내요.');
+    expect(confirmationSmsText({ willSend: false, reason: 'naver_apply_failed', scheduledAt: null })).toBe('네이버에 확정하지 못해 확정 문자는 네이버에서 직접 확정한 뒤 보내요.');
+  });
+
+  it('모르는 reason의 네이버 후속 조치 카드는 그리지 않고 장수만 알린다', async () => {
+    const server = serve(() => ok({ actions: [naverFollowUp, { ...naverFollowUp, id: 'n3', reason: 'relogin_required', customer: { name: '고객Z' } }], nextCursor: null }));
+    home(server);
+    expect(await row(/고객W/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /고객Z/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/표시하지 못한 카드/)).toBeInTheDocument();
+  });
+
+  it('네이버 후속 조치 카드 [치우기]는 3초 뒤 /dismiss만 보내고 문자는 보내지 않는다', async () => {
+    const server = serve(({ method }) => method === 'GET' ? ok({ actions: [naverFollowUp], nextCursor: null }) : ok({ status: 'dismissing', undoUntil: '2026-12-09T00:00:03Z', cardVersion: 2 }));
+    const user = home(server);
+    await user.click(await row(/고객W/));
+    await user.click(screen.getByRole('button', { name: '치우기' }));
+    await waitFor(() => expect(server.writes()).toMatchObject([{ url: '/api/actions/n1/dismiss', body: { mode: 'soft', cardVersion: 1 } }]), { timeout: 4_000 });
   });
 
   const target: CardTarget = { appointmentId: 'a1', version: 1, startAt: '2026-12-22T01:00:00Z', durationMin: 60, menu: { id: 'm1', name: '수분 관리' } };
