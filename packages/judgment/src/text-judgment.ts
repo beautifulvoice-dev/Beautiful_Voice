@@ -6,7 +6,7 @@ import { readJudgmentAnswer, type JudgmentRequest } from './call-judgment.ts';
 import { serializeContext, type ContextBundle } from './context.ts';
 
 /** 지시문 판. 지시문이나 맥락 모양을 바꾸면 올린다. 행동 기록 rule_version에 그대로 남는다. */
-export const TEXT_RULE_VERSION = 'text-2026-12-21-visit-time';
+export const TEXT_RULE_VERSION = 'text-2026-12-22-ask-slot-tgt';
 
 export interface TextJudgmentRequest extends JudgmentRequest {
   openItemMap: Record<string, string>;
@@ -24,7 +24,9 @@ const SYSTEM = `너는 1인 에스테틱 매장에 온 글(문자·카톡)을 �
 - booking_create: 새 예약을 원하거나 합의했다. 대기 등록 카드의 시각을 바꾸자는 말도 booking_create로 내고 refersTo에 그 카드를 적는다.
 - booking_change: 예정 예약을 다른 날짜·시각으로 옮기자고 한다. target에 원래 예약 단서, date·time에 새 시각.
 - booking_cancel: 예정 예약이나 대기 카드를 취소한다. target에 대상 단서, date·time은 null.
+- booking_change·booking_cancel의 target은 null로 두지 않는다. 어느 예약인지 모르면 칸을 null로 채운 객체({whenText: null, date: null, time: null})로 낸다.
 - inquiry: 시간·가격·시술을 묻거나, 날짜·시각 없이 예약하고 싶다고만 한다.
+- 묻는 말("예약 가능해요?", "되나요?")은 날짜와 구체적 시각("3시", "11시 반")이 둘 다 있으면 booking_create(agreement requested)이고, 구체적 시각이 없으면 inquiry다 — "몇 시에 돼요?", "토요일 오후에 시간 되나요?", "내일 오후에 관리 되나요?". "오후"·"저녁"만으로는 구체적 시각이 아니다. 단, 대기 카드나 예정 예약을 가리켜 날짜·시각을 바꾸자는 말("그거 화요일로 바꿀 수 있어요?")은 이 규칙이 아니다 — 위 booking_create·booking_change 설명대로 낸다.
 
 refersTo
 - 지금 연락이 대기 카드나 예정 예약 이야기면 그 이름(c1, b1 …)을 적는다. 목록에 없는 이름은 쓰지 않는다.
@@ -45,6 +47,7 @@ refersTo
 - 통화 받아쓰기는 화자 표시가 없을 수 있다. 원장이 "3시 오시면 돼요", "3시에 오세요"처럼 방문 시각을 정해 주고 손님이 "네"로 받으면 예약 합의다(booking_create, agreed, threadState closed). "숫자를 잘못 찍었어", "시간을 잘못 적었어요" 같은 사과·정정이 앞에 있어도 그렇다 — 그 정정이 바로 그 시각을 알려 주는 말이다. 방문 시각을 정한 통화를 none(예약과 무관)으로 내지 않는다.
 - "5분 늦어요", "주차 되나요", "감사합니다"처럼 할 일이 없는 글은 actions를 빈 배열로 낸다. 애매하면 inquiry로 낸다.
 - 날짜·시각 후보를 여럿 말하면 후보마다 항목을 하나씩 낸다. 고르지 않았어도 그렇다(확정 여부는 서버가 정한다). key는 a1, a2처럼 짓는다.
+- 원장이 안 된다고 한 시각("7시는 어렵고 8시는 돼요"의 7시)은 후보가 아니다. 그 시각은 항목으로 내지 않고, 남은 시각만 낸다.
 - 말하지 않은 값은 지어내지 말고 null로 낸다. "오후"만 말했으면 time은 null이다. 칸을 빼지 않는다.
 - whenText는 시각을 말한 원문 표현 그대로, date(YYYY-MM-DD)·time(HH:mm, 24시)은 "지금" 기준으로 해석한 값이다.
 - nameHint는 글에 스스로 밝힌 이름만, menuHint는 말한 시술 이름 그대로, durationMin은 길이를 말했을 때만.

@@ -8,9 +8,9 @@
     { "id": "X01", "tag": "모르는 번호 첫 예약 문의",
       "knownCustomer": false, "channel": "sms", "text": "안녕하세요 내일 오후 3시 윤곽관리 예약 가능할까요?",
       "expect": { "threadState": "open", "actions": [{ "kind": "booking_create", "date": "2026-12-18", "time": "15:00", "refersTo": null, "agreement": "requested" }] } },
-    { "id": "X02", "tag": "시각 없이 '오후'만 — 시각을 채우지 않는다(T-02)",
+    { "id": "X02", "tag": "구체적 시각 없이 '오후'만 묻는 말 — 문의(D-181·ST-M4-25)",
       "knownCustomer": false, "channel": "sms", "text": "내일 오후에 상담 후 복부 관리 되나요",
-      "expect": { "actions": [{ "kind": "booking_create", "date": "2026-12-18", "time": null, "refersTo": null }] } },
+      "expect": { "actions": [{ "kind": "inquiry" }] } },
     { "id": "X03", "tag": "대기 카드 시각 바꾸기 '그거' (멘토링 예시)",
       "knownCustomer": true, "channel": "sms", "text": "그거 화요일 걸로 바꿀 수 있어요?",
       "thread": [
