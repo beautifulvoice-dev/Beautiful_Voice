@@ -74,13 +74,15 @@ export class LlmClient {
     const useFallback = fallback !== null && (primary === null || this.now() < this.fallbackUntil);
     const target = useFallback ? fallback : primary;
     if (target === null) throw new LlmUnavailableError('missing_api_key');
+    const started = this.now();
     try {
       const answer = await this.call(target, request).catch((error: unknown) => {
         if (error instanceof LlmUnavailableError && retryNow(error.code)) return this.call(target, request);
         throw error;
       });
       if (!useFallback) this.primaryFailures = 0;
-      return { ...answer, fallback: useFallback };
+      // 걸린 시간은 다시 물은 시간까지 합친 값이다 — 원장이 실제로 기다린 시간(#380 리뷰).
+      return { ...answer, latencyMs: this.now() - started, fallback: useFallback };
     } catch (error) {
       if (!useFallback && error instanceof LlmUnavailableError) {
         this.primaryFailures += 1;
@@ -93,8 +95,7 @@ export class LlmClient {
     }
   }
 
-  private async call(target: LlmTarget, request: LlmRequest): Promise<Omit<LlmAnswer, 'fallback'>> {
-    const started = this.now();
+  private async call(target: LlmTarget, request: LlmRequest): Promise<Omit<LlmAnswer, 'fallback' | 'latencyMs'>> {
     const system = target.structured ? request.system : `${request.system}\n\nJSON 스키마:\n${JSON.stringify(request.jsonSchema)}`;
     let res: Response;
     try {
@@ -120,7 +121,7 @@ export class LlmClient {
     const text = data?.choices?.[0]?.message?.content;
     if (typeof text !== 'string' || text.trim() === '') throw new LlmUnavailableError('no_content');
     return {
-      text, model: target.model, latencyMs: this.now() - started,
+      text, model: target.model,
       inputTokens: data?.usage?.prompt_tokens ?? null, outputTokens: data?.usage?.completion_tokens ?? null,
     };
   }

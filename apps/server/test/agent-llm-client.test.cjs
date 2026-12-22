@@ -76,6 +76,13 @@ describe('LlmClient', () => {
     assert.equal(calls.length, 2, '세 번은 묻지 않는다');
   });
 
+  it('걸린 시간은 다시 물은 시간까지 합친 값이다', async () => {
+    let now = 0;
+    const { impl } = fakeFetch([new Response('', { status: 502 }), ok()]);
+    const slow = (...args) => { now += 1_000; return impl(...args); };
+    assert.equal((await new LlmClient({ primary, fallback }, slow, () => now).complete(request)).latencyMs, 2_000);
+  });
+
   it('한 번 부를 때 45초, 다시 묻기까지 해도 작업자 임대(3분) 안이다', () => {
     assert.equal(LLM_TIMEOUT_MS, 45_000);
     assert.ok(2 * LLM_TIMEOUT_MS < LEASE_MS);
