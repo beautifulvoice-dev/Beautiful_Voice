@@ -7,7 +7,8 @@ import { planBookingConfirmation } from '../sms/booking-confirmation';
 // 네이버 "예약 요청" 카드를 원장이 수락하면 네이버에서도 그 요청을 확정한다(ST-M9-11, 3-3-R1~R4, M9-R7).
 // - 넣는 곳: 카드 수락과 같은 트랜잭션. 수락이 롤백되면 작업도 없다.
 // - 네이버가 이미 확정한 알림에서 만든 카드는 넣지 않는다(3-3-R1). 요청인지는 카드를 만든 알림을 같은 규칙으로 다시 읽어 안다.
-// - 네이버 연결이 없거나 쓰기가 꺼진 매장은 넣지 않는다 — 수락은 지금 그대로다(실제 매장은 실행기를 쓰지 않는다, D-180).
+// - 실행기가 다루는 시험 계정(test_account) 매장만 넣는다. 연결이 없거나 off·live면 처리할 실행기가 없어 문자만 보류되므로 넣지 않는다(D-180).
+//   live를 여는 날 naver-runner.main.ts의 writeModes와 함께 넓힌다.
 // - 확정 문자는 네이버 확정이 성공한 뒤에 잡는다(D-127). 실행기가 성공을 남긴 다음 releaseHeldConfirmation을 부른다.
 // ASSUMPTION: 확정에 실패하면 문자는 보류된 채이고 작업 줄(failed·blocked)만 남는다. "네이버 반영 실패" 후속 조치 카드(D-178)는 다음 PR.
 
@@ -25,7 +26,7 @@ export async function queueNaverConfirm(client: PoolClient, shopId: string, inpu
       FROM crm.inbound_contact c
       JOIN crm.naver_connection n ON n.shop_id = c.shop_id
      WHERE c.shop_id = $1 AND c.id = $2 AND c.channel = 'naver'
-       AND n.status = 'connected' AND n.write_mode <> 'off' AND n.consented_at IS NOT NULL`, [shopId, input.contactId]);
+       AND n.status = 'connected' AND n.write_mode = 'test_account' AND n.consented_at IS NOT NULL`, [shopId, input.contactId]);
   if (!row?.text) return false;
   const reading = readNaverNotification(row.label ?? '', row.text, row.occurredAt);
   if (reading.result !== 'slot' || reading.kind !== 'request') return false;
