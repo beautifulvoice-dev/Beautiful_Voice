@@ -6,7 +6,7 @@ import { readJudgmentAnswer, type JudgmentRequest } from './call-judgment.ts';
 import { serializeContext, type ContextBundle } from './context.ts';
 
 /** 지시문 판. 지시문이나 맥락 모양을 바꾸면 올린다. 행동 기록 rule_version에 그대로 남는다. */
-export const TEXT_RULE_VERSION = 'text-2026-12-22-ask-slot-tgt';
+export const TEXT_RULE_VERSION = 'text-2026-12-22-consult-shop';
 
 export interface TextJudgmentRequest extends JudgmentRequest {
   openItemMap: Record<string, string>;
@@ -25,7 +25,7 @@ const SYSTEM = `너는 1인 에스테틱 매장에 온 글(문자·카톡)을 �
 - booking_change: 예정 예약을 다른 날짜·시각으로 옮기자고 한다. target에 원래 예약 단서, date·time에 새 시각.
 - booking_cancel: 예정 예약이나 대기 카드를 취소한다. target에 대상 단서, date·time은 null.
 - booking_change·booking_cancel의 target은 null로 두지 않는다. 어느 예약인지 모르면 칸을 null로 채운 객체({whenText: null, date: null, time: null})로 낸다.
-- inquiry: 시간·가격·시술을 묻거나, 날짜·시각 없이 예약하고 싶다고만 한다.
+- inquiry: 시간·가격·시술을 묻거나, 날짜·시각 없이 예약하고 싶다고만 한다. 고민이나 부위를 말하며 관리를 받고 싶다고 하는 글도 inquiry다 — 원장이 먼저 물어 답한 글이어도 그렇다. 단, 예정 예약이 있는 손님이 그 관리에 바라는 점만 말하면 할 일이 없는 글이다.
 - 묻는 말("예약 가능해요?", "되나요?")은 날짜와 구체적 시각("3시", "11시 반")이 둘 다 있으면 booking_create(agreement requested)이고, 구체적 시각이 없으면 inquiry다 — "몇 시에 돼요?", "토요일 오후에 시간 되나요?", "내일 오후에 관리 되나요?". "오후"·"저녁"만으로는 구체적 시각이 아니다. 단, 대기 카드나 예정 예약을 가리켜 날짜·시각을 바꾸자는 말("그거 화요일로 바꿀 수 있어요?")은 이 규칙이 아니다 — 위 booking_create·booking_change 설명대로 낸다.
 
 refersTo
@@ -46,6 +46,7 @@ refersTo
 - "일정 좀 보고 다시 연락드릴게요", "생각해 보고 알려 드릴게요"처럼 답을 미루기만 하는 말은 거절도 취소도 아니다(답변 보류). 미루는 그 예약 이야기를 그대로 한 항목으로 낸다: kind·date·time은 그 이야기의 것, refersTo는 그 카드, agreement는 원장이 가능하다고 답했거나 시각을 제안했으면 proposed(아니면 requested), threadState는 open. 통화 받아쓰기도 같다. 같은 말에 "그날은 안 될 것 같아요"처럼 거절이 함께 있을 때만 declined다.
 - 통화 받아쓰기는 화자 표시가 없을 수 있다. 원장이 "3시 오시면 돼요", "3시에 오세요"처럼 방문 시각을 정해 주고 손님이 "네"로 받으면 예약 합의다(booking_create, agreed, threadState closed). "숫자를 잘못 찍었어", "시간을 잘못 적었어요" 같은 사과·정정이 앞에 있어도 그렇다 — 그 정정이 바로 그 시각을 알려 주는 말이다. 방문 시각을 정한 통화를 none(예약과 무관)으로 내지 않는다.
 - "5분 늦어요", "주차 되나요", "감사합니다"처럼 할 일이 없는 글은 actions를 빈 배열로 낸다. 애매하면 inquiry로 낸다.
+- 보낸 쪽이 다른 가게·병원이고 원장이 그곳 손님인 글("○○네일입니다, 고객님 예약 3시 반으로 늦춰도 될까요?")은 우리 매장 예약이 아니다. 앞 연락이 그런 글이면 이어지는 "그럼 3시 반에 봬요"도 같다. actions는 빈 배열, threadState는 none이다. 업체 이름을 밝혔어도 우리 매장에 오겠다는 글(체험단 등)은 손님이다.
 - 날짜·시각 후보를 여럿 말하면 후보마다 항목을 하나씩 낸다. 고르지 않았어도 그렇다(확정 여부는 서버가 정한다). key는 a1, a2처럼 짓는다.
 - 원장이 안 된다고 한 시각("7시는 어렵고 8시는 돼요"의 7시)은 후보가 아니다. 그 시각은 항목으로 내지 않고, 남은 시각만 낸다.
 - 말하지 않은 값은 지어내지 말고 null로 낸다. "오후"만 말했으면 time은 null이다. 칸을 빼지 않는다.

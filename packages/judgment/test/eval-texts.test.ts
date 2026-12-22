@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { JUDGMENT_AGREEMENTS, JUDGMENT_KINDS, THREAD_STATES, type JudgmentAction, type JudgmentResult } from '@bv/contracts/judgment';
 import { scoreText, type ExpectedText } from '../eval/score.ts';
+import { TEXT_RULE_VERSION } from '../src/text-judgment.ts';
 
 interface Item { key: string; startAt: string | null }
 interface Case {
@@ -17,8 +18,11 @@ const suite = JSON.parse(readFileSync(new URL('../eval/texts.json', import.meta.
 const LOCAL = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
 
 describe('글 평가 세트 첫판', () => {
-  it('45건, id가 겹치지 않는다', () => {
-    assert.equal(suite.cases.length, 45);
+  it('지시문 판 이름은 답 형식(32자 이하)을 통과한다 — 넘으면 모든 판정이 형식 오류가 된다', () => {
+    assert.match(TEXT_RULE_VERSION, /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/);
+  });
+  it('55건, id가 겹치지 않는다', () => {
+    assert.equal(suite.cases.length, 55);
     assert.equal(new Set(suite.cases.map((c) => c.id)).size, suite.cases.length);
   });
 
