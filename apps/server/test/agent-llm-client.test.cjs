@@ -76,6 +76,29 @@ describe('LlmClient', () => {
     assert.equal(calls.length, 2, '세 번은 묻지 않는다');
   });
 
+  it('답이 늦으면 하나 더 묻고 먼저 온 답을 쓴다 — 늦은 쪽은 끊고, 세 번은 묻지 않는다', async () => {
+    const aborted = [];
+    const hang = (init, n) => new Promise((_, reject) => init.signal.addEventListener('abort', () => { aborted.push(n); reject(new Error('aborted')); }));
+    const run = (steps) => {
+      let n = 0;
+      const impl = (_url, init) => { const i = n++; return steps[i](init, i); };
+      return { client: new LlmClient({ primary, fallback: null }, impl, Date.now, 5), count: () => n };
+    };
+    const later = (make, ms) => () => new Promise((resolve) => setTimeout(() => resolve(make()), ms));
+
+    const second = run([hang, async () => ok('{"from":2}')]);
+    assert.equal((await second.client.complete(request)).text, '{"from":2}');
+    assert.deepEqual([second.count(), aborted], [2, [0]]);
+
+    // 두 번째가 실패해도 첫 답을 기다린다
+    const first = run([later(() => ok('{"from":1}'), 40), async () => new Response('', { status: 429 })]);
+    assert.equal((await first.client.complete(request)).text, '{"from":1}');
+
+    const none = run([later(() => new Response('', { status: 503 }), 40), async () => new Response('', { status: 429 })]);
+    await assert.rejects(none.client.complete(request), (e) => e instanceof LlmUnavailableError && e.code === 'http_503');
+    assert.equal(none.count(), 2);
+  });
+
   it('걸린 시간은 다시 물은 시간까지 합친 값이다', async () => {
     let now = 0;
     const { impl } = fakeFetch([new Response('', { status: 502 }), ok()]);
