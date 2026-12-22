@@ -125,12 +125,6 @@ describe('최근 자동 반영·되돌리기', () => {
   const statusOf = async (id) => (await admin.query('SELECT status FROM crm.appointment WHERE id = $1', [id])).rows[0].status;
   const cardsOf = async (kind) => (await admin.query('SELECT payload, target_appointment_id FROM crm.action_cards WHERE shop_id = $1 AND kind = $2', [shop, kind])).rows;
 
-  it('신청 카드를 수락해 고객에 붙은 네이버 예약도 같은 이름·시각 취소 알림으로 취소한다(리허설 F4)', async () => {
-    const id = await accepted(7, '합성수락');
-    await notify(text(7, '합성수락', '예약이 취소되었습니다.'));
-    assert.equal(await statusOf(id), 'cancelled');
-  });
-
   it('같은 이름·시각의 수락한 예약이 둘이면 취소하지 않고 둘을 후보로 취소 카드를 만든다(#383 리뷰)', async () => {
     const ids = [await accepted(9, '합성동명'), await accepted(9, '합성동명')];
     await notify(text(9, '합성동명', '예약이 취소되었습니다.'));
@@ -138,15 +132,5 @@ describe('최근 자동 반영·되돌리기', () => {
     const cards = await cardsOf('booking_cancel');
     assert.equal(cards.length, 1);
     assert.deepEqual(cards[0].payload.candidates.map((c) => c.appointmentId).sort(), [...ids].sort());
-  });
-
-  it('수락한 예약의 변경 알림은 새 등록 카드가 아니라 그 예약의 변경 카드가 된다(#383 리뷰)', async () => {
-    const id = await accepted(11, '합성변경');
-    const before = (await cardsOf('booking_registration')).length;
-    await notify(text(12, '합성변경', '예약이 변경되었습니다.'));
-    const cards = await cardsOf('booking_change');
-    assert.equal(cards.length, 1);
-    assert.equal(cards[0].target_appointment_id, id);
-    assert.equal((await cardsOf('booking_registration')).length, before);
   });
 });

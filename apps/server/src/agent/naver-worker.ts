@@ -8,7 +8,7 @@
 // |           | 스위치 꺼짐·담당자 필수·예약·차단과 겹침 → 등록 카드 (N-R11·N-R4)
 // |           | 그 밖 → 고객 없이 이름만 가진 예약 + 같은 시각의 대기 네이버 카드 대체 + 손님 묻기 카드 (N-R3·N-R6)
 // | 예약 신청 | 등록 카드(채널 네이버)
-// | 예약 취소 | 열쇠 또는 (이름, 시각)으로 살아 있는 네이버 예약이 하나면 수락 없이 취소(사전 안내도 취소, N-R10). 여럿이면 취소 카드
+// | 예약 취소 | 열쇠 또는 (이름, 시각)으로 살아 있는 네이버 예약이 하나면 수락 없이 취소(사전 안내도 취소, N-R10). 여럿이거나 이름을 고쳐 수락한 예약이면 취소 카드
 // | 예약 변경 | 같은 이름의 앞으로의 네이버 예약이 있으면 변경 카드, 없으면 새 시각으로 등록 카드
 // | 날짜 없음 | context naver_without_slot · 꼴 불일치 → 등록 카드(시각 없음)
 //
@@ -55,13 +55,6 @@ export function naverKeySecretFromEnv(env: NodeJS.ProcessEnv = process.env): Buf
   if (env.NODE_ENV === 'production') throw new Error('BV_NAVER_KEY_SECRET must be 64 hex characters');
   return Buffer.alloc(32, 7);
 }
-
-/**
- * 알림 속 이름과 같은 예약(매장은 $1). 손님을 정하기 전이면 guest_name, 카드 수락·손님 연결 뒤에는 고객 이름을 본다.
- * 취소·변경 대상 찾기가 서로 어긋나지 않게 조건을 여기 한곳에 둔다(#383 리뷰).
- */
-const sameName = (name: '$2' | '$4') => `(guest_name = ${name}::text
-  OR customer_id IN (SELECT c.id FROM crm.customer c WHERE c.shop_id = $1 AND c.name = ${name}::text))`;
 
 export class NaverWorker {
   private readonly appointments = new AppointmentM1Service();
@@ -171,48 +164,51 @@ export class NaverWorker {
     return { status: 'structured', filterReason: null, code: 'naver_confirmed' };
   }
 
-  /**
-   * N-R10: 열쇠 또는 (이름, 시각)으로 살아 있는 네이버 예약이 하나면 취소한다. 여럿이면 취소 카드, 없으면 맥락.
-   * 이름은 손님 칸(guest_name, 자동 확정 뒤 고객을 정하기 전)과 연결된 고객 이름을 함께 본다 — 네이버 신청 카드를 수락해
-   * 만든 예약은 열쇠·guest_name 없이 고객에 바로 붙기 때문이다(리허설 F4, ST-M9-1·AC-3-1-2).
-   */
+  /** N-R10: 열쇠 또는 (이름, 시각)으로 살아 있는 네이버 예약이 하나면 취소한다. 여럿이거나 이름을 고쳐 수락한 예약이면 취소 카드, 없으면 맥락. */
   private async cancelled(client: PoolClient, shopId: string, contact: LoadedContact, slot: Slot): Promise<End> {
-    const key = slot.name === null ? null : naverBookingKey(this.secret, shopId, slot.name, slot.startAt, slot.menu);
-    const { rows } = await client.query<{ id: string; version: number }>(`
-      SELECT id, version FROM crm.appointment
-       WHERE shop_id = $1 AND created_source = 'naver' AND status = 'scheduled' AND start_at = $2
-         AND (($3::bytea IS NOT NULL AND naver_booking_key = $3) OR ${sameName('$4')})
-       ORDER BY id LIMIT 2`, [shopId, slot.startAt, key, slot.name]);
-    if (rows.length === 1) {
-      await this.appointments.cancelFromNaver(client, shopId, rows[0]!.id, rows[0]!.version);
+    const { found, sure } = await this.targets(client, shopId, slot, true);
+    const one = found.length === 1 && sure ? found[0]! : null;
+    if (one) {
+      await this.appointments.cancelFromNaver(client, shopId, one.appointmentId, one.version);
       await this.judged(client, shopId, contact, 'card', 'naver_cancelled');
       await recordFlowEvent(client, shopId, contact.traceId, { eventType: 'appointment.auto_applied', resultCode: 'cancelled' }, {
-        actor: 'agent', channel: 'naver', contactId: contact.id, target: { kind: 'appointment', id: rows[0]!.id }, reasonCode: 'naver_cancelled',
+        actor: 'agent', channel: 'naver', contactId: contact.id, target: { kind: 'appointment', id: one.appointmentId }, reasonCode: 'naver_cancelled',
       });
       return { status: 'structured', filterReason: null, code: 'naver_cancelled' };
     }
-    if (rows.length === 0) {
+    if (found.length === 0) {
       // ASSUMPTION: 취소할 예약을 못 찾으면(캘린더에 없던 예약) 카드 없이 맥락으로 둔다. 원장이 할 일이 없다.
       return { status: 'context', filterReason: null, code: 'naver_cancel_no_target' };
     }
-    return this.changeCancelCard(client, shopId, contact, slot, 'booking_cancel', await this.candidates(client, shopId, slot, true));
+    return this.changeCancelCard(client, shopId, contact, slot, 'booking_cancel', found);
   }
 
   /** 변경 알림에는 새 시각만 있다(옛 시각은 읽지 않음). 같은 이름의 앞으로의 네이버 예약을 대상·후보로 변경 카드. */
   private async changed(client: PoolClient, shopId: string, contact: LoadedContact, slot: Slot): Promise<End> {
-    const candidates = slot.name === null ? [] : await this.candidates(client, shopId, slot, false);
-    if (candidates.length === 0) return this.registrationCard(client, shopId, contact, slot, 'naver_change_no_target');
-    return this.changeCancelCard(client, shopId, contact, slot, 'booking_change', candidates);
+    const { found } = await this.targets(client, shopId, slot, false);
+    if (found.length === 0) return this.registrationCard(client, shopId, contact, slot, 'naver_change_no_target');
+    return this.changeCancelCard(client, shopId, contact, slot, 'booking_change', found);
   }
 
-  private async candidates(client: PoolClient, shopId: string, slot: Slot, sameStart: boolean): Promise<ChangeCancelPayload['candidates']> {
-    const { rows } = await client.query<{ appointmentId: string; version: number; startAt: Date; durationMin: number; status: string; menuId: string | null }>(`
-      SELECT id AS "appointmentId", version, start_at AS "startAt", duration_min AS "durationMin", status, menu_id AS "menuId"
-        FROM crm.appointment
-       WHERE shop_id = $1 AND created_source = 'naver' AND status = 'scheduled' AND ${sameName('$2')}
-         AND (CASE WHEN $3 THEN start_at = $4 ELSE start_at >= clock_timestamp() END)
-       ORDER BY start_at, id LIMIT 5`, [shopId, slot.name, sameStart, slot.startAt]);
-    return rows.map((r) => ({ ...r, startAt: r.startAt.toISOString() }));
+  /**
+   * 취소(같은 시각)·변경(앞으로의 예약) 알림의 대상 예약. 두 알림이 같은 조건을 쓰도록 여기서만 찾는다(#383 리뷰).
+   * - 확실(sure): 열쇠, 손님 칸 이름(guest_name), 이어진 고객 이름. 신청 카드를 수락한 예약은 열쇠·guest_name이 비어 고객 이름으로 찾는다(리허설 F4).
+   * - 그 밖: 원장이 이름을 고쳐 수락한 예약 — 그 예약을 만든 네이버 등록 카드의 이름으로 찾는다. 자동으로 취소하지 않는다.
+   */
+  private async targets(client: PoolClient, shopId: string, slot: Slot, sameStart: boolean): Promise<{ found: ChangeCancelPayload['candidates']; sure: boolean }> {
+    const key = slot.name === null ? null : naverBookingKey(this.secret, shopId, slot.name, slot.startAt, slot.menu);
+    const { rows } = await client.query<{ appointmentId: string; version: number; startAt: Date; durationMin: number; status: string; menuId: string | null; sure: boolean }>(`
+      SELECT * FROM (
+        SELECT a.id AS "appointmentId", a.version, a.start_at AS "startAt", a.duration_min AS "durationMin", a.status, a.menu_id AS "menuId",
+               coalesce(a.naver_booking_key = $5::bytea OR a.guest_name = $2::text OR c.name = $2::text, false) AS sure,
+               EXISTS (SELECT 1 FROM crm.action_cards k JOIN crm.inbound_contact ic ON ic.shop_id = k.shop_id AND ic.id = k.contact_id
+                        WHERE k.shop_id = $1 AND k.kind = 'booking_registration' AND ic.channel = 'naver' AND k.payload->>'customerName' = $2::text
+                          AND k.outcome_final_ref->>'kind' = 'appointment' AND k.outcome_final_ref->>'id' = a.id::text) AS carded
+          FROM crm.appointment a LEFT JOIN crm.customer c ON c.shop_id = a.shop_id AND c.id = a.customer_id
+         WHERE a.shop_id = $1 AND a.created_source = 'naver' AND a.status = 'scheduled'
+           AND (CASE WHEN $3 THEN a.start_at = $4 ELSE a.start_at >= clock_timestamp() END)
+      ) x WHERE sure OR carded ORDER BY "startAt", "appointmentId" LIMIT 5`, [shopId, slot.name, sameStart, slot.startAt, key]);
+    return { found: rows.map((r) => ({ appointmentId: r.appointmentId, version: r.version, startAt: r.startAt.toISOString(), durationMin: r.durationMin, status: r.status, menuId: r.menuId })), sure: rows.every((r) => r.sure) };
   }
 
   private async changeCancelCard(
