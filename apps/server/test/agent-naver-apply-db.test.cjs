@@ -183,6 +183,18 @@ describe('네이버 알림 작업자', () => {
     assert.equal((await cards('booking_registration')).filter((c) => c.status === 'pending').length, 0);
   });
 
+  it('시각을 고쳐 수락한 예약에 네이버가 같은 시각으로 변경 알림을 보내면 변경 카드를 또 만들지 않는다(D-186 뒤)', async () => {
+    const moved = slot(20);
+    const id = await acceptRequest('합성맞춤', slot(19), { startAt: moved.start.toISOString() });
+    const change = await notify(`합성맞춤님, 커트, ${moved.text}, 예약이 변경되었습니다.`);
+    await worker.runShop(shop);
+    assert.equal((await cards('booking_change')).length, 0);
+    assert.equal((await cards('booking_registration')).filter((c) => c.status === 'pending').length, 0);
+    assert.deepEqual([(await contact(change)).status, (await contact(change)).filter_reason], ['ignored', 'naver_duplicate']);
+    const { rows: [a] } = await admin.query('SELECT start_at, status FROM crm.appointment WHERE id = $1', [id]);
+    assert.deepEqual([a.start_at.toISOString(), a.status], [moved.start.toISOString(), 'scheduled']);
+  });
+
   it('신청 카드를 수락한 예약의 확정 알림은 같은 예약으로 본다 — 예약도 등록 카드도 더 만들지 않는다', async () => {
     for (const on of [true, false]) {
       await admin.query('UPDATE crm.shop SET naver_confirmed_auto_apply = $2 WHERE id = $1', [shop, on]);
