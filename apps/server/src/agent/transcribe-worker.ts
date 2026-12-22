@@ -6,8 +6,10 @@
 // ASSUMPTION: 통화의 시도 횟수(judge_attempts)는 받아쓰기와 판정이 함께 쓴다(합쳐 3회).
 // ASSUMPTION: 녹음이 끝내 안 올라오는 통화(call_log_only)는 여기서 닫지 않는다 — 말소(A9)가 첫 수신 72시간에 지운다.
 import { cleanTranscript } from '@bv/judgment/transcript';
+import { Logger } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { recordFlowEvent } from '../common/action-log';
+import { errorCause } from '../common/error-cause';
 import type { DatabaseService } from '../database.service';
 import { LEASE_MS, MAX_CALL_ATTEMPTS, RETRY_DELAYS_MS } from './judge-worker';
 import { TranscriberUnavailableError, type Transcriber } from './transcriber';
@@ -18,6 +20,8 @@ interface CallRow { id: string; trace_id: string; file_key: string; duration_ms:
 export interface TranscribeSummary { picked: number; transcribed: number; noSpeech: number; retried: number; failed: number; lost: number }
 
 export class TranscribeWorker {
+  private readonly logger = new Logger(TranscribeWorker.name);
+
   constructor(
     private readonly db: DatabaseService,
     private readonly transcriber: Transcriber,
@@ -46,7 +50,10 @@ export class TranscribeWorker {
     });
     summary.picked = rows.length;
     // 한 건이 예상 못 한 오류를 던져도 다른 건은 끝내고, 그 건은 시도 +1로 센다(3번째 failed) — 같은 줄을 3분마다 끝없이 집지 않게(#325 리뷰).
-    const results = await Promise.all(rows.map((row) => this.handle(shopId, row).catch(() => this.fail(shopId, row, 'unexpected'))));
+    const results = await Promise.all(rows.map((row) => this.handle(shopId, row).catch((error: unknown) => {
+      this.logger.error(`Transcribing a call failed in shop ${shopId}: ${errorCause(error)}`);
+      return this.fail(shopId, row, 'unexpected');
+    })));
     for (const result of results) summary[result] += 1;
     return summary;
   }

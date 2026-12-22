@@ -1,4 +1,5 @@
 import type { CommonErrorCode, ErrorResponse, JsonFailure } from '@bv/contracts';
+import { errorCause } from './error-cause';
 import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException, Logger } from '@nestjs/common';
 import { ApiError } from './api-error';
 
@@ -133,9 +134,8 @@ export class ApiExceptionFilter implements ExceptionFilter {
       const code = CODE_BY_STATUS[status] ?? (status < 500 ? 'BAD_REQUEST' : 'INTERNAL_ERROR');
       return { status, body: { code, message: messageOf(exception), details: {} } };
     }
-    // 예상 못 한 오류: 내부 메시지에 개인정보가 섞일 수 있어 응답·로그 모두 이름만 남긴다.
-    const name = exception instanceof Error ? exception.name : typeof exception;
-    this.logger.error(`Unhandled ${name}`);
+    // 예상 못 한 오류: 내부 메시지에 개인정보가 섞일 수 있어 응답에는 넣지 않고, 로그에는 이름·코드·코드 위치만 남긴다.
+    this.logger.error(`Unhandled ${errorCause(exception)}`);
     return {
       status: 500,
       body: { code: 'INTERNAL_ERROR', message: 'An unexpected error occurred', details: {} },
