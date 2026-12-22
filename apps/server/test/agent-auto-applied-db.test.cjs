@@ -23,7 +23,7 @@ before(async () => {
 after(async () => {
   try {
     await db.onModuleDestroy();
-    for (const t of ['idempotency_key', 'sms_messages', 'event_log', 'action_cards', 'appointment', 'inbound_contact']) await admin.query(`DELETE FROM crm.${t} WHERE shop_id = $1`, [shop]);
+    for (const t of ['idempotency_key', 'sms_messages', 'event_log', 'action_cards', 'appointment', 'inbound_contact', 'customer']) await admin.query(`DELETE FROM crm.${t} WHERE shop_id = $1`, [shop]);
     await admin.query('DELETE FROM crm.shop WHERE id = $1', [shop]);
   } finally {
     await admin.end();
@@ -111,5 +111,26 @@ describe('최근 자동 반영·되돌리기', () => {
     const rest = await list({ cursor: page.nextCursor });
     assert.equal(rest.items.length, 3);
     await assert.rejects(list({ since: 'yesterday' }), (e) => e.status === 422);
+  });
+
+  // 신청 카드를 수락해 만든 예약: 고객에 바로 붙어 guest_name·naver_booking_key가 비어 있다. 시각은 text()와 같은 날 15:00.
+  async function accepted(days, name) {
+    const d = new Date(Date.now() + days * 86_400_000);
+    const start = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 6, 0));
+    const { rows: [customer] } = await admin.query("INSERT INTO crm.customer (shop_id, name, created_source) VALUES ($1, $2, 'web_manual') RETURNING id", [shop, name]);
+    const { rows: [appointment] } = await admin.query(`INSERT INTO crm.appointment (shop_id, customer_id, start_at, duration_min, cleanup_min, created_source)
+      VALUES ($1, $2, $3, 60, 0, 'naver') RETURNING id`, [shop, customer.id, start]);
+    return appointment.id;
+  }
+  const statusOf = async (id) => (await admin.query('SELECT status FROM crm.appointment WHERE id = $1', [id])).rows[0].status;
+  const cardsOf = async (kind) => (await admin.query('SELECT payload, target_appointment_id FROM crm.action_cards WHERE shop_id = $1 AND kind = $2', [shop, kind])).rows;
+
+  it('같은 이름·시각의 수락한 예약이 둘이면 취소하지 않고 둘을 후보로 취소 카드를 만든다(#383 리뷰)', async () => {
+    const ids = [await accepted(9, '합성동명'), await accepted(9, '합성동명')];
+    await notify(text(9, '합성동명', '예약이 취소되었습니다.'));
+    for (const id of ids) assert.equal(await statusOf(id), 'scheduled');
+    const cards = await cardsOf('booking_cancel');
+    assert.equal(cards.length, 1);
+    assert.deepEqual(cards[0].payload.candidates.map((c) => c.appointmentId).sort(), [...ids].sort());
   });
 });
