@@ -54,6 +54,8 @@ export interface TokenUsage { input: number; output: number; reasoning: number }
 export interface RunRow {
   id: string; wrong: string[] | null; refersToWrong: boolean | null; ms: number; infra?: boolean; cardWrong?: string[] | null;
   usage?: TokenUsage; retryWrong?: string[] | null;
+  /** 형식 오류 뒤 다시 묻기가 공급자 오류로 끝남. 첫 답의 형식 오류는 그대로 센다(infra가 아니다). */
+  retryInfra?: boolean;
 }
 
 const KIND_LABEL: Record<string, string> = { booking_create: '등록', booking_change: '변경', booking_cancel: '취소', inquiry: '문의' };
@@ -90,6 +92,8 @@ export interface RunSummary {
   cardCorrect: number;
   /** 형식 오류였다가 한 번 더 물어 정답이 된 회차(--retry-format). */
   fixedByFormatRetry: number;
+  /** 형식 오류 뒤 다시 묻기가 공급자 오류로 끝난 회차. */
+  formatRetryInfra: number;
   /** usage를 받은 회차의 토큰 합(다시 물은 호출 포함). */
   tokens: TokenUsage & { calls: number };
 }
@@ -113,6 +117,7 @@ export function summarize(suite: TextSuite, runs: readonly (readonly RunRow[])[]
     answered: all.length - infraErrors,
     cardCorrect: all.filter((r) => r.cardWrong !== undefined && r.cardWrong !== null && r.cardWrong.length === 0).length,
     fixedByFormatRetry: all.filter((r) => r.wrong === null && !r.infra && r.retryWrong?.length === 0).length,
+    formatRetryInfra: all.filter((r) => r.retryInfra === true).length,
     tokens: all.reduce((t, r) => (r.usage === undefined ? t : {
       input: t.input + r.usage.input, output: t.output + r.usage.output, reasoning: t.reasoning + r.usage.reasoning, calls: t.calls + 1,
     }), { input: 0, output: 0, reasoning: 0, calls: 0 }),

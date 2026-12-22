@@ -101,15 +101,22 @@ for (let n = 1; n <= runCount; n += 1) {
     let infra = false;
     let usage: TokenUsage | undefined;
     let retryWrong: string[] | null | undefined;
+    let retryInfra = false;
     try {
       const answer = await askOnceMore(request.system, request.user, request.jsonSchema);
       usage = answer.usage;
       const parsed = readTextJudgmentAnswer(answer.content, request);
       if (!parsed.ok && retryFormat) {
-        const again = await askOnceMore(request.system, request.user, request.jsonSchema);
-        usage = addUsage(usage, again.usage);
-        const reparsed = readTextJudgmentAnswer(again.content, request);
-        retryWrong = reparsed.ok ? scoreText(item.expect, reparsed.value) : null;
+        // 다시 묻기가 공급자 오류로 끝나도 첫 답의 형식 오류는 그대로 센다(#382 리뷰).
+        try {
+          const again = await askOnceMore(request.system, request.user, request.jsonSchema);
+          usage = addUsage(usage, again.usage);
+          const reparsed = readTextJudgmentAnswer(again.content, request);
+          retryWrong = reparsed.ok ? scoreText(item.expect, reparsed.value) : null;
+        } catch (error) {
+          retryInfra = true;
+          console.log(`${item.id} 다시 묻기 공급자 실패 ${failText(error)}`);
+        }
       }
       if (parsed.ok) {
         wrong = scoreText(item.expect, parsed.value);
@@ -121,8 +128,8 @@ for (let n = 1; n <= runCount; n += 1) {
       console.log(`${item.id} 공급자 실패 ${failText(error)}`);
     }
     const ms = Date.now() - started;
-    run.push({ id: item.id, wrong, refersToWrong, ms, infra, cardWrong, usage, retryWrong });
-    const retried = retryWrong === undefined ? '' : retryWrong === null ? '(다시 물어도 형식 오류)' : retryWrong.length === 0 ? '(다시 물어 정답)' : '(다시 물어 오답)';
+    run.push({ id: item.id, wrong, refersToWrong, ms, infra, cardWrong, usage, retryWrong, retryInfra });
+    const retried = retryInfra ? '(다시 묻기 공급자 실패)' : retryWrong === undefined ? '' : retryWrong === null ? '(다시 물어도 형식 오류)' : retryWrong.length === 0 ? '(다시 물어 정답)' : '(다시 물어 오답)';
     const verdict = infra ? '공급자 실패' : wrong === null ? `형식 오류${retried}` : wrong.length === 0 ? '정답' : `오답 ${wrong.join(', ')}`;
     const card = cardWrong === null ? '' : cardWrong.length === 0 ? ' · 카드 정답' : ` · 카드 오답 ${cardWrong.join(', ')}`;
     console.log(`[${n}] ${item.id} ${item.tag}: ${verdict}${card} (${ms}ms)`);
@@ -140,7 +147,7 @@ console.log(`refersTo 정확도 ${pct(s.refersToRight, s.refersToTotal)} (통과
 console.log(`형식 오류 ${pct(s.formatErrors, s.cases)} (통과선 2%)`);
 console.log(`답이 흔들린 사례 ${s.flips}/${suite.cases.length} (통과선 5%)`);
 console.log(`응답 p95 ${s.p95Ms ?? '-'}ms (통과선 10,000ms, 답 받은 회차만)`);
-if (retryFormat) console.log(`형식 오류 한 번 더 묻기: ${s.fixedByFormatRetry}/${s.formatErrors} 정답 → 정확도 ${pct(s.correct + s.fixedByFormatRetry, s.cases)}`);
+if (retryFormat) console.log(`형식 오류 한 번 더 묻기: ${s.fixedByFormatRetry}/${s.formatErrors} 정답 → 정확도 ${pct(s.correct + s.fixedByFormatRetry, s.cases)} · 다시 묻기 공급자 실패 ${s.formatRetryInfra}`);
 console.log('\n종류별 정확도');
 for (const g of byGroup(suite, runs)) console.log(`  ${g.group} ${pct(g.correct, g.runs)} (${g.correct}/${g.runs})`);
 const t = s.tokens;

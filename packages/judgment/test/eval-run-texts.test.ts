@@ -40,7 +40,7 @@ describe('글 판정 평가 실행기', () => {
       [{ id: a!, wrong: [], refersToWrong: false, ms: 200 }, { id: b!, wrong: null, refersToWrong: null, ms: 400 }],
     ]);
     assert.deepEqual(s, { cases: 4, correct: 2, refersToRight: 2, refersToTotal: 2, formatErrors: 1, flips: 1, p95Ms: 400, infraErrors: 0, answered: 4, cardCorrect: 0,
-      fixedByFormatRetry: 0, tokens: { input: 0, output: 0, reasoning: 0, calls: 0 } });
+      fixedByFormatRetry: 0, formatRetryInfra: 0, tokens: { input: 0, output: 0, reasoning: 0, calls: 0 } });
   });
   it('요약: 공급자 실패는 형식 오류·흔들림·p95에서 빼고 따로 센다, 카드 정답도 센다', () => {
     const mini: TextSuite = { ...suite, cases: suite.cases.slice(0, 1) };
@@ -51,7 +51,12 @@ describe('글 판정 평가 실행기', () => {
       [{ id: a, wrong: ['[0].kind'], refersToWrong: null, ms: 200, cardWrong: [] }],
     ]);
     assert.deepEqual(s, { cases: 3, correct: 1, refersToRight: 0, refersToTotal: 0, formatErrors: 0, flips: 1, p95Ms: 200, infraErrors: 1, answered: 2, cardCorrect: 2,
-      fixedByFormatRetry: 0, tokens: { input: 0, output: 0, reasoning: 0, calls: 0 } });
+      fixedByFormatRetry: 0, formatRetryInfra: 0, tokens: { input: 0, output: 0, reasoning: 0, calls: 0 } });
+  });
+  it('요약: 다시 묻기가 공급자 실패여도 첫 답의 형식 오류로 센다(#382 리뷰)', () => {
+    const mini: TextSuite = { ...suite, cases: suite.cases.slice(0, 1) };
+    const s = summarize(mini, [[{ id: mini.cases[0]!.id, wrong: null, refersToWrong: null, ms: 100, retryInfra: true }]]);
+    assert.deepEqual([s.formatErrors, s.answered, s.infraErrors, s.formatRetryInfra], [1, 1, 0, 1]);
   });
   it('요약: 형식 오류 뒤 다시 물어 정답이 된 회차와 토큰 합을 센다', () => {
     const mini: TextSuite = { ...suite, cases: suite.cases.slice(0, 1) };
