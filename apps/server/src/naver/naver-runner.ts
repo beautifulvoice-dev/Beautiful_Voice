@@ -1,6 +1,7 @@
 import type { Page } from 'playwright-core';
 import { claimNaverJob, finishNaverJob, lastHeldSlots, recoverExpiredNaverLeases, type ClaimOptions, type ClaimedNaverJob, type FinishResult } from './naver-queue';
 import { runRecipe } from './naver-recipe';
+import { errorCause } from '../common/error-cause';
 import type { DatabaseService } from '../database.service';
 
 // 실행기 한 바퀴: 지난 임대 회수 → 작업 하나 집기 → 매장 전용 페이지 열기 → 절차 → 결과 남기기.
@@ -31,7 +32,8 @@ export async function runNaverOnce(
       page: session.page, job, adminBaseUrl: config.adminBaseUrl, timeZone: config.timeZone ?? 'Asia/Seoul', previousHeld,
     });
     return await finishNaverJob(db, job, outcome, info);
-  } catch {
+  } catch (error) {
+    console.error(`naver job failed in shop ${job.shopId}: ${errorCause(error)}`);
     return finishNaverJob(db, job, { status: 'failed', reason: 'runner_error', retryable: true });
   } finally {
     await session?.close().catch(() => undefined);

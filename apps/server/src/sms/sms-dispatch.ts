@@ -1,8 +1,10 @@
 import { normalizePhone } from '@bv/customers';
 import { renderSmsTemplate, type RenderedSms } from '@bv/sms';
+import { Logger } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { latestTraceEvent, recordActionLog } from '../common/action-log';
 import { cycleDeductionChanged } from '../wallet/deduct-cancel-sms';
+import { errorCause } from '../common/error-cause';
 import { lockShopWrites } from '../common/shop-lock';
 import type { DatabaseService } from '../database.service';
 import { preVisitDispatchTiming, quietHoursNextMorning } from './pre-visit-schedule';
@@ -37,6 +39,7 @@ interface DueMessage extends SmsDelivery {
 }
 
 const retriesInMinutes = [1, 5, 15];
+const logger = new Logger('SmsDispatch');
 
 export async function dispatchSmsForShop(
   db: Pick<DatabaseService, 'withSystem'>,
@@ -73,7 +76,9 @@ export async function dispatchSmsForShop(
     let result: Awaited<ReturnType<Deliver>>;
     try {
       result = await deliver({ id, recipient, body, type, title });
-    } catch {
+    } catch (error) {
+      // 보냈는지 모르는 문자는 다시 보내지 않는다. 까닭은 여기서만 알 수 있으니 남긴다(번호·본문은 넣지 않는다).
+      logger.error(`SMS provider call failed in shop ${shopId}: ${errorCause(error)}`);
       result = { status: 'unknown' };
     }
     const retryDelay = result.status === 'not_accepted' ? retriesInMinutes[retryCount] : undefined;

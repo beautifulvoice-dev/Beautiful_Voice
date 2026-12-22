@@ -5,12 +5,13 @@
 //   NULL로 비우면 판정 못 한 연락은 받은 시각 조건으로 매분 다시 집힌다(#338 리뷰). 판정 작업자가 나중에 판정하면 기한을 새로 적는다.
 // - 한 건이 실패해도 다음 건으로 넘어간다(#338 리뷰). 실패한 건은 다음 차례에 다시 본다.
 // 지우기는 그 함수만 한다(P-R2) — 말소 사실은 기한 없는 기록 contact.erased(사유 코드만)로 남는다. 손님 글은 이 파일이 읽지도 않는다.
+import { errorCause } from '../common/error-cause';
 import type { DatabaseService } from '../database.service';
 
 export const RETENTION_HOURS = 72;
 export const PURGE_PICK_LIMIT = 200;
 
-export interface PurgeSummary { erased: number; protected: number; failed: number }
+export interface PurgeSummary { erased: number; protected: number; failed: number; /** 첫 실패의 원인(errorCause). 실패가 없으면 없다. */ cause?: string }
 
 export class PurgeWorker {
   constructor(private readonly db: DatabaseService, private readonly now: () => Date = () => new Date()) {}
@@ -34,8 +35,9 @@ export class PurgeWorker {
       try {
         erased = await this.db.withSystem(async (client) => (await client.query<{ erased: boolean }>(
           'SELECT crm.erase_inbound_contact($1, $2, $3) AS erased', [row.shop_id, row.id, row.reason])).rows[0]!.erased);
-      } catch {
+      } catch (error) {
         summary.failed += 1;
+        summary.cause ??= errorCause(error);
         continue;
       }
       if (erased) { summary.erased += 1; continue; }

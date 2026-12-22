@@ -1,5 +1,6 @@
 import { Injectable, Logger, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { lockShopWrites } from '../common/shop-lock';
+import { errorCause } from '../common/error-cause';
 import { DatabaseService } from '../database.service';
 import { finalizeExpiredDismissals } from '../actions/completion-dismiss.service';
 import { promoteCompletionCards } from './promotion';
@@ -42,12 +43,12 @@ export class CompletionPromotionScheduler implements OnApplicationBootstrap, OnM
             await finalizeExpiredDismissals(client, id);
             await promoteCompletionCards(client, id, new Date());
           });
-        } catch {
-          this.logger.error(`Completion card promotion failed for shop ${id}`);
+        } catch (error) {
+          this.logger.error(`Completion card promotion failed for shop ${id}: ${errorCause(error)}`);
         }
       }
-    } catch {
-      this.logger.error('Could not list shops for completion card promotion');
+    } catch (error) {
+      this.logger.error(`Could not list shops for completion card promotion: ${errorCause(error)}`);
     } finally {
       this.running = false;
     }
