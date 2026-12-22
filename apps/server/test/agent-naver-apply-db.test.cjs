@@ -195,6 +195,29 @@ describe('네이버 알림 작업자', () => {
     assert.deepEqual([a.start_at.toISOString(), a.status], [moved.start.toISOString(), 'scheduled']);
   });
 
+  it('같은 시각이라도 시술이 바뀐 변경 알림은 변경 카드(#397 리뷰)', async () => {
+    const { rows: [a, b] } = await admin.query("INSERT INTO crm.menu (shop_id, name) VALUES ($1, '합성시술가'), ($1, '합성시술나') RETURNING id", [shop]);
+    try {
+      const s = slot(21);
+      const id = await acceptRequest('합성바꿈', s);
+      await admin.query('UPDATE crm.appointment SET menu_id = $2 WHERE id = $1', [id, a.id]);
+      await notify(`합성바꿈님, 합성시술나, ${s.text}, 예약이 변경되었습니다.`);
+      await worker.runShop(shop);
+      assert.deepEqual((await cards('booking_change')).map((c) => [c.payload.target.appointmentId, c.payload.menuId]), [[id, b.id]]);
+    } finally {
+      for (const t of ['action_cards', 'appointment', 'menu']) await admin.query(`DELETE FROM crm.${t} WHERE shop_id = $1`, [shop]);
+    }
+  });
+
+  it('같은 이름 예약이 둘이면 하나가 이미 새 시각이어도 변경 카드(#397 리뷰)', async () => {
+    const first = await acceptRequest('합성둘', slot(22));
+    const second = await acceptRequest('합성둘', slot(23));
+    await notify(`합성둘님, 커트, ${slot(23).text}, 예약이 변경되었습니다.`);
+    await worker.runShop(shop);
+    const [card] = await cards('booking_change');
+    assert.deepEqual(card.payload.candidates.map((c) => c.appointmentId).sort(), [first, second].sort());
+  });
+
   it('신청 카드를 수락한 예약의 확정 알림은 같은 예약으로 본다 — 예약도 등록 카드도 더 만들지 않는다', async () => {
     for (const on of [true, false]) {
       await admin.query('UPDATE crm.shop SET naver_confirmed_auto_apply = $2 WHERE id = $1', [shop, on]);
