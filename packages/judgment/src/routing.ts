@@ -38,8 +38,10 @@ export interface RouteInput {
   /** 번호로 확인된 고객의 예약(지난 것 포함, 대상 찾기가 거른다). */
   appointments: readonly RouteAppointment[];
   menus: readonly RouteMenu[];
-  /** 통화면 받아쓴 글, 글 연락이면 없음. 조율 중인 통화의 문의 카드와 저녁 시각 읽기에만 쓴다. */
-  callText?: string | null;
+  /** 통화인가. 조율하다 끝난 통화를 문의 카드로 남길 때 쓴다. */
+  onCall?: boolean;
+  /** 연락의 글(통화면 받아쓴 글). 오전·오후 없는 시각의 저녁 근거로만 쓴다. */
+  contactText?: string | null;
 }
 
 export interface CardWhen {
@@ -74,7 +76,6 @@ export function planRoute(input: RouteInput): RoutePlan {
   const cardOf = (action: ResolvedAction) => action.refersToId?.kind === 'card' ? input.openCards.find((c) => c.id === action.refersToId!.id) ?? null : null;
   const appointmentOf = (action: ResolvedAction) => action.refersToId?.kind === 'appointment'
     ? input.appointments.find((a) => a.id === action.refersToId!.id) ?? null : null;
-  const onCall = typeof input.callText === 'string';
   let negotiating: { action: ResolvedAction; card: RouteCard | null; askedStartAt: Date | null } | null = null;
   const seenStarts = new Set<number>();
   const referenced = new Set<string>();
@@ -92,7 +93,7 @@ export function planRoute(input: RouteInput): RoutePlan {
     // 대기 등록 카드를 가리키면 그 카드가 이미 원장에게 보이므로 건드리지 않는다(답변 보류 M10-03).
     // ASSUMPTION: 통화에서 묻기만 하고 그 시각은 안 된다고 끝난 문의(inquiry + declined)도 같다 — 손님은 아직 원한다(G-24).
     // ASSUMPTION: 글(문자·카톡)의 proposed는 전처럼 카드 없이 맥락으로 둔다. 원장이 보낸 제안 글마다 카드가 생기지 않게.
-    if (onCall && card?.kind !== 'booking_registration'
+    if (input.onCall === true && card?.kind !== 'booking_registration'
       && (action.agreement === 'proposed' || (action.kind === 'inquiry' && action.agreement === 'declined'))) {
       negotiating ??= { action, card, askedStartAt: askedAt(when) };
       continue;
@@ -226,25 +227,33 @@ function fitCard(op: CardOp): CardOp {
 const askedAt = (when: CardWhen): Date | null => when.startAt ?? when.timeCheck?.modelStartAt ?? null;
 
 const HALF_DAY_WORD = /오전|아침|새벽|오후|낮|저녁|밤/;
-const EVENING_TALK = /늦게|늦은|저녁|밤|오후|퇴근/;
+const EVENING_TALK = /늦게|늦은|저녁|밤|오후|퇴근/g;
+// "저녁은 안 되고", "늦게 연락드려"는 저녁에 온다는 말이 아니다.
+const NOT_EVENING = /^(늦게|늦은|저녁|밤|오후|퇴근)([^.?!\n]{0,10}(안|못|말고|빼고|어렵|힘들|곤란|불가|아니|없)|\s*(연락|전화|답|확인|봤|봐))/;
 const MORNING_TALK = /오전|아침|새벽|일찍/;
 
 /**
- * 오전·오후 없이 "8시 반"이라고 한 통화에서 모델이 저녁으로 읽었고, 통화에 저녁 이야기만 있으면 저녁이 맞다.
- * readWhen은 8~11시를 근거 없이 오전으로 두기 때문에, 이때 견주면 늘 어긋난다. 통화에 근거가 없거나 아침 이야기도 있으면
+ * 오전·오후 없이 "8시 반"이라고 했고 모델이 저녁으로 읽었고, 그 연락에 저녁 이야기만 있으면 저녁이 맞다.
+ * readWhen은 8~11시를 근거 없이 오전으로 두기 때문에, 이때 견주면 늘 어긋난다. 근거가 없거나 아침 이야기도 있으면
  * 전처럼 시각 확인을 붙인다 — 통화 합의는 원장 확인 없이 바로 반영될 수 있다(auto-apply).
  */
-function eveningByTalk(whenText: string | null, ruleTime: string | null, modelTime: string | null, callText: string | null | undefined): boolean {
-  if (!whenText || !ruleTime || !modelTime || !callText || HALF_DAY_WORD.test(whenText)) return false;
+function eveningByTalk(whenText: string | null, ruleTime: string | null, modelTime: string | null, contactText: string | null | undefined): boolean {
+  if (!whenText || !ruleTime || !modelTime || !contactText || HALF_DAY_WORD.test(whenText)) return false;
   const [hour, minute] = ruleTime.split(':');
   return Number(hour) >= 8 && Number(hour) <= 11 && modelTime === `${Number(hour) + 12}:${minute}`
-    && EVENING_TALK.test(callText) && !MORNING_TALK.test(callText);
+    && saysEvening(contactText) && !MORNING_TALK.test(contactText);
+}
+
+/** 마지막에 나온 저녁 이야기로 정한다 — "늦게는 안 되죠?" 뒤에 "늦게라도 오세요"로 끝나면 저녁이다. */
+function saysEvening(text: string): boolean {
+  const last = [...text.matchAll(EVENING_TALK)].at(-1);
+  return last !== undefined && !NOT_EVENING.test(text.slice(last.index));
 }
 
 /** 모델 date·time과 서버가 다시 읽은 whenText를 견준다. 날짜나 시각 하나라도 서로 다르면 timeCheck. */
-export function readCardWhen(action: Pick<JudgmentAction, 'whenText' | 'date' | 'time'>, input: Pick<RouteInput, 'receivedAt' | 'timeZone' | 'callText'>): CardWhen {
+export function readCardWhen(action: Pick<JudgmentAction, 'whenText' | 'date' | 'time'>, input: Pick<RouteInput, 'receivedAt' | 'timeZone' | 'contactText'>): CardWhen {
   const read = readWhen(action.whenText, input.receivedAt, input.timeZone);
-  const rule = eveningByTalk(action.whenText, read.time, action.time, input.callText) ? { ...read, time: action.time } : read;
+  const rule = eveningByTalk(action.whenText, read.time, action.time, input.contactText) ? { ...read, time: action.time } : read;
   const modelStartAt = action.date !== null && action.time !== null ? fromLocal(action.date, action.time, input.timeZone) : null;
   const ruleDate = rule.date ?? action.date;
   const ruleTime = rule.time ?? action.time;

@@ -53,7 +53,7 @@ export const writeCards: RouteJudged = async (client, shopId, judged) => {
     timeZone: who.timezone, receivedAt: judged.contact.occurredAt, knownCustomer: who.customer_id !== null, actions: judged.actions,
     openCards: openCards.map((c) => ({ id: c.id, kind: c.kind, startAt: c.start_at === null ? null : new Date(c.start_at) })),
     dismissedStarts: dismissed.map((d) => new Date(d.start_at)), appointments, menus,
-    callText: judged.contact.channel === 'call' ? judged.callText ?? '' : null,
+    onCall: judged.contact.channel === 'call', contactText: judged.contactText ?? null,
   });
   const receivedAt = who.received_at.toISOString();
   const ops = await autoApply(client, shopId, judged, plan.ops, phone) ? plan.ops.filter((op) => op.op !== 'create_registration') : plan.ops;
