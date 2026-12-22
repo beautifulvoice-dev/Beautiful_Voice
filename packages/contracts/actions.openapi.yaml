@@ -873,14 +873,15 @@ components:
     NaverFollowUpCard:
       type: object
       description: |
-        네이버 후속 조치 카드(D-186, ST-M9-3). 원장이 네이버 예약 요청 카드의 시각을 고쳐 수락하면 CRM 예약은 고친 시각으로 저장되고
-        네이버에는 손님이 요청한 시각이 남습니다. 확정 문자는 보류되고 이 카드가 한 장 생깁니다. 만료되지 않습니다.
+        네이버 후속 조치 카드(D-186·D-178·D-179, ST-M9-3). 확정 문자는 보류되고 이 카드가 한 장 생깁니다. 만료되지 않습니다.
+        naver_time_mismatch = 원장이 네이버 예약 요청 카드의 시각을 고쳐 수락(CRM은 고친 시각, 네이버에는 손님이 요청한 시각이 남음).
+        naver_apply_failed = 네이버에 확정하지 못함 — 연결 없음·쓰기 꺼짐 매장의 수락(D-179) 또는 실행기의 요청 확정이 실패·막힘(D-178).
         [네이버에서 확정했어요]는 POST /accept(확정 문자를 그때 다시 판정해 한 통), [치우기]는 POST /dismiss(보류 문자 버림)입니다
       required: [id, kind, reason, status, cardVersion, summary, receivedAt, customer, appointment, requestedStartAt, smsHeld]
       properties:
         id: { $ref: '#/components/schemas/Id' }
         kind: { type: string, enum: [follow_up] }
-        reason: { type: string, enum: [naver_time_mismatch], description: '네이버에서 시각을 맞춰 주세요. 모르는 값은 목록에서 건너뛰세요' }
+        reason: { type: string, enum: [naver_time_mismatch, naver_apply_failed], description: 'naver_time_mismatch = 네이버에서 시각을 맞춰 주세요, naver_apply_failed = 네이버 반영 실패(네이버에서 직접 확정). 모르는 값은 목록에서 건너뛰세요' }
         status: { type: string, enum: [pending] }
         cardVersion: { $ref: '#/components/schemas/Version' }
         summary: { type: string }
@@ -891,12 +892,12 @@ components:
           properties: { name: { type: string } }
         appointment:
           type: object
-          description: CRM에 고친 시각으로 저장한 예약(지금 시각)
+          description: CRM에 저장한 예약(지금 시각)
           required: [id, startAt]
           properties:
             id: { $ref: '#/components/schemas/Id' }
             startAt: { type: string, format: date-time }
-        requestedStartAt: { type: string, format: date-time, description: 손님이 네이버에서 요청한 시각 }
+        requestedStartAt: { type: string, format: date-time, description: 손님이 네이버에서 요청한 시각(naver_apply_failed면 보통 예약 시각과 같음) }
         smsHeld: { type: boolean, description: '보류한 확정 문자가 있음. false면 원장이 확정 문자를 끄고 수락해 [확정했어요]에도 보내지 않습니다' }
     LinkCustomerRequest:
       type: object
@@ -1347,8 +1348,8 @@ components:
         reason:
           type: string
           nullable: true
-          enum: [missing_phone, invalid_phone, landline, opted_out, missing_owner_phone, turned_off, pre_visit_soon, starts_before_send, unsendable_text, original_not_sent, naver_time_mismatch, null]
-          description: 'naver_time_mismatch = 네이버 요청 시각을 고쳐 수락해 확정 문자를 보류함 — "네이버에서 시각을 맞춰 주세요" 카드에서 [네이버에서 확정했어요]를 누르면 보냄(D-186), original_not_sent = (취소 문자 카드) 손님에게 나간 줄 알았던 문자가 모두 실패로 끝나 취소 문자를 보내지 않음, pre_visit_soon = 같은 예약의 사전 안내가 30분 안에 나가 확정 문자를 건너뜀, starts_before_send = 보낼 때(밤이면 08:00)에 예약이 이미 시작(M7-R4, D-115), unsendable_text = 이름·매장 이름에 문자로 못 보내는 글자(이모지 등). 모르는 값은 "안 보냄"으로 보여 주세요'
+          enum: [missing_phone, invalid_phone, landline, opted_out, missing_owner_phone, turned_off, pre_visit_soon, starts_before_send, unsendable_text, original_not_sent, naver_time_mismatch, naver_apply_failed, null]
+          description: 'naver_time_mismatch = 네이버 요청 시각을 고쳐 수락해 확정 문자를 보류함 — "네이버에서 시각을 맞춰 주세요" 카드에서 [네이버에서 확정했어요]를 누르면 보냄(D-186), naver_apply_failed = 네이버 연결이 없거나 쓰기 꺼짐인 매장이라 네이버에 확정하지 못해 확정 문자를 보류함 — "네이버 반영 실패" 카드에서 [네이버에서 확정했어요]를 누르면 보냄(D-179), original_not_sent = (취소 문자 카드) 손님에게 나간 줄 알았던 문자가 모두 실패로 끝나 취소 문자를 보내지 않음, pre_visit_soon = 같은 예약의 사전 안내가 30분 안에 나가 확정 문자를 건너뜀, starts_before_send = 보낼 때(밤이면 08:00)에 예약이 이미 시작(M7-R4, D-115), unsendable_text = 이름·매장 이름에 문자로 못 보내는 글자(이모지 등). 모르는 값은 "안 보냄"으로 보여 주세요'
         scheduledAt: { type: string, format: date-time, nullable: true, description: '바로 보내지 않을 때(밤 08:00, 원장 음성 반영 10분 뒤)만 그 시각. willSend=true인데 null이면 수락 직후 보냅니다' }
     AcceptResult:
       type: object

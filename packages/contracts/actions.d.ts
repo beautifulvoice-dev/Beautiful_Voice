@@ -426,13 +426,14 @@ export interface CancelSmsCard {
 export interface NaverFollowUpCard {
   id: string;
   kind: 'follow_up';
-  reason: 'naver_time_mismatch';
+  /** naver_time_mismatch = 시각을 맞춰 주세요(D-186), naver_apply_failed = 네이버 반영 실패(D-178·D-179). */
+  reason: 'naver_time_mismatch' | 'naver_apply_failed';
   status: 'pending';
   cardVersion: number;
   summary: string;
   receivedAt: string;
   customer: { name: string };
-  /** CRM에 고친 시각으로 저장한 예약. */
+  /** CRM에 저장한 예약(지금 시각). */
   appointment: { id: string; startAt: string };
   /** 손님이 네이버에서 요청한 시각. */
   requestedStartAt: string;
@@ -507,8 +508,8 @@ export interface ConfirmationSmsPlan {
     | 'unsendable_text'
     /** 취소 문자 카드: 나간 줄 알았던 원래 문자가 모두 실패로 끝남. */
     | 'original_not_sent'
-    /** 네이버 요청 시각을 고쳐 수락해 보류함 — 후속 조치 카드 [네이버에서 확정했어요] 때 보낸다(D-186). */
-    | 'naver_time_mismatch' | null;
+    /** 네이버 요청 시각을 고쳐 수락했거나(D-186) 네이버에 확정할 수 없는 매장이라(D-179) 보류함 — 후속 조치 카드 [네이버에서 확정했어요] 때 보낸다. */
+    | 'naver_time_mismatch' | 'naver_apply_failed' | null;
   /** 바로 보내지 않을 때 그 시각: 밤이라 08:00로 미뤘거나, AI가 만든 예약이라 10분 늦췄을 때(ST-M5-23, D-35). null이면 수락 직후 보낸다. */
   scheduledAt: string | null;
 }

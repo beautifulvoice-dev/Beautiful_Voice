@@ -132,8 +132,8 @@ export async function listHomeCards(
     WHERE c.shop_id = $1 AND c.status = 'pending' AND c.kind IN ('booking_registration', 'inquiry', 'booking_change', 'booking_cancel', 'customer_link', 'booking_revert_sms', 'follow_up')
       -- 손님 묻기 카드는 예약이 아직 손님 없이 예정일 때만(다른 길로 손님을 정했거나 되돌렸으면 뺀다).
       AND (c.kind <> 'customer_link' OR (ap.customer_id IS NULL AND ap.status = 'scheduled'))
-      -- 후속 조치는 화면이 다루는 이유만 내린다(로그인·2단계·반영 실패는 아직 만드는 곳·화면이 없다).
-      AND (c.kind <> 'follow_up' OR c.payload->>'reason' = 'naver_time_mismatch')
+      -- 후속 조치는 네이버 카드 이유만 내린다(로그인·2단계는 아직 만드는 곳·화면이 없다).
+      AND (c.kind <> 'follow_up' OR c.payload->>'reason' IN ('naver_time_mismatch', 'naver_apply_failed'))
       AND (c.expires_at IS NULL OR c.expires_at > clock_timestamp())
       AND ($2::timestamptz IS NULL OR (c.created_at, c.id) > ($2::timestamptz, $3::uuid))
     ORDER BY c.created_at, c.id LIMIT $4`,

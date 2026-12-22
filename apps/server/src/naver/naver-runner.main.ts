@@ -2,7 +2,7 @@ import { chromium } from 'playwright-core';
 import { errorCause } from '../common/error-cause';
 import { DatabaseService } from '../database.service';
 import { startFakeAdmin } from './fake-admin';
-import { releaseHeldConfirmations } from './naver-confirm';
+import { flagFailedConfirmations, releaseHeldConfirmations } from './naver-confirm';
 import { runNaverOnce } from './naver-runner';
 
 // 네이버 실행기 프로세스. API와 따로 띄운다(브라우저가 메모리를 많이 쓴다).
@@ -46,6 +46,9 @@ async function main(): Promise<void> {
         releaseAt = Date.now() + RELEASE_EVERY_MS;
         await releaseHeldConfirmations(db).catch((error: unknown) => {
           console.error(`naver confirmation sweep failed: ${errorCause(error)}`);
+        });
+        await flagFailedConfirmations(db).catch((error: unknown) => {
+          console.error(`naver apply-failed sweep failed: ${errorCause(error)}`);
         });
       }
       if (result === 'idle') await new Promise((resolve) => setTimeout(resolve, IDLE_MS));
