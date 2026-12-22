@@ -52,7 +52,7 @@ export function readWhen(whenText: string | null, receivedAt: Date, timeZone: st
 }
 
 function readDate(text: string, today: string, isoWeekday: number): string | null {
-  const [year, month] = today.split('-').map(Number) as [number, number];
+  const year = Number(today.slice(0, 4));
   const md = /(\d{1,2})\s*월\s*(\d{1,2})\s*일|(?<![\d:])(\d{1,2})\/(\d{1,2})(?![\d:])/.exec(text);
   if (md) {
     const m = Number(md[1] ?? md[3]);
@@ -65,27 +65,34 @@ function readDate(text: string, today: string, isoWeekday: number): string | nul
   for (const [word, offset] of Object.entries(RELATIVE)) if (text.includes(word)) return addDays(today, offset);
   const after = /(\d{1,2})\s*일\s*(?:뒤|후)/.exec(text);
   if (after) return addDays(today, Number(after[1]));
+  const dayOnly = readDayOnly(text, today);
   const weekday = /(이번\s*주|금주|다음\s*주|담주|차주|다다음\s*주)?\s*([월화수목금토일])\s*요일/.exec(text);
   if (weekday) {
     const target = WEEKDAYS.indexOf(weekday[2]!) + 1;
+    // "22일 화요일": 숫자와 요일이 맞으면 숫자가 그 날이다. 어긋나면 아래 요일 계산으로 두어 모델이 숫자를 고르면 시각 확인이 붙는다.
+    if (dayOnly !== null && (new Date(`${dayOnly}T00:00:00Z`).getUTCDay() || 7) === target) return dayOnly;
     const thisMonday = addDays(today, 1 - isoWeekday);
     const prefix = weekday[1]?.replace(/\s/g, '') ?? '';
     if (prefix === '다다음주') return addDays(thisMonday, 14 + target - 1);
     if (['다음주', '담주', '차주'].includes(prefix)) return addDays(thisMonday, 7 + target - 1);
     if (['이번주', '금주'].includes(prefix)) return addDays(thisMonday, target - 1);
-    if (target === isoWeekday) return null;
+    if (target === isoWeekday) return dayOnly === null ? null : addDays(today, 7);
     return addDays(today, (target - isoWeekday + 7) % 7);
   }
-  const dayOnly = /(?<![\d월\/])(\d{1,2})\s*일(?!\s*(?:뒤|후|간|동안))/.exec(text);
-  if (dayOnly) {
-    const d = Number(dayOnly[1]);
-    if (d < 1 || d > 31) return null;
-    const thisMonth = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-    if (thisMonth >= today) return thisMonth;
-    const next = month === 12 ? `${year + 1}-01` : `${year}-${String(month + 1).padStart(2, '0')}`;
-    return `${next}-${String(d).padStart(2, '0')}`;
-  }
-  return null;
+  return dayOnly;
+}
+
+/** 달 없이 말한 "22일". 이미 지난 날이면 다음 달로 본다. */
+function readDayOnly(text: string, today: string): string | null {
+  const [year, month] = today.split('-').map(Number) as [number, number];
+  const match = /(?<![\d월\/])(\d{1,2})\s*일(?!\s*(?:뒤|후|간|동안))/.exec(text);
+  if (!match) return null;
+  const d = Number(match[1]);
+  if (d < 1 || d > 31) return null;
+  const thisMonth = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  if (thisMonth >= today) return thisMonth;
+  const next = month === 12 ? `${year + 1}-01` : `${year}-${String(month + 1).padStart(2, '0')}`;
+  return `${next}-${String(d).padStart(2, '0')}`;
 }
 
 function readTime(text: string): string | null {
