@@ -183,6 +183,38 @@ describe('네이버 알림 작업자', () => {
     assert.equal((await cards('booking_registration')).filter((c) => c.status === 'pending').length, 0);
   });
 
+  it('신청 카드를 수락한 예약의 확정 알림은 같은 예약으로 본다 — 예약도 등록 카드도 더 만들지 않는다', async () => {
+    for (const on of [true, false]) {
+      await admin.query('UPDATE crm.shop SET naver_confirmed_auto_apply = $2 WHERE id = $1', [shop, on]);
+      const s = slot(on ? 15 : 16);
+      const before = (await appts()).length;
+      await acceptRequest('합성확정', s);
+      const id = await notify(`합성확정님, 커트, ${s.text}, 새로운 예약이 확정되었습니다.`);
+      await worker.runShop(shop);
+      assert.equal((await appts()).length, before + 1);
+      assert.equal((await cards('booking_registration')).filter((c) => c.status === 'pending').length, 0);
+      assert.deepEqual([(await contact(id)).status, (await contact(id)).filter_reason], ['ignored', 'naver_duplicate']);
+    }
+  });
+
+  it('이름을 고쳐 수락한 예약의 확정 알림도 같은 예약으로 본다', async () => {
+    const s = slot(17);
+    await acceptRequest('합성별칭', s, { customerName: '합성실명' });
+    const id = await notify(`합성별칭님, 커트, ${s.text}, 새로운 예약이 확정되었습니다.`);
+    await worker.runShop(shop);
+    assert.equal((await appts()).length, 1);
+    assert.equal((await contact(id)).filter_reason, 'naver_duplicate');
+  });
+
+  it('같은 시각이라도 다른 손님의 확정 알림은 지금처럼 겹침 카드', async () => {
+    const s = slot(18);
+    await acceptRequest('합성먼저', s);
+    await notify(`합성나중님, 커트, ${s.text}, 새로운 예약이 확정되었습니다.`);
+    await worker.runShop(shop);
+    assert.equal((await appts()).length, 1);
+    assert.equal((await cards('booking_registration')).filter((c) => c.status === 'pending').length, 1);
+  });
+
   it('캘린더에 없는 예약의 취소 알림은 같은 시각 다른 예약을 건드리지 않고 카드도 없다', async () => {
     const s = slot(14);
     await acceptRequest('합성남음', s);
