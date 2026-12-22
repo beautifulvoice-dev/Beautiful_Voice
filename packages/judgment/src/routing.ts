@@ -38,6 +38,8 @@ export interface RouteInput {
   /** 번호로 확인된 고객의 예약(지난 것 포함, 대상 찾기가 거른다). */
   appointments: readonly RouteAppointment[];
   menus: readonly RouteMenu[];
+  /** 통화면 받아쓴 글, 글 연락이면 없음. 조율 중인 통화의 문의 카드와 저녁 시각 읽기에만 쓴다. */
+  callText?: string | null;
 }
 
 export interface CardWhen {
@@ -72,6 +74,8 @@ export function planRoute(input: RouteInput): RoutePlan {
   const cardOf = (action: ResolvedAction) => action.refersToId?.kind === 'card' ? input.openCards.find((c) => c.id === action.refersToId!.id) ?? null : null;
   const appointmentOf = (action: ResolvedAction) => action.refersToId?.kind === 'appointment'
     ? input.appointments.find((a) => a.id === action.refersToId!.id) ?? null : null;
+  const onCall = typeof input.callText === 'string';
+  let negotiating: { action: ResolvedAction; card: RouteCard | null; askedStartAt: Date | null } | null = null;
   const seenStarts = new Set<number>();
   const referenced = new Set<string>();
   const refer = (cardId: string, note: 'same' | 'declined' | 'cancel_requested') => {
@@ -84,7 +88,15 @@ export function planRoute(input: RouteInput): RoutePlan {
     const when = readCardWhen(action, input);
     const menu = matchMenu(action.menuHint, input.menus);
     const card = cardOf(action);
-    // ASSUMPTION: 원장이 제안하고 손님 답을 기다리는 중(proposed)은 카드를 만들지 않고 맥락으로 둔다(승인 후보 카드 K-R7은 원장 발신 근거 규칙과 함께 따로).
+    // 통화로 시각을 조율하다 끝났으면(proposed) 문의다(M4 "문의: 조율하는 중"). 다른 카드 일이 없을 때 아래에서 문의 카드로 남긴다.
+    // 대기 등록 카드를 가리키면 그 카드가 이미 원장에게 보이므로 건드리지 않는다(답변 보류 M10-03).
+    // ASSUMPTION: 통화에서 묻기만 하고 그 시각은 안 된다고 끝난 문의(inquiry + declined)도 같다 — 손님은 아직 원한다(G-24).
+    // ASSUMPTION: 글(문자·카톡)의 proposed는 전처럼 카드 없이 맥락으로 둔다. 원장이 보낸 제안 글마다 카드가 생기지 않게.
+    if (onCall && card?.kind !== 'booking_registration'
+      && (action.agreement === 'proposed' || (action.kind === 'inquiry' && action.agreement === 'declined'))) {
+      negotiating ??= { action, card, askedStartAt: askedAt(when) };
+      continue;
+    }
     if (action.agreement === 'proposed') continue;
     // ASSUMPTION(O4): 손님이 거절하면 대기 카드에 참조만 더한다. 자동으로 닫지 않는다(원장이 치움).
     // 단, 예정 예약 취소("목요일 거 취소해 주세요")에 모델이 declined를 붙여도 취소 카드는 만든다 — 지시문이 "취소할게요"를
@@ -146,11 +158,9 @@ export function planRoute(input: RouteInput): RoutePlan {
       continue;
     }
 
-    // inquiry
-    const inquiry = card ?? pending('inquiry')[0] ?? null;
-    if (inquiry) refer(inquiry.id, 'same');
-    else ops.push({ op: 'create_inquiry', actionKey: action.key, summary: action.summary, nameHint: action.nameHint, askedStartAt: when.startAt ?? when.timeCheck?.modelStartAt ?? null });
+    inquire(action, card, askedAt(when));
   }
+  if (negotiating !== null && ops.length === 0) inquire(negotiating.action, negotiating.card, negotiating.askedStartAt);
 
   // 같은 손님 문의 뒤 예약 카드가 생기면 문의는 대체됨(K-R4).
   if (ops.some((op) => op.op === 'create_registration')) {
@@ -162,6 +172,13 @@ export function planRoute(input: RouteInput): RoutePlan {
   if (ops.length > 0) return { ops: ops.map(fitCard), status: 'structured', filterReason: null };
   if (input.actions.length === 0 && !input.knownCustomer) return { ops, status: 'ignored', filterReason: 'judged_non_booking' };
   return { ops, status: 'context', filterReason: null };
+
+  /** 문의 카드 한 장. 가리킨 카드나 대기 문의 카드가 있으면 근거만 더한다. */
+  function inquire(action: ResolvedAction, card: RouteCard | null, askedStartAt: Date | null): void {
+    const inquiry = card ?? pending('inquiry')[0] ?? null;
+    if (inquiry) refer(inquiry.id, 'same');
+    else ops.push({ op: 'create_inquiry', actionKey: action.key, summary: action.summary, nameHint: action.nameHint, askedStartAt });
+  }
 
   function createRegistration(action: ResolvedAction, when: CardWhen, menu: CardMenu, changeRequest: boolean): void {
     const at = when.startAt ?? when.timeCheck?.modelStartAt ?? null;
@@ -206,9 +223,28 @@ function fitCard(op: CardOp): CardOp {
   return fitted;
 }
 
+const askedAt = (when: CardWhen): Date | null => when.startAt ?? when.timeCheck?.modelStartAt ?? null;
+
+const HALF_DAY_WORD = /오전|아침|새벽|오후|낮|저녁|밤/;
+const EVENING_TALK = /늦게|늦은|저녁|밤|오후|퇴근/;
+const MORNING_TALK = /오전|아침|새벽|일찍/;
+
+/**
+ * 오전·오후 없이 "8시 반"이라고 한 통화에서 모델이 저녁으로 읽었고, 통화에 저녁 이야기만 있으면 저녁이 맞다.
+ * readWhen은 8~11시를 근거 없이 오전으로 두기 때문에, 이때 견주면 늘 어긋난다. 통화에 근거가 없거나 아침 이야기도 있으면
+ * 전처럼 시각 확인을 붙인다 — 통화 합의는 원장 확인 없이 바로 반영될 수 있다(auto-apply).
+ */
+function eveningByTalk(whenText: string | null, ruleTime: string | null, modelTime: string | null, callText: string | null | undefined): boolean {
+  if (!whenText || !ruleTime || !modelTime || !callText || HALF_DAY_WORD.test(whenText)) return false;
+  const [hour, minute] = ruleTime.split(':');
+  return Number(hour) >= 8 && Number(hour) <= 11 && modelTime === `${Number(hour) + 12}:${minute}`
+    && EVENING_TALK.test(callText) && !MORNING_TALK.test(callText);
+}
+
 /** 모델 date·time과 서버가 다시 읽은 whenText를 견준다. 날짜나 시각 하나라도 서로 다르면 timeCheck. */
-export function readCardWhen(action: Pick<JudgmentAction, 'whenText' | 'date' | 'time'>, input: Pick<RouteInput, 'receivedAt' | 'timeZone'>): CardWhen {
-  const rule = readWhen(action.whenText, input.receivedAt, input.timeZone);
+export function readCardWhen(action: Pick<JudgmentAction, 'whenText' | 'date' | 'time'>, input: Pick<RouteInput, 'receivedAt' | 'timeZone' | 'callText'>): CardWhen {
+  const read = readWhen(action.whenText, input.receivedAt, input.timeZone);
+  const rule = eveningByTalk(action.whenText, read.time, action.time, input.callText) ? { ...read, time: action.time } : read;
   const modelStartAt = action.date !== null && action.time !== null ? fromLocal(action.date, action.time, input.timeZone) : null;
   const ruleDate = rule.date ?? action.date;
   const ruleTime = rule.time ?? action.time;

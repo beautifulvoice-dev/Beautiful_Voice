@@ -23,6 +23,7 @@ export function caseRouteBase(suite: TextSuite, item: TextCase): RouteBase {
     dismissedStarts: [],
     appointments: (item.appointments ?? []).map((a) => ({ id: a.key, version: 1, startAt: local(a.startAt), durationMin: 60, status: 'scheduled', menuId: null })),
     menus: suite.menuNames.map((name) => ({ id: name, name, aliases: [] })),
+    callText: item.channel === 'call' ? item.text : null,
   };
 }
 

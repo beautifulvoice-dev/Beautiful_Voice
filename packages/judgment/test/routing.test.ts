@@ -170,6 +170,36 @@ describe('planRoute — 설계 6절 표', () => {
     assert.equal(plan.status, 'context');
   });
 
+  it('조율하다 끝난 통화는 문의 카드 한 장 — 글의 제안과 대기 등록 카드는 전과 같다', () => {
+    const callText = '오늘 7시 반은 어떠세요? 확인하고 연락드릴게요.';
+    const offer = action({ agreement: 'proposed', whenText: '오늘 7시 반', date: '2026-12-17', time: '19:30' });
+    assert.deepEqual(planRoute(base({ callText, actions: [offer, action({ key: 'a2', agreement: 'proposed', date: '2026-12-18', time: '15:00' })] })).ops,
+      [{ op: 'create_inquiry', actionKey: 'a1', summary: '문자로 예약 요청', nameHint: null, askedStartAt: at('2026-12-17T19:30') }]);
+    assert.deepEqual(opsOf(base({ callText, actions: [action({ kind: 'inquiry', agreement: 'declined' })] })), ['create_inquiry']);
+    assert.deepEqual(opsOf(base({ actions: [offer] })), [], '글의 제안은 맥락');
+    // 같은 통화에서 다른 시각으로 합의했거나 문의가 따로 있으면 겹쳐 만들지 않는다
+    assert.deepEqual(opsOf(base({ callText, actions: [offer, action({ key: 'a2', agreement: 'agreed', date: '2026-12-18', time: '15:00' })] })), ['create_registration']);
+    assert.deepEqual(opsOf(base({ callText, actions: [offer, action({ key: 'a2', kind: 'inquiry' })] })), ['create_inquiry']);
+    // 대기 문의 카드에는 근거만, 대기 등록 카드는 그대로
+    const c1 = { refersTo: 'c1', refersToId: { kind: 'card' as const, id: 'card-1' } };
+    assert.deepEqual(planRoute(base({ callText, openCards: [{ id: 'card-1', kind: 'inquiry', startAt: null }], actions: [{ ...offer, ...c1 }] })).ops,
+      [{ op: 'add_reference', cardId: 'card-1', note: 'same' }]);
+    assert.deepEqual(opsOf(base({ callText, openCards: [{ id: 'card-1', kind: 'booking_registration', startAt: at('2026-12-19T14:00') }], actions: [{ ...offer, ...c1 }] })), []);
+    assert.deepEqual(opsOf(base({ callText, actions: [action({ agreement: 'declined' })] })), [], '예약을 거절한 통화는 카드 없음');
+  });
+
+  it('통화의 "8시 반": 저녁 이야기가 있고 모델도 저녁이면 그대로, 근거가 없거나 아침 이야기가 있으면 시각 확인', () => {
+    const read = (callText: string | null, time = '20:30', whenText = '토요일 8시 반') =>
+      readCardWhen({ whenText, date: '2026-12-19', time }, { receivedAt: NOW, timeZone: TZ, callText });
+    assert.deepEqual(read('토요일 늦게라도 될까요? 8시 반에 오세요.'), { startAt: at('2026-12-19T20:30'), timeCheck: null });
+    assert.notEqual(read('토요일 8시 반에 오세요.').timeCheck, null);
+    assert.notEqual(read('저녁은 안 되고 아침 8시 반에 오세요.').timeCheck, null);
+    assert.notEqual(read('늦게 오셔도 돼요.', '20:30', '토요일 아침 8시 반').timeCheck, null);
+    assert.notEqual(read('늦게 오셔도 돼요.', '21:30').timeCheck, null);
+    assert.notEqual(read(null).timeCheck, null);
+    assert.deepEqual(read('늦게 오셔도 돼요.', '08:30'), { startAt: at('2026-12-19T08:30'), timeCheck: null });
+  });
+
   it('모델과 규칙의 날짜가 다르면 카드는 timeCheck로 만든다', () => {
     const [op] = planRoute(base({ actions: [action({ whenText: '다음주 화요일 3시', date: '2026-12-15', time: '15:00' })] })).ops;
     assert.ok(op?.op === 'create_registration' && op.startAt === null && op.timeCheck?.ruleStartAt?.getTime() === at('2026-12-22T15:00').getTime());
