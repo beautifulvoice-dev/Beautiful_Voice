@@ -3,7 +3,7 @@ const { describe, it } = require('node:test');
 const { ChatTranscriber, audioFormat, sttTargetFromEnv, STT_TIMEOUT_MS, NO_SPEECH } = require('../dist/agent/chat-transcriber.js');
 const { TranscriberUnavailableError } = require('../dist/agent/transcriber.js');
 
-// A11 받아쓰기 공급자(D-175). 실제 공급자·저장소는 부르지 않는다(가짜 fetch·가짜 저장소). 녹음은 합성 바이트다.
+// A11 받아쓰기 공급자. 실제 공급자·저장소는 부르지 않는다(가짜 fetch·가짜 저장소). 녹음은 합성 바이트다.
 const target = { baseUrl: 'https://stt.invalid/v1', apiKey: 'test-key-stt', model: 'stt-model' };
 const input = { shopId: 'shop', contactId: 'contact', fileKey: 'recordings/shop/contact/abc.m4a', durationMs: 60_000 };
 const audio = Buffer.from('synthetic-audio-bytes');

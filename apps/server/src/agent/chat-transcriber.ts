@@ -1,6 +1,6 @@
-// A11 받아쓰기 공급자 — D-175: 파일럿과 같은 공급자(OpenAI 호환 /chat/completions에 녹음을 input_audio로 보낸다).
+// A11 받아쓰기 공급자 — 파일럿과 같은 공급자(OpenAI 호환 /chat/completions에 녹음을 input_audio로 보낸다).
 // 공급자 주소·키·모델은 설정으로만 정한다(BV_STT_*, 없으면 판정 모델 BV_LLM_*). 코드에 공급자 이름을 두지 않는다.
-// D-175: 무보존·학습 제외(ZDR)를 확인하기 전에는 실제 매장 녹음을 보내지 않는다 — 합성 녹음이 든 dev 매장에서만 켠다.
+// D-185: ZDR 확인 대기 없이 실제 매장 녹음도 보낸다. 범위는 판정과 같은 매장(BV_AGENT_JUDGE_SHOP_IDS, 비면 모든 매장).
 // 녹음·받아쓴 글은 로그에 남기지 않는다. 오류는 코드만 던진다.
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { TranscriberUnavailableError, type TranscribeInput, type Transcriber, type Transcript } from './transcriber';
@@ -22,7 +22,7 @@ const PROMPT = [
 export interface SttTarget { baseUrl: string; apiKey: string; model: string }
 
 /**
- * 받아쓰기 주소·키·모델은 한 묶음이다(#346 리뷰, D-175). BV_STT_BASE_URL·BV_STT_API_KEY·BV_STT_MODEL 셋이 다 있으면 그것을,
+ * 받아쓰기 주소·키·모델은 한 묶음이다(#346 리뷰). BV_STT_BASE_URL·BV_STT_API_KEY·BV_STT_MODEL 셋이 다 있으면 그것을,
  * 셋 다 비었으면 판정 모델(BV_LLM_*) 묶음을 쓴다. 일부만 채웠으면 null(받아쓰기 끔) — 새 주소에 판정 키·모델을 섞어 녹음을 보내지 않게.
  */
 export function sttTargetFromEnv(env: NodeJS.ProcessEnv = process.env): SttTarget | null {

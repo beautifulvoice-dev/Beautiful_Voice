@@ -1,4 +1,4 @@
-// 판정 매장 범위(D-175): ZDR 확인 전에는 합성 매장만 판정한다. 켤 때 매장을 안 정하면 시작하지 않는다.
+// 판정 매장 범위(D-185): ZDR 확인 대기 없이 기본은 모든 매장. 목록을 주면 그 매장만으로 좁힌다.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { JudgeScheduler, judgeShopsFromEnv } = require('../dist/agent/judge-scheduler.js');
@@ -10,15 +10,29 @@ test('매장 목록을 읽는다 — 공백·대소문자는 정리한다', () =
   assert.deepEqual([...judgeShopsFromEnv({ BV_AGENT_JUDGE_SHOP_IDS: ` ${A}, ${B} ,` })], [A, B.toLowerCase()]);
 });
 
-test('모든 매장은 BV_AGENT_JUDGE_ALL_SHOPS=true일 때만(null)', () => {
+test('목록이 없으면 모든 매장(null) — 실데이터 매장도 판정·받아쓰기 대상(D-185)', () => {
+  assert.equal(judgeShopsFromEnv({}), null);
+  assert.equal(judgeShopsFromEnv({ BV_AGENT_JUDGE_SHOP_IDS: ' , ' }), null);
+  assert.equal(judgeShopsFromEnv({ BV_AGENT_JUDGE_ALL_SHOPS: 'false' }), null);
   assert.equal(judgeShopsFromEnv({ BV_AGENT_JUDGE_ALL_SHOPS: 'true', BV_AGENT_JUDGE_SHOP_IDS: A }), null);
 });
 
-test('목록이 없거나 UUID가 아니면 던진다 — 실수로 실제 매장 글을 보내지 않게', () => {
-  assert.throws(() => judgeShopsFromEnv({}), /BV_AGENT_JUDGE_SHOP_IDS/);
-  assert.throws(() => judgeShopsFromEnv({ BV_AGENT_JUDGE_SHOP_IDS: ' , ' }), /D-175/);
-  assert.throws(() => judgeShopsFromEnv({ BV_AGENT_JUDGE_SHOP_IDS: `${A},shop-1` }), /D-175/);
-  assert.throws(() => judgeShopsFromEnv({ BV_AGENT_JUDGE_ALL_SHOPS: 'yes' }), /D-175/);
+test('목록에 UUID가 아닌 값이 있으면 던진다', () => {
+  assert.throws(() => judgeShopsFromEnv({ BV_AGENT_JUDGE_SHOP_IDS: `${A},shop-1` }), /D-185/);
+});
+
+test('범위가 모든 매장이면 받아쓰기·판정 모두 모든 매장', async () => {
+  const shops = [A, B.toLowerCase()];
+  const client = { query: async (sql) => ({ rows: /SELECT shop_id/.test(sql) ? shops.map((shop_id) => ({ shop_id })) : [], rowCount: 0 }) };
+  const db = { withSystem: async (fn) => fn(client), withShop: async (_shop, fn) => fn(client) };
+  const ran = [];
+  const scheduler = new JudgeScheduler(db);
+  scheduler.worker = { runShop: async (shop) => { ran.push(['judge', shop]); } };
+  scheduler.transcriber = { runShop: async (shop) => { ran.push(['transcribe', shop]); } };
+  scheduler.judgeShops = judgeShopsFromEnv({});
+  await scheduler.tick();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(ran.filter(([k]) => k === 'judge').map(([, s]) => s).sort(), [...shops].sort());
 });
 
 test('받아쓰기·판정 모두 목록 안 매장에서만, 목록 밖은 만료만(#346 리뷰)', async () => {
