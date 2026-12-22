@@ -6,6 +6,7 @@
 // | 예약 확정 | 열쇠(HMAC)가 같은 살아 있는 예약 있음 → ignored naver_duplicate (N-R2)
 // |           | 이름 없는 알림 → 같은 시작 시각의 5분 안 자동 등록과 짝 → naver_duplicate, 짝이 없으면 카드 (N-R2, DEC-210)
 // |           | 스위치 꺼짐·담당자 필수·예약·차단과 겹침 → 등록 카드 (N-R11·N-R4)
+// |           | 신청 카드를 수락해 이미 넣은 예약과 같으면 중복으로 끝낸다(#386 리뷰)
 // |           | 그 밖 → 고객 없이 이름만 가진 예약 + 같은 시각의 대기 네이버 카드 대체 + 손님 묻기 카드 (N-R3·N-R6)
 // | 예약 신청 | 등록 카드(채널 네이버)
 // | 예약 취소 | 열쇠 또는 (이름, 시각)으로 살아 있는 네이버 예약이 하나면 수락 없이 취소(사전 안내도 취소, N-R10). 여럿이거나 이름을 고쳐 수락한 예약이면 취소 카드
@@ -139,6 +140,10 @@ export class NaverWorker {
       [shopId, slot.startAt, contact.occurredAt, contact.id]);
       return carded ? duplicate : this.registrationCard(client, shopId, contact, slot, 'naver_confirmed_no_name');
     }
+    // 신청 카드를 수락해 이미 넣은 예약이면 같은 예약이다(#386 리뷰) — 예약에 열쇠가 없어 아래 열쇠 비교로는 못 알아본다.
+    // ASSUMPTION: 이름·시각이 같은 수락 예약이 둘 이상이면 어느 것인지 모르므로 지금처럼 진행한다(겹침 → 등록 카드).
+    const { found, accepted } = await this.targets(client, shopId, slot, true);
+    if (found.length === 1 && accepted) return duplicate;
     const { rows: [shop] } = await client.query<{ on: boolean }>('SELECT naver_confirmed_auto_apply AS on FROM crm.shop WHERE id = $1', [shopId]);
     const key = naverBookingKey(this.secret, shopId, slot.name, slot.startAt, slot.menu);
     if (!shop?.on) {
@@ -191,15 +196,17 @@ export class NaverWorker {
   }
 
   /**
-   * 취소(같은 시각)·변경(앞으로의 예약) 알림의 대상 예약. 두 알림이 같은 조건을 쓰도록 여기서만 찾는다(#383 리뷰).
+   * 취소·확정(같은 시각)·변경(앞으로의 예약) 알림의 대상 예약. 세 알림이 같은 조건을 쓰도록 여기서만 찾는다(#383 리뷰).
    * - 확실(sure): 열쇠, 손님 칸 이름(guest_name), 이어진 고객 이름. 신청 카드를 수락한 예약은 열쇠·guest_name이 비어 고객 이름으로 찾는다(리허설 F4).
    * - 그 밖: 원장이 이름을 고쳐 수락한 예약 — 그 예약을 만든 네이버 등록 카드의 이름으로 찾는다. 자동으로 취소하지 않는다.
+   * accepted: 찾은 예약이 모두 원장이 카드를 수락해 넣은 것(자동 등록이 남기는 열쇠가 없다).
    */
-  private async targets(client: PoolClient, shopId: string, slot: Slot, sameStart: boolean): Promise<{ found: ChangeCancelPayload['candidates']; sure: boolean }> {
+  private async targets(client: PoolClient, shopId: string, slot: Slot, sameStart: boolean): Promise<{ found: ChangeCancelPayload['candidates']; sure: boolean; accepted: boolean }> {
     const key = slot.name === null ? null : naverBookingKey(this.secret, shopId, slot.name, slot.startAt, slot.menu);
-    const { rows } = await client.query<{ appointmentId: string; version: number; startAt: Date; durationMin: number; status: string; menuId: string | null; sure: boolean }>(`
+    const { rows } = await client.query<{ appointmentId: string; version: number; startAt: Date; durationMin: number; status: string; menuId: string | null; sure: boolean; accepted: boolean }>(`
       SELECT * FROM (
         SELECT a.id AS "appointmentId", a.version, a.start_at AS "startAt", a.duration_min AS "durationMin", a.status, a.menu_id AS "menuId",
+               a.naver_booking_key IS NULL AS accepted,
                coalesce(a.naver_booking_key = $5::bytea OR a.guest_name = $2::text OR c.name = $2::text, false) AS sure,
                EXISTS (SELECT 1 FROM crm.action_cards k JOIN crm.inbound_contact ic ON ic.shop_id = k.shop_id AND ic.id = k.contact_id
                         WHERE k.shop_id = $1 AND k.kind = 'booking_registration' AND ic.channel = 'naver' AND k.payload->>'customerName' = $2::text
@@ -208,7 +215,7 @@ export class NaverWorker {
          WHERE a.shop_id = $1 AND a.created_source = 'naver' AND a.status = 'scheduled'
            AND (CASE WHEN $3 THEN a.start_at = $4 ELSE a.start_at >= clock_timestamp() END)
       ) x WHERE sure OR carded ORDER BY "startAt", "appointmentId" LIMIT 5`, [shopId, slot.name, sameStart, slot.startAt, key]);
-    return { found: rows.map((r) => ({ appointmentId: r.appointmentId, version: r.version, startAt: r.startAt.toISOString(), durationMin: r.durationMin, status: r.status, menuId: r.menuId })), sure: rows.every((r) => r.sure) };
+    return { found: rows.map((r) => ({ appointmentId: r.appointmentId, version: r.version, startAt: r.startAt.toISOString(), durationMin: r.durationMin, status: r.status, menuId: r.menuId })), sure: rows.every((r) => r.sure), accepted: rows.every((r) => r.accepted) };
   }
 
   private async changeCancelCard(
