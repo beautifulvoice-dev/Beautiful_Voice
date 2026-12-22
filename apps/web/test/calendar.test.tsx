@@ -162,6 +162,20 @@ describe('같은 담당자 열의 겹친 예약 나눠 그리기(QA-08·10)', ()
   });
 });
 
+describe('웹 주간 단독·겹침 나누기(D-184)', () => {
+  const seg = (sourceId: string, from: number, to: number, kind: 'care' | 'block' = 'care') =>
+    ({ kind, sourceId, fromMin: from * 60, toMin: to * 60, staffId: null });
+  it('withBlocks면 차단도 예약과 겹칠 때 나란히 나눈다. 겹치지 않는 차단·예약은 한 칸 그대로', () => {
+    const cols = overlapColumns([seg('blk', 13, 14, 'block'), seg('a', 13.5, 14.5), seg('b', 15, 16), seg('far', 17, 18, 'block')], { withBlocks: true });
+    expect(Object.fromEntries(cols)).toEqual({
+      blk: { col: 0, cols: 2 },
+      a: { col: 1, cols: 2 },
+      b: { col: 0, cols: 1 },
+      far: { col: 0, cols: 1 },
+    });
+  });
+});
+
 describe('W1 디자인 규칙(SEED 옮기기)', () => {
   it('주 제목은 목요일이 든 달의 몇째 주 — 11/23~29는 11월 넷째 주, 10/26~11/1은 10월 다섯째 주', () => {
     expect(weekTitle('2026-11-24')).toBe('11월 넷째 주');
@@ -422,22 +436,24 @@ describe('캘린더 화면', () => {
     expect(await screen.findByRole('heading', { name: /손님긴/ })).toBeInTheDocument();
   });
 
-  it('같은 담당자 열에서 겹친 예약은 그 열 안에서 반씩 나눠 서로 가리지 않고, 다른 담당자 열은 그대로다(QA-08·10)', async () => {
+  it('웹 주간: 담당자가 달라도 시간이 겹치면 날 칸을 나눠 나란히, 겹치지 않으면 날 칸 전체 폭(D-184)', async () => {
     const api = createMemoryCalendarApi({
       staff: [{ id: 's1', name: '원장' }, { id: 's2', name: '보조' }],
       appointments: [
         appt({ id: 'a', customerName: '손님가' }),
         appt({ id: 'b', customerName: '손님나', startAt: '2026-11-18T05:30:00Z' }),
         appt({ id: 'c', customerName: '손님다', staffId: 's2' }),
+        appt({ id: 'd', customerName: '손님라', staffId: 's2', startAt: '2026-11-18T08:00:00Z' }), // 17:00 단독
       ],
       blocks: [],
     });
     renderAt('/calendar?date=2026-11-18', api);
     const wed = await screen.findByRole('region', { name: '11월 18일' });
     const box = (name: RegExp) => within(wed).getByRole('button', { name }).parentElement!.style;
-    expect([box(/손님가/).left, box(/손님가/).width]).toEqual(['calc(0% + 3px)', 'calc(25% - 4px)']);
-    expect([box(/손님나/).left, box(/손님나/).width]).toEqual(['calc(25% + 1px)', 'calc(25% - 2px)']);
-    expect([box(/손님다/).left, box(/손님다/).width]).toEqual(['calc(50% + 1px)', 'calc(50% - 4px)']);
+    expect([box(/손님가/).left, box(/손님가/).width]).toEqual(['calc(0% + 3px)', 'calc(33.3333% - 4px)']);
+    expect([box(/손님다/).left, box(/손님다/).width]).toEqual(['calc(33.3333% + 1px)', 'calc(33.3333% - 2px)']); // 같은 14:00 시작
+    expect([box(/손님나/).left, box(/손님나/).width]).toEqual(['calc(66.6667% + 1px)', 'calc(33.3333% - 4px)']);
+    expect([box(/손님라/).left, box(/손님라/).width]).toEqual(['calc(0% + 3px)', 'calc(100% - 6px)']);
     cleanup();
 
     // 담당자 1명 매장: 미지정 예약도 같은 전체 폭 열이라 겹치면 나눈다
@@ -452,27 +468,47 @@ describe('캘린더 화면', () => {
     expect(lefts).toEqual(['calc(0% + 3px)', 'calc(50% + 1px)']);
   });
 
-  it('담당자 2명 + 미지정 예약이면 맨 오른쪽에 "미지정" 열, 없으면 열이 없다. 1명이면 구분 없이 전체 너비(옵마 11/27)', async () => {
+  it('웹 주간: 담당자 2명이면 단독 카드도 전체 폭 + 카드 안에 담당자 이름, 칸 위치 안내는 없다. 1명이면 이름 없이 전체 폭(D-184)', async () => {
     const staff = [{ id: 's1', name: '원장' }, { id: 's2', name: '보조' }];
     const withNone = createMemoryCalendarApi({
       staff,
-      appointments: [appt({ id: 'p1', customerName: '손님가' }), appt({ id: 'u1', customerName: '손님미', staffId: null })],
+      appointments: [
+        appt({ id: 'p1', customerName: '손님가', staffId: 's2' }),
+        appt({ id: 'u1', customerName: '손님미', staffId: null, startAt: '2026-11-18T07:00:00Z' }),
+      ],
       blocks: [],
     });
     renderAt('/calendar?date=2026-11-18', withNone);
     let wed = await screen.findByRole('region', { name: '11월 18일' });
-    const third = 'calc(33.3333% - 4px)';
-    expect(within(wed).getByRole('button', { name: /손님가/ }).parentElement!.style.width).toBe(third);
+    const full = 'calc(100% - 6px)';
+    const ga = within(wed).getByRole('button', { name: /손님가/ });
+    expect(ga.parentElement!.style.width).toBe(full);
+    expect(ga.querySelector('[data-part="staff"]')).toHaveTextContent('보조');
+    expect(ga).toHaveClass('text-sm'); // 전체 폭 1시간 칸은 작은 칸이 아니다
     const none = within(wed).getByRole('button', { name: /손님미/ });
-    expect(none).toHaveTextContent('미지정');
-    expect(none.parentElement!.style.left).toBe('calc(66.6667% + 1px)');
-    expect(screen.getByText('칸 왼쪽부터 원장, 보조, 미지정')).toBeInTheDocument();
+    expect(none.parentElement!.style.width).toBe(full);
+    expect(none.querySelector('[data-part="staff"]')).toHaveTextContent('미지정');
+    expect(screen.queryByText(/칸 왼쪽/)).not.toBeInTheDocument();
     cleanup();
 
     const oneStaff = createMemoryCalendarApi({ staff: [staff[0]!], appointments: [appt({ id: 'u1', customerName: '손님미', staffId: null })], blocks: [] });
     renderAt('/calendar?date=2026-11-18', oneStaff);
     wed = await screen.findByRole('region', { name: '11월 18일' });
     expect(within(wed).getByRole('button', { name: /손님미/ }).parentElement!.style.width).toBe('calc(100% - 6px)');
+    expect(wed.querySelector('[data-part="staff"]')).toBeNull();
+  });
+
+  it('웹 주간: 겹치는 차단이 있으면 예약과 나란히, 여러 담당자 차단은 한 칸으로(D-184)', async () => {
+    renderAt('/calendar?date=2026-11-18', createMemoryCalendarApi({
+      staff: [{ id: 's1', name: '원장' }, { id: 's2', name: '보조' }],
+      appointments: [appt({ id: 'a', customerName: '손님가', staffId: 's2' })],
+      blocks: [{ id: 'blk', startAt: '2026-11-18T05:30:00Z', endAt: '2026-11-18T06:30:00Z', allStaff: false, staffIds: ['s1', 's2'], memo: null, version: 1 }],
+    }));
+    const wed = await screen.findByRole('region', { name: '11월 18일' });
+    const blocks = wed.querySelectorAll<HTMLElement>('[data-kind="block"]');
+    expect(blocks).toHaveLength(1);
+    expect([blocks[0]!.style.left, blocks[0]!.style.width]).toEqual(['calc(50% + 1px)', 'calc(50% - 4px)']);
+    expect(within(wed).getByRole('button', { name: /손님가/ }).parentElement!.style.width).toBe('calc(50% - 4px)');
   });
 
   it('담당자가 1명이면 예약 카드가 칸 전체 너비다', async () => {
@@ -804,14 +840,14 @@ describe('예약 보기 W2 — 웹 오른쪽 패널 / 폰 아래 시트 (캘린�
     );
   });
 
-  it('웹 담당자 2명(좁은 칸): 1줄은 이름 전체, 상태 배지는 2줄 — 이름이 배지에 밀려 잘리지 않는다', async () => {
+  it('웹 겹쳐 나눈 좁은 칸: 1줄은 이름 전체, 2줄은 담당자 + 배지 — 이름이 배지에 밀려 잘리지 않는다', async () => {
     renderAt(
       '/calendar?date=2026-11-18',
       createMemoryCalendarApi({
         staff: [{ id: 's1', name: '원장' }, { id: 's2', name: '보조' }],
         appointments: [
           appt({ id: 'p1', customerName: '남궁서연', staffId: 's1', status: 'completed' }),
-          appt({ id: 'p2', customerName: '손님나', staffId: 's2', startAt: '2026-11-18T02:30:00Z' }),
+          appt({ id: 'p2', customerName: '손님나', staffId: 's2', startAt: '2026-11-18T05:30:00Z' }), // 14:30 — 겹침
         ],
         blocks: [],
       }),
@@ -824,15 +860,15 @@ describe('예약 보기 W2 — 웹 오른쪽 패널 / 폰 아래 시트 (캘린�
     // 담당자 2명이면 날 칸 최소 폭 = 2 × 64px + 8 — 768px에서도 이름 전체·배지가 칸 안에(좁으면 가로로 넘김, #70 리뷰)
     const grid = wed.parentElement as HTMLElement;
     expect(grid.style.gridTemplateColumns).toContain('minmax(136px, 1fr)');
-    expect(name.nextElementSibling).toHaveTextContent('완료');
+    expect(name.nextElementSibling).toHaveTextContent('원장 · 완료');
     expect(within(wed).getByRole('button', { name: /손님나/ }).querySelector('[data-part="name"]')!.nextElementSibling).toHaveTextContent(
-      '11:30',
+      '보조 · 14:30',
     );
-    // 칩으로 한 명만 보면 넓은 칸: 이름 + 배지 한 줄, 둘째 줄 메뉴 · 시각
+    // 칩으로 한 명만 보면 겹침이 없어 넓은 칸: 이름 + 배지 한 줄, 둘째 줄 담당자 · 메뉴 · 시각
     await userEvent.click(within(screen.getByRole('radiogroup', { name: '담당자' })).getByRole('radio', { name: '원장' }));
     const wide = within(screen.getByRole('region', { name: '11월 18일' })).getByRole('button', { name: /남궁서연/ });
     expect(wide.querySelector('[data-part="name"]')).toHaveTextContent('남궁서연완료');
-    expect(wide.querySelector('[data-part="menu-time"]')).toHaveTextContent('메뉴 없음 · 14:00–15:00');
+    expect(wide.querySelector('[data-part="menu-time"]')).toHaveTextContent('원장 · 메뉴 없음 · 14:00–15:00');
     expect(wide).toHaveClass('text-sm'); // 넓고 1시간 칸은 14px 그대로
     expect(wide).not.toHaveClass('text-xs');
   });
@@ -1166,6 +1202,33 @@ describe('예약 넣기 W3', () => {
     await waitFor(() => expect(sheet.querySelector('#entry-time')).toHaveTextContent('15:00'));
     expect(within(sheet).getByRole('button', { name: /달력 열기/ })).toHaveTextContent('11/19(목)');
     expect(ask).not.toBeInTheDocument();
+  });
+
+  it('웹 빈 칸: 누른 날짜·시각으로 열고 담당자는 창에서 고른다. 위 담당자 필터를 골랐으면 그 담당자가 기본값(D-184)', async () => {
+    renderAt('/calendar?date=2026-11-18', createMemoryCalendarApi({
+      staff: [{ id: 's1', name: '원장' }, { id: 's2', name: '보조' }],
+      appointments: [],
+      blocks: [],
+    }));
+    const clickRight = async (day: string) => {
+      const layer = (await screen.findByRole('region', { name: day })).querySelector<HTMLElement>('[data-kind="empty"]')!;
+      layer.getBoundingClientRect = () => ({ top: 0, left: 0, width: 100, height: 48 * 13, right: 100, bottom: 48 * 13, x: 0, y: 0, toJSON: () => ({}) });
+      fireEvent.click(layer, { clientX: 95, clientY: 5 * 48 + 1 }); // 오른쪽 끝 — 예전엔 둘째 담당자 칸
+    };
+    await clickRight('11월 20일');
+    let sheet = await screen.findByRole('dialog', { name: '예약 넣기' });
+    await waitFor(() => expect(within(sheet).getByRole('button', { name: /달력 열기/ })).toHaveTextContent('11/20(금)'));
+    expect(sheet.querySelector('#entry-time')).toHaveTextContent('14:00');
+    const staffChips = within(sheet).getByRole('radiogroup', { name: '담당자' });
+    expect(within(staffChips).getByRole('radio', { name: '원장' })).not.toBeChecked();
+    expect(within(staffChips).getByRole('radio', { name: '보조' })).not.toBeChecked();
+    await userEvent.click(within(sheet).getByRole('button', { name: '닫기' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '예약 넣기' })).not.toBeInTheDocument());
+
+    await userEvent.click(within(screen.getByRole('radiogroup', { name: '담당자' })).getByRole('radio', { name: '원장' }));
+    await clickRight('11월 20일');
+    sheet = await screen.findByRole('dialog', { name: '예약 넣기' });
+    await waitFor(() => expect(within(within(sheet).getByRole('radiogroup', { name: '담당자' })).getByRole('radio', { name: '원장' })).toBeChecked());
   });
 
   /** 이름만 적은 새 손님을 11/17 10:00에 넣고 저장 버튼까지 누른다. */
