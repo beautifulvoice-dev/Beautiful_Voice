@@ -25,7 +25,6 @@ import {
   addDays,
   addMonths,
   forStaff,
-  isShown,
   UNASSIGNED_LANE,
   monthGrid,
   shopDate,
@@ -143,6 +142,7 @@ function CalendarScreen() {
   // 폰 배치엔 담당자 칩이 없으므로 거르기를 쓰지 않는다 — 웹에서 고른 뒤 폭이 좁아져도 다른 담당자 예약이 숨지 않게(#66 리뷰).
   const selectedStaff = staffId === UNASSIGNED_LANE || data?.staff.some((s) => s.id === staffId) ? staffId : ALL;
   const shown = data ? forStaff(data, phone || selectedStaff === ALL ? null : selectedStaff) : null;
+  const filteredStaff = phone || selectedStaff === ALL || selectedStaff === UNASSIGNED_LANE ? null : selectedStaff;
   const open = data?.appointments.find((a) => a.id === openId) ?? null;
   const openBlock =
     api.supportsBlocks === true && !entry
@@ -335,7 +335,7 @@ function CalendarScreen() {
         </div>
       )}
 
-      {!phone && data && <StaffFilter staff={data.staff} unassigned={view === 'week' && data.appointments.some((a) => isShown(a) && a.staffId === null)} value={selectedStaff} onChange={setStaffId} />}
+      {!phone && data && <StaffFilter staff={data.staff} value={selectedStaff} onChange={setStaffId} />}
 
       {loading && <LoadingState shape="calendar" />}
       {failed && <ErrorState onRetry={reload} />}
@@ -357,10 +357,11 @@ function CalendarScreen() {
             editingId={entry?.editId}
             onOpen={setOpen}
             onOpenBlock={openBlock}
-            staffName={staffName}
+            staffName={(data?.staff.length ?? 0) > 1 ? staffName : undefined}
             phone={phone}
             focusDate={date}
-            onEmpty={canEnter && availabilityReady ? (d, minute, lane) => newEntry({ date: d, time: hhmm(minute), staffId: lane }) : undefined}
+            // 웹 빈 칸은 담당자를 정하지 않는다 — 상단 담당자 필터를 골랐으면 그 담당자가 기본값, 아니면 창에서 고른다(D-184).
+            onEmpty={canEnter && availabilityReady ? (d, minute, lane) => newEntry({ date: d, time: hhmm(minute), staffId: lane ?? filteredStaff }) : undefined}
           />}
         </>
       )}
@@ -450,12 +451,9 @@ function CalendarScreen() {
   );
 }
 
-/** 담당자 칩 "전체 · 박원장 · 이실장"(W1) + 칸 위치 안내. 담당자가 1명이면 숨긴다. */
-function StaffFilter({ staff, unassigned, value, onChange }: { staff: Staff[]; unassigned: boolean; value: string; onChange: (id: string) => void }) {
+/** 담당자 칩 "전체 · 박원장 · 이실장"(W1). 담당자가 1명이면 숨긴다. 칸 위치 안내는 없다 — 웹 주간은 담당자 칸으로 나누지 않는다(D-184). */
+function StaffFilter({ staff, value, onChange }: { staff: Staff[]; value: string; onChange: (id: string) => void }) {
   if (staff.length <= 1) return null;
-  // ASSUMPTION: 3명 이상이면 "칸 왼쪽부터 A, B, C"(디자인은 2명 예시만). 미지정 예약이 있으면 맨 오른쪽 "미지정" 열.
-  const names = [...staff.map((s) => s.name), ...(unassigned ? ['미지정'] : [])];
-  const hint = names.length === 2 ? `칸 왼쪽이 ${names[0]}, 오른쪽이 ${names[1]}` : `칸 왼쪽부터 ${names.join(', ')}`;
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Chip.RadioRoot aria-label="담당자" value={value} onValueChange={onChange} className="flex flex-wrap gap-2">
@@ -466,7 +464,6 @@ function StaffFilter({ staff, unassigned, value, onChange }: { staff: Staff[]; u
           </Chip.RadioItem>
         ))}
       </Chip.RadioRoot>
-      {value === ALL && <span className="ml-2 text-sm text-ink-soft">{hint}</span>}
     </div>
   );
 }

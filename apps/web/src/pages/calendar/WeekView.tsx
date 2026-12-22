@@ -1,9 +1,10 @@
 // 주간 보기(화면 설계서 W1, 디자인 HTML .wk·.tl). 웹: 시간 × 7일 격자(1시간 48px). 폰: 고른 하루 시간표(1시간 64px, 위 7일 띠는 WeekStrip).
-// 한 날 칸은 담당자 수만큼 세로 줄로 나눈다(같은 시각에 담당자마다 예약이 있을 수 있음).
-// 담당자 미지정 예약은 담당자가 2명 이상일 때 맨 오른쪽 "미지정" 열 — 보이는 날에 미지정 예약이 있을 때만(옵마 11/27).
+// 웹: 날 칸을 담당자 수로 쪼개지 않는다 — 겹치는 예약·차단이 없으면 날 칸 전체 폭, 겹칠 때만 나란히(D-184, D-182 번복).
+//   담당자가 2명 이상이면 카드 안에 담당자 이름을 적는다.
+// 폰 하루 시간표: 담당자 수만큼 세로 줄로 나눈다. 미지정 예약은 담당자 2명 이상일 때 맨 오른쪽 "미지정" 열(옵마 11/27).
 // 시술 칸 바로 아래에 정리 칸(rev.3.1 — 정리 시간은 시술 뒤).
 // 자정을 넘는 예약은 날마다 잘라 그린다(segmentsForDay). 영업시간 밖·휴무일은 회색으로 덮는다(결정 S2).
-// 빈 칸을 누르면 그 시각(15분 단위)·담당자로 예약 넣기(W3)를 연다(설계서 W1 "빈 칸 누르기").
+// 빈 칸을 누르면 그 시각(15분 단위)으로 예약 넣기(W3)를 연다(설계서 W1 "빈 칸 누르기"). 담당자는 폰 줄 위치로만 정하고, 웹은 창에서 고른다(D-184).
 import type { Closure } from '@bv/contracts';
 import { Badge } from '@seed-design/react';
 import { useEffect, useRef, type MouseEvent } from 'react';
@@ -39,10 +40,10 @@ const CARD_BADGE = '!min-h-0 !py-0 !leading-[18px]';
 
 /**
  * 설계서 §9.1 "가장 작은 글자 14px"의 예외 하나(카본 11/22 B안 승인): 캘린더 주 보기의 **작은 칸**만 글자 12px.
- * 작은 칸 = 웹에서 담당자 2명 이상이라 반쪽 폭인 칸(겹친 예약과 나눠 반쪽이 된 칸 포함), 또는 높이가 maxHeightPx보다 낮은 칸. 그 밖의 칸·화면은 14px.
+ * 작은 칸 = 웹에서 겹친 예약·차단과 나눠 반쪽 폭이 된 칸(D-184), 또는 높이가 maxHeightPx보다 낮은 칸. 그 밖의 칸·화면은 14px.
  * 판정 기준은 여기 한 곳에 둔다. 12px 클래스는 아래 두 상수에만 쓴다(test/font-size.test.ts가 이 둘만 허용).
  */
-export const SMALL_CARD = { webMinLanes: 2, maxHeightPx: 48 } as const;
+export const SMALL_CARD = { maxHeightPx: 48 } as const;
 /**
  * 웹 담당자 칸(반쪽 칸) 최소 폭: 12px 굵은 이름 4글자(≈48px) + 칸 안 여백 14px, 배지(완료·노쇼·겹침 ≈ 40px)도 들어가는 폭.
  * 날 칸이 이보다 좁아지면 격자를 가로로 넘긴다(설계 D2) — 이름이 말줄임되거나 배지가 칸 밖으로 잘리지 않게(#70 리뷰).
@@ -63,9 +64,9 @@ interface Props {
   onOpen: (a: CalendarAppointment) => void;
   openId?: string | null;
   editingId?: string | null;
-  /** 담당자가 2명 이상이면 칸에 담당자 이름(화면 읽기용 — 눈으로는 칸 위치·담당자 칩 안내로 구분, 디자인). */
+  /** 담당자 이름. 웹은 이것이 있으면 카드 안에 담당자 이름을 적는다 — 매장 담당자가 2명 이상일 때만 넘긴다(D-184). 폰은 칸 머리·화면 읽기용. */
   staffName?: (id: string | null) => string;
-  /** 빈 칸 누르기: 그 날, 그 날 0시부터 분(15분 단위), 담당자(칸이 나뉘었을 때). */
+  /** 빈 칸 누르기: 그 날, 그 날 0시부터 분(15분 단위), 담당자(폰에서 칸이 나뉘었을 때만 — 웹은 null, D-184). */
   onEmpty?: (date: string, minute: number, staffId: string | null) => void;
   /** 관리 불가 칸 누르기 → 보기·지우기(W4). 없으면 칸은 누를 수 없다. */
   onOpenBlock?: (b: CalendarBlock) => void;
@@ -109,8 +110,11 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
     if (c.right > b.right) box.scrollLeft += c.right - b.right;
     else if (c.left < b.left + TIME_COL_PX) box.scrollLeft -= b.left + TIME_COL_PX - c.left;
   }, [focusDate, weekKey, lanes.length]);
-  // 열이 하나면(담당자 0~1명) 미지정 예약도 같은 전체 폭 열에 그려지므로 담당자 구분 없이 한 열로 묶어 나눈다.
-  const columnsByDay = byDay.map((segs) => overlapColumns(lanes.length === 1 ? segs.map((s) => ({ ...s, staffId: null })) : segs));
+  // 웹은 날 칸 하나에 담당자 구분 없이 예약·차단을 모아 겹칠 때만 나눈다(D-184).
+  // 폰도 열이 하나면(담당자 0~1명) 미지정 예약이 같은 전체 폭 열에 그려지므로 한 열로 묶어 나눈다.
+  const oneColumn = !phone || lanes.length === 1;
+  const columnsByDay = byDay.map((segs) =>
+    overlapColumns(oneColumn ? segs.map((s) => ({ ...s, staffId: null })) : segs, { withBlocks: !phone }));
   const appt = new Map(data.appointments.map((a) => [a.id, a]));
   const block = new Map(data.blocks.map((b) => [b.id, b]));
   const closed = days.map((d) => isClosedDay(d, data.closures));
@@ -120,7 +124,7 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
   // 담당자 열 i(n개 중) 안을 겹친 예약 수(cols)만큼 다시 나눈다 = 날 칸을 n × cols 칸으로 본 k번째 칸.
   // 담당자 열의 경계·빈 칸 누르기(가로 위치 → 담당자)는 그대로다(카본 디자인 11/22).
   const horizontal = (staffId: string | null, sub = { col: 0, cols: 1 }) => {
-    const i0 = staffId === null ? -1 : lanes.indexOf(staffId);
+    const i0 = staffId === null || oneColumn ? -1 : lanes.indexOf(staffId);
     const [i, n] = i0 < 0 ? [0, 1] : [i0, lanes.length];
     const k = i * sub.cols + sub.col;
     const m = n * sub.cols;
@@ -140,7 +144,7 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
     const box = e.currentTarget.getBoundingClientRect();
     const minute = top + Math.floor(((e.clientY - box.top) * 60) / hourPx / 15) * 15;
     const lane =
-      lanes.length > 1 ? lanes[Math.min(lanes.length - 1, Math.floor(((e.clientX - box.left) / box.width) * lanes.length))]! : null;
+      phone && lanes.length > 1 ? lanes[Math.min(lanes.length - 1, Math.floor(((e.clientX - box.left) / box.width) * lanes.length))]! : null;
     onEmpty(d, minute, lane === UNASSIGNED_LANE ? null : lane);
   };
 
@@ -182,8 +186,10 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
             <span className="absolute -top-[3px] -left-1 size-2 rounded-full bg-cal-now" />
           </div>
         )}
-        {segments.map((s) => {
+        {segments.map((s, k) => {
           if (s.kind === 'cleanup' && careIds.has(s.sourceId)) return null;
+          // 웹: 여러 담당자 차단은 담당자마다 조각이 있지만 한 칸으로 그린다.
+          if (!phone && s.kind === 'block' && segments.findIndex((o) => o.sourceId === s.sourceId) !== k) return null;
           return renderSegment(s, s.kind === 'care' ? cleanupById.get(s.sourceId) : undefined, columnsByDay[i]!.get(s.sourceId));
         })}
         {offGridStrip(d, 'before', offGrid[i]!.before)}
@@ -219,8 +225,8 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
     if (!box) return null;
     const pos = { ...box, ...horizontal(s.staffId, sub) };
     const key = `${s.kind}-${s.sourceId}-${s.staffId ?? 'all'}`;
-    // 작은 칸(SMALL_CARD): 반쪽 폭(웹·담당자 2명↑·담당자 한 명 칸, 또는 겹친 예약과 나눈 칸)이거나 낮은 칸이면 12px
-    const half = (lanes.length >= SMALL_CARD.webMinLanes && s.staffId !== null) || (sub?.cols ?? 1) > 1;
+    // 작은 칸(SMALL_CARD): 웹에서 겹친 예약·차단과 나눈 칸이거나 낮은 칸이면 12px
+    const half = (sub?.cols ?? 1) > 1;
     const small = (!phone && half) || box.height < SMALL_CARD.maxHeightPx;
     const fs = small ? SMALL_CARD_TEXT : 'text-sm leading-[1.3]';
     const badgeClass = cn(CARD_BADGE, small && SMALL_CARD_BADGE);
@@ -287,10 +293,14 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
     );
     const menu = a.menuName ?? '메뉴 없음';
     // 칸 모양(카본 디자인, 11/22 옵마):
-    // - 폰 하루 시간표·웹 담당자 1명(넓은 칸): 1줄 = 이름 + 상태 배지, 2줄 = 메뉴 · 시각 한 줄(메뉴만 말줄임).
-    // - 웹 담당자 2명 이상(좁은 칸): 1줄 = 이름만(배지에 밀려 잘리지 않게), 2줄 = 예정이면 시작 시각, 완료·노쇼·겹침이면 배지.
+    // - 폰 하루 시간표·웹 날 칸 전체 폭(넓은 칸): 1줄 = 이름 + 상태 배지, 2줄 = 메뉴 · 시각 한 줄(메뉴만 말줄임).
+    // - 웹 겹쳐 나눈 칸(좁은 칸): 1줄 = 이름만(배지에 밀려 잘리지 않게), 2줄 = 예정이면 시작 시각, 완료·노쇼·겹침이면 배지.
+    // - 웹 담당자 2명 이상: 2줄 맨 앞에 담당자 이름(D-184 — 칸 위치로 담당자를 알 수 없다).
     // 어느 경우든 줄바꿈 없이, 칸 높이를 넘는 줄은 칸 안에서 잘린다(overflow-hidden).
-    const wide = phone || lanes.length === 1;
+    const wide = phone ? true : !half;
+    const staffLabel = !phone && staffName && (
+      <span data-part="staff" className="min-w-0 shrink truncate text-ink-soft">{staffName(a.staffId)}{'\u00a0·\u00a0'}</span>
+    );
     const timeText = phone ? shopTime(start) : `${shopTime(start)}–${shopTime(start + a.durationMin * MIN)}`;
     return (
       <div key={key} data-editing={editing || undefined} data-active={active || undefined} className={cardClass}
@@ -312,7 +322,7 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
           )}
           style={{ height: box.height }}
         >
-          {lanes.length > 1 && staffName && <span className="sr-only">{staffName(a.staffId)} · </span>}
+          {lanes.length > 1 && staffName && phone && <span className="sr-only">{staffName(a.staffId)} · </span>}
           {wide ? (
             <>
               {/* 칸 폭 8rem 이상: 이름 옆에 배지. 그보다 좁으면 배지는 따로 아랫줄 — 이름이 배지에 밀려 잘리지 않고,
@@ -325,6 +335,7 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
               {/* 메뉴만 말줄임. 시각은 칸 폭이 9rem 이상일 때(폰·넓은 웹) — 좁은 웹 칸은 시각이 격자 위치로 보이므로 메뉴를 남긴다. */}
               {editingLabel || (
                 <span data-part="menu-time" className="flex min-w-0 whitespace-nowrap">
+                  {staffLabel}
                   <span className="min-w-0 truncate">{menu}</span>
                   <span className={cn('shrink-0 tabular-nums', !phone && 'hidden @[9rem]:inline')}>{`\u00a0· ${timeText}`}</span>
                 </span>
@@ -336,6 +347,7 @@ export function WeekView({ days, data, today, now, onOpen, openId, editingId, st
                 {cardName(a.customerName)}
               </b>
               <span className={cn('flex min-w-0 items-center gap-0.5 whitespace-nowrap', editing && 'order-first')}>
+                {!editingLabel && staffLabel}
                 {/* 예정이면 시작 시각, 완료·노쇼·겹침이면 배지만(좁은 칸에 둘 다 넣으면 시각이 "1…"로 잘린다) */}
                 {editingLabel || (badges || <span className="truncate tabular-nums">{shopTime(start)}</span>)}
                 <span className="sr-only"> · {menu}</span>

@@ -228,12 +228,13 @@ export function offGridAppointments(segments: readonly Segment[], [fromHour, toH
 
 /**
  * 같은 담당자 열 안에서 시간이 겹치는 예약을 나란히 그릴 자리(QA-08·10): 예약 id → 몇째 칸(col) / 몇 칸으로 나눌지(cols).
- * 시술 + 정리를 한 덩어리로 본다. 끝과 시작이 맞닿은 것은 겹침이 아니다. 차단은 나누지 않는다(예약 아래 층).
+ * 시술 + 정리를 한 덩어리로 본다. 끝과 시작이 맞닿은 것은 겹침이 아니다.
+ * 차단은 기본으로 나누지 않는다(예약 아래 층). withBlocks면 차단도 한 덩어리로 넣어 겹치는 예약과 나란히 둔다(웹 주간 D-184).
  */
-export function overlapColumns(segments: readonly Segment[]): Map<string, { col: number; cols: number }> {
+export function overlapColumns(segments: readonly Segment[], { withBlocks = false } = {}): Map<string, { col: number; cols: number }> {
   const spans = new Map<string, { lane: string | null; from: number; to: number }>();
   for (const s of segments) {
-    if (s.kind === 'block') continue;
+    if (s.kind === 'block' && !withBlocks) continue;
     const p = spans.get(s.sourceId);
     spans.set(s.sourceId, p
       ? { ...p, from: Math.min(p.from, s.fromMin), to: Math.max(p.to, s.toMin) }
