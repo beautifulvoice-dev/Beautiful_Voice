@@ -1,5 +1,6 @@
 import { readNaverNotification } from '@bv/judgment/naver-rules';
 import type { PoolClient } from 'pg';
+import { errorCause } from '../common/error-cause';
 import { lockShopWrites } from '../common/shop-lock';
 import type { DatabaseService } from '../database.service';
 import { planBookingConfirmation } from '../sms/booking-confirmation';
@@ -68,7 +69,7 @@ export async function releaseHeldConfirmations(db: Pick<DatabaseService, 'withSh
         await release(db, shop.id, job.id);
       } catch (error) {
         failed += 1;
-        console.error('naver confirmation sms failed', error instanceof Error ? error.name : 'unknown');
+        console.error(`naver confirmation sms failed in shop ${shop.id}: ${errorCause(error)}`);
       }
     }
   }

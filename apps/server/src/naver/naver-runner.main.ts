@@ -45,7 +45,7 @@ async function main(): Promise<void> {
         // 문자는 매장 범위(bv_app, DATABASE_URL)로 잡는다. 발송은 지금처럼 발송 워커가 한다.
         releaseAt = Date.now() + RELEASE_EVERY_MS;
         await releaseHeldConfirmations(db).catch((error: unknown) => {
-          console.error('naver confirmation sweep failed', error instanceof Error ? error.name : 'unknown');
+          console.error(`naver confirmation sweep failed: ${errorCause(error)}`);
         });
       }
       if (result === 'idle') await new Promise((resolve) => setTimeout(resolve, IDLE_MS));
