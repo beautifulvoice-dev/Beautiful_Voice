@@ -6,7 +6,7 @@
 // - 맥락: 같은 가명 ID 또는 같은 대화 묶음 ID의 앞 연락(14일 안, 최근 10개). 예약 CSV가 있으면 그 시각에 있던 그 손님의 예정 예약(b1…)도 넣는다.
 // - 변경·취소의 대상(refersTo)은 예약 CSV가 있을 때만 정답에 넣는다. 대상 예약이 없으면 정답에 refersTo: null(B09: 없으면 신규 카드로 간다).
 // - 시각은 한국 시간(KST). 오프셋이 붙은 값(Z·+00:00)은 KST로 바꾼다.
-// - 실제(가명) 세트를 모델에 돌리는 것은 D-175(ZDR 확인, BVphaseweb #177) 뒤에만 — run-texts·run-calls가 따로 막는다.
+// - 만든 세트는 eval:texts·eval:calls --file로 바로 돌린다(D-185: ZDR 확인 대기 없음). 세트 파일은 저장소 밖에만 둔다.
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { ContactChannel } from '../src/context.ts';
@@ -240,5 +240,4 @@ if (import.meta.main) {
   if (appts) console.log(`예약 ${appts.appointments.length}건 · 못 읽은 예약 줄 ${appts.skipped.length}`);
   else console.log('예약 시트 없음 — 변경·취소의 대상(refersTo)은 채점하지 않아요.');
   console.log(`쓴 파일: ${join(dir, 'log-texts.json')}, ${join(dir, 'log-calls.json')}`);
-  console.log('주의: 이 세트를 모델에 돌리는 건 ZDR 확인(D-175, BVphaseweb #177) 뒤에만 — eval:texts·eval:calls에 BV_EVAL_REAL_DATA=zdr-confirmed가 필요해요.');
 }

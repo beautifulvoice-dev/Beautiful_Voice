@@ -7,15 +7,10 @@
 // 기본은 합성 세트. 가명 처리한 실제 파일은 --file <저장소 밖 경로>(설계 8절, 12/19 PM). 화면엔 정오답·틀린 칸 이름만.
 import { buildCallJudgmentRequest, readJudgmentAnswer } from '../src/call-judgment.ts';
 import { scoreCall, type ExpectedAction } from './score.ts';
-import { failText, readSuite, realDataBlocked, suitePath } from './suite-file.ts';
+import { failText, readSuite, suitePath } from './suite-file.ts';
 
 interface EvalCall { id: string; tag: string; startedAt?: string; transcript: string[]; expect: ExpectedAction[] }
 const input = suitePath(process.argv.slice(2), new URL('./calls.json', import.meta.url));
-const blocked = realDataBlocked(input.external);
-if (blocked) {
-  console.error(blocked);
-  process.exit(2);
-}
 const suite = readSuite<{ startedAt: string; timeZone: string; calls: EvalCall[] }>(input.path);
 
 const { BV_JUDGMENT_BASE_URL: base, BV_JUDGMENT_API_KEY: key, BV_JUDGMENT_MODEL: model } = process.env;

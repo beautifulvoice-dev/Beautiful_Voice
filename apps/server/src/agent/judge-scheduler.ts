@@ -10,10 +10,10 @@ import { LlmClient, llmTargetsFromEnv } from './llm-client';
 import { TranscribeWorker } from './transcribe-worker';
 
 // 판정 작업자를 10초마다 돌린다(설계 7절 "작업자가 집기 10초"). 기본은 꺼짐 — BV_AGENT_JUDGE_ENABLED=true이고 모델이 설정돼 있어야 켠다.
-// D-175: 판정·받아쓰기 공급자의 무보존·학습 제외(ZDR)를 확인하기 전에는 합성 자료만 보낸다. dev에는 거울 앱이 실제 매장 자료를 올리므로
-// 판정을 켜려면 판정할 매장을 BV_AGENT_JUDGE_SHOP_IDS(쉼표로 나눈 매장 id)로 정해야 한다. 모든 매장은 BV_AGENT_JUDGE_ALL_SHOPS=true일 때만
-// (ZDR 확인 뒤). 목록 밖 매장의 글은 received로 남고(72시간 뒤 말소), 만료는 모든 매장에 돈다.
-// 받아쓰기(A11, D-175): 녹음 저장소(BV_RECORDING_BUCKET)와 받아쓰기 모델(BV_STT_*, 셋 다 비면 BV_LLM_*)이 있으면 같은 차례에
+// D-185(D-175·D-183 번복): ZDR 확인 대기 없이 실제 매장 녹음·문자도 판정·받아쓰기 공급자에 보낸다 — 기본은 모든 매장.
+// BV_AGENT_JUDGE_SHOP_IDS(쉼표로 나눈 매장 id)를 주면 그 매장만으로 좁힌다(시험·점검용). 목록 밖 매장의 글은 received로 남고
+// (72시간 뒤 말소), 만료는 모든 매장에 돈다.
+// 받아쓰기(A11): 녹음 저장소(BV_RECORDING_BUCKET)와 받아쓰기 모델(BV_STT_*, 셋 다 비면 BV_LLM_*)이 있으면 같은 차례에
 // TranscribeWorker를 먼저 돌려 통화를 transcribed로 넘기고, 이어서 판정한다. 둘 중 하나라도 없으면 통화는 received로 남는다.
 // 받아쓰기는 판정을 켠 서버에서만, 판정과 같은 매장 목록 안에서 돈다 — 녹음도 공급자에게 가므로 판정보다 넓게 보내지 않는다(#346 리뷰).
 // 같은 차례에 만료 시각이 지난 대기 카드를 먼저 닫는다(card-expirer).
@@ -26,13 +26,16 @@ const TICK_MS = 10_000;
 /** 동시에 판정하는 매장 수. 모델 동시 호출은 최대 이 수 × CONTACT_CONCURRENCY(판정) 또는 CALL_CONCURRENCY(받아쓰기). */
 export const JUDGE_SHOP_CONCURRENCY = 3;
 
-/** 판정할 매장 범위. null = 모든 매장(BV_AGENT_JUDGE_ALL_SHOPS=true). 둘 다 없으면 던진다 — 실수로 실제 매장 글을 보내지 않게. */
+/**
+ * 판정할 매장 범위(D-185). null = 모든 매장(기본 — 목록이 비었거나 BV_AGENT_JUDGE_ALL_SHOPS=true).
+ * 목록에 UUID가 아닌 값이 있으면 던진다 — 오타로 엉뚱한 범위가 되지 않게.
+ */
 export function judgeShopsFromEnv(env: NodeJS.ProcessEnv = process.env): ReadonlySet<string> | null {
   if (env.BV_AGENT_JUDGE_ALL_SHOPS === 'true') return null;
   const ids = (env.BV_AGENT_JUDGE_SHOP_IDS ?? '').split(',').map((id) => id.trim().toLowerCase()).filter(Boolean);
-  const bad = ids.filter((id) => !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id));
-  if (ids.length === 0 || bad.length > 0) {
-    throw new Error('Enabled agent judging requires BV_AGENT_JUDGE_SHOP_IDS (comma-separated shop UUIDs) or BV_AGENT_JUDGE_ALL_SHOPS=true (D-175)');
+  if (ids.length === 0) return null;
+  if (ids.some((id) => !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id))) {
+    throw new Error('BV_AGENT_JUDGE_SHOP_IDS must be comma-separated shop UUIDs (empty = all shops, D-185)');
   }
   return new Set(ids);
 }
@@ -80,7 +83,7 @@ export class JudgeScheduler implements OnApplicationBootstrap, OnModuleDestroy {
     clearInterval(this.timer);
   }
 
-  /** 판정·받아쓰기를 돌릴 매장인지. null = 모든 매장(BV_AGENT_JUDGE_ALL_SHOPS=true). */
+  /** 판정·받아쓰기를 돌릴 매장인지. null = 모든 매장(기본, D-185). */
   private inJudgeScope(shopId: string): boolean {
     return this.judgeShops === null || this.judgeShops.has(shopId);
   }
@@ -114,7 +117,7 @@ export class JudgeScheduler implements OnApplicationBootstrap, OnModuleDestroy {
     }
   }
 
-  /** 빈 자리만큼 매장 판정을 시작한다(기다리지 않음). 받아쓰기·판정 모두 같은 매장 목록 안에서만(D-175). */
+  /** 빈 자리만큼 매장 판정을 시작한다(기다리지 않음). 받아쓰기·판정 모두 같은 매장 범위 안에서만(D-185). */
   private startJudging(shops: readonly string[]): void {
     if (!this.worker || this.stopping) return;
     const waiting = shops.filter((id) => this.inJudgeScope(id) && !this.judging.has(id))

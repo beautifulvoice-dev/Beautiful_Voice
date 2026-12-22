@@ -1,6 +1,7 @@
 // 평가 실행기가 읽을 사례 파일과 실패 표시 — 실제 자료로 잴 때 지킬 것(설계 8·9절, 12/19 PM: 가명 파일만).
 // - 기본은 저장소 안의 합성 세트. --file <경로>로 가명 처리한 실제 파일을 읽는다.
 // - 실제 파일은 저장소 밖에만 둔다(공개 저장소). 저장소 안 경로를 주면 읽지 않는다.
+// - D-185: 공급자 ZDR 확인 대기 없이 실제(가명) 파일도 바로 모델에 보낸다(D-175·D-183의 확인 표시 잠금은 없앴다).
 // - 화면에는 사례 id·태그·틀린 칸 이름만 찍는다. 오류 메시지는 모델 답이나 원문을 담을 수 있어 이름·HTTP 상태만 남긴다.
 import { readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
@@ -33,11 +34,3 @@ export function failText(error: unknown): string {
   return 'Error';
 }
 
-/**
- * 실제(가명) 파일을 모델에 보내기 전 확인 — D-175: 공급자 ZDR(무보존·학습 제외) 확인(BVphaseweb #177) 전에는 합성 자료만.
- * 확인이 끝났을 때만 BV_EVAL_REAL_DATA=zdr-confirmed 를 넣고 돌린다. 합성 세트(기본)는 막지 않는다.
- */
-export function realDataBlocked(external: boolean, env: NodeJS.ProcessEnv = process.env): string | null {
-  if (!external || env.BV_EVAL_REAL_DATA === 'zdr-confirmed') return null;
-  return '실제(가명) 자료는 공급자 ZDR 확인(D-175, BVphaseweb #177) 뒤에만 모델에 보내요. 확인됐으면 BV_EVAL_REAL_DATA=zdr-confirmed 를 넣어 주세요.';
-}
