@@ -387,6 +387,13 @@ paths:
           손님 번호·수신 거부는 수락 때 다시 봅니다. 나간 줄 알았던 원래 문자가 모두 실패로 끝났으면 보내지 않습니다(original_not_sent, ASSUMPTION).
           못 보내도 200이고 카드는 닫힙니다. 예약 하나에 취소 문자는 한 통뿐입니다(같은 키 재전송·다른 키 두 번 눌러도).
         - /accept/preview는 이 카드를 받지 않습니다(409 INVALID_TRANSITION WRONG_KIND).
+
+        네이버 후속 조치 카드(follow_up, D-186)의 [네이버에서 확정했어요]도 이 주소입니다. 보류한 확정 문자를 그때 다시 판정해 한 통 넣습니다.
+        - 본문·알림 수락·판정 순서는 취소 문자 카드와 같습니다(changes는 빈 객체, notification은 409 CARD_NOT_CLEAN KIND).
+        - 번호·수신 거부·예약 시각(밤이면 08:00)은 누를 때 다시 봅니다. 못 보내도 200이고 카드는 닫힙니다(confirmationSms.reason).
+          원장이 확정 문자를 끄고 수락했으면 turned_off입니다. 예약 하나에 확정 문자는 한 통뿐입니다.
+        - 예약이 그 사이 취소·되돌림이면 409 INVALID_TRANSITION(details.reason APPOINTMENT_NOT_SCHEDULED)이고 치우기만 됩니다.
+        - [치우기]는 /dismiss이고 보류 문자는 버려집니다(아무것도 보내지 않음).
       parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
       requestBody:
         required: true
@@ -505,6 +512,7 @@ components:
               - { $ref: '#/components/schemas/BookingCancelCard' }
               - { $ref: '#/components/schemas/CustomerLinkCard' }
               - { $ref: '#/components/schemas/CancelSmsCard' }
+              - { $ref: '#/components/schemas/NaverFollowUpCard' }
               - { $ref: '#/components/schemas/DismissedCompletion' }
         nextCursor: { type: string, nullable: true }
     WalletOverride:
@@ -796,6 +804,7 @@ components:
               - { $ref: '#/components/schemas/BookingCancelCard' }
               - { $ref: '#/components/schemas/CustomerLinkCard' }
               - { $ref: '#/components/schemas/CancelSmsCard' }
+              - { $ref: '#/components/schemas/NaverFollowUpCard' }
             discriminator:
               propertyName: kind
               mapping:
@@ -808,6 +817,7 @@ components:
                 booking_cancel: '#/components/schemas/BookingCancelCard'
                 customer_link: '#/components/schemas/CustomerLinkCard'
                 booking_revert_sms: '#/components/schemas/CancelSmsCard'
+                follow_up: '#/components/schemas/NaverFollowUpCard'
         nextCursor: { type: string, nullable: true }
     CustomerLinkCard:
       type: object
@@ -860,6 +870,34 @@ components:
             id: { $ref: '#/components/schemas/Id' }
             startAt: { type: string, format: date-time }
         smsText: { type: string, description: 카드를 만들 때 서버가 그린 취소 문자 본문(꼬리말 포함). 수락하면 이 글 그대로 나갑니다 }
+    NaverFollowUpCard:
+      type: object
+      description: |
+        네이버 후속 조치 카드(D-186, ST-M9-3). 원장이 네이버 예약 요청 카드의 시각을 고쳐 수락하면 CRM 예약은 고친 시각으로 저장되고
+        네이버에는 손님이 요청한 시각이 남습니다. 확정 문자는 보류되고 이 카드가 한 장 생깁니다. 만료되지 않습니다.
+        [네이버에서 확정했어요]는 POST /accept(확정 문자를 그때 다시 판정해 한 통), [치우기]는 POST /dismiss(보류 문자 버림)입니다
+      required: [id, kind, reason, status, cardVersion, summary, receivedAt, customer, appointment, requestedStartAt, smsHeld]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        kind: { type: string, enum: [follow_up] }
+        reason: { type: string, enum: [naver_time_mismatch], description: '네이버에서 시각을 맞춰 주세요. 모르는 값은 목록에서 건너뛰세요' }
+        status: { type: string, enum: [pending] }
+        cardVersion: { $ref: '#/components/schemas/Version' }
+        summary: { type: string }
+        receivedAt: { type: string, format: date-time, description: 카드가 생긴 시각 }
+        customer:
+          type: object
+          required: [name]
+          properties: { name: { type: string } }
+        appointment:
+          type: object
+          description: CRM에 고친 시각으로 저장한 예약(지금 시각)
+          required: [id, startAt]
+          properties:
+            id: { $ref: '#/components/schemas/Id' }
+            startAt: { type: string, format: date-time }
+        requestedStartAt: { type: string, format: date-time, description: 손님이 네이버에서 요청한 시각 }
+        smsHeld: { type: boolean, description: '보류한 확정 문자가 있음. false면 원장이 확정 문자를 끄고 수락해 [확정했어요]에도 보내지 않습니다' }
     LinkCustomerRequest:
       type: object
       additionalProperties: false
@@ -1309,8 +1347,8 @@ components:
         reason:
           type: string
           nullable: true
-          enum: [missing_phone, invalid_phone, landline, opted_out, missing_owner_phone, turned_off, pre_visit_soon, starts_before_send, unsendable_text, original_not_sent, null]
-          description: 'original_not_sent = (취소 문자 카드) 손님에게 나간 줄 알았던 문자가 모두 실패로 끝나 취소 문자를 보내지 않음, pre_visit_soon = 같은 예약의 사전 안내가 30분 안에 나가 확정 문자를 건너뜀, starts_before_send = 보낼 때(밤이면 08:00)에 예약이 이미 시작(M7-R4, D-115), unsendable_text = 이름·매장 이름에 문자로 못 보내는 글자(이모지 등). 모르는 값은 "안 보냄"으로 보여 주세요'
+          enum: [missing_phone, invalid_phone, landline, opted_out, missing_owner_phone, turned_off, pre_visit_soon, starts_before_send, unsendable_text, original_not_sent, naver_time_mismatch, null]
+          description: 'naver_time_mismatch = 네이버 요청 시각을 고쳐 수락해 확정 문자를 보류함 — "네이버에서 시각을 맞춰 주세요" 카드에서 [네이버에서 확정했어요]를 누르면 보냄(D-186), original_not_sent = (취소 문자 카드) 손님에게 나간 줄 알았던 문자가 모두 실패로 끝나 취소 문자를 보내지 않음, pre_visit_soon = 같은 예약의 사전 안내가 30분 안에 나가 확정 문자를 건너뜀, starts_before_send = 보낼 때(밤이면 08:00)에 예약이 이미 시작(M7-R4, D-115), unsendable_text = 이름·매장 이름에 문자로 못 보내는 글자(이모지 등). 모르는 값은 "안 보냄"으로 보여 주세요'
         scheduledAt: { type: string, format: date-time, nullable: true, description: '바로 보내지 않을 때(밤 08:00, 원장 음성 반영 10분 뒤)만 그 시각. willSend=true인데 null이면 수락 직후 보냅니다' }
     AcceptResult:
       type: object
@@ -1410,6 +1448,7 @@ components:
         - { $ref: '#/components/schemas/BookingChangeAccepted' }
         - { $ref: '#/components/schemas/BookingCancelAccepted' }
         - { $ref: '#/components/schemas/RevertSmsAccepted' }
+        - { $ref: '#/components/schemas/NaverFollowUpAccepted' }
       discriminator:
         propertyName: kind
         mapping:
@@ -1417,6 +1456,15 @@ components:
           booking_change: '#/components/schemas/BookingChangeAccepted'
           booking_cancel: '#/components/schemas/BookingCancelAccepted'
           booking_revert_sms: '#/components/schemas/RevertSmsAccepted'
+          follow_up: '#/components/schemas/NaverFollowUpAccepted'
+    NaverFollowUpAccepted:
+      type: object
+      description: 네이버 후속 조치 카드 [네이버에서 확정했어요] 결과. 못 보내도 200이고 카드는 닫힙니다 — confirmationSms.willSend=false와 reason으로 알립니다
+      required: [kind, outcome, confirmationSms]
+      properties:
+        kind: { type: string, enum: [follow_up] }
+        outcome: { type: string, enum: [accepted] }
+        confirmationSms: { $ref: '#/components/schemas/ConfirmationSmsPlan' }
     RevertSmsAccepted:
       type: object
       description: 취소 문자 카드 수락 결과. 보내지 못해도(번호·수신 거부·원래 문자 실패 등) 200이고 카드는 닫힙니다 — confirmationSms.willSend=false와 reason으로 알립니다

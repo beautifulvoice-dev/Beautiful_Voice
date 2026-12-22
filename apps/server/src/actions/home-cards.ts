@@ -1,4 +1,4 @@
-import type { BookingCard, BookingWarningItem, CancelSmsCard, CardChannel, CustomerLinkCard, HomeCard, InquiryCard } from '@bv/contracts';
+import type { BookingCard, BookingWarningItem, CancelSmsCard, CardChannel, CustomerLinkCard, HomeCard, InquiryCard, NaverFollowUpCard } from '@bv/contracts';
 import { normalizePhone } from '@bv/customers';
 import type { PoolClient } from 'pg';
 import { slotWarnings } from '../appointments-m1/appointment-m1.service';
@@ -6,6 +6,7 @@ import { ApiError } from '../common/api-error';
 import { UUID } from '../customers/customer.service';
 import { nameMismatchOf } from './name-check';
 import { toCancelSmsCard, type RevertSmsPayload } from '../sms/booking-revert-sms-card';
+import { toNaverFollowUpCard, type NaverFollowUpPayload } from '../naver/naver-follow-up';
 import { isChangeCancelKind, toChangeCancelHomeCard, type ChangeCancelPayload } from './change-cancel-cards';
 
 // S05 예약 등록·문의 카드(M5-F1·F2, 계약 #229). 완료 계열 카드와 같은 표(action_cards)에 두고,
@@ -97,7 +98,7 @@ interface HomeRow {
   customerDeclined: boolean;
   createdAt: string;
   expiresAt: string;
-  payload: HomeCardPayload | ChangeCancelPayload | RevertSmsPayload;
+  payload: HomeCardPayload | ChangeCancelPayload | RevertSmsPayload | NaverFollowUpPayload;
   channel: string | null;
   customerId: string | null;
   customerName: string | null;
@@ -109,10 +110,10 @@ interface HomeRow {
   menuCleanupMin: number | null;
 }
 
-/** 대기 목록의 예약·문의 카드. after는 (생긴 시각, id) 커서 — 만료가 지난 카드는 내려가지 않는다. */
+/** 대기 목록의 예약·문의 카드. after는 (생긴 시각, id) 커서 — 만료가 지난 카드는 내려가지 않는다(후속 조치는 만료가 없다). */
 export async function listHomeCards(
   client: PoolClient, shopId: string, after: { at: string; id: string } | null, limit: number,
-): Promise<((HomeCard | CustomerLinkCard | CancelSmsCard) & { createdAt: string })[]> {
+): Promise<((HomeCard | CustomerLinkCard | CancelSmsCard | NaverFollowUpCard) & { createdAt: string })[]> {
   const { rows } = await client.query<HomeRow>(`
     SELECT c.id, c.version AS "cardVersion", c.payload, coalesce((c.payload->>'customerDeclined')::boolean, false) AS "customerDeclined",
       to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",
@@ -125,11 +126,15 @@ export async function listHomeCards(
     LEFT JOIN crm.inbound_contact ic ON ic.shop_id = c.shop_id AND ic.id = c.contact_id
     LEFT JOIN crm.customer u ON u.shop_id = c.shop_id AND u.id = c.customer_id
     LEFT JOIN crm.menu m ON m.shop_id = c.shop_id AND m.id = (c.payload->>'menuId')::uuid
-    LEFT JOIN crm.appointment ap ON ap.shop_id = c.shop_id AND ap.id = c.appointment_id
-    WHERE c.shop_id = $1 AND c.status = 'pending' AND c.kind IN ('booking_registration', 'inquiry', 'booking_change', 'booking_cancel', 'customer_link', 'booking_revert_sms')
+    -- 네이버 후속 조치 카드는 예약을 payload에 둔다(058이 follow_up의 appointment_id 칸을 막는다).
+    LEFT JOIN crm.appointment ap ON ap.shop_id = c.shop_id
+      AND ap.id = CASE WHEN c.kind = 'follow_up' THEN (c.payload->>'appointmentId')::uuid ELSE c.appointment_id END
+    WHERE c.shop_id = $1 AND c.status = 'pending' AND c.kind IN ('booking_registration', 'inquiry', 'booking_change', 'booking_cancel', 'customer_link', 'booking_revert_sms', 'follow_up')
       -- 손님 묻기 카드는 예약이 아직 손님 없이 예정일 때만(다른 길로 손님을 정했거나 되돌렸으면 뺀다).
       AND (c.kind <> 'customer_link' OR (ap.customer_id IS NULL AND ap.status = 'scheduled'))
-      AND c.expires_at > clock_timestamp()
+      -- 후속 조치는 화면이 다루는 이유만 내린다(로그인·2단계·반영 실패는 아직 만드는 곳·화면이 없다).
+      AND (c.kind <> 'follow_up' OR c.payload->>'reason' = 'naver_time_mismatch')
+      AND (c.expires_at IS NULL OR c.expires_at > clock_timestamp())
       AND ($2::timestamptz IS NULL OR (c.created_at, c.id) > ($2::timestamptz, $3::uuid))
     ORDER BY c.created_at, c.id LIMIT $4`,
   [shopId, after?.at ?? null, after?.id ?? null, limit]);
@@ -138,11 +143,12 @@ export async function listHomeCards(
   return cards;
 }
 
-async function toHomeCard(client: PoolClient, shopId: string, row: HomeRow): Promise<HomeCard | CustomerLinkCard | CancelSmsCard> {
+async function toHomeCard(client: PoolClient, shopId: string, row: HomeRow): Promise<HomeCard | CustomerLinkCard | CancelSmsCard | NaverFollowUpCard> {
   const { payload: stored } = row;
   if ((stored as { kind: string }).kind === 'customer_link') return toCustomerLinkCard(client, shopId, row);
   // 되돌리기 취소 문자 카드(D-143): 서버가 그린 문자와 되돌린 예약만.
   if (stored.kind === 'booking_revert_sms') return toCancelSmsCard({ ...row, payload: stored });
+  if (stored.kind === 'follow_up') return toNaverFollowUpCard({ ...row, payload: stored });
   if (isChangeCancelKind(stored.kind)) {
     // 변경·취소 카드의 손님은 늘 기존 고객(D-147).
     const changeCancel = stored as ChangeCancelPayload;

@@ -419,6 +419,27 @@ export interface CancelSmsCard {
   smsText: string;
 }
 
+/**
+ * 네이버 후속 조치 카드(D-186). 원장이 네이버 요청 시각을 고쳐 수락해 확정 문자를 보류했다.
+ * [네이버에서 확정했어요] = POST /accept(그때 다시 판정해 한 통), [치우기] = POST /dismiss(보류 문자 버림). 만료 없음.
+ */
+export interface NaverFollowUpCard {
+  id: string;
+  kind: 'follow_up';
+  reason: 'naver_time_mismatch';
+  status: 'pending';
+  cardVersion: number;
+  summary: string;
+  receivedAt: string;
+  customer: { name: string };
+  /** CRM에 고친 시각으로 저장한 예약. */
+  appointment: { id: string; startAt: string };
+  /** 손님이 네이버에서 요청한 시각. */
+  requestedStartAt: string;
+  /** false면 원장이 확정 문자를 끄고 수락했다 — [확정했어요]에도 보내지 않는다. */
+  smsHeld: boolean;
+}
+
 /** POST /api/actions/{id}/link-customer — 손님 묻기 카드 답. */
 export interface LinkCustomerRequest {
   cardVersion: number;
@@ -437,7 +458,7 @@ export interface LinkCustomerResult {
  * status=pending 대기 목록 전체: 완료 계열 카드 다음에 예약·문의 카드(S05). 순서는 서버가 정한다.
  * 웹이 가정 타입(features/cards/api.ts)을 이 계약으로 바꾸는 PR에서 CompletionActionPage를 이것으로 합친다.
  */
-export type PendingActionPage = Page<ActionCard | HomeCard | CustomerLinkCard | CancelSmsCard>;
+export type PendingActionPage = Page<ActionCard | HomeCard | CustomerLinkCard | CancelSmsCard | NaverFollowUpCard>;
 
 
 export type BlankField = 'customerName' | 'customerPhone' | 'menu';
@@ -485,7 +506,9 @@ export interface ConfirmationSmsPlan {
     /** 이름·매장 이름에 문자로 보낼 수 없는 글자(이모지 등)가 있음. */
     | 'unsendable_text'
     /** 취소 문자 카드: 나간 줄 알았던 원래 문자가 모두 실패로 끝남. */
-    | 'original_not_sent' | null;
+    | 'original_not_sent'
+    /** 네이버 요청 시각을 고쳐 수락해 보류함 — 후속 조치 카드 [네이버에서 확정했어요] 때 보낸다(D-186). */
+    | 'naver_time_mismatch' | null;
   /** 바로 보내지 않을 때 그 시각: 밤이라 08:00로 미뤘거나, AI가 만든 예약이라 10분 늦췄을 때(ST-M5-23, D-35). null이면 수락 직후 보낸다. */
   scheduledAt: string | null;
 }
@@ -564,8 +587,15 @@ export interface RevertSmsAccepted {
   confirmationSms: ConfirmationSmsPlan;
 }
 
+/** 네이버 후속 조치 카드 [네이버에서 확정했어요]. 못 보내도 수락(카드 닫힘)이고 이유는 confirmationSms.reason. */
+export interface NaverFollowUpAccepted {
+  kind: 'follow_up';
+  outcome: 'accepted';
+  confirmationSms: ConfirmationSmsPlan;
+}
+
 /** /accept 200 — 카드 종류(kind)로 나뉜다. */
-export type BookingCardAccepted = BookingAccepted | BookingChangeAccepted | BookingCancelAccepted | RevertSmsAccepted;
+export type BookingCardAccepted = BookingAccepted | BookingChangeAccepted | BookingCancelAccepted | RevertSmsAccepted | NaverFollowUpAccepted;
 
 export interface InquiryReplied {
   status: 'resolved';
