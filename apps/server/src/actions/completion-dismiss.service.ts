@@ -24,7 +24,7 @@ import type { DatabaseService } from '../database.service';
  * 3초 안에 실행 취소하면 지운다(ST-M12-8). 보류 목록·다시 열기는 지금처럼 완료 카드만.
  * ASSUMPTION: 이유는 홈 카드에서만 받고 빼도 된다(옛 화면). "이미 처리함 → 캘린더에 넣기"는 화면이 수락(sendConfirmation false)으로 한다.
  */
-const HOME_KINDS = ['booking_registration', 'inquiry', 'booking_change', 'booking_cancel', 'booking_revert_sms'];
+const HOME_KINDS = ['booking_registration', 'inquiry', 'booking_change', 'booking_cancel', 'booking_revert_sms', 'follow_up'];
 const DISMISS_REASONS = ['already_handled', 'wrong_content', 'not_booking'] as const;
 type OwnerDismissReason = (typeof DISMISS_REASONS)[number];
 
@@ -60,7 +60,8 @@ export async function startDismissal(
     UPDATE crm.action_cards SET status = 'dismissing', undo_until = clock_timestamp() + interval '3 seconds', owner_dismiss_reason = $3
      WHERE shop_id = $1 AND id = $2 AND status = 'pending'
     RETURNING version AS "cardVersion", to_char(undo_until AT TIME ZONE 'UTC', ${ISO}) AS "undoUntil"`, [shopId, card.id, request.reason ?? null]);
-  if (isHome(card)) {
+  // 후속 조치는 수락 숫자에 넣지 않는다(058 7) — 치워도 결과 기록이 없다. 네이버 후속 조치를 치우면 보류 문자는 버려진다(D-178·D-186).
+  if (isHome(card) && card.kind !== 'follow_up') {
     await recordCardOutcome(client, shopId, {
       cardId: card.id, cardKind: card.kind === 'booking_registration' ? 'booking' : card.kind as 'inquiry' | 'booking_change' | 'booking_cancel' | 'booking_revert_sms',
       outcome: 'dismissed', actor: 'owner',

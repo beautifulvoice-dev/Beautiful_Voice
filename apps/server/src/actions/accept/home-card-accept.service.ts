@@ -1,5 +1,5 @@
 import type {
-  AcceptSurface, BookingAccepted, BookingAcceptPreview, BookingCancelAccepted, RevertSmsAccepted, BookingCancelPreview, BookingChangeAccepted, BookingChangePreview, BookingChanges, BookingWarningItem, ConfirmationSmsPlan, InquiryReplied,
+  AcceptSurface, BookingAccepted, NaverFollowUpAccepted, BookingAcceptPreview, BookingCancelAccepted, RevertSmsAccepted, BookingCancelPreview, BookingChangeAccepted, BookingChangePreview, BookingChanges, BookingWarningItem, ConfirmationSmsPlan, InquiryReplied,
 } from '@bv/contracts';
 import { toLocalParts, type CardFields } from '@bv/scheduling/card-acceptance';
 import type { PoolClient } from 'pg';
@@ -13,6 +13,7 @@ import { isSourceChannel, type SourceChannel } from '../../common/source-channel
 import { CustomerService, invalid, UUID } from '../../customers/customer.service';
 import type { DatabaseService } from '../../database.service';
 import { queueNaverConfirm } from '../../naver/naver-confirm';
+import { confirmHeldSms, createTimeMismatchCard, type NaverFollowUpPayload } from '../../naver/naver-follow-up';
 import { planBookingConfirmation } from '../../sms/booking-confirmation';
 import { queueRevertCancelSms, type RevertSmsPayload } from '../../sms/booking-revert-sms-card';
 import {
@@ -44,7 +45,7 @@ interface LockedCard {
   contactName: string | null;
   customerId: string | null;
   appointmentId: string | null;
-  payload: HomeCardPayload | ChangeCancelPayload | RevertSmsPayload;
+  payload: HomeCardPayload | ChangeCancelPayload | RevertSmsPayload | NaverFollowUpPayload;
 }
 
 interface CustomerRow { id: string; name: string; phone: string | null; active: boolean; version: number }
@@ -111,17 +112,7 @@ export class HomeCardAcceptService {
    * 못 보내도(번호·수신 거부·원래 문자 실패·예약 시작) 카드는 닫고 이유를 confirmationSms.reason으로 돌려준다.
    */
   private async revertSms(client: PoolClient, shopId: string, cardId: string, body: AcceptBody): Promise<RevertSmsAccepted> {
-    const card = await lockCard(client, shopId, cardId);
-    assertOpen(card, body.cardVersion);
-    // ASSUMPTION(계약): 문자를 보내는 카드라 폰 알림 바로 수락은 받지 않는다 — 앱·웹에서 문구를 보고 수락(변경·취소 카드와 같음).
-    if (body.acceptSurface === 'notification') throw new ApiError(409, 'CARD_NOT_CLEAN', '앱에서 카드를 열어 수락해 주세요.', { reasons: ['KIND'] });
-    const extra = [
-      ...Object.keys(body.changes).map((key) => `changes.${key}`),
-      ...(body.targetAppointmentId !== undefined ? ['targetAppointmentId'] : []),
-      ...(body.clearedBlanks.length > 0 ? ['clearedBlanks'] : []),
-      ...(body.nameCheck !== undefined ? ['nameCheck'] : []),
-    ];
-    if (extra.length > 0) throw invalid(extra.map((field) => ({ field, code: 'NOT_ALLOWED' })));
+    const card = await openSmsOnlyCard(client, shopId, cardId, body);
     const appointmentId = card.appointmentId!;
     const confirmationSms = await queueRevertCancelSms(client, shopId, appointmentId, card.payload as RevertSmsPayload);
     const { rows: [resolved] } = await client.query(`
@@ -145,9 +136,10 @@ export class HomeCardAcceptService {
     return { kind: 'booking_revert_sms', outcome: 'accepted', confirmationSms };
   }
 
-  async acceptCard(client: PoolClient, shopId: string, cardId: string, body: AcceptBody): Promise<BookingAccepted | BookingChangeAccepted | BookingCancelAccepted | RevertSmsAccepted> {
+  async acceptCard(client: PoolClient, shopId: string, cardId: string, body: AcceptBody): Promise<BookingAccepted | BookingChangeAccepted | BookingCancelAccepted | RevertSmsAccepted | NaverFollowUpAccepted> {
     const kind = await homeCardKind(client, shopId, cardId);
     if (kind === 'booking_revert_sms') return this.revertSms(client, shopId, cardId, body);
+    if (kind === 'follow_up') return naverFollowUp(client, shopId, cardId, body);
     if (isChangeCancelKind(kind)) {
       return this.changeCancel(client, shopId, cardId, body, 'accept') as Promise<BookingChangeAccepted | BookingCancelAccepted>;
     }
@@ -306,16 +298,27 @@ export class HomeCardAcceptService {
     // 다녀간 예약은 기록으로만 남기고 문자를 보내지 않는다(AC-AGT-23) — 스위치와 상관없이 turned_off.
     const pastVisit = (card.payload as { pastVisit?: boolean }).pastVisit === true;
     // 네이버 예약 요청이면 네이버에서도 확정한다(ST-M9-11). 확정 문자는 그 확정이 성공한 뒤에 잡는다(D-127) — 여기서는 보낼 수 있는지만 본다.
-    const naverQueued = !pastVisit && await queueNaverConfirm(client, shopId, {
+    const naver = pastVisit ? null : await queueNaverConfirm(client, shopId, {
       cardId: card.id, contactId: card.contactId, appointmentId: saved.id, appointmentVersion: saved.version, startAt: plan.startAt,
     });
-    if (naverQueued) await client.query('SAVEPOINT naver_sms_hold');
-    const confirmationSms = await planBookingConfirmation(client, shopId, saved.id, {
+    if (naver) await client.query('SAVEPOINT naver_sms_hold');
+    let confirmationSms = await planBookingConfirmation(client, shopId, saved.id, {
       send: plan.sendConfirmation && !pastVisit, omitCustomerName: plan.nameCleared,
     });
     // ASSUMPTION: 응답은 "보낼 예정"(willSend) 그대로다. "네이버 확정 뒤 발송" 표시는 계약에 칸이 생기면 넣는다.
-    const smsHeld = naverQueued && confirmationSms.willSend;
+    const smsHeld = naver?.result === 'queued' && confirmationSms.willSend;
     if (smsHeld) await client.query('ROLLBACK TO SAVEPOINT naver_sms_hold');
+    if (naver?.result === 'time_changed') {
+      // D-186: 시각을 고친 수락은 네이버가 확정하지 않으니 문자를 잡지 않고(건너뜀 기록도 되돌린다) 후속 조치 카드에 보류한다.
+      // [네이버에서 확정했어요] 때 번호·수신 거부·시각을 다시 판정하므로 원장의 끄기만 카드에 남긴다.
+      await client.query('ROLLBACK TO SAVEPOINT naver_sms_hold');
+      await createTimeMismatchCard(client, shopId, {
+        sourceCardId: card.id, appointmentId: saved.id, customerId: customer.id, requestedStartAt: naver.requestedStartAt,
+        send: plan.sendConfirmation, omitCustomerName: plan.nameCleared,
+      });
+      // 미리 보기·수락 응답도 "지금은 안 보냄"으로 알린다. 끈 경우는 turned_off 그대로.
+      if (plan.sendConfirmation) confirmationSms = { willSend: false, reason: 'naver_time_mismatch', scheduledAt: null };
+    }
     return {
       appointmentId: saved.id, appointmentVersion: saved.version, customerId: customer.id,
       startAt: new Date(saved.startAt).toISOString(), durationMin,
@@ -409,6 +412,39 @@ async function lockCard(client: PoolClient, shopId: string, cardId: string): Pro
     WHERE c.shop_id = $1 AND c.id = $2 FOR UPDATE OF c`, [shopId, cardId]);
   if (!card) throw cardNotFound();
   return card;
+}
+
+/**
+ * 문자 한 통만 결정하는 카드(취소 문자·네이버 후속 조치)의 수락 열기. 고칠 칸이 없다.
+ * 판정 순서: (잠금) 처리됨·버전·만료 409 → 알림 수락 409 CARD_NOT_CLEAN(KIND) → 본문에 다른 칸 422 NOT_ALLOWED.
+ */
+async function openSmsOnlyCard(client: PoolClient, shopId: string, cardId: string, body: AcceptBody): Promise<LockedCard> {
+  const card = await lockCard(client, shopId, cardId);
+  assertOpen(card, body.cardVersion);
+  // ASSUMPTION(계약): 문자를 보내는 카드라 폰 알림 바로 수락은 받지 않는다 — 앱·웹에서 문구를 보고 수락(변경·취소 카드와 같음).
+  if (body.acceptSurface === 'notification') throw new ApiError(409, 'CARD_NOT_CLEAN', '앱에서 카드를 열어 수락해 주세요.', { reasons: ['KIND'] });
+  const extra = [
+    ...Object.keys(body.changes).map((key) => `changes.${key}`),
+    ...(body.targetAppointmentId !== undefined ? ['targetAppointmentId'] : []),
+    ...(body.clearedBlanks.length > 0 ? ['clearedBlanks'] : []),
+    ...(body.nameCheck !== undefined ? ['nameCheck'] : []),
+  ];
+  if (extra.length > 0) throw invalid(extra.map((field) => ({ field, code: 'NOT_ALLOWED' })));
+  return card;
+}
+
+/**
+ * 네이버 후속 조치 카드 [네이버에서 확정했어요](D-186·D-178). 보류한 확정 문자를 그때 다시 판정해 잡고 카드를 닫는다.
+ * 후속 조치는 수락 숫자에 넣지 않아 결과 기록(card_outcomes)을 남기지 않는다(058 7).
+ */
+async function naverFollowUp(client: PoolClient, shopId: string, cardId: string, body: AcceptBody): Promise<NaverFollowUpAccepted> {
+  const card = await openSmsOnlyCard(client, shopId, cardId, body);
+  const confirmationSms = await confirmHeldSms(client, shopId, card.payload as NaverFollowUpPayload);
+  const { rows: [resolved] } = await client.query(`
+    UPDATE crm.action_cards SET status = 'resolved', resolved_at = clock_timestamp()
+     WHERE shop_id = $1 AND id = $2 AND status = 'pending' RETURNING version`, [shopId, card.id]);
+  if (!resolved) throw invalidTransition();
+  return { kind: 'follow_up', outcome: 'accepted', confirmationSms };
 }
 
 /** 이미 처리됨 → 버전 → 만료 순. M5-R5: 카드의 만료 시각부터(정각 포함) 수락·문의 완료를 막는다 — 1분 틱이 아직 닫지 않았어도. */

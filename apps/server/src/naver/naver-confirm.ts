@@ -11,28 +11,33 @@ import { planBookingConfirmation } from '../sms/booking-confirmation';
 // - 실행기가 다루는 시험 계정(test_account) 매장만 넣는다. 연결이 없거나 off·live면 처리할 실행기가 없어 문자만 보류되므로 넣지 않는다(D-180).
 //   live를 여는 날 naver-runner.main.ts의 writeModes와 함께 넓힌다.
 // - 확정 문자는 네이버 확정이 성공한 뒤에 잡는다(D-127). 실행기가 releaseHeldConfirmations로 푼다.
+// - 원장이 시각을 고쳐 수락하면 네이버에는 손님이 요청한 시각이 남아 확정하지 않는다. 확정 문자는 보류하고
+//   "네이버에서 시각을 맞춰 주세요" 후속 조치 카드를 띄운다(D-186). 카드 처리는 naver-follow-up.ts.
 // ASSUMPTION: 확정에 실패하면 문자는 보류된 채이고 작업 줄(failed·blocked)만 남는다. "네이버 반영 실패" 후속 조치 카드(D-178)는 다음 PR.
 
 const DEADLINE_MS = 4 * 60_000;
 /** 늦게 수락해 4분이 이미 지났어도 한 번은 해 본다(한 번 다시 시도할 시간까지). ASSUMPTION: 3-3-R2는 늦은 수락을 정하지 않았다. */
 const LATE_ACCEPT_MS = 60_000;
 
-/** 요청 확정 작업을 넣었으면 true. 매장 쓰기 잠금 안에서 부른다. */
+/**
+ * 네이버 요청이면 확정 작업을 넣는다. 매장 쓰기 잠금 안에서 부른다.
+ * queued = 작업을 넣음(문자는 성공 뒤), time_changed = 원장이 시각을 고쳐 확정하지 않음(문자 보류 + 후속 조치 카드, D-186), null = 네이버 요청이 아님.
+ */
 export async function queueNaverConfirm(client: PoolClient, shopId: string, input: {
   cardId: string; contactId: string | null; appointmentId: string; appointmentVersion: number; startAt: string; now?: Date;
-}): Promise<boolean> {
-  if (input.contactId === null) return false;
+}): Promise<{ result: 'queued' } | { result: 'time_changed'; requestedStartAt: string } | null> {
+  if (input.contactId === null) return null;
   const { rows: [row] } = await client.query<{ label: string | null; text: string | null; occurredAt: Date; traceId: string | null }>(`
     SELECT c.sender_label AS label, c.raw_text AS text, c.occurred_at AS "occurredAt", c.trace_id AS "traceId"
       FROM crm.inbound_contact c
       JOIN crm.naver_connection n ON n.shop_id = c.shop_id
      WHERE c.shop_id = $1 AND c.id = $2 AND c.channel = 'naver'
        AND n.status = 'connected' AND n.write_mode = 'test_account' AND n.consented_at IS NOT NULL`, [shopId, input.contactId]);
-  if (!row?.text) return false;
+  if (!row?.text) return null;
   const reading = readNaverNotification(row.label ?? '', row.text, row.occurredAt);
-  if (reading.result !== 'slot' || reading.kind !== 'request') return false;
-  // ASSUMPTION: 원장이 시각을 고쳐 수락하면 손님이 요청한 시각과 달라 네이버에서 확정하지 않는다(원장이 네이버에서 직접 처리).
-  if (Date.parse(reading.startAt) !== Date.parse(input.startAt)) return false;
+  if (reading.result !== 'slot' || reading.kind !== 'request') return null;
+  // 3-3-R3: 고친 시각은 네이버의 요청과 달라 확정하지 않는다 — 원장이 네이버에서 시각을 맞춘다(D-186).
+  if (Date.parse(reading.startAt) !== Date.parse(input.startAt)) return { result: 'time_changed', requestedStartAt: reading.startAt };
   const now = input.now ?? new Date();
   const deadline = new Date(Math.max(row.occurredAt.getTime() + DEADLINE_MS, now.getTime() + LATE_ACCEPT_MS));
   const { rowCount } = await client.query(`
@@ -42,7 +47,7 @@ export async function queueNaverConfirm(client: PoolClient, shopId: string, inpu
     ON CONFLICT (shop_id, idempotency_key) DO NOTHING`,
   [shopId, input.appointmentId, input.appointmentVersion, `confirm_request:appointment:${input.appointmentId}:${input.appointmentVersion}`,
     reading.startAt, reading.bookingRef, deadline, row.traceId, input.cardId]);
-  return rowCount === 1;
+  return rowCount === 1 ? { result: 'queued' } : null;
 }
 
 /** 이보다 오래된 확정은 뒤늦게 문자를 보내지 않는다(#386 리뷰). */
