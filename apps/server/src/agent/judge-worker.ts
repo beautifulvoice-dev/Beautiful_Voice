@@ -44,6 +44,8 @@ export interface JudgedContact {
   result: JudgmentResult;
   actions: ResolvedAction[];
   request: TextJudgmentRequest;
+  /** 판정한 연락의 글(통화면 받아쓴 글). */
+  contactText?: string | null;
   /**
    * 카드 사건을 남기기 직전에 부른다 — 판정 사건(judgment.completed)을 먼저 남겨 기록이 받음 → 판정 → 카드 순서로 읽힌다(A10 L-R2).
    * 두 번 불러도 한 번만 남는다. 부르지 않은 길(카드 사건 없음)은 작업자가 끝에 남긴다.
@@ -193,7 +195,8 @@ export class JudgeWorker {
         };
         const routed = loaded.contact.channel === 'call' && !loaded.contact.hasPhone
           ? { status: 'context' as const, filterReason: 'call_withheld_or_unmatched' as const }
-          : await this.route(client, shopId, { contact: loaded.contact, result: parsed.value, actions, request, recordJudgment: () => recordJudgment() });
+          : await this.route(client, shopId, { contact: loaded.contact, result: parsed.value, actions, request,
+              contactText: loaded.bundle.current.text, recordJudgment: () => recordJudgment() });
         // 묶음의 나머지 말풍선도 대표가 붙은 대기 카드에 근거로 붙인다(붙은 연락은 말소되지 않는다, 058).
         for (const memberId of loaded.contact.bundleIds.filter((id) => id !== contactId)) {
           await client.query(`

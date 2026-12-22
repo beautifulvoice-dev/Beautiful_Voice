@@ -9,6 +9,7 @@ export interface WhenParts {
   time: string | null;
 }
 
+const HALF_DAY = '오전|아침|새벽|오후|낮|저녁|밤';
 const WEEKDAYS = '월화수목금토일';
 // 긴 말부터 본다("내일모레"가 "내일"로 읽히지 않게).
 const RELATIVE: Record<string, number> = { 내일모레: 2, 오늘: 0, 금일: 0, 내일: 1, 명일: 1, 모레: 2, 글피: 3 };
@@ -52,56 +53,74 @@ export function readWhen(whenText: string | null, receivedAt: Date, timeZone: st
 }
 
 function readDate(text: string, today: string, isoWeekday: number): string | null {
-  const [year, month] = today.split('-').map(Number) as [number, number];
+  const year = Number(today.slice(0, 4));
   const md = /(\d{1,2})\s*월\s*(\d{1,2})\s*일|(?<![\d:])(\d{1,2})\/(\d{1,2})(?![\d:])/.exec(text);
   if (md) {
     const m = Number(md[1] ?? md[3]);
     const d = Number(md[2] ?? md[4]);
-    if (m < 1 || m > 12 || d < 1 || d > 31) return null;
     const pick = (y: number) => `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
     // 이미 지난 날짜(한 달 넘게 전)는 내년으로 본다.
-    return pick(pick(year) < addDays(today, -31) ? year + 1 : year);
+    return realDate(pick(pick(year) < addDays(today, -31) ? year + 1 : year));
   }
   for (const [word, offset] of Object.entries(RELATIVE)) if (text.includes(word)) return addDays(today, offset);
   const after = /(\d{1,2})\s*일\s*(?:뒤|후)/.exec(text);
   if (after) return addDays(today, Number(after[1]));
+  const dayOnly = readDayOnly(text, today);
   const weekday = /(이번\s*주|금주|다음\s*주|담주|차주|다다음\s*주)?\s*([월화수목금토일])\s*요일/.exec(text);
   if (weekday) {
     const target = WEEKDAYS.indexOf(weekday[2]!) + 1;
+    // "22일 화요일": 숫자와 요일이 맞으면 숫자가 그 날이다. 어긋나면 아래 요일 계산으로 두어 모델이 숫자를 고르면 시각 확인이 붙는다.
+    if (dayOnly !== null && (new Date(`${dayOnly}T00:00:00Z`).getUTCDay() || 7) === target) return dayOnly;
     const thisMonday = addDays(today, 1 - isoWeekday);
     const prefix = weekday[1]?.replace(/\s/g, '') ?? '';
     if (prefix === '다다음주') return addDays(thisMonday, 14 + target - 1);
     if (['다음주', '담주', '차주'].includes(prefix)) return addDays(thisMonday, 7 + target - 1);
-    if (['이번주', '금주'].includes(prefix)) return addDays(thisMonday, target - 1);
-    if (target === isoWeekday) return null;
+    // ASSUMPTION: 일요일에 말한 "이번주 화요일"은 지난 화요일이 아니라 이틀 뒤다.
+    if (['이번주', '금주'].includes(prefix)) return addDays(thisMonday, target - 1 + (isoWeekday === 7 && target < 7 ? 7 : 0));
+    if (target === isoWeekday) return dayOnly === null ? null : addDays(today, 7);
     return addDays(today, (target - isoWeekday + 7) % 7);
   }
-  const dayOnly = /(?<![\d월\/])(\d{1,2})\s*일(?!\s*(?:뒤|후|간|동안))/.exec(text);
-  if (dayOnly) {
-    const d = Number(dayOnly[1]);
-    if (d < 1 || d > 31) return null;
-    const thisMonth = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-    if (thisMonth >= today) return thisMonth;
-    const next = month === 12 ? `${year + 1}-01` : `${year}-${String(month + 1).padStart(2, '0')}`;
-    return `${next}-${String(d).padStart(2, '0')}`;
-  }
-  return null;
+  return dayOnly;
+}
+
+/** 달 없이 말한 "22일". 이미 지난 날이면 다음 달로 본다. */
+function readDayOnly(text: string, today: string): string | null {
+  const [year, month] = today.split('-').map(Number) as [number, number];
+  const match = /(?<![\d월\/])(\d{1,2})\s*일(?!\s*(?:뒤|후|간|동안))/.exec(text);
+  if (!match) return null;
+  const d = Number(match[1]);
+  if (d < 1 || d > 31) return null;
+  const thisMonth = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  if (thisMonth >= today) return realDate(thisMonth);
+  const next = month === 12 ? `${year + 1}-01` : `${year}-${String(month + 1).padStart(2, '0')}`;
+  return realDate(`${next}-${String(d).padStart(2, '0')}`);
+}
+
+/** 달력에 없는 날("2월 30일")은 못 읽은 것으로 둔다. Date는 3월 2일로 넘겨 버린다. */
+function realDate(date: string): string | null {
+  const at = new Date(`${date}T00:00:00Z`);
+  return !Number.isNaN(at.getTime()) && at.toISOString().slice(0, 10) === date ? date : null;
 }
 
 function readTime(text: string): string | null {
-  const clock = /(?<!\d)([01]?\d|2[0-3]):([0-5]\d)(?!\d)/.exec(text);
-  if (clock) return `${clock[1]!.padStart(2, '0')}:${clock[2]}`;
-  const spoken = /(오전|아침|오후|낮|저녁|밤)?\s*(\d{1,2})\s*시(?:\s*(반)|\s*(\d{1,2})\s*분)?/.exec(text);
+  const clock = new RegExp(`(${HALF_DAY})?\\s*(?<!\\d)([01]?\\d|2[0-3]):([0-5]\\d)(?!\\d)`).exec(text);
+  // "04:30"·"0:30"처럼 0으로 시작하는 시각은 24시간 표기다.
+  if (clock) return clock[1] === undefined && clock[2]!.startsWith('0') ? `${clock[2]!.padStart(2, '0')}:${clock[3]}` : toClock(clock[1], Number(clock[2]), Number(clock[3]));
+  const spoken = new RegExp(`(${HALF_DAY})?\\s*(\\d{1,2})\\s*시(?:\\s*(반)|\\s*(\\d{1,2})\\s*분)?`).exec(text);
   if (!spoken) return null;
-  let hour = Number(spoken[2]);
-  if (hour < 1 || hour > 24) return null;
+  const hour = Number(spoken[2]);
   const minute = spoken[3] ? 30 : spoken[4] ? Number(spoken[4]) : 0;
-  if (minute > 59) return null;
-  const half = spoken[1];
+  if (hour < 1 || hour > 24 || minute > 59) return null;
+  return toClock(spoken[1], hour, minute);
+}
+
+/** 오전·오후 말(half)과 시를 24시간 시각으로. 말이 없으면 1~7시는 오후로 본다. */
+function toClock(half: string | undefined, spokenHour: number, minute: number): string {
+  let hour = spokenHour;
   if ((half === '오후' || half === '저녁' || half === '밤') && hour < 12) hour += 12;
   else if (half === '낮' && hour < 7) hour += 12;
   else if (half === undefined && hour >= 1 && hour <= 7) hour += 12;
-  else if ((half === '오전' || half === '아침') && hour === 12) hour = 0;
+  else if ((half === '오전' || half === '아침' || half === '새벽') && hour === 12) hour = 0;
   if (hour === 24) hour = 0;
   return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
 }
