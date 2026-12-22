@@ -5,6 +5,10 @@ const { after, before, beforeEach, describe, it } = require('node:test');
 const { Client } = require('pg');
 const { DatabaseService } = require('../dist/database.service.js');
 const { NaverWorker } = require('../dist/agent/naver-worker.js');
+const { AppointmentM1Service } = require('../dist/appointments-m1/appointment-m1.service.js');
+const { CustomerService } = require('../dist/customers/customer.service.js');
+const { CustomerSmsSync } = require('../dist/customers/customer-sms-sync.js');
+const { HomeCardAcceptService } = require('../dist/actions/accept/home-card-accept.service.js');
 
 // A8 네이버 알림 자동 등록(AC-NAV-1·3·8, N-R2·N-R3·N-R4·N-R6·N-R10·N-R11). 합성 매장·이름·시술만.
 const admin = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
@@ -26,7 +30,7 @@ beforeEach(async () => {
 after(async () => {
   try {
     await db.onModuleDestroy();
-    for (const t of ['sms_messages', 'event_log', 'action_cards', 'appointment', 'inbound_contact', 'customer']) await admin.query(`DELETE FROM crm.${t} WHERE shop_id = $1`, [shop]);
+    for (const t of ['idempotency_key', 'sms_messages', 'event_log', 'action_cards', 'appointment', 'inbound_contact', 'customer']) await admin.query(`DELETE FROM crm.${t} WHERE shop_id = $1`, [shop]);
     await admin.query('DELETE FROM crm.shop WHERE id = $1', [shop]);
   } finally {
     await admin.end();
@@ -49,6 +53,19 @@ async function notify(text, label = '네이버 예약', at = new Date()) {
 const contact = (id) => admin.query('SELECT status, filter_reason, purge_due_at FROM crm.inbound_contact WHERE id = $1', [id]).then((r) => r.rows[0]);
 const appts = () => admin.query("SELECT id, status, customer_id, guest_name, created_source, auto_applied_contact_id, revertible_until > now() AS revertible FROM crm.appointment WHERE shop_id = $1 AND created_source = 'naver'", [shop]).then((r) => r.rows);
 const cards = (kind) => admin.query('SELECT id, status, dismiss_reason, appointment_id, payload FROM crm.action_cards WHERE shop_id = $1 AND kind = $2 ORDER BY created_at', [shop, kind]).then((r) => r.rows);
+/** 신청 알림 → 등록 카드 → 원장 수락(번호는 비움). 수락으로 생긴 예약을 돌려준다. */
+async function acceptRequest(name, s, changes = {}) {
+  await notify(`${name}님, 커트, ${s.text}, 새로운 예약이 접수되었습니다.`, '예약신청');
+  await worker.runShop(shop);
+  const card = (await cards('booking_registration')).find((c) => c.status === 'pending');
+  const service = new HomeCardAcceptService(new AppointmentM1Service(), new CustomerService(new CustomerSmsSync()));
+  const response = { status() {}, setHeader() {} };
+  const { appointmentId } = await service.accept(db, shop, card.id, { method: 'POST', url: `/api/actions/${card.id}/accept`, headers: { 'idempotency-key': randomUUID() },
+    body: { cardVersion: 1, changes, clearedBlanks: ['customerPhone', 'menu'], acceptSurface: 'app' }, ownerSurface: 'app' }, response);
+  const appointment = (await appts()).find((a) => a.id === appointmentId);
+  assert.deepEqual([appointment.status, appointment.guest_name], ['scheduled', null]);
+  return appointmentId;
+}
 
 describe('네이버 알림 작업자', () => {
   it('확정 알림 → 고객 없이 이름만 가진 예약 + 손님 묻기 카드, 문자 없음, 모델 0', async () => {
@@ -136,6 +153,44 @@ describe('네이버 알림 작업자', () => {
     await worker.runShop(shop);
     assert.equal((await appts())[0].status, 'cancelled');
     assert.equal((await contact(id)).status, 'structured');
+  });
+
+  it('신청 카드를 수락해 만든 예약도 네이버 취소 알림으로 취소하고, 같은 시각 다른 손님 예약은 그대로', async () => {
+    const s = slot(10);
+    const id = await acceptRequest('합성수락', s);
+    const other = await acceptRequest('합성이웃', s);
+    await notify(`합성수락님, 커트, ${s.text}, 예약이 취소되었습니다.`);
+    await worker.runShop(shop);
+    const status = Object.fromEntries((await appts()).map((a) => [a.id, a.status]));
+    assert.deepEqual([status[id], status[other]], ['cancelled', 'scheduled']);
+    assert.equal((await cards('booking_cancel')).length, 0);
+  });
+
+  it('이름을 고쳐 수락한 예약의 취소 알림은 자동으로 취소하지 않고 취소 카드', async () => {
+    const s = slot(11);
+    const id = await acceptRequest('합성별명', s, { customerName: '합성본명' });
+    await notify(`합성별명님, 커트, ${s.text}, 예약이 취소되었습니다.`);
+    await worker.runShop(shop);
+    assert.equal((await appts())[0].status, 'scheduled');
+    assert.deepEqual((await cards('booking_cancel')).map((c) => c.payload.target.appointmentId), [id]);
+  });
+
+  it('수락한 예약의 변경 알림은 새 등록 카드가 아니라 그 예약의 변경 카드', async () => {
+    const id = await acceptRequest('합성이동', slot(12));
+    await notify(`합성이동님, 커트, ${slot(13).text}, 예약이 변경되었습니다.`);
+    await worker.runShop(shop);
+    assert.deepEqual((await cards('booking_change')).map((c) => [c.payload.target.appointmentId, c.payload.startAt]), [[id, slot(13).start.toISOString()]]);
+    assert.equal((await cards('booking_registration')).filter((c) => c.status === 'pending').length, 0);
+  });
+
+  it('캘린더에 없는 예약의 취소 알림은 같은 시각 다른 예약을 건드리지 않고 카드도 없다', async () => {
+    const s = slot(14);
+    await acceptRequest('합성남음', s);
+    const id = await notify(`합성없음님, 커트, ${s.text}, 예약이 취소되었습니다.`);
+    await worker.runShop(shop);
+    assert.equal((await appts())[0].status, 'scheduled');
+    assert.equal((await cards('booking_cancel')).length, 0);
+    assert.equal((await contact(id)).status, 'context');
   });
 
   it('리포트는 ignored, 날짜 없는 알림은 context(72시간 뒤 말소)', async () => {

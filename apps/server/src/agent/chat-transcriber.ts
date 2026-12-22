@@ -37,6 +37,9 @@ export interface RecordingReader {
   get(key: string): Promise<{ data: Buffer; mimeType: string | null }>;
 }
 
+/** 저장소가 멈춰도 그 매장의 받아쓰기·판정이 끝없이 기다리지 않게 한다. 본문을 다 받을 때까지의 제한이다. */
+const GET_TIMEOUT_MS = 45_000;
+
 export class S3RecordingReader implements RecordingReader {
   private readonly client: S3Client;
 
@@ -46,7 +49,7 @@ export class S3RecordingReader implements RecordingReader {
   }
 
   async get(key: string): Promise<{ data: Buffer; mimeType: string | null }> {
-    const res = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
+    const res = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }), { abortSignal: AbortSignal.timeout(GET_TIMEOUT_MS) });
     if (!res.Body) throw new Error('empty recording');
     return { data: Buffer.from(await res.Body.transformToByteArray()), mimeType: res.ContentType ?? null };
   }

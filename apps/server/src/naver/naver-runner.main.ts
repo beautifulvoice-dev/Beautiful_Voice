@@ -1,4 +1,5 @@
 import { chromium } from 'playwright-core';
+import { errorCause } from '../common/error-cause';
 import { DatabaseService } from '../database.service';
 import { startFakeAdmin } from './fake-admin';
 import { releaseHeldConfirmations } from './naver-confirm';
@@ -37,7 +38,7 @@ async function main(): Promise<void> {
   try {
     while (!stopping) {
       const result = await runNaverOnce(db, port, { adminBaseUrl, writeModes: ['test_account'] }).catch((error: unknown) => {
-        console.error('naver runner tick failed', error instanceof Error ? error.name : 'unknown');
+        console.error(`naver runner tick failed: ${errorCause(error)}`);
         return 'idle' as const;
       });
       if (result === 'succeeded' || Date.now() >= releaseAt) {

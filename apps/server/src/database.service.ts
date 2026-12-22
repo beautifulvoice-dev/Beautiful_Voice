@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
-import { Pool, type PoolClient } from 'pg';
+import { Pool, type PoolClient, type QueryConfig } from 'pg';
 import {
   APP_SESSION_SECONDS, hashSessionToken, isSessionToken, newSessionToken, SESSION_SECONDS, SESSION_TOUCH_SECONDS, type SessionSurface,
 } from './owner-session';
@@ -29,14 +29,27 @@ const roleUrls = {
 } as const;
 type CrmRole = keyof typeof roleUrls;
 
+// 느린 문장이나 끊긴 연결이 풀의 연결을 끝없이 붙잡지 않게 한다. 연결마다 붙으므로 마이그레이션(migrate.cjs, 따로 연결)에는 걸리지 않는다.
+// - 문장 30초: 매장 쓰기 잠금을 기다리는 시간도 들어간다. 넘으면 PostgreSQL이 그 문장만 취소한다(57014) → 되돌리고 오류로 끝난다.
+// - 응답 35초: 서버까지의 길이 조용히 끊겨 취소 답도 못 받는 경우. 그 연결은 버린다.
+// - 트랜잭션을 열어 둔 채 쉬기 60초: 트랜잭션 안에서 바깥(S3 녹음 저장, 45초 제한)을 기다리는 동안보다 길게 둔다.
+const CONNECTION_LIMITS = {
+  connectionTimeoutMillis: 5_000, keepAlive: true,
+  statement_timeout: 30_000, query_timeout: 35_000, idle_in_transaction_session_timeout: 60_000,
+} as const;
+/** 상태 확인이 기다리는 시간. 컨테이너 헬스 체크 제한(3초)보다 짧게. */
+const PING_TIMEOUT_MS = 2_000;
+
 @Injectable()
 export class DatabaseService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(DatabaseService.name);
   private readonly pools = new Map<CrmRole, Pool>();
+  private pinging: Promise<unknown> | null = null;
 
   constructor() {
     for (const role of Object.keys(roleUrls) as CrmRole[]) {
       const connectionString = process.env[roleUrls[role]];
-      if (connectionString) this.pools.set(role, new Pool({ connectionString, connectionTimeoutMillis: 5000 }));
+      if (connectionString) this.pools.set(role, new Pool({ connectionString, ...CONNECTION_LIMITS }));
     }
   }
 
@@ -47,7 +60,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
     try {
       for (const [role, pool] of this.pools) {
-        pool.on('error', () => new Logger(DatabaseService.name).warn('An idle database connection failed'));
+        pool.on('error', () => this.logger.warn('An idle database connection failed'));
         const { rows: [result] } = await pool.query<{ allowed: boolean }>(`
         SELECT pg_has_role(current_user, $1::name, 'USAGE')
           AND NOT pg_has_role(current_user, n.nspowner, 'MEMBER')
@@ -73,6 +86,24 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     const pools = [...this.pools.values()];
     this.pools.clear();
     await Promise.all(pools.map((pool) => pool.end()));
+  }
+
+  /**
+   * 앱 역할로 DB가 답하는지 본다. 풀이 꽉 찼거나 2초 안에 답이 없으면 던진다.
+   * 공개 주소에서 부르므로 확인 문장은 한 번에 하나만 돌려 함께 기다리고, 2초에 끊어 그 연결을 버린다 — 반복 호출이 풀을 차지하지 않게.
+   */
+  async ping(): Promise<void> {
+    const pool = this.pools.get('bv_app');
+    if (!pool) throw new Error('DATABASE_URL is required');
+    const query: QueryConfig & { query_timeout: number } = { text: 'SELECT 1', query_timeout: PING_TIMEOUT_MS };
+    this.pinging ??= pool.query(query).finally(() => { this.pinging = null; });
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Database ping timed out')), PING_TIMEOUT_MS); });
+    try {
+      await Promise.race([this.pinging, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   // shopId comes from authenticated membership, never directly from request input.
@@ -286,19 +317,30 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     if (!pool) throw new Error(`${roleUrls[role]} is required`);
     const client = await pool.connect();
     let discardClient = false;
+    // 빌린 연결이 문장 사이에 끊기면 pg는 'error' 사건을 낸다. 듣는 곳이 없으면 프로세스가 통째로 죽는다(풀은 쉬는 연결만 듣는다).
+    const onLost = () => {
+      discardClient = true;
+      this.logger.warn('A database connection was lost during a transaction');
+    };
+    client.on('error', onLost);
     try {
       await client.query(begin);
       const result = await run(client);
       await client.query('COMMIT');
       return result;
     } catch (error) {
-      try {
-        await client.query('ROLLBACK');
-      } catch {
-        discardClient = true;
+      // 답을 못 받은 연결에는 ROLLBACK도 줄만 선다. 버리면 PostgreSQL이 되돌린다.
+      if (error instanceof Error && error.message === 'Query read timeout') discardClient = true;
+      if (!discardClient) {
+        try {
+          await client.query('ROLLBACK');
+        } catch {
+          discardClient = true;
+        }
       }
       throw error;
     } finally {
+      client.off('error', onLost);
       client.release(discardClient);
     }
   }

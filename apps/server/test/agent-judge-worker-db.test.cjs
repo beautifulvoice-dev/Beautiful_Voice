@@ -265,6 +265,27 @@ describe('실패는 예약 무관으로 닫지 않는다 (AC-AGT-8, DEC-203)', (
     assert.equal((await row(fine)).status, 'structured');
   });
 
+  it('다른 상대는 동시에, 같은 상대는 받은 순서대로 하나씩 판정한다', async () => {
+    await contact({ occurred_at: hoursAgo(3), raw_text: '합성 가1 내일 예약' });
+    await contact({ occurred_at: hoursAgo(1), raw_text: '합성 가2 내일 예약' });
+    await contact({ occurred_at: hoursAgo(2), raw_text: '합성 나1 내일 예약', counterpart_phone: '01055550002' });
+    const started = [];
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const llm = { complete: async (request) => {
+      const name = /합성 (가1|가2|나1)/.exec(request.user.slice(request.user.lastIndexOf('합성')))[1];
+      started.push(name);
+      // 가1의 답은 나1을 시작해야 온다 — 한 줄로 처리하면 5초 뒤 실패한다.
+      if (name === '나1') release();
+      if (name === '가1') await Promise.race([gate, new Promise((_, reject) => setTimeout(() => reject(new Error('나1이 시작되지 않음')), 5_000))]);
+      return { text: JSON.stringify({ ruleVersion: request.ruleVersion, threadState: 'open', actions: [action({})] }),
+        model: 'fake-model', fallback: false, latencyMs: 1, inputTokens: 1, outputTokens: 1 };
+    } };
+    const summary = await new JudgeWorker(db, llm, route).runShop(shop);
+    assert.deepEqual([summary.picked, summary.judged, summary.retried], [3, 3, 0]);
+    assert.ok(started.indexOf('가1') < started.indexOf('가2'), '같은 상대는 받은 순서');
+  });
+
   it('줄을 처리하기 시작할 때 잠금을 다시 3분 잡는다 — 뒤쪽 줄도 모델 답을 버리지 않는다(#321 리뷰)', async () => {
     let clock = Date.now();
     const first = await contact({ occurred_at: hoursAgo(2), raw_text: '내일 3시 예약 가능할까요' });

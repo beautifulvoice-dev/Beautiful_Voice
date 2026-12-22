@@ -14,14 +14,18 @@ import type { JudgmentResult } from '@bv/contracts/judgment';
 import { readyKakaoBundles } from '@bv/judgment/bundle';
 import { screenContact, type ScreeningFilterReason } from '@bv/judgment/screening';
 import { buildTextJudgmentRequest, readTextJudgmentAnswer, resolveRefersTo, type ResolvedAction, type TextJudgmentRequest } from '@bv/judgment/text';
+import { Logger } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { recordFlowEvent } from '../common/action-log';
+import { errorCause } from '../common/error-cause';
 import { lockShopWrites } from '../common/shop-lock';
 import type { DatabaseService } from '../database.service';
 import { loadContext, type LoadedContact } from './context-loader';
 import { LlmUnavailableError, type LlmAnswer, type LlmClient } from './llm-client';
 
 export const PICK_LIMIT = 25;
+/** 한 매장에서 동시에 판정하는 상대 수. 같은 상대의 연락은 받은 순서대로 하나씩 — 앞 연락이 만든 카드를 뒤 연락이 봐야 한다. */
+export const CONTACT_CONCURRENCY = 2;
 export const LEASE_MS = 3 * 60_000;
 export const MAX_TEXT_ATTEMPTS = 5;
 /** 통화는 받아쓰기와 판정을 합쳐 3회(DEC-203). */
@@ -54,6 +58,8 @@ export type RouteJudged = (client: PoolClient, shopId: string, judged: JudgedCon
 export interface RunSummary { picked: number; judged: number; closed: number; retried: number; failed: number; lost: number }
 
 export class JudgeWorker {
+  private readonly logger = new Logger(JudgeWorker.name);
+
   constructor(
     private readonly db: DatabaseService,
     private readonly llm: LlmClient,
@@ -64,7 +70,7 @@ export class JudgeWorker {
   async runShop(shopId: string): Promise<RunSummary> {
     const summary: RunSummary = { picked: 0, judged: 0, closed: 0, retried: 0, failed: 0, lost: 0 };
     await this.bundleKakao(shopId);
-    const ids: Lease[] = await this.db.withShop(shopId, async (client) => (await client.query<Lease>(`
+    const picked = await this.db.withShop(shopId, async (client) => (await client.query<Lease & { party: string; occurred_at: Date }>(`
       WITH picked AS MATERIALIZED (
         SELECT id FROM crm.inbound_contact
          WHERE shop_id = $1 AND erased_at IS NULL
@@ -76,17 +82,37 @@ export class JudgeWorker {
          ORDER BY occurred_at, id LIMIT ${PICK_LIMIT} FOR UPDATE SKIP LOCKED)
       UPDATE crm.inbound_contact c SET lease_until = $2::timestamptz + interval '${LEASE_MS / 1000} seconds'
         FROM picked WHERE c.shop_id = $1 AND c.id = picked.id
-      RETURNING c.id, c.lease_until::text AS token`, [shopId, this.now()])).rows);
-    summary.picked = ids.length;
-    for (const lease of ids) {
-      // 예상 못 한 오류(빈 글로 요청을 못 만듦 등)도 이 줄만 다시 시도로 돌리고 다음 줄로 간다 — 매장 판정이 멈추지 않게(#321 리뷰).
-      try {
-        summary[await this.handle(shopId, lease)] += 1;
-      } catch {
-        summary[await this.failById(shopId, lease, 'unexpected')] += 1;
+      RETURNING c.id, c.lease_until::text AS token, c.occurred_at,
+        coalesce('phone:' || nullif(c.counterpart_phone, ''), 'label:' || c.sender_label, 'id:' || c.id) AS party`, [shopId, this.now()])).rows);
+    summary.picked = picked.length;
+    // UPDATE … RETURNING은 순서를 지키지 않으므로 받은 순서로 다시 세운 뒤 상대마다 묶는다.
+    picked.sort((a, b) => a.occurred_at.getTime() - b.occurred_at.getTime() || (a.id < b.id ? -1 : 1));
+    const byParty = new Map<string, Lease[]>();
+    for (const row of picked) byParty.set(row.party, [...(byParty.get(row.party) ?? []), { id: row.id, token: row.token }]);
+    const parties = [...byParty.values()];
+    let next = 0;
+    const lanes = await Promise.allSettled(Array.from({ length: Math.min(CONTACT_CONCURRENCY, parties.length) }, async () => {
+      while (next < parties.length) {
+        for (const lease of parties[next++]!) {
+          const result = await this.handleSafely(shopId, lease);
+          summary[result] += 1;
+        }
       }
-    }
+    }));
+    // 실패를 적는 것마저 실패하면(DB 끊김) 알린다. 모든 갈래가 끝난 뒤라 이 매장의 판정이 뒤에서 계속 돌지 않는다.
+    const broken = lanes.find((lane) => lane.status === 'rejected');
+    if (broken) throw broken.reason;
     return summary;
+  }
+
+  /** 예상 못 한 오류(빈 글로 요청을 못 만듦 등)도 이 줄만 다시 시도로 돌린다 — 매장 판정이 멈추지 않게(#321 리뷰). */
+  private async handleSafely(shopId: string, lease: Lease) {
+    try {
+      return await this.handle(shopId, lease);
+    } catch (error) {
+      this.logger.error(`Judging a contact failed in shop ${shopId}: ${errorCause(error)}`);
+      return this.failById(shopId, lease, 'unexpected');
+    }
   }
 
   /** 닫힌 카카오 묶음에 bundle_id를 단다. 매장마다 한 작업자만(잠금) — 방 하나가 두 묶음으로 갈리지 않게. */
@@ -179,7 +205,8 @@ export class JudgeWorker {
         await recordJudgment(routed.status === 'structured' ? 'card' : 'no_card', routed.filterReason);
         return 'judged' as const;
       });
-    } catch {
+    } catch (error) {
+      this.logger.error(`Writing a judged card failed in shop ${shopId}: ${errorCause(error)}`);
       return this.fail(shopId, loaded.contact, 'route_error', lease);
     }
   }

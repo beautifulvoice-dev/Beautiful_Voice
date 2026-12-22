@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { describe, it } = require('node:test');
-const { LlmClient, LlmUnavailableError, llmTargetsFromEnv } = require('../dist/agent/llm-client.js');
+const { LLM_TIMEOUT_MS, LlmClient, LlmUnavailableError, llmTargetsFromEnv } = require('../dist/agent/llm-client.js');
+const { LEASE_MS } = require('../dist/agent/judge-worker.js');
 
 // A4 모델 호출. 실제 공급자는 부르지 않는다(가짜 fetch). 요청 글은 합성이다.
 const primary = { baseUrl: 'https://primary.invalid/v1', apiKey: 'test-key-primary', model: 'primary-model', structured: true };
@@ -35,7 +36,8 @@ describe('LlmClient', () => {
   it('인프라 실패는 LlmUnavailableError(코드만), 3번 잇달아 실패하면 3분 동안 예비 모델', async () => {
     let now = 1_000_000;
     const { impl, calls } = fakeFetch([
-      new Response('', { status: 503 }), new TypeError('fetch failed'), new Response('', { status: 429 }), ok(), ok(),
+      // 503은 그 자리에서 한 번 더 묻고(둘 다 503), 연결 실패·429는 다시 묻지 않는다.
+      new Response('', { status: 503 }), new Response('', { status: 503 }), new TypeError('fetch failed'), new Response('', { status: 429 }), ok(), ok(),
     ]);
     const client = new LlmClient({ primary, fallback }, impl, () => now);
     for (const code of ['http_503', 'network', 'http_429']) {
@@ -43,21 +45,47 @@ describe('LlmClient', () => {
     }
     const viaFallback = await client.complete(request);
     assert.equal(viaFallback.fallback, true);
-    assert.equal(calls[3].url, 'https://fallback.invalid/v1/chat/completions');
-    assert.equal(calls[3].body.response_format, undefined, '구조화 출력을 못 받는 예비 모델은 지시문에 스키마를 붙인다');
-    assert.match(calls[3].body.messages[0].content, /JSON 스키마:/);
+    assert.equal(calls[4].url, 'https://fallback.invalid/v1/chat/completions');
+    assert.equal(calls[4].body.response_format, undefined, '구조화 출력을 못 받는 예비 모델은 지시문에 스키마를 붙인다');
+    assert.match(calls[4].body.messages[0].content, /JSON 스키마:/);
     now += 3 * 60_000;
     assert.equal((await client.complete(request)).fallback, false, '3분 뒤에는 주 모델로 돌아간다');
   });
 
   it('성공하면 실패 횟수를 다시 센다', async () => {
-    const { impl } = fakeFetch([new Response('', { status: 500 }), new Response('', { status: 500 }), ok(), new Response('', { status: 500 }), ok()]);
+    const fail = () => new Response('', { status: 429 });
+    const { impl } = fakeFetch([fail(), fail(), ok(), fail(), ok()]);
     const client = new LlmClient({ primary, fallback }, impl);
     await assert.rejects(client.complete(request));
     await assert.rejects(client.complete(request));
     await client.complete(request);
     await assert.rejects(client.complete(request));
     assert.equal((await client.complete(request)).fallback, false);
+  });
+
+  it('시간 초과·5xx는 그 자리에서 한 번 더 묻는다 — 두 번째가 되면 성공, 실패 횟수도 늘지 않는다', async () => {
+    const timeout = () => Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+    for (const first of [timeout(), new Response('', { status: 502 })]) {
+      const { impl, calls } = fakeFetch([first, ok()]);
+      const answer = await new LlmClient({ primary, fallback }, impl).complete(request);
+      assert.equal(calls.length, 2);
+      assert.equal(answer.fallback, false);
+    }
+    const { impl, calls } = fakeFetch([timeout(), timeout()]);
+    await assert.rejects(new LlmClient({ primary, fallback: null }, impl).complete(request), (e) => e.code === 'timeout');
+    assert.equal(calls.length, 2, '세 번은 묻지 않는다');
+  });
+
+  it('걸린 시간은 다시 물은 시간까지 합친 값이다', async () => {
+    let now = 0;
+    const { impl } = fakeFetch([new Response('', { status: 502 }), ok()]);
+    const slow = (...args) => { now += 1_000; return impl(...args); };
+    assert.equal((await new LlmClient({ primary, fallback }, slow, () => now).complete(request)).latencyMs, 2_000);
+  });
+
+  it('한 번 부를 때 45초, 다시 묻기까지 해도 작업자 임대(3분) 안이다', () => {
+    assert.equal(LLM_TIMEOUT_MS, 45_000);
+    assert.ok(2 * LLM_TIMEOUT_MS < LEASE_MS);
   });
 
   it('빈 답은 no_content, 키가 없으면 missing_api_key', async () => {

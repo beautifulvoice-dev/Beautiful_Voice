@@ -295,6 +295,24 @@ describe('고객 등록 시트 (W5 디자인 "+ 고객: 시트")', () => {
     expect(screen.getByRole('searchbox', { name: '고객 검색' })).toHaveValue('김');
   });
 
+  it('입력한 채 Escape로 닫으면 먼저 묻고, 계속 입력하면 남고 변경 버리기면 닫힌다(12/22 리허설 F1)', async () => {
+    const router = renderAt('/customers/new');
+    const sheet = await screen.findByRole('dialog', { name: '고객 등록' });
+    await userEvent.type(within(sheet).getByLabelText('이름 (필수)'), '테스트-리허설');
+    await userEvent.keyboard('{Escape}');
+    const ask = await screen.findByRole('alertdialog', { name: '입력한 내용이 저장되지 않았어요. 닫을까요?' });
+    await userEvent.click(within(ask).getByRole('button', { name: '계속 입력' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(within(screen.getByRole('dialog', { name: '고객 등록' })).getByLabelText('이름 (필수)')).toHaveValue('테스트-리허설');
+    await waitFor(() => expect(within(screen.getByRole('dialog', { name: '고객 등록' })).getByLabelText('이름 (필수)')).toHaveFocus());
+    expect(router.state.location.pathname).toBe('/customers/new');
+
+    await userEvent.click(within(screen.getByRole('dialog', { name: '고객 등록' })).getByRole('button', { name: '닫기' }));
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '변경 버리기' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(router.state.location.pathname).toBe('/customers');
+  });
+
   it('시트에서 저장하면 그 고객 상세로 간다', async () => {
     const router = renderAt('/customers/new');
     const sheet = await screen.findByRole('dialog', { name: '고객 등록' });

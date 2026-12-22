@@ -73,6 +73,7 @@ export function CustomerForm({
   cancelTo = '/customers',
   inDialog = false,
   onSavingChange,
+  onDirtyChange,
 }: {
   initial: Customer | null;
   onCancel?: () => void;
@@ -81,6 +82,8 @@ export function CustomerForm({
   inDialog?: boolean;
   /** 저장 중인지 창에 알린다 — 저장 중에는 창의 닫기(X·배경·Escape)를 막는다(#159 리뷰). */
   onSavingChange?: (saving: boolean) => void;
+  /** 처음 값과 달라졌는지 창에 알린다 — 등록 창이 닫기 전에 물을지 정한다(12/22 리허설 F1). */
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   // 충돌 뒤 다시 불러온 최신 행. 입력(초안)은 그대로 두고, 다음 저장은 이 행의 version으로 보낸다(설계 05 D4).
   const [latest, setLatest] = useState<Customer | null>(null);
@@ -106,6 +109,11 @@ export function CustomerForm({
   useEffect(() => {
     onSavingChange?.(saving);
   }, [saving, onSavingChange]);
+  const dirty = name !== (initial?.name ?? '') || phone !== (initial?.phone ? formatPhone(initial.phone) : '') || memo !== ''
+    || birthdate !== (initial?.birthdate ?? '') || neighborhood !== (initial?.neighborhood ?? '');
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
   // 저장이 끝나 상세로 넘어가며 폼이 사라질 때도 "저장 중"을 풀어 둔다 — 안 그러면 다음에 연 창이 닫히지 않는다.
   useEffect(() => () => onSavingChange?.(false), [onSavingChange]);
   const [failed, setFailed] = useState<keyof typeof FAILED_TEXT | null>(null);

@@ -58,7 +58,7 @@ unset migration_url
 
 ```bash
 "${compose[@]}" up -d --wait
-curl -fsS http://127.0.0.1:8080/api/health
+curl -fsS http://127.0.0.1:8080/api/health/ready
 curl -fsS http://127.0.0.1:8080/login >/dev/null
 ```
 
@@ -110,10 +110,10 @@ unset migration_url kakao_user_id
 sudo env BV_WEB_SITE_ADDRESS=dev.example.com BV_WEB_BIND_ADDRESS=0.0.0.0 \
   BV_WEB_HTTP_PORT=80 BV_WEB_HTTPS_PORT=443 \
   docker compose -f compose.dev-server.yaml up -d --wait
-curl -fsS https://dev.example.com/api/health
+curl -fsS https://dev.example.com/api/health/ready
 ```
 
-브라우저에서 카카오 로그인 후 최초 동의 문구가 표시되는지 확인한다. 동의를 저장하면 시연 매장이 열리고, 새로고침해도 동의 화면이 다시 뜨지 않아야 한다. 다른 매장 조회도 거부되는지 확인한다. 재배포에도 같은 공개 주소·포트 설정을 사용한다. 장애 시 `"${compose[@]}" ps`와 `"${compose[@]}" logs --tail=100 api web`으로 어느 서비스에서 실패했는지 확인한다.
+브라우저에서 카카오 로그인 후 최초 동의 문구가 표시되는지 확인한다. 동의를 저장하면 시연 매장이 열리고, 새로고침해도 동의 화면이 다시 뜨지 않아야 한다. 다른 매장 조회도 거부되는지 확인한다. 재배포에도 같은 공개 주소·포트 설정을 사용한다. 장애 시 `"${compose[@]}" ps`와 `"${compose[@]}" logs --tail=100 api web`으로 어느 서비스에서 실패했는지 확인한다. `/api/health`는 API 프로세스가 떠 있는지만, `/api/health/ready`는 DB까지 답하는지 본다. 앞은 되고 뒤만 503이면 RDS·보안 그룹·DB 연결 수를 본다.
 
 Caddy 접근 로그를 켜는 경우 고객 목록 요청의 `q`와 `cursor` 쿼리 값을 로그에서 가린다. 검색어와 페이지 커서에는 고객 이름이나 전화번호가 포함될 수 있다.
 
@@ -125,7 +125,7 @@ Caddy 접근 로그를 켜는 경우 고객 목록 요청의 `q`와 `cursor` 쿼
 2. **공개 경로 닫기:** EC2 보안 그룹에서 80·443 인바운드의 원본을 `0.0.0.0/0`(·`::/0`)에서 운영자 IP `/32`로 바꾼다. 바꾼 뒤 운영자 IP가 아닌 곳(휴대폰 데이터망 등)에서 `https://dev.example.com/api/health`가 연결되지 않는지 확인한다. 이 시점부터 6·7이 끝날 때까지 공개 원본을 되살리지 않는다.
 3. **쓰기·발송 멈춤 → 스냅샷:** `"${compose[@]}" stop api`로 처리 중인 요청과 문자 발송 워커를 멈춘다. 이때부터 8 전까지 API는 1의 `-f "$sms_off"`를 더해서만 띄운다. 스냅샷 복원 가능 구간에 문자가 나가면 발송은 되돌릴 수 없는데 DB만 대기 상태로 돌아가 다시 나갈 수 있기 때문이다. 그다음 RDS 콘솔에서 수동 스냅샷을 만들고 상태가 `Available`이 될 때까지 기다린다. 스냅샷은 쓰기가 멈춘 뒤의 DB라 중단 직전 쓰기도 들어 있다.
 4. **마이그레이션:** 2절의 마이그레이션 명령을 그대로 실행한다. 실패하면 한 트랜잭션이라 DB는 그대로다 → 적어 둔 옛 커밋을 체크아웃해 `build` → `-f "$sms_off"`를 더한 `up -d --wait` → 헬스 체크 후 8로 간다.
-5. **새 API 시작:** 3절과 같은 주소·포트 설정에 `-f "$sms_off"`를 더해 `up -d --wait` 한 뒤 운영자 PC에서 `curl -fsS https://dev.example.com/api/health`. `"${compose[@]}" exec -T api printenv BV_SMS_DISPATCH_ENABLED`가 `false`인지 확인한다.
+5. **새 API 시작:** 3절과 같은 주소·포트 설정에 `-f "$sms_off"`를 더해 `up -d --wait` 한 뒤 운영자 PC에서 `curl -fsS https://dev.example.com/api/health/ready`. `"${compose[@]}" exec -T api printenv BV_SMS_DISPATCH_ENABLED`가 `false`인지 확인한다.
 6. **쓰기 4종 확인(운영자 IP에서만):** 운영자 PC 브라우저로 시연 원장 로그인 → 합성 데이터로 고객 등록(전화번호 없이 — 사전 안내 문자 대기가 생기지 않게) → 그 고객에 기록 추가 → 예약 등록 → 관리 불가 시간 등록을 한 번씩 한다. 넷 다 저장되면 확인용 고객은 숨기고 예약·차단은 지운 뒤 8로 간다. 하나라도 실패하면 7.
 7. **실패 복구(5·6에서 실패, 공개 경로는 닫힌 채):** 발송 워커는 꺼 둔 채로 아래 순서로 033 이전으로 되돌린다. 되돌리기 명령은 `run`이라 앱(워커)을 띄우지 않는다.
 

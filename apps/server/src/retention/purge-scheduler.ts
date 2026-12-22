@@ -1,4 +1,5 @@
 import { Injectable, Logger, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import { errorCause } from '../common/error-cause';
 import { DatabaseService } from '../database.service';
 import { PURGE_PICK_LIMIT, PurgeWorker } from './purge-worker';
 
@@ -34,13 +35,13 @@ export class PurgeScheduler implements OnApplicationBootstrap, OnModuleDestroy {
     this.running = true;
     try {
       for (let round = 0; round < 10 && !this.stopping; round += 1) {
-        const { erased, protected: kept, failed } = await this.worker.runOnce();
+        const { erased, protected: kept, failed, cause } = await this.worker.runOnce();
         // 실패 수만 남긴다(연락 ID·본문은 넣지 않는다). 지운 것도 보호한 것도 없으면 같은 실패를 되풀이하지 않게 멈춘다.
-        if (failed > 0) this.logger.error(`Retention purge failed for ${failed} contact(s)`);
+        if (failed > 0) this.logger.error(`Retention purge failed for ${failed} contact(s): ${cause}`);
         if (erased + kept + failed < PURGE_PICK_LIMIT || erased + kept === 0) break;
       }
-    } catch {
-      this.logger.error('Retention purge tick failed');
+    } catch (error) {
+      this.logger.error(`Retention purge tick failed: ${errorCause(error)}`);
     } finally {
       this.running = false;
     }

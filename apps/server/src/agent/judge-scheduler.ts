@@ -1,4 +1,5 @@
 import { Injectable, Logger, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import { errorCause } from '../common/error-cause';
 import { DatabaseService } from '../database.service';
 import { expireCards, HOME_KINDS } from './card-expirer';
 import { writeCards } from './card-writer';
@@ -18,7 +19,12 @@ import { TranscribeWorker } from './transcribe-worker';
 // 같은 차례에 만료 시각이 지난 대기 카드를 먼저 닫는다(card-expirer).
 // 판정을 꺼 둔 서버에서도 만료는 돈다 — DATABASE_SYSTEM_URL만 있으면 만료만 10초마다 본다(완료 카드 승격 스케줄러와 같은 조건, #326 리뷰).
 // 집을 매장은 bv_system으로 고른다(received 글·transcribed 통화가 있거나 만료할 카드가 있는 매장). 판정·카드 쓰기는 매장마다 bv_app + RLS.
+// 규칙만 쓰는 일(만료·네이버)과 모델을 부르는 일(받아쓰기·판정)을 나눈다. 모델 답은 한 건에 수십 초가 걸릴 수 있어서,
+// 한 매장의 느린 답이 다른 매장이나 네이버 취소를 막지 않게 판정은 매장마다 따로 돌리고 차례(tick)는 기다리지 않는다.
+// 같은 매장의 판정이 겹치지는 않는다 — 앞 판정이 끝나야 다음 차례에 다시 시작한다(만료가 판정 중인 매장을 미루는 규칙 #326도 그대로).
 const TICK_MS = 10_000;
+/** 동시에 판정하는 매장 수. 모델 동시 호출은 최대 이 수 × CONTACT_CONCURRENCY(판정) 또는 CALL_CONCURRENCY(받아쓰기). */
+export const JUDGE_SHOP_CONCURRENCY = 3;
 
 /** 판정할 매장 범위. null = 모든 매장(BV_AGENT_JUDGE_ALL_SHOPS=true). 둘 다 없으면 던진다 — 실수로 실제 매장 글을 보내지 않게. */
 export function judgeShopsFromEnv(env: NodeJS.ProcessEnv = process.env): ReadonlySet<string> | null {
@@ -41,6 +47,10 @@ export class JudgeScheduler implements OnApplicationBootstrap, OnModuleDestroy {
   private naver?: NaverWorker;
   private transcriber?: TranscribeWorker;
   private judgeShops: ReadonlySet<string> | null = null;
+  private readonly judging = new Set<string>();
+  /** 매장마다 마지막으로 판정을 시작한 순번. 오래 기다린 매장부터 시작해 바쁜 매장이 자리를 독차지하지 않게 한다. */
+  private readonly judgedAt = new Map<string, number>();
+  private judgeSeq = 0;
 
   constructor(private readonly db: DatabaseService) {}
 
@@ -91,20 +101,39 @@ export class JudgeScheduler implements OnApplicationBootstrap, OnModuleDestroy {
           await expireCards(this.db, shopId);
           // 네이버 알림은 모델을 부르지 않아 공급자로 나가는 자료가 없다 — 판정 매장 목록과 상관없이 돈다.
           await this.naver?.runShop(shopId);
-          // 받아쓰기·판정 모두 같은 매장 목록 안에서만(D-175). 목록 밖 매장은 만료만.
-          if (this.worker && this.inJudgeScope(shopId)) {
-            if (this.transcriber) await this.transcriber.runShop(shopId);
-            await this.worker.runShop(shopId);
-          }
-        } catch {
+        } catch (error) {
           // 매장 하나의 실패가 다른 매장을 막지 않는다. 손님 글은 로그에 넣지 않는다.
-          this.logger.error('Agent judging failed for a shop');
+          this.logger.error(`Card expiry or Naver rules failed for shop ${shopId}: ${errorCause(error)}`);
         }
       }
-    } catch {
-      this.logger.error('Agent judging tick failed');
+      this.startJudging(shops);
+    } catch (error) {
+      this.logger.error(`Agent tick failed: ${errorCause(error)}`);
     } finally {
       this.running = false;
+    }
+  }
+
+  /** 빈 자리만큼 매장 판정을 시작한다(기다리지 않음). 받아쓰기·판정 모두 같은 매장 목록 안에서만(D-175). */
+  private startJudging(shops: readonly string[]): void {
+    if (!this.worker || this.stopping) return;
+    const waiting = shops.filter((id) => this.inJudgeScope(id) && !this.judging.has(id))
+      .sort((a, b) => (this.judgedAt.get(a) ?? 0) - (this.judgedAt.get(b) ?? 0));
+    for (const shopId of waiting.slice(0, Math.max(0, JUDGE_SHOP_CONCURRENCY - this.judging.size))) {
+      this.judging.add(shopId);
+      this.judgedAt.set(shopId, this.judgeSeq += 1);
+      void this.judgeShop(shopId).finally(() => this.judging.delete(shopId));
+    }
+  }
+
+  private async judgeShop(shopId: string): Promise<void> {
+    // 받아쓰기가 실패해도 글 판정은 한다.
+    for (const worker of [this.transcriber, this.worker]) {
+      try {
+        await worker?.runShop(shopId);
+      } catch (error) {
+        this.logger.error(`Agent judging failed for shop ${shopId}: ${errorCause(error)}`);
+      }
     }
   }
 }

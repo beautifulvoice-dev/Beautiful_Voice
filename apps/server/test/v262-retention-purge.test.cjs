@@ -138,7 +138,10 @@ describe('말소 시계(A9)', () => {
     const flaky = { withShop: purgeDb.withShop, withSystem: (task) => purgeDb.withSystem((client) => task({
       query: (sql, params) => (Array.isArray(params) && params[1] === broken ? Promise.reject(new Error('합성 실패')) : client.query(sql, params)),
     })) };
-    assert.deepEqual(await new PurgeWorker(flaky, () => T0).runOnce(), { erased: 1, protected: 0, failed: 1 });
+    const { cause, ...counts } = await new PurgeWorker(flaky, () => T0).runOnce();
+    assert.deepEqual(counts, { erased: 1, protected: 0, failed: 1 });
+    assert.match(cause, /^Error/);
+    assert.doesNotMatch(cause, /합성 실패/, '오류 문구는 남기지 않는다');
     assert.equal((await row(fine)).raw_text, null);
     assert.equal((await row(broken)).raw_text, '합성 본문 표식');
     assert.deepEqual(await run(T0), { erased: 1, protected: 0, failed: 0 }, '다음 차례에 다시 본다');

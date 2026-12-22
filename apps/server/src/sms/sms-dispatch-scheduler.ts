@@ -1,5 +1,6 @@
 import { normalizePhone } from '@bv/customers';
 import { Injectable, Logger, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import { errorCause } from '../common/error-cause';
 import { DatabaseService } from '../database.service';
 import { dispatchSmsForShop, type Deliver } from './sms-dispatch';
 import { createSolapiSender } from './solapi-sender';
@@ -48,8 +49,8 @@ export class SmsDispatchScheduler implements OnApplicationBootstrap, OnModuleDes
     try {
       const result = await dispatchSmsForShop(this.db, shopId, deliver, { testRecipient, shouldContinue: () => !this.stopping });
       if (result === 'halt') this.logger.error('SMS dispatch paused after SOLAPI rejected the account or sender');
-    } catch {
-      this.logger.error('SMS dispatch tick failed');
+    } catch (error) {
+      this.logger.error(`SMS dispatch tick failed: ${errorCause(error)}`);
     } finally {
       this.running = false;
     }
