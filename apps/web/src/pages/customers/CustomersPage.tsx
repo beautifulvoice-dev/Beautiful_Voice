@@ -212,7 +212,10 @@ export function CustomersPage() {
       <ResponsiveDialog.Root open={adding} onOpenChange={(open) => !open && closeAdd()}>
         <ResponsiveDialog.Positioner>
           <ResponsiveDialog.Backdrop />
-          <ResponsiveDialog.Content onFocusCapture={(event) => { lastAddInput.current = event.target as HTMLElement; }}>
+          <ResponsiveDialog.Content onFocusCapture={(event) => {
+            // 폼 안의 칸만 기억한다 — 닫기(X)나 확인 창 버튼으로 덮으면 "계속 입력" 뒤 돌아갈 칸을 잃는다(#384 리뷰).
+            if ((event.target as HTMLElement).closest('form')) lastAddInput.current = event.target as HTMLElement;
+          }}>
             <DialogHeader title="고객 등록" onClose={closeAdd} disabled={addSaving} />
             {/* 열 때마다 새로 만든다 — 지난번 입력이 남지 않게(#61 리뷰). 저장하면 그 고객 상세로 간다. Body·Footer는 폼이 그린다. */}
             {adding && <CustomerForm initial={null} onCancel={closeAdd} inDialog onSavingChange={setAddSaving} onDirtyChange={setAddDirty} />}

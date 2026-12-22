@@ -304,6 +304,7 @@ describe('고객 등록 시트 (W5 디자인 "+ 고객: 시트")', () => {
     await userEvent.click(within(ask).getByRole('button', { name: '계속 입력' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(within(screen.getByRole('dialog', { name: '고객 등록' })).getByLabelText('이름 (필수)')).toHaveValue('테스트-리허설');
+    await waitFor(() => expect(within(screen.getByRole('dialog', { name: '고객 등록' })).getByLabelText('이름 (필수)')).toHaveFocus());
     expect(router.state.location.pathname).toBe('/customers/new');
 
     await userEvent.click(within(screen.getByRole('dialog', { name: '고객 등록' })).getByRole('button', { name: '닫기' }));
