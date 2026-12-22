@@ -15,6 +15,9 @@ export interface RecordingStore {
 /** 저장소가 설정되지 않은 서버. 앱은 503을 받고 나중에 다시 올린다. */
 export class RecordingStoreUnavailable extends Error {}
 
+/** 녹음 저장은 통화 줄을 잠근 트랜잭션 안에서 한다. 저장소가 멈추면 DB 연결과 잠금을 붙잡으므로 끊는다(DB의 60초 제한보다 짧게). */
+const PUT_TIMEOUT_MS = 45_000;
+
 export class S3RecordingStore implements RecordingStore {
   private readonly client: S3Client;
 
@@ -27,7 +30,7 @@ export class S3RecordingStore implements RecordingStore {
     await this.client.send(new PutObjectCommand({
       Bucket: this.bucket, Key: key, Body: data, ContentType: mimeType,
       ChecksumSHA256: Buffer.from(sha256Hex, 'hex').toString('base64'), ServerSideEncryption: 'AES256',
-    }));
+    }), { abortSignal: AbortSignal.timeout(PUT_TIMEOUT_MS) });
   }
 }
 
