@@ -124,6 +124,15 @@ test('/api/health/ready: DB가 답하면 200, 멈추면 2초 안에 503. /api/he
   }
 });
 
+test('멈춘 DB에 상태 확인을 여러 번 불러도 연결은 하나만 쓰고, 끝나면 버린다', async (t) => {
+  const { db, startups, sockets } = await fakePostgres(t, () => 'hang');
+  const results = await Promise.allSettled(Array.from({ length: 20 }, () => db.ping()));
+  assert.ok(results.every((result) => result.status === 'rejected'));
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(startups.length, 1);
+  assert.equal(sockets.size, 0, '답 없는 연결을 풀에 남기지 않는다');
+});
+
 test('GET /api/health returns the shared health response', async () => {
   const app = await NestFactory.create(AppModule, { logger: false });
   try {

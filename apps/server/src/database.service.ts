@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
-import { Pool, type PoolClient } from 'pg';
+import { Pool, type PoolClient, type QueryConfig } from 'pg';
 import {
   APP_SESSION_SECONDS, hashSessionToken, isSessionToken, newSessionToken, SESSION_SECONDS, SESSION_TOUCH_SECONDS, type SessionSurface,
 } from './owner-session';
@@ -44,6 +44,7 @@ const PING_TIMEOUT_MS = 2_000;
 export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(DatabaseService.name);
   private readonly pools = new Map<CrmRole, Pool>();
+  private pinging: Promise<unknown> | null = null;
 
   constructor() {
     for (const role of Object.keys(roleUrls) as CrmRole[]) {
@@ -87,14 +88,19 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     await Promise.all(pools.map((pool) => pool.end()));
   }
 
-  /** 앱 역할로 DB가 답하는지 본다. 풀이 꽉 찼거나 2초 안에 답이 없으면 던진다. */
+  /**
+   * 앱 역할로 DB가 답하는지 본다. 풀이 꽉 찼거나 2초 안에 답이 없으면 던진다.
+   * 공개 주소에서 부르므로 확인 문장은 한 번에 하나만 돌려 함께 기다리고, 2초에 끊어 그 연결을 버린다 — 반복 호출이 풀을 차지하지 않게.
+   */
   async ping(): Promise<void> {
     const pool = this.pools.get('bv_app');
     if (!pool) throw new Error('DATABASE_URL is required');
+    const query: QueryConfig & { query_timeout: number } = { text: 'SELECT 1', query_timeout: PING_TIMEOUT_MS };
+    this.pinging ??= pool.query(query).finally(() => { this.pinging = null; });
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Database ping timed out')), PING_TIMEOUT_MS); });
     try {
-      await Promise.race([pool.query('SELECT 1'), timeout]);
+      await Promise.race([this.pinging, timeout]);
     } finally {
       clearTimeout(timer);
     }
