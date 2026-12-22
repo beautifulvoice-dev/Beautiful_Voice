@@ -1,5 +1,5 @@
 import type { HealthResponse } from '@bv/contracts';
-import { Controller, Get, Module } from '@nestjs/common';
+import { Controller, Get, Inject, Module } from '@nestjs/common';
 import { APP_FILTER } from '@nestjs/core';
 import { AppAuthController } from './app-auth/app-auth.controller';
 import { CompletionDismissController } from './actions/completion-dismiss.controller';
@@ -27,6 +27,7 @@ import { CustomerMergeService } from './customers/customer-merge.service';
 import { CustomerNoteService } from './customers/customer-notes.service';
 import { CustomerService } from './customers/customer.service';
 import { CustomerSmsSync } from './customers/customer-sms-sync';
+import { ApiError } from './common/api-error';
 import { DatabaseService } from './database.service';
 import { LedgerImportController } from './ledger-import/ledger-import.controller';
 import { HttpLedgerReader, LEDGER_READER } from './ledger-import/ledger-reader';
@@ -45,8 +46,22 @@ import { WalletService } from './wallet/wallet.service';
 
 @Controller('api/health')
 class HealthController {
+  constructor(@Inject(DatabaseService) private readonly db: DatabaseService) {}
+
+  /** 프로세스가 떠 있는지. DB는 보지 않는다. */
   @Get()
   health(): HealthResponse {
+    return { status: 'ok' };
+  }
+
+  /** 요청을 처리할 수 있는지(DB까지). 배포 헬스 체크와 감시가 본다. 까닭은 응답에 넣지 않는다(공개 주소). */
+  @Get('ready')
+  async ready(): Promise<HealthResponse> {
+    try {
+      await this.db.ping();
+    } catch {
+      throw new ApiError(503, 'DATABASE_UNAVAILABLE', '데이터베이스에 연결할 수 없어요.');
+    }
     return { status: 'ok' };
   }
 }
