@@ -3,6 +3,19 @@
     # 미리 압축한 파일(precompressed)은 2.10.2에서 Range 없이도 206을 돌려줘(캐시 API가 206을 못 담음) 쓰지 않는다.
     encode zstd gzip
 
+    # 시연용 가상 네이버 화면(ST-M9-33). 로그인한 원장만, 읽기 전용 보기(GET /view)만 연다 — 상태를 바꾸는 주소는 넘기지 않는다.
+    # /api 아래인 이유: 로그인 쿠키가 Path=/api라 다른 주소에는 실리지 않는다. 실행기(--profile naver)가 없으면 502.
+    handle /api/demo/naver {
+        @notGet not method GET
+        respond @notGet 405
+        rewrite * /view?{query}
+        forward_auth api:3000 {
+            uri /api/auth/session
+        }
+        header Cache-Control "no-store"
+        reverse_proxy naver-runner:18090
+    }
+
     handle /api/* {
         reverse_proxy api:3000
     }

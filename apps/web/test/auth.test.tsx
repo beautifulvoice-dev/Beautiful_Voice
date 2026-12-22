@@ -69,6 +69,12 @@ describe('로그인 확인', () => {
 describe('쓰는 도중 로그인이 끝나면 로그인 화면으로 (12/07 멘토 피드백, M2-R10)', () => {
   const unauthorized = () => new Response(JSON.stringify({ code: 'UNAUTHENTICATED', message: '다시 로그인해 주세요.', details: {} }), { status: 401 });
 
+  /** 탭으로 돌아온 신호. 메뉴가 그려진 직후에는 신호를 듣는 effect가 아직 안 돌았을 수 있어, 먼저 밀린 effect를 돌린다. */
+  const returnToTab = async () => {
+    await act(async () => {});
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+  };
+
   it('어느 API든 401을 받으면 /login?error=UNAUTHENTICATED로 보내고, 호출한 쪽에는 그대로 HttpError를 던진다', async () => {
     const router = renderAt('/customers', async () => ({ shopId: 'shop-1' }));
     await screen.findByRole('navigation', { name: '주 메뉴' });
@@ -96,7 +102,7 @@ describe('쓰는 도중 로그인이 끝나면 로그인 화면으로 (12/07 멘
     const router = renderAt('/calendar', async () => (signedIn ? { shopId: 'shop-1' } : null));
     await screen.findByRole('navigation', { name: '주 메뉴' });
     signedIn = false;
-    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    await returnToTab();
     await waitFor(() => expect(router.state.location.pathname).toBe('/login'));
     expect(router.state.location.search).toBe('?error=UNAUTHENTICATED');
   });
@@ -109,7 +115,7 @@ describe('쓰는 도중 로그인이 끝나면 로그인 화면으로 (12/07 멘
       return { shopId: 'shop-1' };
     });
     await screen.findByRole('navigation', { name: '주 메뉴' });
-    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    await returnToTab();
     await waitFor(() => expect(calls).toBe(2));
     expect(router.state.location.pathname).toBe('/calendar');
     expect(screen.getByRole('navigation', { name: '주 메뉴' })).toBeInTheDocument();

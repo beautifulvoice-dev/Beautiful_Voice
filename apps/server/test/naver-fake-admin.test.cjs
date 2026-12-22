@@ -57,3 +57,25 @@ test('시간: 막기 → 옮기기 → 풀기', { skip }, async () => {
   assert.deepEqual([r.outcome.status, r.outcome.result], ['succeeded', 'applied']);
   assert.deepEqual((await state()).blocked.filter((k) => k.startsWith('2027-02-02')), []);
 });
+
+test('보기 화면(/view): 막은 시간·예약 상태를 보여 주고, 누를 것이 없다', async () => {
+  const fake = await startFakeAdmin();
+  try {
+    await fetch(`${fake.url}/api/request?ref=NB-SYN-1&date=2027-02-03&time=12:00`, { method: 'POST' });
+    await fetch(`${fake.url}/api/press?date=2027-02-03&time=10:00`, { method: 'POST' });
+    const html = await (await fetch(`${fake.url}/view?date=2027-02-03`)).text();
+    assert.match(html, /실제 네이버가 아니에요/);
+    assert.match(html, /<li class="blocked"><b>10:00<\/b> 예약 불가/);
+    assert.equal(html.match(/예약 불가/g).length, 1);
+    assert.match(html, /NB-SYN-1<\/td><td class="wait">확정대기/);
+    assert.match(html, /\?date=2027-02-02.*\?date=2027-02-04/s);
+    assert.doesNotMatch(html, /<button|<form|<script/);
+    // 날짜가 없거나 틀리면 오늘(매장 시간대)을 보여 준다. 들어온 글자를 화면에 되돌려 쓰지 않는다.
+    const bad = await fetch(`${fake.url}/view?date=${encodeURIComponent('<script>')}`);
+    assert.equal(bad.status, 200);
+    assert.doesNotMatch(await bad.text(), /<script/);
+    assert.equal((await fetch(`${fake.url}/view?date=2027-99-99`)).status, 200);
+  } finally {
+    fake.server.close();
+  }
+});

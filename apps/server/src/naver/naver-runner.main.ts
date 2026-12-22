@@ -13,7 +13,7 @@ import { runNaverOnce } from './naver-runner';
 const IDLE_MS = 2000;
 
 async function main(): Promise<void> {
-  const fake = process.env.BV_NAVER_FAKE_ADMIN === '1' ? await startFakeAdmin(Number(process.env.BV_NAVER_FAKE_ADMIN_PORT ?? 0)) : null;
+  const fake = process.env.BV_NAVER_FAKE_ADMIN === '1' ? await startFakeAdmin(Number(process.env.BV_NAVER_FAKE_ADMIN_PORT ?? 0), process.env.BV_NAVER_FAKE_ADMIN_HOST || undefined) : null;
   const adminBaseUrl = fake?.url ?? process.env.BV_NAVER_ADMIN_URL?.trim();
   if (!adminBaseUrl || !process.env.DATABASE_SYSTEM_URL) throw new Error('BV_NAVER_ADMIN_URL (or BV_NAVER_FAKE_ADMIN=1) and DATABASE_SYSTEM_URL are required');
   const db = new DatabaseService();
