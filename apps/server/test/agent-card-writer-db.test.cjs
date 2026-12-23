@@ -111,7 +111,7 @@ describe('카드 쓰기 — 설계 6절', () => {
 
   it('대상 없는 변경 문의는 표시를 저장하고, 같은 손님의 다른 새 예약이 와도 남는다(D-88)', async () => {
     await contact(STRANGER, '예약을 24일 3시로 옮겨 주세요', new Date(NOW.getTime() - 600_000));
-    await run([action({ kind: 'booking_change', whenText: '24일 오후 3시', date: '2026-12-24', time: '15:00', summary: '24일 3시로 변경 요청' })]);
+    await run([action({ kind: 'booking_change', target: { whenText: null, date: null, time: null }, whenText: '24일 오후 3시', date: '2026-12-24', time: '15:00', summary: '24일 3시로 변경 요청' })]);
     const [asked] = await cards();
     assert.deepEqual([asked.kind, asked.payload.request, asked.payload.askedStartAt], ['inquiry', 'change', '2026-12-24T06:00:00.000Z']);
     await contact(STRANGER, '친구도 토요일 2시 수분 예약할게요');
