@@ -61,7 +61,7 @@ export async function walletEntries(
   const limit = parseLimit(query.limit);
   const cursor = decodeCursor(query.cursor);
   if (cursor && (!isWalletCursorTimestamp(cursor.v) || !UUID.test(cursor.id))) {
-    throw new ApiError(400, 'INVALID_CURSOR', 'cursor is invalid');
+    throw new ApiError(400, 'INVALID_CURSOR', '다음 목록을 찾지 못했어요. 목록을 새로 불러와 주세요.');
   }
 
   await requireCustomerPath(client, shopId, customerId);

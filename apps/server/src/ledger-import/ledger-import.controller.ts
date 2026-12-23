@@ -75,7 +75,7 @@ export class LedgerImportController {
     @Req() request: ExtractRequest, @UploadedFiles() files: UploadedPhoto[] | undefined, @Res({ passthrough: true }) response: WriteResponse,
   ): Promise<LedgerExtractEnvelope> {
     const key = parseIdempotencyKey(request.headers[IDEMPOTENCY_KEY_HEADER]);
-    if (key === null) throw new ApiError(400, 'INVALID_IDEMPOTENCY_KEY', 'Idempotency-Key header is required');
+    if (key === null) throw new ApiError(400, 'INVALID_IDEMPOTENCY_KEY', '요청 키(Idempotency-Key)가 없어요. 다시 시도해 주세요.');
     const body = request.body ?? {};
     if (body.pledge !== 'agreed') throw new ApiError(422, 'PLEDGE_REQUIRED', '사진을 올리기 전에 서약에 표시해 주세요.');
     const rule = body.tallyRule as TallyRule;
@@ -91,7 +91,7 @@ export class LedgerImportController {
     for (const [k, v] of this.replays) if (now - v.at > REPLAY_MS) this.replays.delete(k);
     const earlier = this.replays.get(slot);
     if (earlier && earlier.fingerprint !== fingerprint) {
-      throw new ApiError(422, 'IDEMPOTENCY_KEY_REUSED', 'This Idempotency-Key was already used for a different request');
+      throw new ApiError(422, 'IDEMPOTENCY_KEY_REUSED', '같은 요청 키로 다른 내용을 보냈어요. 먼저 저장됐는지 확인해 주세요.');
     }
     if (earlier) response.setHeader(IDEMPOTENT_REPLAYED_HEADER, 'true');
     const result = earlier?.result ?? this.read(photos, rule);

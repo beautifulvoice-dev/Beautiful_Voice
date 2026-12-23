@@ -409,7 +409,7 @@ test('S10 카드 동작: 보류 목록·치우기·실행 취소·다시 열기�
   for (const path of writes) {
     const op = actions.paths[path].post;
     assert.deepEqual(op.parameters, [{ $ref: '#/components/parameters/IdempotencyKey' }], path);
-    assert.equal(op.responses.default.$ref, path === '/api/undo/{id}' ? '#/components/responses/Error' : '#/components/responses/NegotiatedError', path);
+    assert.equal(op.responses.default.$ref, '#/components/responses/NegotiatedError', path);
     assert.ok(op.responses['200'].headers['Idempotent-Replayed'], path);
   }
   assert.deepEqual(schemas.DismissRequest.required, ['mode', 'cardVersion']);
@@ -427,7 +427,7 @@ test('S10 카드 동작: 보류 목록·치우기·실행 취소·다시 열기�
   assert.deepEqual(schemas.UndoBlocked.allOf[1].properties.code.enum, ['UNDO_BLOCKED']);
 });
 
-test('카드 10개 경로는 공통 응답을 함께 적는다 — 목록은 data.actions, 나머지는 본문 그대로 data, 오류는 두 표현', () => {
+test('카드 12개 경로는 공통 응답을 함께 적는다 — 목록은 data.actions, 나머지는 본문 그대로 data, 오류는 두 표현', () => {
   const actions = load('actions.openapi.yaml');
   const { schemas, responses } = actions.components;
   const expected = {
@@ -441,6 +441,8 @@ test('카드 10개 경로는 공통 응답을 함께 적는다 — 목록은 dat
     '/api/actions/{id}/dismiss': ['post', '#/components/schemas/DismissingResult'],
     '/api/actions/{id}/undismiss': ['post', '#/components/schemas/UndismissResult'],
     '/api/actions/{id}/reopen': ['post', '#/components/schemas/CompletionAction'],
+    '/api/actions/{id}/link-customer': ['post', '#/components/schemas/LinkCustomerResult'],
+    '/api/undo/{id}': ['post', '#/components/schemas/UndoResult'],
   };
   for (const [path, [method, dataRef]] of Object.entries(expected)) {
     const op = actions.paths[path][method];
@@ -461,7 +463,6 @@ test('카드 10개 경로는 공통 응답을 함께 적는다 — 목록은 dat
   assert.deepEqual(schemas.JsonFailure.required, ['success', 'data', 'error']);
   assert.equal(responses.NegotiatedError.content[ENVELOPE].schema.$ref, '#/components/schemas/JsonFailure');
   assert.equal(responses.CardConflict.content[ENVELOPE].schema.allOf[1].properties.error.$ref, '#/components/schemas/CardActionConflict');
-  assert.equal(actions.paths['/api/undo/{id}'].post.responses['200'].content[ENVELOPE], undefined, '서버 라우트 없음 — 그대로');
 });
 
 test('대기 목록은 [빈칸 채우기]·병합 선택 카드도 kind로 구분해 내려 준다(S6-12)', () => {

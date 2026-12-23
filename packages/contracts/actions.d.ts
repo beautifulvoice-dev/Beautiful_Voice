@@ -142,7 +142,7 @@ export type CompletionResolveResult =
 
 export type CompletionConflict =
   | (ErrorResponse<'COMPLETION_PREVIEW_REQUIRED'> & { details: { reason: 'INSTRUMENT_CHANGED' | 'AMOUNT_CHANGED' } })
-  | ErrorResponse<'VERSION_CONFLICT' | 'INVALID_TRANSITION'>;
+  | ErrorResponse<'VERSION_CONFLICT' | 'INVALID_TRANSITION' | 'COMPLETION_ALREADY_DEDUCTED'>;
 
 // S10 완료 카드 후속 동작 (rev.3.1). 웹 [보류]와 앱 좌 슬라이드는 같은 dismiss → 3초 동안 undismiss 가능.
 export interface CardVersionRequest {

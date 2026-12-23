@@ -35,7 +35,7 @@ export async function idempotentWrite<T>(
   handler: (client: PoolClient) => Promise<T>,
 ): Promise<T> {
   const key = parseIdempotencyKey(request.headers[IDEMPOTENCY_KEY_HEADER]);
-  if (key === null) throw new ApiError(400, 'INVALID_IDEMPOTENCY_KEY', 'Idempotency-Key header is required');
+  if (key === null) throw new ApiError(400, 'INVALID_IDEMPOTENCY_KEY', '요청 키(Idempotency-Key)가 없어요. 다시 시도해 주세요.');
   const target = requestTarget(request.originalUrl ?? request.url);
   // 옛 주소(/api/shops/{shopId}/…)로 저장한 키도 세션 주소에서 같은 쓰기로 재생한다(키는 만료되지 않는다, ShopSessionGuard).
   const fingerprintTarget = request.fingerprintAsLegacy ? `/api/shops/${shopId}${target.slice(4)}` : target;
