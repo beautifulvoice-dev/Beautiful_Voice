@@ -294,6 +294,17 @@ describe('네이버 알림 작업자', () => {
     assert.equal((await contact(id)).status, 'context');
   });
 
+  it('사흘 전 알림이 이제 올라와도 시각 없는 카드는 서버가 받은 뒤 48시간 남고, 받음은 알림이 온 때다', async () => {
+    const sent = new Date(Date.now() - 3 * 86_400_000);
+    const id = await notify('합성늦음님, 커트, 다음 주 언젠가, 새로운 예약이 접수되었습니다.', '예약신청', sent);
+    await worker.runShop(shop);
+    const { rows: [card] } = await admin.query(`SELECT a.payload, a.expires_at, c.received_at FROM crm.action_cards a
+      JOIN crm.inbound_contact c ON c.id = a.contact_id WHERE a.shop_id = $1 AND a.contact_id = $2`, [shop, id]);
+    assert.equal(card.payload.startAt, null);
+    assert.equal(card.payload.receivedAt, sent.toISOString());
+    assert.equal(card.expires_at.getTime(), card.received_at.getTime() + 48 * 3_600_000);
+  });
+
   it('리포트는 ignored, 날짜 없는 알림은 context(72시간 뒤 말소)', async () => {
     const report = await notify('주간리포트가 발행되었습니다.', '스마트플레이스');
     const missed = await notify('부재중 콜이 있습니다.', '스마트플레이스');

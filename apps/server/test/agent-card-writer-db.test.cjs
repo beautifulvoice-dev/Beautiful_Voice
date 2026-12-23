@@ -145,6 +145,33 @@ describe('카드 쓰기 — 설계 6절', () => {
     assert.deepEqual(made.payload.timeCheck, { ruleStartAt: '2026-12-22T06:00:00.000Z', modelStartAt: '2026-12-15T06:00:00.000Z' });
   });
 
+  it('며칠 전 문자가 이제 올라오면: 받음 시각은 온 때, 만료는 서버가 받은 뒤 48시간. 카드를 고쳐도 같다', async () => {
+    const DAY = 86_400_000;
+    const sent = new Date(NOW.getTime() - 5 * DAY);
+    const receivedAt = async (id) => (await admin.query('SELECT received_at FROM crm.inbound_contact WHERE id = $1', [id])).rows[0].received_at.getTime();
+    const asked = await contact(STRANGER, '수분관리 가격이 어떻게 돼요?', sent);
+    await run([action({ kind: 'inquiry', summary: '가격 문의' })]);
+    const [inquiry] = await cards();
+    assert.equal(inquiry.kind, 'inquiry');
+    assert.equal(inquiry.payload.receivedAt, sent.toISOString());
+    assert.equal(inquiry.expires_at.getTime(), await receivedAt(asked) + 2 * DAY);
+
+    const first = await contact(KNOWN, '예약하고 싶어요', sent);
+    await run([action({ summary: '예약 요청' })]);
+    const booking = async () => (await cards()).find((c) => c.kind === 'booking_registration');
+    const made = await booking();
+    assert.equal(made.payload.startAt, null);
+    assert.equal(made.payload.receivedAt, sent.toISOString());
+    assert.equal(made.expires_at.getTime(), await receivedAt(first) + 2 * DAY);
+
+    await contact(KNOWN, '수분관리로요', new Date(sent.getTime() + 60_000));
+    await run([action({ refersTo: 'c1', menuHint: '수분', summary: '수분관리 예약 요청' })]);
+    const updated = await booking();
+    assert.deepEqual([updated.id, updated.payload.summary, updated.payload.startAt], [made.id, '수분관리 예약 요청', null]);
+    assert.equal(updated.payload.receivedAt, sent.toISOString());
+    assert.equal(updated.expires_at.getTime(), made.expires_at.getTime(), '고친 뒤에도 만료가 당겨지지 않는다');
+  });
+
   it('#178: 손님이 거절하면 카드를 닫지 않고 "손님이 거절함" 표시만 붙인다(목록 customerDeclined)', async () => {
     const first = await contact(KNOWN, '토요일 2시 수분관리 될까요?', new Date(NOW.getTime() - 3_600_000));
     await admin.query("UPDATE crm.inbound_contact SET status = 'structured', judged_at = now() WHERE id = $1", [first]);

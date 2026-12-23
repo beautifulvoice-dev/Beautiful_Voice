@@ -1128,12 +1128,12 @@ components:
         status: { type: string, enum: [pending] }
         cardVersion: { $ref: '#/components/schemas/Version', description: 새 연락으로 카드가 바뀌면 오릅니다(M5-R4) }
         channel: { $ref: '#/components/schemas/CardChannel' }
-        receivedAt: { type: string, format: date-time, description: 마지막 연락을 받은 시각(표시용, 정렬 키 아님) }
+        receivedAt: { type: string, format: date-time, description: '연락이 실제로 온 시각(폰 기준). 서버에 늦게 올라와도 온 때입니다. 표시용이며 정렬 키도 만료 기준도 아닙니다' }
         expiresAt:
           type: string
           format: date-time
           description: |
-            예약 등록 카드는 제안 시각, 문의 카드는 48시간 뒤(M5-R5). 시각이 정해지지 않은 예약 카드는 받은 뒤 48시간이고,
+            예약 등록 카드는 제안 시각, 문의 카드는 서버가 받은 뒤 48시간(M5-R5). 시각이 정해지지 않은 예약 카드도 서버가 받은 뒤 48시간이고,
             timeCheck 카드는 두 후보 중 늦은 시각입니다(D-157).
             취소 카드는 대상 예약 시각(D-144), 변경 카드는 대상 예약 시각과 새 시각 중 이른 쪽입니다(ASSUMPTION — PM 확인 중).
             대상 후보가 여럿인 카드는 후보 중 가장 늦은 예약 시각입니다(ASSUMPTION)

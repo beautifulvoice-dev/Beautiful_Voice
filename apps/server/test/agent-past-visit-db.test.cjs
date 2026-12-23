@@ -56,7 +56,8 @@ async function judge({ channel = 'call', date = yesterday, agreement = 'agreed' 
   const llm = { complete: async (request) => ({ text: JSON.stringify({ ruleVersion: request.ruleVersion, threadState: 'closed', actions: [action] }),
     model: 'fake', fallback: false, latencyMs: 1, inputTokens: null, outputTokens: null }) };
   assert.equal((await new JudgeWorker(db, llm, writeCards).runShop(shop)).judged, 1);
-  const { rows: [card] } = await admin.query(`SELECT id, payload, expires_at, created_at FROM crm.action_cards WHERE shop_id = $1 AND status = 'pending'`, [shop]);
+  const { rows: [card] } = await admin.query(`SELECT a.id, a.payload, a.expires_at, c.occurred_at, c.received_at
+    FROM crm.action_cards a JOIN crm.inbound_contact c ON c.id = a.contact_id WHERE a.shop_id = $1 AND a.status = 'pending'`, [shop]);
   return card;
 }
 
@@ -65,7 +66,8 @@ describe('다녀간 예약 카드', () => {
     const card = await judge({});
     assert.equal(card.payload.pastVisit, true);
     assert.equal(card.payload.startAt, new Date(`${yesterday}T15:00:00+09:00`).toISOString());
-    assert.equal(card.expires_at.getTime(), Date.parse(card.payload.receivedAt) + 2 * DAY);
+    assert.equal(card.payload.receivedAt, card.occurred_at.toISOString(), '화면의 받음 시각은 통화한 때');
+    assert.equal(card.expires_at.getTime(), card.received_at.getTime() + 2 * DAY, '만료는 서버가 받은 때부터');
     const { rows } = await admin.query('SELECT 1 FROM crm.appointment WHERE shop_id = $1', [shop]);
     assert.equal(rows.length, 0, '스위치가 켜져 있어도 지난 시각은 바로 반영하지 않는다');
     const list = await db.withShop(shop, (tx) => require('../dist/actions/home-cards.js').listHomeCards(tx, shop, null, 10));

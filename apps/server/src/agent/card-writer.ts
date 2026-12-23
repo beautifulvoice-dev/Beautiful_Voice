@@ -25,8 +25,8 @@ const DISMISSED_LOOKBACK_DAYS = 14;
 export const writeCards: RouteJudged = async (client, shopId, judged) => {
   // 판정 작업자가 이미 잡았으면 같은 트랜잭션이라 바로 지나간다. 다른 호출부를 위해 남겨 둔다.
   await lockShopWrites(client, shopId);
-  const { rows: [who] } = await client.query<{ phone: string | null; customer_id: string | null; received_at: Date; timezone: string }>(`
-    SELECT c.counterpart_phone AS phone, c.received_at, s.timezone,
+  const { rows: [who] } = await client.query<{ phone: string | null; customer_id: string | null; timezone: string }>(`
+    SELECT c.counterpart_phone AS phone, s.timezone,
            (SELECT u.id FROM crm.customer u WHERE u.shop_id = c.shop_id AND u.phone = c.counterpart_phone AND u.active ORDER BY u.created_at LIMIT 1) AS customer_id
       FROM crm.inbound_contact c JOIN crm.shop s ON s.id = c.shop_id WHERE c.shop_id = $1 AND c.id = $2`, [shopId, judged.contact.id]);
   if (!who) throw new Error('judged contact disappeared');
@@ -55,7 +55,8 @@ export const writeCards: RouteJudged = async (client, shopId, judged) => {
     dismissedStarts: dismissed.map((d) => new Date(d.start_at)), appointments, menus,
     onCall: judged.contact.channel === 'call', contactText: judged.contactText ?? null,
   });
-  const receivedAt = who.received_at.toISOString();
+  // 화면의 "… 받음"은 연락이 온 때. 만료는 서버가 받은 때부터 센다(expiresAt).
+  const receivedAt = judged.contact.occurredAt.toISOString();
   const ops = await autoApply(client, shopId, judged, plan.ops, phone) ? plan.ops.filter((op) => op.op !== 'create_registration') : plan.ops;
   for (const op of ops) await apply(client, shopId, judged, op, { phone, customerId: who.customer_id, receivedAt });
   return { status: plan.status, filterReason: plan.filterReason };
@@ -142,8 +143,9 @@ async function apply(client: PoolClient, shopId: string, judged: JudgedContact, 
       return;
     }
     case 'update_registration': {
-      const { rows: [card] } = await client.query<{ payload: HomeCardPayload }>(
-        'SELECT payload FROM crm.action_cards WHERE shop_id = $1 AND id = $2', [shopId, op.cardId]);
+      const { rows: [card] } = await client.query<{ payload: HomeCardPayload; received_at: Date | null }>(`
+        SELECT a.payload, c.received_at FROM crm.action_cards a LEFT JOIN crm.inbound_contact c ON c.shop_id = a.shop_id AND c.id = a.contact_id
+         WHERE a.shop_id = $1 AND a.id = $2`, [shopId, op.cardId]);
       // AC-AGT-21: 메뉴를 말하지 않은 연락은 앞 메뉴·길이를 남긴다. 메뉴를 다시 말하면(상담 포함) 길이도 그 연락 값 → 없으면 메뉴 기본(C-R2).
       const menuSaid = op.menuText !== null || op.consult === true;
       const merged = readPayload({ ...card!.payload, summary: op.summary,
@@ -153,7 +155,7 @@ async function apply(client: PoolClient, shopId: string, judged: JudgedContact, 
       await client.query(`
         UPDATE crm.action_cards SET payload = $3, expires_at = $4, contact_ids = CASE WHEN $5 = ANY(contact_ids) THEN contact_ids ELSE contact_ids || $5::uuid END
          WHERE shop_id = $1 AND id = $2 AND status = 'pending'`,
-      [shopId, op.cardId, actionKey === undefined ? merged : { ...merged, actionKey }, expiresAt(merged), contactId]);
+      [shopId, op.cardId, actionKey === undefined ? merged : { ...merged, actionKey }, expiresAt(merged, card!.received_at ?? undefined), contactId]);
       return;
     }
     case 'add_reference':

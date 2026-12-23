@@ -62,13 +62,16 @@ export async function createHomeCard(client: PoolClient, shopId: string, input: 
   }
   const customerId = payload.customerPhone === null ? null : (await client.query<{ id: string }>(
     'SELECT id FROM crm.customer WHERE shop_id = $1 AND phone = $2', [shopId, payload.customerPhone])).rows[0]?.id ?? null;
+  // 만료는 서버가 받은 때부터 — 부르는 쪽이 빠뜨리지 않게 여기서 읽는다(문자·통화·네이버 공통). 연락 없는 카드는 payload.receivedAt.
+  const serverReceivedAt = input.contactId === null ? undefined : (await client.query<{ received_at: Date }>(
+    'SELECT received_at FROM crm.inbound_contact WHERE shop_id = $1 AND id = $2', [shopId, input.contactId])).rows[0]?.received_at;
   const { rows: [inserted] } = await client.query<{ id: string }>(`
     INSERT INTO crm.action_cards (shop_id, customer_id, kind, contact_id, payload, expires_at, priority_rank, available_at)
     VALUES ($1, $2, $3, $4, $5, $6, 0, clock_timestamp())
     ON CONFLICT (shop_id, contact_id, (coalesce(payload->>'actionKey', ''))) WHERE contact_id IS NOT NULL AND status = 'pending'
     DO NOTHING
     RETURNING id`,
-  [shopId, customerId, payload.kind, input.contactId, payload, expiresAt(payload)]);
+  [shopId, customerId, payload.kind, input.contactId, payload, expiresAt(payload, serverReceivedAt)]);
   if (inserted) return { id: inserted.id, created: true };
   const { rows: [existing] } = await client.query<{ id: string }>(
     `SELECT id FROM crm.action_cards WHERE shop_id = $1 AND contact_id = $2 AND status = 'pending'
@@ -78,9 +81,10 @@ export async function createHomeCard(client: PoolClient, shopId: string, input: 
 
 /**
  * 만료(M5-R5): 예약 카드는 제안 시각, 날짜 후보가 둘이면 늦은 쪽(D-157), 시각이 없으면 받은 뒤 48시간. 문의 카드는 받은 뒤 48시간.
+ * "받은 뒤"는 서버가 받은 때다 — 밀린 연락을 온 때(payload.receivedAt)부터 세면 카드가 생기자마자 만료된다.
  */
-export function expiresAt(payload: HomeCardPayload): string {
-  const received = Date.parse(payload.receivedAt);
+export function expiresAt(payload: HomeCardPayload, serverReceivedAt = new Date(payload.receivedAt)): string {
+  const received = serverReceivedAt.getTime();
   if (payload.kind === 'inquiry' || payload.pastVisit) return new Date(received + INQUIRY_TTL_MS).toISOString();
   const candidates = payload.timeCheck
     ? [payload.timeCheck.ruleStartAt, payload.timeCheck.modelStartAt].filter((v): v is string => v !== null)
