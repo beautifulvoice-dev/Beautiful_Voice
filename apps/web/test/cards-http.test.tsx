@@ -369,13 +369,13 @@ describe('홈 — 실제 API로 읽은 예약·문의 카드', () => {
     expect(await screen.findByText('문자 수신을 거부한 손님이라 확정 문자를 보내지 않아요.')).toBeInTheDocument();
     const accept = () => screen.getByRole('button', { name: '수락' });
     const clear = () => within(screen.getByRole('group', { name: '메뉴가 비어 있어요' })).getByRole('radio', { name: '비우기' });
-    expect(accept()).toBeDisabled();
+    expect(accept()).toHaveAttribute('aria-disabled', 'true');
     await user.click(clear());
     await user.click(accept());
     expect(await screen.findByText('비어 있는 칸을 다시 확인해 주세요.')).toBeInTheDocument();
     await waitFor(() => expect(server.sent.filter(({ method }) => method === 'GET')).toHaveLength(2));
     await waitFor(() => expect(clear()).not.toBeChecked());
-    expect(accept()).toBeDisabled();
+    expect(accept()).toHaveAttribute('aria-disabled', 'true');
     reply = () => ok(accepted);
     await user.click(clear());
     await user.click(accept());

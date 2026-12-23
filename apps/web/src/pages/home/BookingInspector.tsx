@@ -97,6 +97,8 @@ type InspectorApi = Pick<CardsApi, 'preview' | 'menus'>;
 const BLANK_NAME: Record<BlankField, string> = { customerName: '이름', customerPhone: '전화번호', menu: '메뉴' };
 const NO_CALENDAR = { data: { appointments: [], blocks: [], businessHours: null }, startAt: '' };
 const CUSTOM = 'custom';
+/** 수락하려면 채울 곳. 상세의 묶음(Need)마다 하나씩이다. */
+type NeedField = BlankField | 'nameCheck' | 'startAt';
 
 export function BookingInspector({ card, pending, api, onAccept, onRetry, onDismiss, renameRejected, onRenameEdit }: {
   card: BookingCard;
@@ -121,6 +123,7 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
   const [menuId, setMenuId] = useState<string>();
   const [cleared, setCleared] = useState<BlankField[]>([]); // 원장이 [비우기]로 확인한 빈 칸
   const [editTime, setEditTime] = useState(false);
+  const [asked, setAsked] = useState<NeedField>(); // 막힌 [수락]을 눌러 데려간 칸
   const candidates = [...new Set([card.timeCheck?.ruleStartAt, card.timeCheck?.modelStartAt].filter((x): x is string => !!x))];
   const [pick, setPick] = useState<string>();
   const initial = card.startAt ?? candidates[0];
@@ -179,14 +182,27 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
     : finalPhone ? null : '번호가 없어 문자를 못 보내요.';
   // D-163: 추천으로 넣은 메뉴는 원장이 메뉴를 한 번 눌러야 [수락]이 켜진다(시간 확인과 같은 방식).
   // [수락]이 꺼진 이유를 버튼 옆에 쉬운 말로 남긴다(12/21 사용자 QA) — 수락 조건은 바로 아래 canAccept 그대로다.
-  const left = [
-    mismatch && !nameCheck && (nameChoice === 'rename' ? '사용할 이름 적기' : '이름 고르기'),
-    !startAt && '날짜·시각 고르기',
-    !finalName && !finalPhone && '이름이나 번호 채우기',
-    ...need.filter((field) => !cleared.includes(field)).map((field) => field === 'menu' && menuCheck ? '메뉴 [비우기]나 [메뉴 고르기]' : `${BLANK_NAME[field]} [비우기]나 [수정] 고르기`),
-    menuCheck && card.menu && !menuId && '메뉴 고르기',
-  ].filter((item): item is string => !!item);
+  const opened = { customerName: name, customerPhone: phone, menu: menuId }; // 빈 칸에서 [수정]을 골랐는지
+  const left = ([
+    mismatch && !nameCheck && ['nameCheck', nameChoice === 'rename' ? '사용할 이름 적기' : '이름 고르기'],
+    !startAt && ['startAt', '날짜·시각 고르기'],
+    !finalName && !finalPhone && ['customerName', '이름이나 번호 채우기'],
+    ...need.filter((field) => !cleared.includes(field)).map((field) => [field,
+      opened[field] !== undefined ? (field === 'menu' ? '메뉴 고르기' : `${BLANK_NAME[field]} 적기`)
+      : field === 'menu' && menuCheck ? '메뉴 [비우기]나 [메뉴 고르기]' : `${BLANK_NAME[field]} [비우기]나 [수정] 고르기`]),
+    menuCheck && card.menu && !menuId && ['menu', '메뉴 고르기'],
+  ] as (false | null | undefined | '' | [NeedField, string])[]).filter((item): item is [NeedField, string] => !!item);
   const canAccept = left.length === 0 && !waitingFresh && !pending;
+  const askText = left.find(([field]) => field === asked)?.[1];
+  const needProps = (field: NeedField) => ({ field, ask: asked === field ? askText : undefined });
+  /** 막힌 [수락]을 누르면 저장하지 않고, 화면에서 가장 위에 있는 남은 칸으로 데려간다. 값은 대신 고르지 않는다(M5-R17). */
+  const guide = () => {
+    const target = [...panel.current?.querySelectorAll<HTMLElement>('[data-need]') ?? []].find((el) => left.some(([field]) => field === el.dataset.need));
+    if (!target) return;
+    setAsked(target.dataset.need as NeedField);
+    target.scrollIntoView?.({ block: 'center' });
+    ['input:not([type=radio])', 'input:checked', 'input', 'button'].map((q) => target.querySelector<HTMLElement>(q)).find((el) => !!el)?.focus({ preventScroll: true });
+  };
   // 묶음 이름은 낭독기가 "메뉴 확인" 한 번만 읽게 한다(보이는 제목 "메뉴"는 그대로).
   const menuTitle = <span className="flex items-center gap-2"><span aria-hidden>메뉴</span> {MENU_CHECK}</span>;
   const menuNote = card.menuText && <p className="text-sm">연락에 적힌 시술명: {card.menuText}</p>;
@@ -212,13 +228,13 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
         </div>}
         <fieldset disabled={!!pending} className="space-y-4">
           {/* 명단 손님에 붙은 카드는 값이 있는 이름·번호를 못 고친다(계약 422 CUSTOMER_LOCKED) — 고객 화면에서 고친다. 빈 칸은 채울 수 있다. */}
-          {blank('customerName') ? (
+          <Need {...needProps('customerName')}>{blank('customerName') ? (
             <Blank title="이름이 비어 있어요" value={choice('customerName', name)} onChange={choose('customerName', setName)}>
               {name !== undefined && <Slot label="이름" value={null} input={name} onInput={setName} />}
             </Blank>
-          ) : <Slot label="이름" value={card.customer.name} input={name} onInput={setName} locked={!!card.customer.id} />}
+          ) : <Slot label="이름" value={card.customer.name} input={name} onInput={setName} locked={!!card.customer.id} />}</Need>
           {mismatch && (
-            <fieldset className="space-y-2">
+            <Need {...needProps('nameCheck')}><fieldset className="space-y-2">
               <legend className="text-sm font-semibold">이름 확인</legend>
               <p className="text-sm text-ink-soft">명단과 폰 연락처의 이름이 달라요. 사용할 이름을 골라 주세요.</p>
               <Chip.RadioRoot aria-label="이름 고르기" value={nameChoice}
@@ -242,16 +258,16 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
                 }} /></TextField.Root>
                 {renameError && <Field.Footer><Field.ErrorMessage>{renameError}</Field.ErrorMessage></Field.Footer>}
               </Field.Root>}
-            </fieldset>
+            </fieldset></Need>
           )}
-          {blank('customerPhone') ? (
+          <Need {...needProps('customerPhone')}>{blank('customerPhone') ? (
             <Blank title="전화번호가 비어 있어요" value={choice('customerPhone', phone)} onChange={choose('customerPhone', setPhone)}>
               {phone !== undefined && <Slot label="전화번호" value={null} input={phone} onInput={setPhone} type="tel" />}
             </Blank>
-          ) : <Slot label="전화번호" value={card.customer.phone && formatPhone(card.customer.phone)} input={phone} onInput={setPhone} locked={!!card.customer.id} type="tel" />}
+          ) : <Slot label="전화번호" value={card.customer.phone && formatPhone(card.customer.phone)} input={phone} onInput={setPhone} locked={!!card.customer.id} type="tel" />}</Need>
           {!finalName && !finalPhone && <p className="text-sm text-ink-soft">이름이나 번호 중 하나는 [수정]으로 채워야 수락돼요.</p>}
           {!card.pastVisit && sms && <p className="text-sm text-ink-soft">{sms}</p>}
-          <section className="space-y-2">
+          <Need {...needProps('startAt')}><section className="space-y-2">
             <h3 className="text-sm font-semibold">날짜·시각</h3>
             {card.timeCheck ? (
               <>
@@ -274,8 +290,8 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
             ) : (
               <>{timeFields}{!card.startAt && <p className="text-sm text-ink-soft">채워야 수락돼요.</p>}</>
             )}
-          </section>
-          {menuCheck && card.menu ? (
+          </section></Need>
+          <Need {...needProps('menu')}>{menuCheck && card.menu ? (
             <fieldset className="space-y-2">
               <legend className="text-sm font-semibold">{menuTitle}</legend>
               {menuNote}
@@ -301,7 +317,7 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
               <span><span className="font-semibold">메뉴</span> {card.menu?.name}</span>
               <ActionButton type="button" variant="ghost" size="small" onClick={() => setMenuId(card.menu?.id ?? '')}>메뉴 고치기</ActionButton>
             </p>
-          )}
+          )}</Need>
           {waitingFresh && <p role="status" className="text-sm text-ink-soft">{moved ? '고친 시각의 겹침을 확인하는 중이에요.' : '바꾼 메뉴의 겹침을 확인하는 중이에요.'}</p>}
           {shown.warnings.map((warning) => (
             <p key={warning.code} className="break-keep text-sm text-critical-text">
@@ -317,10 +333,11 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
           </div>
         ) : (
           <div className="grid gap-2">
-            <ActionButton variant="brandSolid" size="large" className="w-full rounded-lg" disabled={!canAccept} loading={pending?.sending}
+            <ActionButton variant="brandSolid" size="large" className="w-full rounded-lg" disabled={!canAccept && (!left.length || !!pending)} loading={pending?.sending}
+              aria-disabled={!canAccept || undefined} data-disabled={canAccept ? undefined : ''}
               aria-describedby={left.length ? `accept-left-${card.id}` : undefined}
-              onClick={() => canAccept && onAccept({ cardVersion: card.cardVersion, changes, ...(need.length ? { clearedBlanks: need } : {}), ...(nameCheck ? { nameCheck } : {}) })}>수락</ActionButton>
-            {!pending && left.length > 0 && <p id={`accept-left-${card.id}`} className="text-sm text-ink-soft">수락하려면 남은 것: {left.join(' · ')}</p>}
+              onClick={() => !canAccept ? guide() : onAccept({ cardVersion: card.cardVersion, changes, ...(need.length ? { clearedBlanks: need } : {}), ...(nameCheck ? { nameCheck } : {}) })}>수락</ActionButton>
+            {!pending && left.length > 0 && <p id={`accept-left-${card.id}`} className="text-sm text-ink-soft">수락하려면 남은 것: {left.map(([, text]) => text).join(' · ')}</p>}
             {!pending && <DismissCardButton onDismiss={onDismiss} />}
           </div>
         )}
@@ -346,6 +363,16 @@ function useAcceptPreview(card: BookingCard, changes: BookingAcceptRequest['chan
     return () => { alive = false; clearTimeout(timer); };
   }, [key, card.id, card.cardVersion]);
   return result?.key === key ? result.data : undefined;
+}
+
+/** 채워야 할 수 있는 칸 묶음. 막힌 [수락]을 누르면 여기로 오고(guide), 남은 일을 바로 위에 알린다. */
+function Need({ field, ask, children }: { field: NeedField; ask?: string; children: ReactNode }) {
+  return (
+    <div data-need={field} className={ask ? 'space-y-2 rounded-lg border border-brand-line bg-brand-weak p-3' : undefined}>
+      {ask && <p role="alert" className="text-sm font-semibold">먼저 해 주세요: {ask}</p>}
+      {children}
+    </div>
+  );
 }
 
 /** 빈 칸 하나의 확인: [비우기]나 [수정]을 골라야 수락할 수 있다(M5-R17, D-153). [수정]을 고르면 children(입력)을 보인다. */
