@@ -234,6 +234,12 @@ describe('planRoute — 설계 6절 표', () => {
     assert.notEqual(read('저녁에 될까요? 저녁은 안 되고 8시 반은 괜찮아요.').timeCheck, null);
     assert.equal(read('늦게는 안 되는 거죠? 아니에요, 늦게라도 오세요. 8시 반이요.').timeCheck, null, '마지막 말이 저녁이면 저녁');
     assert.notEqual(read('늦게 연락드려 죄송해요. 8시 반에 갈게요.').timeCheck, null, '연락이 늦었다는 말은 근거가 아니다');
+    for (const later of ['저녁에 다시 전화드릴게요.', '밤에 연락 주세요.', '이따 저녁에 제가 다시 연락드릴게요.', '퇴근 후에 문자 드릴게요.']) {
+      assert.notEqual(read(`8시 반에 갈게요. ${later}`).timeCheck, null, `나중에 연락한다는 말은 근거가 아니다: ${later}`);
+    }
+    for (const visit of ['저녁에 봐요.', '저녁에 갈게요.', '퇴근하고 바로 갈게요.']) {
+      assert.equal(read(`8시 반이요. ${visit}`).timeCheck, null, `저녁에 온다는 말: ${visit}`);
+    }
     assert.notEqual(read(null).timeCheck, null);
     assert.deepEqual(read('늦게 오셔도 돼요.', '08:30'), { startAt: at('2026-12-19T08:30'), timeCheck: null });
   });
