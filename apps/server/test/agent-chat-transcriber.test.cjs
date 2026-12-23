@@ -34,7 +34,7 @@ describe('ChatTranscriber', () => {
     const [prompt, sound] = calls[0].body.messages[0].content;
     assert.equal(prompt.type, 'text');
     assert.match(prompt.text, /\[NO_SPEECH\]/);
-    assert.deepEqual(sound, { type: 'input_audio', input_audio: { data: audio.toString('base64'), format: 'm4a' } });
+    assert.deepEqual(sound, { type: 'input_audio', input_audio: { data: audio.toString('base64'), format: 'mp3' } });
     assert.ok(calls[0].signal, '시간 제한이 있다');
     assert.ok(STT_TIMEOUT_MS < 180_000, '판정 임대(3분) 안에 끝난다');
   });
@@ -62,13 +62,11 @@ describe('ChatTranscriber', () => {
     assert.equal(await code(new ChatTranscriber(target, reader(), fakeFetch(odd).impl).transcribe(input)), 'provider_error');
   });
 
-  it('형식: 저장소 MIME → input_audio.format', () => {
-    assert.equal(audioFormat('audio/mpeg'), 'mp3');
-    assert.equal(audioFormat('audio/wav'), 'wav');
-    assert.equal(audioFormat('audio/mp4; codecs=mp4a.40.2'), 'm4a');
-    assert.equal(audioFormat('audio/amr'), 'amr');
-    assert.equal(audioFormat('audio/opus'), 'opus');
-    assert.equal(audioFormat(null), 'm4a');
+  it('형식: 공급자가 받는 이름은 wav·mp3뿐 — 폰 녹음(m4a)도 mp3로 적는다', () => {
+    for (const mime of ['audio/wav', 'audio/x-wav', 'audio/wave', 'AUDIO/WAV; codecs=1']) assert.equal(audioFormat(mime), 'wav');
+    for (const mime of ['audio/mpeg', 'audio/mp4', 'audio/mp4; codecs=mp4a.40.2', 'audio/x-m4a', 'audio/aac', 'audio/amr', 'audio/3gpp', null]) {
+      assert.equal(audioFormat(mime), 'mp3', String(mime));
+    }
   });
 
   it('설정: BV_STT_* 셋이 한 묶음, 셋 다 비면 BV_LLM_* 묶음, 일부만 채우면 null(섞지 않음)', () => {
