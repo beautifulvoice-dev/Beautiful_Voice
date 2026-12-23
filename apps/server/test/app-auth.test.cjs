@@ -55,4 +55,5 @@ test('8자리 숫자가 아닌 코드는 DB에 가지 않고 401이며 틀린 �
 test('앱 Bearer로는 연결 코드를 만들 수 없다(403) — 잃어버린 폰으로 새 기기를 붙이지 못하게', async () => {
   const controller = new AppAuthController(noDatabase);
   await assert.rejects(controller.createPairingCode({ headers: { authorization: `Bearer ${'a'.repeat(43)}` } }), { status: 403, code: 'FORBIDDEN' });
+  await assert.rejects(controller.listAppDevices({ headers: { authorization: `Bearer ${'a'.repeat(43)}` } }), { status: 403, code: 'FORBIDDEN' });
 });

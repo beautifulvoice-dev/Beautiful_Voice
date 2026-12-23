@@ -18,14 +18,14 @@ import { when } from './BookingInspector';
 const REFRESH_MS = 10_000;
 const who = (c: Pick<UnreadContact, 'customer' | 'phone'>) => c.customer?.name ?? (c.phone ? formatPhone(c.phone) : '번호 비공개');
 
-/** 홈과 같은 주기로 다시 읽는다 — 10초마다, 그리고 화면으로 돌아올 때. 앞 요청이 남아 있으면 건너뛴다. */
-export function useAutoRefresh(reload: () => void, isLoading: () => boolean) {
+/** 홈과 같은 주기로 다시 읽는다 — 기본 10초마다, 그리고 화면으로 돌아올 때. 앞 요청이 남아 있으면 건너뛴다. */
+export function useAutoRefresh(reload: () => void, isLoading: () => boolean, everyMs = REFRESH_MS) {
   useEffect(() => {
     const refresh = () => { if (document.visibilityState === 'visible' && !isLoading()) reload(); };
-    const timer = setInterval(refresh, REFRESH_MS);
+    const timer = setInterval(refresh, everyMs);
     window.addEventListener('focus', refresh);
     return () => { clearInterval(timer); window.removeEventListener('focus', refresh); };
-  }, [reload, isLoading]);
+  }, [reload, isLoading, everyMs]);
 }
 
 /** 홈 맨 위 띠. 미연결·0건이면 없다. 실패하면 마지막 건수를 두고 [다시 시도](설계 20 권장5). */

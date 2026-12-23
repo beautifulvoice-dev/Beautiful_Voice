@@ -67,6 +67,19 @@ export interface AppPairingCode {
 }
 export type AppPairingCodeResponse = JsonSuccess<{ appPairingCode: AppPairingCode }>;
 
+/** GET /api/auth/app-devices — 지금 연결된 폰(앱 세션이 살아 있는 기기). 연결된 순서의 반대(최근 먼저). */
+export interface AppDevice {
+  id: string;
+  appVersion: string;
+  /** 지금 세션으로 연결한 때. 같은 폰을 다시 연결하면 새로 바뀐다. */
+  connectedAt: string;
+  /** 폰이 서버에 마지막으로 닿은 때(생존 신호 또는 요청). */
+  lastSeenAt: string;
+  /** 지금 연결로 올라온 문자·통화·알림 가운데 서버가 마지막으로 받은 때. 아직 없으면 null. */
+  lastContactReceivedAt: string | null;
+}
+export type AppDeviceListResponse = JsonSuccess<{ appDevices: AppDevice[] }>;
+
 /** POST /api/auth/app-sessions 본문. 로그인 전 요청이라 Bearer가 없다. */
 export interface AppSessionRequest {
   code: string;

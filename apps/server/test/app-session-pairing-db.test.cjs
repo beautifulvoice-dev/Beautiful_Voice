@@ -46,7 +46,7 @@ before(async () => {
 after(async () => {
   try {
     await database.onModuleDestroy();
-    for (const table of ['app_device', 'owner_session', 'shop_member']) {
+    for (const table of ['inbound_contact', 'app_device', 'owner_session', 'shop_member']) {
       await admin.query(`DELETE FROM crm.${table} WHERE shop_id = ANY($1)`, [shops]);
     }
     await admin.query('DELETE FROM crm.shop WHERE id = ANY($1)', [shops]);
@@ -132,6 +132,31 @@ test('매장마다 따로다 — 다른 매장 원장의 코드는 그 매장 �
   assert.equal((await database.resolveOwnerSession(session.token, 'app')).shopId, shops[1]);
   const { rows } = await database.withShop(shops[0], (client) => client.query('SELECT id FROM crm.app_device WHERE id = $1', [session.deviceId]));
   assert.equal(rows.length, 0, '다른 매장에서는 그 기기가 안 보인다');
+});
+
+test('연결된 폰 목록: 코드를 만든 뒤에 연결한 것으로 보이고, 받은 연락 시각이 붙고, 끊으면 빠진다 — 다른 매장 폰은 안 보인다', async () => {
+  const web = await webRequest(1);
+  const list = async (request) => (await controller.listAppDevices(request)).data.appDevices;
+  const { code, expiresAt } = await newCode(1);
+  const madeAt = Date.parse(expiresAt) - 10 * 60_000;
+  assert.equal((await list(web)).some((d) => Date.parse(d.connectedAt) >= madeAt), false, '코드를 쓰기 전');
+
+  const session = await pair(code, 'install-status-00001');
+  const found = async () => (await list(web)).find((d) => d.id === session.deviceId);
+  const device = await found();
+  assert.ok(Date.parse(device.connectedAt) >= madeAt, '이 코드로 연결했다고 알 수 있다');
+  assert.ok(Date.parse(device.lastSeenAt) >= Date.parse(device.connectedAt));
+  assert.deepEqual([device.appVersion, device.lastContactReceivedAt], ['2.6.2', null]);
+  assert.equal((await list(await webRequest(0))).some((d) => d.id === session.deviceId), false, '다른 매장');
+
+  const { rows: [contact] } = await admin.query(`
+    INSERT INTO crm.inbound_contact (shop_id, session_id, client_contact_id, channel, occurred_at, raw_text)
+    VALUES ($1, $2, 'status-1', 'sms', clock_timestamp() - interval '1 day', '합성 문자') RETURNING received_at`,
+  [shops[1], (await sessionRow(session.token)).id]);
+  assert.equal((await found()).lastContactReceivedAt, contact.received_at.toISOString(), '보낸 때가 아니라 서버가 받은 때');
+
+  await admin.query("UPDATE crm.owner_session SET revoked_at = clock_timestamp(), revoke_reason = 'logout_all' WHERE token_hash = $1", [hashSessionToken(session.token)]);
+  assert.equal(await found(), undefined);
 });
 
 test('형식이 틀린 요청(꼬리표 붙은 판)은 422이고 코드를 쓰지 않는다 — 고쳐 보내면 같은 코드로 연결된다', async () => {

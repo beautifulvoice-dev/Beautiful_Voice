@@ -1,5 +1,5 @@
-import type { AppPairingCodeResponse, AppSessionResponse } from '@bv/contracts';
-import { Body, Controller, Header, HttpCode, Post, Req, UseFilters } from '@nestjs/common';
+import type { AppDeviceListResponse, AppPairingCodeResponse, AppSessionResponse } from '@bv/contracts';
+import { Body, Controller, Get, Header, HttpCode, Post, Req, UseFilters } from '@nestjs/common';
 import { createHash, randomInt } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { ApiError } from '../common/api-error';
@@ -47,6 +47,35 @@ export class AppAuthController {
         throw error;
       }
     }
+  }
+
+  /** 지금 연결된 폰. 웹이 코드를 띄운 채 "연결됐어요"로 바꾸고, 자료가 들어오는지 보이는 데 쓴다. 손님 글·번호는 싣지 않는다. */
+  @Get('app-devices')
+  @Header('Cache-Control', 'no-store')
+  async listAppDevices(@Req() request: IncomingMessage): Promise<AppDeviceListResponse> {
+    if (request.headers.authorization !== undefined) {
+      throw new ApiError(403, 'FORBIDDEN', '연결된 폰은 웹 설정에서 볼 수 있어요.');
+    }
+    const { shopId } = await requireOwnerRequest(this.database, request);
+    const { rows } = await this.database.withShop(shopId, (client) => client.query<{
+      id: string; app_version: string; connected_at: Date; last_seen_at: Date; last_contact_at: Date | null;
+    }>(`
+      SELECT d.id, d.app_version, s.created_at AS connected_at, greatest(d.heartbeat_at, s.last_used_at) AS last_seen_at,
+             (SELECT max(c.received_at) FROM crm.inbound_contact c WHERE c.shop_id = $1 AND c.session_id = s.id) AS last_contact_at
+        FROM crm.app_device d
+        JOIN crm.owner_session s ON s.shop_id = d.shop_id AND s.id = d.session_id
+       WHERE d.shop_id = $1 AND s.revoked_at IS NULL AND s.expires_at > clock_timestamp()
+       ORDER BY s.created_at DESC, d.id LIMIT 20`, [shopId]));
+    return {
+      success: true,
+      data: {
+        appDevices: rows.map((row) => ({
+          id: row.id, appVersion: row.app_version, connectedAt: row.connected_at.toISOString(),
+          lastSeenAt: row.last_seen_at.toISOString(), lastContactReceivedAt: row.last_contact_at?.toISOString() ?? null,
+        })),
+      },
+      error: null,
+    };
   }
 
   /**
