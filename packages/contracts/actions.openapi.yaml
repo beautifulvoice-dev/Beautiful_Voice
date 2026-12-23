@@ -1218,7 +1218,7 @@ components:
         targetCandidates: { type: array, maxItems: 5, items: { $ref: '#/components/schemas/CardTarget' } }
         candidateTotal: { type: integer, minimum: 0 }
     BookingChangeCard:
-      description: 예약 변경 카드(A6, ST-M5-6). 늘 원장 승인이고 알림에서 바로 수락하지 않습니다. customer.id는 늘 기존 고객입니다(모르는 번호는 문의 카드, D-147)
+      description: 예약 변경 카드(A6, ST-M5-6). 늘 원장 승인이고 알림에서 바로 수락하지 않습니다. customer는 카드에 붙은 고객(D-147)이고, 네이버 알림 카드는 대상 예약의 손님입니다. 손님을 아직 안 고른 네이버 예약이거나 후보끼리 고객이 다르면 id가 null이고 이름만 올 수 있습니다
       allOf:
         - { $ref: '#/components/schemas/CardBase' }
         - { $ref: '#/components/schemas/CardTargetChoice' }
@@ -1241,7 +1241,7 @@ components:
                 modelStartAt: { type: string, format: date-time, nullable: true }
             warnings: { type: array, items: { $ref: '#/components/schemas/BookingWarningItem' }, description: 새 시각 기준 겹침·영업시간 경고(대상 예약 자신은 빼고). 후보 카드는 빈 배열 — 고른 뒤 /preview로 봅니다 }
     BookingCancelCard:
-      description: 예약 취소 카드(A6, ST-M5-6). 바로 반영을 켜 둬도 늘 카드입니다(D-49·D-50). customer.id는 늘 기존 고객입니다(D-147). 취소는 겹침을 줄이기만 해서 warnings가 없습니다
+      description: 예약 취소 카드(A6, ST-M5-6). 바로 반영을 켜 둬도 늘 카드입니다(D-49·D-50). customer는 변경 카드와 같습니다. 취소는 겹침을 줄이기만 해서 warnings가 없습니다
       allOf:
         - { $ref: '#/components/schemas/CardBase' }
         - { $ref: '#/components/schemas/CardTargetChoice' }

@@ -150,7 +150,7 @@ async function toHomeCard(client: PoolClient, shopId: string, row: HomeRow): Pro
   if (stored.kind === 'booking_revert_sms') return toCancelSmsCard({ ...row, payload: stored });
   if (stored.kind === 'follow_up') return toNaverFollowUpCard({ ...row, payload: stored });
   if (isChangeCancelKind(stored.kind)) {
-    // 변경·취소 카드의 손님은 늘 기존 고객(D-147).
+    // 변경·취소 카드의 손님은 카드에 붙은 고객(D-147). 네이버 카드는 비어 있어 대상 예약에서 읽는다(customerOf).
     const changeCancel = stored as ChangeCancelPayload;
     return toChangeCancelHomeCard(client, shopId, changeCancel, {
       id: row.id, status: 'pending', cardVersion: row.cardVersion, channel: toChannel(row.channel), receivedAt: changeCancel.receivedAt,

@@ -37,7 +37,10 @@ export interface ChangeCancelPayload {
 
 interface StoredTarget { appointmentId: string; version: number; startAt: string; durationMin: number; status: string; menuId: string | null }
 
-interface LiveAppointment { id: string; version: number; startAt: Date; durationMin: number; status: string; menuId: string | null; menuName: string | null }
+interface LiveAppointment {
+  id: string; version: number; startAt: Date; durationMin: number; status: string; menuId: string | null; menuName: string | null;
+  customerId: string | null; customerName: string | null; customerPhone: string | null; customerHidden: boolean;
+}
 
 export const isChangeCancelKind = (kind: string | null): kind is ChangeCancelPayload['kind'] => kind === 'booking_change' || kind === 'booking_cancel';
 
@@ -74,8 +77,10 @@ export function storedCard(payload: ChangeCancelPayload): ChangeCancelCard {
 async function readAppointments(client: PoolClient, shopId: string, ids: string[], lock = false): Promise<Map<string, LiveAppointment>> {
   if (ids.length === 0) return new Map();
   const { rows } = await client.query<LiveAppointment>(`
-    SELECT a.id, a.version, a.start_at AS "startAt", a.duration_min AS "durationMin", a.status, a.menu_id AS "menuId", m.name AS "menuName"
+    SELECT a.id, a.version, a.start_at AS "startAt", a.duration_min AS "durationMin", a.status, a.menu_id AS "menuId", m.name AS "menuName",
+           u.id AS "customerId", coalesce(u.name, a.guest_name) AS "customerName", u.phone AS "customerPhone", u.active IS FALSE AS "customerHidden"
       FROM crm.appointment a LEFT JOIN crm.menu m ON m.shop_id = a.shop_id AND m.id = a.menu_id
+      LEFT JOIN crm.customer u ON u.shop_id = a.shop_id AND u.id = a.customer_id
      WHERE a.shop_id = $1 AND a.id = ANY($2::uuid[]) ${lock ? 'FOR UPDATE OF a' : ''}`, [shopId, ids]);
   return new Map(rows.map((r) => [r.id, r]));
 }
@@ -110,6 +115,18 @@ async function moveWarnings(client: PoolClient, shopId: string, appointmentId: s
 
 type Base = Omit<BookingChangeCard, 'kind' | 'target' | 'targetCandidates' | 'candidateTotal' | 'targetChanged' | 'startAt' | 'durationMin' | 'menu' | 'menuCheck' | 'menuText' | 'timeCheck' | 'warnings'>;
 
+/**
+ * 카드에 고객이 없으면(네이버 알림에는 번호가 없다) 대상 예약의 손님을 보인다. 아직 손님을 안 고른 네이버 예약은 예약에 적힌 이름만 있다.
+ * 후보가 여럿이면 모두 같은 값만 쓴다 — 동명이인을 한 사람으로 보이지 않게.
+ */
+function customerOf(base: Base['customer'], appointments: LiveAppointment[]): Base['customer'] {
+  const [first, ...rest] = appointments;
+  if (base.id !== null || !first) return base;
+  const same = <K extends 'customerId' | 'customerName' | 'customerPhone'>(key: K) => rest.every((a) => a[key] === first[key]) ? first[key] : null;
+  const id = same('customerId');
+  return { id, name: same('customerName') ?? base.name, phone: same('customerPhone') ?? base.phone, hidden: id !== null && first.customerHidden };
+}
+
 /** 대기 목록의 변경·취소 카드. 대상은 지금 예약 값, targetChanged는 수락의 409와 같은 판정(J3). */
 export async function toChangeCancelHomeCard(
   client: PoolClient, shopId: string, payload: ChangeCancelPayload, base: Base, menuName: string | null,
@@ -119,17 +136,19 @@ export async function toChangeCancelHomeCard(
   const now = (id: string) => live.get(id) ?? null;
   const target = card.target && now(card.target.appointmentId);
   const targetChanged = card.target !== null && targetState(card.target, target) !== 'same';
-  const candidates = card.candidates.flatMap((c) => { const a = now(c.appointmentId); return a && a.status === 'scheduled' ? [cardTarget(a)] : []; });
+  const open = card.candidates.flatMap((c) => { const a = now(c.appointmentId); return a && a.status === 'scheduled' ? [a] : []; });
+  const candidates = open.map(cardTarget);
+  const shown = { ...base, customer: customerOf(base.customer, target ? [target] : open) };
   const choice = {
     target: target ? cardTarget(target) : null, targetCandidates: card.target ? [] : candidates,
     candidateTotal: card.target ? 1 : candidates.length, targetChanged,
   };
-  if (payload.kind === 'booking_cancel') return { ...base, kind: 'booking_cancel', ...choice };
+  if (payload.kind === 'booking_cancel') return { ...shown, kind: 'booking_cancel', ...choice };
   const warnings = target && payload.startAt !== null && payload.timeCheck === null && !targetChanged
     ? await moveWarnings(client, shopId, target.id, new Date(payload.startAt),
       await changeDuration(client, shopId, payload.durationMin, payload.menuId, target)) : [];
   return {
-    ...base, kind: 'booking_change', ...choice, startAt: payload.timeCheck ? null : payload.startAt, durationMin: payload.durationMin,
+    ...shown, kind: 'booking_change', ...choice, startAt: payload.timeCheck ? null : payload.startAt, durationMin: payload.durationMin,
     menu: payload.menuId !== null && menuName !== null ? { id: payload.menuId, name: menuName } : null,
     menuCheck: payload.menuCheck, menuText: payload.menuText, timeCheck: payload.timeCheck, warnings,
   };

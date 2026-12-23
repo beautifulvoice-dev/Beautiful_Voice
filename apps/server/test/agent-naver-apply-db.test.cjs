@@ -9,6 +9,7 @@ const { AppointmentM1Service } = require('../dist/appointments-m1/appointment-m1
 const { CustomerService } = require('../dist/customers/customer.service.js');
 const { CustomerSmsSync } = require('../dist/customers/customer-sms-sync.js');
 const { HomeCardAcceptService } = require('../dist/actions/accept/home-card-accept.service.js');
+const { listHomeCards } = require('../dist/actions/home-cards.js');
 
 // A8 네이버 알림 자동 등록(AC-NAV-1·3·8, N-R2·N-R3·N-R4·N-R6·N-R10·N-R11). 합성 매장·이름·시술만.
 const admin = new Client({ connectionString: process.env.DATABASE_MIGRATION_URL });
@@ -23,8 +24,12 @@ before(async () => {
   await admin.query("INSERT INTO crm.shop (id, name) VALUES ($1, '합성 네이버 매장')", [shop]);
   customer = (await admin.query("INSERT INTO crm.customer (shop_id, name, phone, created_source) VALUES ($1, '합성 기존손님', '01055500001', 'web_manual') RETURNING id", [shop])).rows[0].id;
 });
+/** 카드와 예약(딸린 문자 줄 포함)을 비운다. */
+const clear = async () => {
+  for (const t of ['sms_messages', 'action_cards', 'appointment']) await admin.query(`DELETE FROM crm.${t} WHERE shop_id = $1`, [shop]);
+};
 beforeEach(async () => {
-  for (const t of ['action_cards', 'appointment']) await admin.query(`DELETE FROM crm.${t} WHERE shop_id = $1`, [shop]);
+  await clear();
   await admin.query('UPDATE crm.shop SET naver_confirmed_auto_apply = true WHERE id = $1', [shop]);
 });
 after(async () => {
@@ -61,7 +66,7 @@ async function acceptRequest(name, s, changes = {}) {
   const service = new HomeCardAcceptService(new AppointmentM1Service(), new CustomerService(new CustomerSmsSync()));
   const response = { status() {}, setHeader() {} };
   const { appointmentId } = await service.accept(db, shop, card.id, { method: 'POST', url: `/api/actions/${card.id}/accept`, headers: { 'idempotency-key': randomUUID() },
-    body: { cardVersion: 1, changes, clearedBlanks: ['customerPhone', 'menu'], acceptSurface: 'app' }, ownerSurface: 'app' }, response);
+    body: { cardVersion: 1, changes, clearedBlanks: changes.customerPhone ? ['menu'] : ['customerPhone', 'menu'], acceptSurface: 'app' }, ownerSurface: 'app' }, response);
   const appointment = (await appts()).find((a) => a.id === appointmentId);
   assert.deepEqual([appointment.status, appointment.guest_name], ['scheduled', null]);
   return appointmentId;
@@ -181,6 +186,35 @@ describe('네이버 알림 작업자', () => {
     await worker.runShop(shop);
     assert.deepEqual((await cards('booking_change')).map((c) => [c.payload.target.appointmentId, c.payload.startAt]), [[id, slot(13).start.toISOString()]]);
     assert.equal((await cards('booking_registration')).filter((c) => c.status === 'pending').length, 0);
+  });
+
+  it('변경·취소 카드 목록에 대상 예약의 손님 이름이 보인다 — 연결된 고객, 이름만 있는 네이버 예약, 동명이인 후보', async () => {
+    const shown = () => db.withShop(shop, (client) => listHomeCards(client, shop, null, 50))
+      .then((list) => list.filter((c) => c.kind === 'booking_change' || c.kind === 'booking_cancel').map((c) => [c.kind, c.customer]));
+    const linked = await acceptRequest('합성목록', slot(24));
+    await notify(`합성목록님, 커트, ${slot(25).text}, 예약이 변경되었습니다.`);
+    await worker.runShop(shop);
+    const customerId = (await appts()).find((a) => a.id === linked).customer_id;
+    assert.deepEqual(await shown(), [['booking_change', { id: customerId, name: '합성목록', phone: null, hidden: false }]]);
+
+    await clear();
+    await notify(`합성이름만님, 커트, ${slot(26).text}, 새로운 예약이 확정되었습니다.`);
+    await notify(`합성이름만님, 커트, ${slot(27).text}, 예약이 변경되었습니다.`, '네이버 예약', new Date(Date.now() + 1000));
+    await worker.runShop(shop);
+    assert.deepEqual(await shown(), [['booking_change', { id: null, name: '합성이름만', phone: null, hidden: false }]]);
+
+    await clear();
+    await acceptRequest('합성동명', slot(28), { customerPhone: '01000000281' });
+    await acceptRequest('합성동명', slot(29), { customerPhone: '01000000291' });
+    await notify(`합성동명님, 커트, ${slot(30).text}, 예약이 변경되었습니다.`);
+    await worker.runShop(shop);
+    assert.deepEqual(await shown(), [['booking_change', { id: null, name: '합성동명', phone: null, hidden: false }]]);
+
+    await clear();
+    await acceptRequest('합성옛이름', slot(31), { customerName: '합성새이름' });
+    await notify(`합성옛이름님, 커트, ${slot(31).text}, 예약이 취소되었습니다.`);
+    await worker.runShop(shop);
+    assert.deepEqual((await shown()).map(([kind, who]) => [kind, who.name]), [['booking_cancel', '합성새이름']]);
   });
 
   it('시각을 고쳐 수락한 예약에 네이버가 같은 시각으로 변경 알림을 보내면 변경 카드를 또 만들지 않는다(D-186 뒤)', async () => {
