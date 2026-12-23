@@ -90,7 +90,7 @@
   - 본문 파서의 400·413은 라우팅 전이라 항상 가장 먼저 나온다.
   - 리소스를 잠근 뒤에만 알 수 있는 검사(예: `version` 확인 뒤 `NO_CHANGE`)처럼 순서가 다르면 OpenAPI 해당 메서드 설명에 적는다.
 - 5xx는 내부 메시지를 숨기고 공통 안내 문구로 바꾼다. 로그에도 오류 이름만 남긴다. ✅
-- 🟡 공통 부품 일부 문구가 아직 영어다(`INVALID_LIMIT`, `INVALID_IDEMPOTENCY_KEY` 등). 한국어 안내 문구로 맞출지 정한다.
+- 공통 부품의 문구(`INVALID_LIMIT`, `INVALID_CURSOR`, `INVALID_IDEMPOTENCY_KEY` 등)와 없는 주소 404·500도 한국어 안내 문구다. ✅
 
 ## R6. 쓰기 안전
 

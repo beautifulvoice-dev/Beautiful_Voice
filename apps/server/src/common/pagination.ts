@@ -15,7 +15,7 @@ export function parseLimit(raw: string | string[] | undefined): number {
   if (raw === undefined) return DEFAULT_LIMIT;
   const limit = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : NaN;
   if (!(limit >= 1 && limit <= MAX_LIMIT)) {
-    throw new ApiError(400, 'INVALID_LIMIT', `limit must be an integer from 1 to ${MAX_LIMIT}`);
+    throw new ApiError(400, 'INVALID_LIMIT', `한 번에 1~${MAX_LIMIT}건까지 불러올 수 있어요.`);
   }
   return limit;
 }
@@ -26,7 +26,7 @@ export function encodeCursor(position: CursorPosition): string {
 
 export function decodeCursor(raw: string | string[] | undefined): CursorPosition | null {
   if (raw === undefined) return null;
-  const invalid = () => new ApiError(400, 'INVALID_CURSOR', 'cursor is invalid');
+  const invalid = () => new ApiError(400, 'INVALID_CURSOR', '다음 목록을 찾지 못했어요. 목록을 새로 불러와 주세요.');
   if (typeof raw !== 'string' || !/^[A-Za-z0-9_-]+$/.test(raw)) throw invalid();
   let parsed: unknown;
   try {
@@ -48,7 +48,7 @@ export function decodeTimestampCursor(rawCursor: string | string[] | undefined):
     typeof cursor.v !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(cursor.v)
     || !Number.isFinite(Date.parse(cursor.v)) || new Date(cursor.v).toISOString() !== cursor.v.slice(0, 23) + 'Z'
     || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(cursor.id)
-  )) throw new ApiError(400, 'INVALID_CURSOR', 'cursor is invalid');
+  )) throw new ApiError(400, 'INVALID_CURSOR', '다음 목록을 찾지 못했어요. 목록을 새로 불러와 주세요.');
   return cursor;
 }
 

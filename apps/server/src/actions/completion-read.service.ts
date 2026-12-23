@@ -108,7 +108,7 @@ function readListCursor(raw: ListQuery['cursor']) {
       return { rank, at, id: cursor.id };
     }
   }
-  throw new ApiError(400, 'INVALID_CURSOR', 'cursor is invalid');
+  throw new ApiError(400, 'INVALID_CURSOR', '다음 목록을 찾지 못했어요. 목록을 새로 불러와 주세요.');
 }
 
 interface PreviewRow {

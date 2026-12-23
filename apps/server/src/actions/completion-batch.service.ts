@@ -32,7 +32,7 @@ export class CompletionBatchService {
 
   async resolveBatch(database: DatabaseService, shopId: string, request: WriteRequest, response: WriteResponse): Promise<ResolveBatchResult> {
     const key = parseIdempotencyKey(request.headers[IDEMPOTENCY_KEY_HEADER]);
-    if (key === null) throw new ApiError(400, 'INVALID_IDEMPOTENCY_KEY', 'Idempotency-Key header is required');
+    if (key === null) throw new ApiError(400, 'INVALID_IDEMPOTENCY_KEY', '요청 키(Idempotency-Key)가 없어요. 다시 시도해 주세요.');
     const body = readBatchRequest(request.body);
     const fingerprint = requestFingerprint(request.method, requestTarget(request.originalUrl ?? request.url), request.body ?? null);
 
@@ -78,7 +78,7 @@ export class CompletionBatchService {
         FROM crm.batch_job WHERE shop_id = $1 AND kind = 'completion' AND dedupe_key = $2 FOR UPDATE`, [shopId, key]);
     if (existing) {
       if (existing.fingerprint !== fingerprint) {
-        throw new ApiError(422, 'IDEMPOTENCY_KEY_REUSED', 'Idempotency-Key was used for a different request');
+        throw new ApiError(422, 'IDEMPOTENCY_KEY_REUSED', '같은 요청 키로 다른 내용을 보냈어요. 먼저 저장됐는지 확인해 주세요.');
       }
       if (existing.response_body) return { batchId: existing.id, responseBody: existing.response_body };
       if (existing.leased) throw new ApiError(409, 'BATCH_IN_PROGRESS', '일괄 승인을 처리하고 있어요. 잠시 뒤 다시 시도해 주세요.');

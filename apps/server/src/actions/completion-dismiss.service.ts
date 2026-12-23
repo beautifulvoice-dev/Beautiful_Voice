@@ -163,7 +163,7 @@ function readDismissedCursor(raw: string | string[] | undefined) {
   if (!cursor) return null;
   const at = typeof cursor.v === 'string' && /^dismissed\|(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z)$/.exec(cursor.v)?.[1];
   if (at && UUID.test(cursor.id) && cursor.id.length === 36 && Number.isFinite(Date.parse(at.slice(0, -4) + 'Z'))) return { at, id: cursor.id };
-  throw new ApiError(400, 'INVALID_CURSOR', 'cursor is invalid');
+  throw new ApiError(400, 'INVALID_CURSOR', '다음 목록을 찾지 못했어요. 목록을 새로 불러와 주세요.');
 }
 
 /** home: 치우기·실행 취소는 홈 카드도 받는다(A7). 보류 목록·다시 열기는 완료 카드만. */

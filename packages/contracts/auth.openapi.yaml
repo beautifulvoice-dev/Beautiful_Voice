@@ -68,7 +68,7 @@ paths:
         '204': {description: Consent recorded or previously accepted}
         '401': {$ref: '#/components/responses/NegotiatedError'}
         '403': {$ref: '#/components/responses/NegotiatedError'}
-        '409': {$ref: '#/components/responses/NegotiatedError'}
+        '409': {$ref: '#/components/responses/NegotiatedError'} # OWNER_CONSENT_CHANGED (the displayed version is no longer current)
         '503': {$ref: '#/components/responses/NegotiatedError'}
   /api/auth/logout:
     post:
@@ -231,8 +231,8 @@ paths:
                   data: {type: object, required: [shop], properties: {shop: {$ref: '#/components/schemas/Shop'}}}
                   error: {type: 'null'}
         '401': {$ref: '#/components/responses/NegotiatedError'}
-        '403': {$ref: '#/components/responses/NegotiatedError'}
-        '404': {$ref: '#/components/responses/NegotiatedError'}
+        '403': {$ref: '#/components/responses/NegotiatedError'} # OWNER_CONSENT_REQUIRED (record consent first)
+        '404': {$ref: '#/components/responses/NegotiatedError'} # SHOP_NOT_FOUND
         '503': {$ref: '#/components/responses/NegotiatedError'}
 components:
   securitySchemes:

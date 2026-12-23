@@ -7,6 +7,7 @@ const { NestFactory } = require('@nestjs/core');
 const { AppModule } = require('../dist/app.module.js');
 const { ApiError } = require('../dist/common/api-error.js');
 const { ApiExceptionFilter } = require('../dist/common/api-exception.filter.js');
+const { useImportBodyLimit } = require('../dist/common/import-body-limit.js');
 const { parseIdempotencyKey, requestFingerprint } = require('../dist/common/idempotency.js');
 const {
   DEFAULT_LIMIT, MAX_LIMIT, parseLimit, encodeCursor, decodeCursor, toPage,
@@ -99,6 +100,47 @@ test('AppModule: 앱 연결 코드 로그인 두 주소는 깨진 JSON·너무 �
   });
 });
 
+// 새 쓰기 주소를 만들고 api-exception.filter.ts 목록에 빠뜨리면 여기서 걸린다.
+test('AppModule: 계약의 모든 쓰기 주소는 공통 응답 Accept로 보낸 깨진 JSON에 {success, data, error}와 한국어 문구로 답한다', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const contracts = path.join(__dirname, '../../../packages/contracts');
+  const yaml = require('node:module').createRequire(path.join(contracts, 'package.json'))('js-yaml');
+  const writes = fs.readdirSync(contracts).filter((file) => file.endsWith('.openapi.yaml')).flatMap((file) =>
+    Object.entries(yaml.load(fs.readFileSync(path.join(contracts, file), 'utf8')).paths).flatMap(([route, item]) =>
+      ['post', 'put', 'patch'].filter((method) => item[method]).map((method) => [method.toUpperCase(), route.replace(/\{\w+\}/g, 'x1')])));
+  assert.ok(writes.length > 30);
+  const app = await NestFactory.create(AppModule, { logger: false });
+  useImportBodyLimit(app); // main.ts와 같게
+  try {
+    await app.listen(0, '127.0.0.1');
+    const url = await app.getUrl();
+    for (const [method, route] of writes) {
+      const response = await fetch(url + route, {
+        method, body: '{"name": 합성이름',
+        headers: { 'content-type': 'application/json', accept: 'application/vnd.beautifulvoice.envelope+json' },
+      });
+      const body = await response.json();
+      assert.deepEqual([response.status, body.success, body.data, body.error?.code], [400, false, null, 'BAD_REQUEST'], `${method} ${route}`);
+      assert.match(body.error.message, /^요청을 읽을 수 없어요/, `${method} ${route}`);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test('AppModule: 옛 모양의 깨진 JSON·없는 주소도 한국어 안내 문구이고 보낸 내용을 되돌려 보내지 않는다', async () => {
+  await withApp(AppModule, async (url) => {
+    const broken = await fetch(url + '/api/customers', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"name": 합성이름',
+    });
+    assert.deepEqual([broken.status, await broken.json()],
+      [400, { code: 'BAD_REQUEST', message: '요청을 읽을 수 없어요. 입력값이나 형식을 확인해 주세요.', details: {} }]);
+    const missing = await fetch(url + '/api/nope');
+    assert.deepEqual(await missing.json(), { code: 'NOT_FOUND', message: '없는 주소예요. 주소를 확인해 주세요.', details: {} });
+  });
+});
+
 // .cjs에서는 데코레이터 문법을 쓸 수 없어 함수로 직접 적용한다.
 class ThrowingController {
   domain() {
@@ -158,6 +200,7 @@ test('예상 못 한 오류는 500 INTERNAL_ERROR, 내부 메시지를 밖으로
     assert.equal(response.status, 500);
     const body = await response.json();
     assert.equal(body.code, 'INTERNAL_ERROR');
+    assert.match(body.message, /^요청을 처리하지 못했어요/);
     assert.ok(!JSON.stringify(body).includes('010-0000-0000'));
   });
 });

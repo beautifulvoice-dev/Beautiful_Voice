@@ -29,6 +29,14 @@ interface HttpRequest {
 }
 
 const PARSER_REJECTIONS = [400, 413, 415];
+const SERVER_ERROR_MESSAGE = '요청을 처리하지 못했어요. 잠시 뒤 다시 시도해 주세요.';
+
+// 라우팅 전에 난 오류(본문 파서 거절·없는 주소)의 원래 문구는 영어이고 입력 일부가 섞일 수 있어, 고정 안내 문구로 바꾼다.
+function unroutedMessage(status: number): string | null {
+  if (status === 404) return '없는 주소예요. 주소를 확인해 주세요.';
+  if (status === 413) return '요청 내용이 너무 커요.';
+  return PARSER_REJECTIONS.includes(status) ? '요청을 읽을 수 없어요. 입력값이나 형식을 확인해 주세요.' : null;
+}
 
 // 공통 응답(@JsonRepresentation)으로 옮긴 JSON 본문 쓰기 경로. 메서드마다 실제 등록된 경로만 적는다(#169 리뷰).
 // 세션 주소만 받고, 경로 변수는 한 칸만 허용한다(ID 검사는 컨트롤러 몫). 새 리소스를 옮기면 같은 메서드 줄에 경로를 더한다.
@@ -39,16 +47,17 @@ const NEGOTIATED_JSON_INPUTS: readonly { method: string; path: RegExp }[] = [
   { method: 'POST', path: routes('customers', 'customers/same-name-check', `customers/${ID}/notes`, 'appointments', 'appointments/preview-warnings', 'closures', 'menus', 'staff', 'calendar-blocks') },
   // 지갑: 거래 기록·횟수권 발급·차감취소(세션 주소만 있다)
   { method: 'POST', path: /^\/api\/(?:wallet-entries(?:\/[^/]+\/cancellations)?|passes)\/?$/i },
-  // 완료 카드: 미리 보기·승인·일괄 승인·치우기·실행 취소·다시 열기(세션 주소만 있다)
-  { method: 'POST', path: new RegExp(`^/api/actions/(?:resolve-batch|${ID}/(?:preview|resolve|dismiss|undismiss|reopen))/?$`, 'i') },
+  // 홈 카드: 미리 보기·승인·일괄 승인·치우기·실행 취소·다시 열기·수락(미리 보기)·손님 잇기·답장, 자동 반영 되돌리기(세션 주소만 있다)
+  { method: 'POST', path: new RegExp(`^/api/actions/(?:resolve-batch|${ID}/(?:preview|resolve|dismiss|undismiss|reopen|accept|accept/preview|link-customer|reply))/?$`, 'i') },
+  { method: 'POST', path: routes(`undo/${ID}`) },
   // 고객 고치기, 예약 고치기(상태 변경 포함), 메뉴·담당자 고치기, 관리 불가 시간 고치기
   { method: 'PATCH', path: routes(`customers/${ID}`, `appointments/${ID}`, `menus/${ID}`, `staff/${ID}`, `calendar-blocks/${ID}`) },
   // 장부 가져오기·미리 보기(세션 주소만 있다)
   { method: 'POST', path: /^\/api\/customer-imports(?:\/preview)?\/?$/i },
   // 문자 양식 고치기(세션 주소만 있다)
   { method: 'PATCH', path: /^\/api\/sms-templates\/[^/]+\/?$/i },
-  // 로그아웃(웹은 공통 응답으로 부른다)
-  { method: 'POST', path: /^\/api\/auth\/logout\/?$/i },
+  // 로그아웃·동의(웹은 공통 응답으로 부른다)
+  { method: 'POST', path: routes('auth/(?:logout|consent)') },
   // 고객 비활성·수신 거부, 설정 3개(영업시간·매장 안내 정보·예약 규칙)
   { method: 'PUT', path: routes(`customers/${ID}/(?:active|sms-opt-out)`, 'settings/(?:business-hours|shop-info|appointment-rules)') },
   // 앱 수집 올리기(#297, 앱 Bearer만)
@@ -62,6 +71,8 @@ const ENVELOPE_JSON_INPUTS: typeof NEGOTIATED_JSON_INPUTS = [
   { method: 'POST', path: routes(`customers/${ID}/merges`) },
   // 앱 연결 코드 로그인(auth.openapi.yaml): 깨진 JSON·너무 큰 본문도 {success, data, error}.
   { method: 'POST', path: routes('auth/app-pairing-codes', 'auth/app-sessions') },
+  // 장부 사진 읽기(ledger-import.openapi.yaml)
+  { method: 'POST', path: routes('ledger-imports/extract') },
 ];
 
 function matches(inputs: typeof NEGOTIATED_JSON_INPUTS, { method, path }: HttpRequest): boolean {
@@ -76,7 +87,7 @@ export interface ErrorContext {
 
 const CODE_BY_STATUS: Record<number, CommonErrorCode> = {
   400: 'BAD_REQUEST',
-  401: 'UNAUTHORIZED',
+  401: 'UNAUTHENTICATED',
   403: 'FORBIDDEN',
   404: 'NOT_FOUND',
   409: 'CONFLICT',
@@ -89,8 +100,10 @@ export class ApiExceptionFilter implements ExceptionFilter {
 
   catch(exception: unknown, host: ArgumentsHost): void {
     const response = host.switchToHttp().getResponse<HttpResponse>();
-    const { status, body } = this.toErrorResponse(exception);
+    const { status, body: original } = this.toErrorResponse(exception);
     const request = host.switchToHttp().getRequest<HttpRequest>();
+    const message = request.route ? null : unroutedMessage(status);
+    const body = message === null ? original : { ...original, message, details: {} };
     // 본문 파서가 라우팅 전에 거절한 요청(깨진 JSON·너무 큼)은 컨트롤러의 필터를 거치지 않는다.
     // 공통 응답으로 옮긴 쓰기 경로라면 여기서 같은 표현을 고른다.
     if (PARSER_REJECTIONS.includes(status) && !request.route) {
@@ -99,9 +112,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
       if (negotiated) response.vary('Accept');
       if (always || (negotiated && wantsEnvelope(request))) {
         if (negotiated) response.setHeader('Content-Type', ENVELOPE_MEDIA_TYPE);
-        // 깨진 JSON 400은 파서 문구를 담은 HttpException으로 올 수 있어, 안내 문구로 바꾼다.
-        const message = status === 413 ? '요청 내용이 너무 커요.' : '요청을 읽을 수 없어요. 입력값이나 형식을 확인해 주세요.';
-        response.status(status).json(failure({ ...body, message, details: {} }, status));
+        response.status(status).json(failure(body, status));
         return;
       }
     }
@@ -118,13 +129,11 @@ export class ApiExceptionFilter implements ExceptionFilter {
     }
     const parser = parserRejection(exception);
     if (parser !== null) {
-      // 파서 내부 문구(입력 일부가 섞일 수 있음) 대신 고정 안내 문구를 쓴다.
-      const tooLarge = parser === 413;
       return {
         status: parser,
         body: {
-          code: tooLarge ? 'PAYLOAD_TOO_LARGE' : CODE_BY_STATUS[parser] ?? 'BAD_REQUEST',
-          message: tooLarge ? '요청 내용이 너무 커요.' : '요청을 읽을 수 없어요. 입력값이나 형식을 확인해 주세요.',
+          code: parser === 413 ? 'PAYLOAD_TOO_LARGE' : CODE_BY_STATUS[parser] ?? 'BAD_REQUEST',
+          message: unroutedMessage(parser) ?? '요청을 읽을 수 없어요. 입력값이나 형식을 확인해 주세요.',
           details: {},
         },
       };
@@ -138,7 +147,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
     this.logger.error(`Unhandled ${errorCause(exception)}`);
     return {
       status: 500,
-      body: { code: 'INTERNAL_ERROR', message: 'An unexpected error occurred', details: {} },
+      body: { code: 'INTERNAL_ERROR', message: SERVER_ERROR_MESSAGE, details: {} },
     };
   }
 }
@@ -174,7 +183,7 @@ export function failure(error: ErrorResponse<string>, status: number): JsonFailu
   return {
     success: false,
     data: null,
-    error: status < 500 ? error : { code: error.code, message: '요청을 처리하지 못했어요. 잠시 뒤 다시 시도해 주세요.', details: {} },
+    error: status < 500 ? error : { code: error.code, message: SERVER_ERROR_MESSAGE, details: {} },
   };
 }
 

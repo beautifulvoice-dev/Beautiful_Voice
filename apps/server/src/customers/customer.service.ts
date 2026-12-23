@@ -39,13 +39,13 @@ export class CustomerService {
   ): Promise<Page<CustomerListItem>> {
     const limit = parseLimit(query.limit);
     if (query.active !== undefined && query.active !== 'true' && query.active !== 'false') {
-      throw new ApiError(400, 'INVALID_ACTIVE', 'active must be true or false');
+      throw new ApiError(400, 'INVALID_ACTIVE', '고객 목록 필터를 확인해 주세요.');
     }
     const active = query.active === undefined ? null : query.active === 'true';
     const q = typeof query.q === 'string' ? query.q.trim() : '';
     const searching = q !== '';
     const cursor = decodeCursor(query.cursor);
-    const invalidCursor = () => new ApiError(400, 'INVALID_CURSOR', 'cursor is invalid');
+    const invalidCursor = () => new ApiError(400, 'INVALID_CURSOR', '다음 목록을 찾지 못했어요. 목록을 새로 불러와 주세요.');
     if (cursor && (typeof cursor.v !== 'string' || !UUID.test(cursor.id))) throw invalidCursor();
     // 검색 중 커서는 "순위|이름". 검색어 없는 커서는 예전처럼 이름만.
     const after = cursor === null ? null : searching ? /^([1-4])\|([\s\S]*)$/.exec(cursor.v as string) : null;

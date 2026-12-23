@@ -40,7 +40,7 @@ paths:
         '401': { $ref: '#/components/responses/NegotiatedError' }
         '404': { $ref: '#/components/responses/NegotiatedError' }
         '422': { $ref: '#/components/responses/NegotiatedError' }
-        '503': { $ref: '#/components/responses/NegotiatedError' }
+        '503': { $ref: '#/components/responses/NegotiatedError' } # OPS_LOG_UNAVAILABLE
 components:
   schemas:
     TraceEvent:

@@ -5,7 +5,7 @@ export interface HealthResponse {
 // 공통 API 규약 (F-05, 02-architecture §4 "공통 규약"). 모든 오류 응답 본문은 이 형태다.
 export type CommonErrorCode =
   | 'BAD_REQUEST'
-  | 'UNAUTHORIZED'
+  | 'UNAUTHENTICATED'
   | 'FORBIDDEN'
   | 'NOT_FOUND'
   | 'CONFLICT'

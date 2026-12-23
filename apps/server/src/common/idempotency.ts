@@ -11,7 +11,7 @@ const MAX_KEY_LENGTH = 255;
 export function parseIdempotencyKey(raw: string | string[] | undefined): string | null {
   if (raw === undefined) return null;
   if (Array.isArray(raw) || raw.trim() === '' || raw.length > MAX_KEY_LENGTH || !/^[\x21-\x7e]+$/.test(raw)) {
-    throw new ApiError(400, 'INVALID_IDEMPOTENCY_KEY', 'Idempotency-Key must be 1-255 visible ASCII characters');
+    throw new ApiError(400, 'INVALID_IDEMPOTENCY_KEY', '요청 키(Idempotency-Key) 형식이 맞지 않아요.');
   }
   return raw;
 }
@@ -78,7 +78,7 @@ export async function runIdempotent<T>(
     [request.key],
   );
   if (!stored || stored.request_hash !== request.fingerprint) {
-    throw new ApiError(422, 'IDEMPOTENCY_KEY_REUSED', 'This Idempotency-Key was already used for a different request');
+    throw new ApiError(422, 'IDEMPOTENCY_KEY_REUSED', '같은 요청 키로 다른 내용을 보냈어요. 먼저 저장됐는지 확인해 주세요.');
   }
   return { status: stored.response_status, body: stored.response_body, replayed: true };
 }
