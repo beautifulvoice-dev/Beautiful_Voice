@@ -157,7 +157,7 @@ describe('planRoute — 설계 6절 표', () => {
     const many = planRoute(base({ appointments, actions: [action({ kind: 'booking_cancel' })] })).ops[0];
     assert.deepEqual(many?.op === 'create_cancel' && [many.target, many.candidates.map((c) => c.id)], [null, ['ap-1', 'ap-2']]);
     const change = action({ kind: 'booking_change', date: '2026-12-24', time: '15:00' });
-    const inquiry = [{ op: 'create_inquiry', actionKey: 'a1', summary: '문자로 예약 요청', nameHint: null, askedStartAt: at('2026-12-24T15:00') }];
+    const inquiry = [{ op: 'create_inquiry', actionKey: 'a1', summary: '문자로 예약 요청', nameHint: null, askedStartAt: at('2026-12-24T15:00'), request: 'change' }];
     assert.deepEqual(planRoute(base({ actions: [change] })).ops, inquiry);
     assert.deepEqual(planRoute(base({ knownCustomer: false, actions: [change] })).ops, inquiry);
     // 옮길 후보 시각이 여럿이어도 대상이 같으면 한 장, 대상이 다르면 대상마다 한 장.
@@ -179,6 +179,25 @@ describe('planRoute — 설계 6절 표', () => {
     const openCards = [{ id: 'inq-1', kind: 'inquiry' as const, startAt: null }];
     assert.deepEqual(opsOf(base({ openCards, actions: [action({ date: '2026-12-19', time: '14:00' })] })), ['create_registration', 'supersede_inquiry']);
     assert.deepEqual(planRoute(base({ openCards, actions: [action({ kind: 'inquiry' })] })).ops, [{ op: 'add_reference', cardId: 'inq-1', note: 'same' }]);
+  });
+
+  it('대상 없는 변경인데 서버와 모델이 시각을 다르게 읽으면 물어본 시각을 비운다', () => {
+    const change = action({ kind: 'booking_change', whenText: '다음주 화요일 오후 3시', date: '2026-12-29', time: '15:00' });
+    assert.notEqual(readCardWhen(change, base({})).timeCheck, null);
+    const [op] = planRoute(base({ actions: [change] })).ops;
+    assert.deepEqual(op?.op === 'create_inquiry' && [op.askedStartAt, op.request], [null, 'change']);
+  });
+
+  it('대상을 못 찾은 변경·취소 문의는 다른 새 예약으로 끝나지 않는다. 변경은 그 문의를 이어받은 예약만 끝낸다(D-88)', () => {
+    const waiting = (request?: 'change' | 'cancel') => [{ id: 'inq-1', kind: 'inquiry' as const, startAt: null, request }];
+    const booking = action({ date: '2026-12-19', time: '14:00' });
+    const takeover = { ...booking, refersTo: 'c1', refersToId: { kind: 'card' as const, id: 'inq-1' } };
+    const superseded = (request: 'change' | 'cancel' | undefined, next: ResolvedAction) => opsOf(base({ openCards: waiting(request), actions: [next] })).includes('supersede_inquiry');
+    assert.deepEqual([superseded('change', booking), superseded('cancel', booking), superseded(undefined, booking)], [false, false, true]);
+    assert.deepEqual([superseded('change', takeover), superseded('cancel', takeover), superseded(undefined, takeover)], [true, false, true]);
+    // 질문 문의가 함께 있으면 그것만 끝낸다.
+    const both = [...waiting('cancel'), { id: 'inq-2', kind: 'inquiry' as const, startAt: null }];
+    assert.deepEqual(planRoute(base({ openCards: both, actions: [booking] })).ops.flatMap((op) => op.op === 'supersede_inquiry' ? [op.cardId] : []), ['inq-2']);
   });
 
   it('원장 제안(proposed)은 카드 없이 맥락, 손님 거절(declined)은 대기 카드에 참조만', () => {

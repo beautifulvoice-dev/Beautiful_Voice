@@ -109,6 +109,21 @@ describe('카드 쓰기 — 설계 6절', () => {
     assert.deepEqual([result.outcome, result.card_kind], ['superseded', 'inquiry'], '대체도 결과로 남는다(분모 밖)');
   });
 
+  it('대상 없는 변경 문의는 표시를 저장하고, 같은 손님의 다른 새 예약이 와도 남는다(D-88)', async () => {
+    await contact(STRANGER, '예약을 24일 3시로 옮겨 주세요', new Date(NOW.getTime() - 600_000));
+    await run([action({ kind: 'booking_change', whenText: '24일 오후 3시', date: '2026-12-24', time: '15:00', summary: '24일 3시로 변경 요청' })]);
+    const [asked] = await cards();
+    assert.deepEqual([asked.kind, asked.payload.request, asked.payload.askedStartAt], ['inquiry', 'change', '2026-12-24T06:00:00.000Z']);
+    await contact(STRANGER, '친구도 토요일 2시 수분 예약할게요');
+    await run((request) => {
+      assert.equal(request.openItemMap.c1, asked.id, '대기 문의를 보고 판정한다');
+      return [action({ whenText: '토요일 2시', date: '2026-12-19', time: '14:00', menuHint: '수분' })];
+    });
+    assert.deepEqual((await cards()).map((c) => [c.kind, c.status]).sort(), [['booking_registration', 'pending'], ['inquiry', 'pending']]);
+    const shown = (await db.withShop(shop, (client) => listHomeCards(client, shop, null, 10))).find((c) => c.id === asked.id);
+    assert.equal('request' in shown, false, '표시는 응답에 나가지 않는다');
+  });
+
   it('b1 예정 예약 취소 → 그 예약을 대상으로 취소 카드(target_appointment_id·본 버전)', async () => {
     const appointmentId = randomUUID();
     await admin.query(`INSERT INTO crm.appointment (id, shop_id, customer_id, start_at, duration_min, created_source)

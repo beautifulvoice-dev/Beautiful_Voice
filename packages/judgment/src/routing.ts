@@ -12,7 +12,11 @@ export interface RouteCard {
   id: string;
   kind: 'booking_registration' | 'inquiry' | 'booking_change' | 'booking_cancel';
   startAt: Date | null;
+  /** 대상 예약을 못 찾은 변경·취소 요청을 담은 문의 카드인가. 질문 문의와 다른 카드는 없음(D-88 예외). */
+  request?: InquiryRequest | null;
 }
+
+export type InquiryRequest = 'change' | 'cancel';
 
 export interface RouteAppointment {
   id: string;
@@ -56,7 +60,7 @@ export type CardOp =
   | ({ op: 'create_registration'; actionKey: string; summary: string; nameHint: string | null; durationMin: number | null } & CardWhen & CardMenu)
   | ({ op: 'update_registration'; cardId: string; summary: string; durationMin: number | null } & CardWhen & CardMenu)
   | { op: 'add_reference'; cardId: string; note: 'same' | 'declined' | 'cancel_requested' }
-  | { op: 'create_inquiry'; actionKey: string; summary: string; nameHint: string | null; askedStartAt: Date | null }
+  | { op: 'create_inquiry'; actionKey: string; summary: string; nameHint: string | null; askedStartAt: Date | null; request?: InquiryRequest }
   | ({ op: 'create_change'; actionKey: string; summary: string; target: RouteAppointment | null; candidates: RouteAppointment[]; durationMin: number | null } & CardWhen & CardMenu)
   | { op: 'create_cancel'; actionKey: string; summary: string; target: RouteAppointment | null; candidates: RouteAppointment[] }
   | { op: 'supersede_inquiry'; cardId: string };
@@ -117,7 +121,9 @@ export function planRoute(input: RouteInput): RoutePlan {
         else ops.push({ op: 'update_registration', cardId: card.id, summary: action.summary, durationMin: action.durationMin, ...when, ...menu });
         continue;
       }
-      if (card?.kind === 'inquiry') ops.push({ op: 'supersede_inquiry', cardId: card.id });
+      // 새 예약은 이어받은 문의를 끝내지만, 취소 요청은 따로 처리할 일이라 남긴다(D-88).
+      // ASSUMPTION: 모델이 그 문의 카드를 가리키면(refersTo) 그 연락을 이어받은 것으로 본다.
+      if (card?.kind === 'inquiry' && card.request !== 'cancel') ops.push({ op: 'supersede_inquiry', cardId: card.id });
       const appointment = appointmentOf(action);
       if (appointment) {
         // 예정 예약을 가리키며 "예약할게요"는 그 예약 확인이다. 시각이 다를 때만 변경 카드.
@@ -157,7 +163,10 @@ export function planRoute(input: RouteInput): RoutePlan {
         const lost = JSON.stringify([action.kind, action.nameHint, hintOf(action)]);
         if (lostTargets.has(lost)) continue;
         lostTargets.add(lost);
-        ops.push({ op: 'create_inquiry', actionKey: action.key, summary: action.summary, nameHint: action.nameHint, askedStartAt: action.kind === 'booking_change' ? askedAt(when) : null });
+        // 서버와 모델이 시각을 다르게 읽었으면(timeCheck) 비워 둔다 — 모델 시각이 [가능] 답장 초안에 그대로 들어가지 않게. 원장이 원문을 보고 고른다.
+        const change = action.kind === 'booking_change';
+        ops.push({ op: 'create_inquiry', actionKey: action.key, summary: action.summary, nameHint: action.nameHint,
+          askedStartAt: change ? when.startAt : null, request: change ? 'change' : 'cancel' });
       }
       continue;
     }
@@ -166,9 +175,10 @@ export function planRoute(input: RouteInput): RoutePlan {
   }
   if (negotiating !== null && ops.length === 0) inquire(negotiating.action, negotiating.card, negotiating.askedStartAt);
 
-  // 같은 손님 문의 뒤 예약 카드가 생기면 문의는 대체됨(K-R4).
+  // 같은 손님 문의 뒤 예약 카드가 생기면 문의는 대체됨(K-R4). 대상을 못 찾은 변경·취소 요청은 다른 새 예약으로 끝나지 않는다(D-88 예외).
   if (ops.some((op) => op.op === 'create_registration')) {
     for (const inquiry of pending('inquiry')) {
+      if (inquiry.request) continue;
       if (!ops.some((op) => op.op === 'supersede_inquiry' && op.cardId === inquiry.id)) ops.push({ op: 'supersede_inquiry', cardId: inquiry.id });
     }
   }
