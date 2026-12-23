@@ -61,15 +61,13 @@ export function recordingReaderFromEnv(env: NodeJS.ProcessEnv = process.env): Re
   return bucket ? new S3RecordingReader(bucket, env.AWS_REGION?.trim() || 'ap-northeast-2') : null;
 }
 
-const FORMATS: Record<string, string> = {
-  'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/wave': 'wav',
-  'audio/mp4': 'm4a', 'audio/m4a': 'm4a', 'audio/x-m4a': 'm4a', 'audio/aac': 'aac', 'audio/ogg': 'ogg',
-  'audio/flac': 'flac', 'audio/webm': 'webm', 'audio/amr': 'amr', 'audio/3gpp': '3gp',
-};
-/** 저장소의 MIME → input_audio.format. 모르는 것은 하위 형식 이름 그대로, 아예 없으면 m4a(안드로이드 통화 녹음 기본). */
-export function audioFormat(mimeType: string | null): string {
-  const mime = mimeType?.split(';')[0]?.trim().toLowerCase() ?? '';
-  return FORMATS[mime] ?? (mime.startsWith('audio/') ? mime.slice(6) : 'm4a');
+const WAV = new Set(['audio/wav', 'audio/x-wav', 'audio/wave']);
+/**
+ * input_audio.format은 규격상 wav·mp3뿐이다. 다른 이름(m4a·mp4·aac)을 보내면 공급자가 422로 거절해 매장 폰 통화가 모두 실패했다(12/23 dev).
+ * 모델은 이름이 아니라 파일 내용으로 형식을 알아낸다 — m4a 녹음을 mp3로 적어 보내도 그대로 받아쓴다(12/23 dev 실측). 그래서 wav가 아니면 mp3로 적는다.
+ */
+export function audioFormat(mimeType: string | null): 'wav' | 'mp3' {
+  return WAV.has(mimeType?.split(';')[0]?.trim().toLowerCase() ?? '') ? 'wav' : 'mp3';
 }
 
 export class ChatTranscriber implements Transcriber {
