@@ -159,6 +159,45 @@ paths:
         '401': {$ref: '#/components/responses/EnvelopeError'}
         '403': {$ref: '#/components/responses/EnvelopeError'}
         '503': {$ref: '#/components/responses/EnvelopeError'}
+  /api/auth/app-devices:
+    get:
+      summary: List phones connected to the shop now (web only)
+      description: |
+        Web cookie only. An app Bearer request gets 403 FORBIDDEN. Consent is not required, like making a pairing code (D-131).
+        Only devices whose app session is alive: signed-out or expired phones are left out. Newest connection first, at most 20.
+        The web compares connectedAt with the time its pairing code was made to tell that the code was used.
+        Success and failure are always {success, data, error}.
+      security: [{ownerSession: []}]
+      responses:
+        '200':
+          description: Connected phones. Empty when none is connected.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data, error]
+                properties:
+                  success: {const: true}
+                  data:
+                    type: object
+                    required: [appDevices]
+                    properties:
+                      appDevices:
+                        type: array
+                        maxItems: 20
+                        items:
+                          type: object
+                          required: [id, appVersion, connectedAt, lastSeenAt, lastContactReceivedAt]
+                          properties:
+                            id: {type: string, format: uuid}
+                            appVersion: {type: string}
+                            connectedAt: {type: string, format: date-time, description: When the current app session was opened. Pairing again renews it.}
+                            lastSeenAt: {type: string, format: date-time, description: Last heartbeat or request from the phone}
+                            lastContactReceivedAt: {type: [string, 'null'], format: date-time, description: When the server last received a contact through the current connection}
+                  error: {type: 'null'}
+        '401': {$ref: '#/components/responses/EnvelopeError'}
+        '403': {$ref: '#/components/responses/EnvelopeError'}
+        '503': {$ref: '#/components/responses/EnvelopeError'}
   /api/auth/app-sessions:
     post:
       summary: Exchange a pairing code for an app session token (before login, no Bearer, design 35)

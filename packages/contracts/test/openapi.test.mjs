@@ -739,6 +739,10 @@ test('앱 연결 코드 로그인(설계 35): 코드는 웹 쿠키만, 세션 �
   const pair = auth.paths['/api/auth/app-pairing-codes'].post;
   assert.deepEqual(pair.security, [{ ownerSession: [] }]);
   assert.deepEqual(pair.responses['201'].content['application/json'].schema.properties.data.properties.appPairingCode.required, ['code', 'expiresAt']);
+  const devices = auth.paths['/api/auth/app-devices'].get;
+  assert.deepEqual(devices.security, [{ ownerSession: [] }]);
+  assert.deepEqual(devices.responses['200'].content['application/json'].schema.properties.data.properties.appDevices.items.required,
+    ['id', 'appVersion', 'connectedAt', 'lastSeenAt', 'lastContactReceivedAt']);
   const session = auth.paths['/api/auth/app-sessions'].post;
   assert.deepEqual(session.security, [{}]);
   const body = session.requestBody.content['application/json'].schema;
