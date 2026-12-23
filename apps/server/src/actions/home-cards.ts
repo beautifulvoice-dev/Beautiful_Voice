@@ -34,6 +34,8 @@ export interface NewHomeCard {
   /** 카드를 만든 받은 연락. 원장 명령으로 만든 카드는 없다. */
   contactId: string | null;
   payload: HomeCardPayload;
+  /** 서버가 연락을 받은 때. "받은 뒤 48시간" 만료를 센다. 없으면 payload.receivedAt(연락이 온 때)부터. */
+  serverReceivedAt?: Date;
   /** 한 연락에서 카드가 여럿일 때(시각 후보마다, K-R1) 판정 항목 key. 같은 연락·같은 key의 대기 카드는 한 장. */
   actionKey?: string | null;
 }
@@ -68,7 +70,7 @@ export async function createHomeCard(client: PoolClient, shopId: string, input: 
     ON CONFLICT (shop_id, contact_id, (coalesce(payload->>'actionKey', ''))) WHERE contact_id IS NOT NULL AND status = 'pending'
     DO NOTHING
     RETURNING id`,
-  [shopId, customerId, payload.kind, input.contactId, payload, expiresAt(payload)]);
+  [shopId, customerId, payload.kind, input.contactId, payload, expiresAt(payload, input.serverReceivedAt)]);
   if (inserted) return { id: inserted.id, created: true };
   const { rows: [existing] } = await client.query<{ id: string }>(
     `SELECT id FROM crm.action_cards WHERE shop_id = $1 AND contact_id = $2 AND status = 'pending'
@@ -78,9 +80,10 @@ export async function createHomeCard(client: PoolClient, shopId: string, input: 
 
 /**
  * 만료(M5-R5): 예약 카드는 제안 시각, 날짜 후보가 둘이면 늦은 쪽(D-157), 시각이 없으면 받은 뒤 48시간. 문의 카드는 받은 뒤 48시간.
+ * "받은 뒤"는 서버가 받은 때다 — 밀린 연락을 온 때(payload.receivedAt)부터 세면 카드가 생기자마자 만료된다.
  */
-export function expiresAt(payload: HomeCardPayload): string {
-  const received = Date.parse(payload.receivedAt);
+export function expiresAt(payload: HomeCardPayload, serverReceivedAt = new Date(payload.receivedAt)): string {
+  const received = serverReceivedAt.getTime();
   if (payload.kind === 'inquiry' || payload.pastVisit) return new Date(received + INQUIRY_TTL_MS).toISOString();
   const candidates = payload.timeCheck
     ? [payload.timeCheck.ruleStartAt, payload.timeCheck.modelStartAt].filter((v): v is string => v !== null)

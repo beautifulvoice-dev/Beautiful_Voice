@@ -55,13 +55,14 @@ export const writeCards: RouteJudged = async (client, shopId, judged) => {
     dismissedStarts: dismissed.map((d) => new Date(d.start_at)), appointments, menus,
     onCall: judged.contact.channel === 'call', contactText: judged.contactText ?? null,
   });
-  const receivedAt = who.received_at.toISOString();
+  // 화면의 "… 받음"은 연락이 온 때, 만료는 서버가 받은 때부터.
+  const times = { receivedAt: judged.contact.occurredAt.toISOString(), serverReceivedAt: who.received_at };
   const ops = await autoApply(client, shopId, judged, plan.ops, phone) ? plan.ops.filter((op) => op.op !== 'create_registration') : plan.ops;
-  for (const op of ops) await apply(client, shopId, judged, op, { phone, customerId: who.customer_id, receivedAt });
+  for (const op of ops) await apply(client, shopId, judged, op, { phone, customerId: who.customer_id, ...times });
   return { status: plan.status, filterReason: plan.filterReason };
 };
 
-interface Party { phone: string | null; customerId: string | null; receivedAt: string }
+interface Party { phone: string | null; customerId: string | null; receivedAt: string; serverReceivedAt: Date }
 
 /**
  * "다녀간 예약"(AC-AGT-23, DEC-217): 통화에서 합의한 시각이 판정하는 지금 이미 지났다(녹음이 늦게 올라옴).
@@ -137,13 +138,14 @@ async function apply(client: PoolClient, shopId: string, judged: JudgedContact, 
         ? { kind: 'inquiry', ...common, askedStartAt: iso(op.askedStartAt) }
         : { kind: 'booking_registration', ...common, durationMin: op.durationMin, ...whenOf(op), ...op.menuId === null && op.menuText === null && !op.consult ? noMenu : menuOf(op),
           ...pastVisitOf(judged, op) };
-      const card = await createHomeCard(client, shopId, { contactId, actionKey: op.actionKey, payload });
+      const card = await createHomeCard(client, shopId, { contactId, actionKey: op.actionKey, payload, serverReceivedAt: party.serverReceivedAt });
       if (card.created) await log(client, shopId, judged, { eventType: 'card.created', resultCode: 'created' }, card.id);
       return;
     }
     case 'update_registration': {
-      const { rows: [card] } = await client.query<{ payload: HomeCardPayload }>(
-        'SELECT payload FROM crm.action_cards WHERE shop_id = $1 AND id = $2', [shopId, op.cardId]);
+      const { rows: [card] } = await client.query<{ payload: HomeCardPayload; received_at: Date | null }>(`
+        SELECT a.payload, c.received_at FROM crm.action_cards a LEFT JOIN crm.inbound_contact c ON c.shop_id = a.shop_id AND c.id = a.contact_id
+         WHERE a.shop_id = $1 AND a.id = $2`, [shopId, op.cardId]);
       // AC-AGT-21: 메뉴를 말하지 않은 연락은 앞 메뉴·길이를 남긴다. 메뉴를 다시 말하면(상담 포함) 길이도 그 연락 값 → 없으면 메뉴 기본(C-R2).
       const menuSaid = op.menuText !== null || op.consult === true;
       const merged = readPayload({ ...card!.payload, summary: op.summary,
@@ -153,7 +155,7 @@ async function apply(client: PoolClient, shopId: string, judged: JudgedContact, 
       await client.query(`
         UPDATE crm.action_cards SET payload = $3, expires_at = $4, contact_ids = CASE WHEN $5 = ANY(contact_ids) THEN contact_ids ELSE contact_ids || $5::uuid END
          WHERE shop_id = $1 AND id = $2 AND status = 'pending'`,
-      [shopId, op.cardId, actionKey === undefined ? merged : { ...merged, actionKey }, expiresAt(merged), contactId]);
+      [shopId, op.cardId, actionKey === undefined ? merged : { ...merged, actionKey }, expiresAt(merged, card!.received_at ?? undefined), contactId]);
       return;
     }
     case 'add_reference':
