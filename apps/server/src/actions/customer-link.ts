@@ -2,8 +2,8 @@
 // - existing: 예약에 그 고객을 잇는다. 예약 수정(PATCH customerId)과 같은 도메인 함수라 번호가 있으면 사전 안내가 잡힌다(전날 20:00, D-39).
 //   확정 문자는 없다(결정 2-3 — 본문에 sendConfirmation을 넣지 않는다). 고객을 이으면 059 트리거가 guest_name을 비운다.
 // - create: 손 입력 고객 등록과 같은 검사(CustomerService.create)로 만든 뒤 잇는다.
-// - later: 카드만 닫는다. 예약은 이름만 가진 채 남는다.
-// 카드는 resolved로 닫는다. ASSUMPTION: 손님 묻기 카드 결과는 수락률 숫자(M12)에 넣지 않는다(예약 카드가 아니다).
+// - later: 아무것도 바꾸지 않는다. 카드는 대기로 남아 이어서 답할 수 있다 — 닫으면 그 예약에 고객을 이을 길이 없어진다.
+// 고객을 이으면 카드를 resolved로 닫는다. ASSUMPTION: 손님 묻기 카드 결과는 수락률 숫자(M12)에 넣지 않는다(예약 카드가 아니다).
 import type { LinkCustomerRequest, LinkCustomerResult } from '@bv/contracts';
 import type { PoolClient } from 'pg';
 import { versionConflict, type AppointmentM1Service } from '../appointments-m1/appointment-m1.service';
@@ -37,18 +37,14 @@ async function answer(
     SELECT version, customer_id, status FROM crm.appointment WHERE shop_id = $1 AND id = $2 FOR UPDATE`, [shopId, card.appointment_id]);
   if (!appointment || appointment.customer_id !== null || appointment.status !== 'scheduled') throw transition('TARGET_CHANGED');
 
-  let customerId: string | null = null;
-  let appointmentVersion = appointment.version;
-  if (body.choice.kind !== 'later') {
-    customerId = body.choice.kind === 'existing' ? body.choice.customerId
-      : (await customers.create(client, shopId, { name: body.choice.name, phone: body.choice.phone }, source)).id;
-    const saved = await appointments.update(client, shopId, card.appointment_id, { version: appointment.version, customerId });
-    appointmentVersion = saved.version;
-  }
+  if (body.choice.kind === 'later') return { outcome: 'later', customerId: null, appointmentId: card.appointment_id, appointmentVersion: appointment.version };
+  const customerId = body.choice.kind === 'existing' ? body.choice.customerId
+    : (await customers.create(client, shopId, { name: body.choice.name, phone: body.choice.phone }, source)).id;
+  const saved = await appointments.update(client, shopId, card.appointment_id, { version: appointment.version, customerId });
   await client.query(`
     UPDATE crm.action_cards SET status = 'resolved', resolved_at = clock_timestamp()
      WHERE shop_id = $1 AND id = $2 AND status = 'pending'`, [shopId, cardId]);
-  return { outcome: customerId === null ? 'later' : 'linked', customerId, appointmentId: card.appointment_id, appointmentVersion };
+  return { outcome: 'linked', customerId, appointmentId: card.appointment_id, appointmentVersion: saved.version };
 }
 
 function readBody(input: unknown): LinkCustomerRequest {

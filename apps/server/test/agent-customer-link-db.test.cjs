@@ -76,13 +76,16 @@ describe('손님 묻기 카드', () => {
     assert.equal((await appt(card.appointmentId)).customer_id, result.customerId);
   });
 
-  it('나중에: 카드만 닫고 예약은 이름만 가진 채 남는다. 모르는 선택은 422', async () => {
+  it('나중에: 예약과 카드가 그대로 남고, 같은 카드로 이어서 고객을 연결한다. 모르는 선택은 422', async () => {
     const card = await confirmed(5, '합성구름');
     await assert.rejects(link(card.id, { cardVersion: card.cardVersion, choice: { kind: 'maybe' } }), (e) => e.status === 422);
     const result = await link(card.id, { cardVersion: card.cardVersion, choice: { kind: 'later' } });
     assert.deepEqual([result.outcome, result.customerId], ['later', null]);
-    assert.equal((await appt(card.appointmentId)).guest_name, '합성구름');
-    const { rows: [k] } = await admin.query('SELECT status FROM crm.action_cards WHERE id = $1', [card.id]);
-    assert.equal(k.status, 'resolved');
+    assert.deepEqual(await appt(card.appointmentId), { customer_id: null, guest_name: '합성구름', version: result.appointmentVersion });
+    assert.deepEqual((await list()).find((c) => c.id === card.id), card);
+    const linked = await link(card.id, { cardVersion: card.cardVersion, choice: { kind: 'existing', customerId: known } });
+    assert.equal(linked.outcome, 'linked');
+    assert.equal((await appt(card.appointmentId)).customer_id, known);
+    assert.equal((await list()).some((c) => c.id === card.id), false);
   });
 });

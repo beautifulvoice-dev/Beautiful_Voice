@@ -162,7 +162,7 @@ paths:
       summary: 손님 묻기 카드 답 — 기존 고객 잇기 · 새 고객 등록 후 잇기 · 나중에(#297 나5, AC-NAV-11)
       description: |
         예약에 고객을 잇는 것은 예약 수정(PATCH customerId)과 같은 도메인 함수입니다. 고객에 번호가 있으면 전날 20:00 사전 안내가 잡히고 확정 문자는 없습니다(결정 2-3).
-        new 고객은 손 입력 고객 등록과 같은 검사입니다(번호 중복 등 422·409 그대로). 나중에는 카드만 닫고 예약은 이름만 가진 채 남습니다.
+        new 고객은 손 입력 고객 등록과 같은 검사입니다(번호 중복 등 422·409 그대로). 나중에는 아무것도 바꾸지 않습니다. 예약은 이름만 가진 채, 카드는 같은 cardVersion의 대기로 남아 이어서 답할 수 있습니다.
         카드가 바뀌었으면 409 VERSION_CONFLICT, 대기가 아니면 409 INVALID_TRANSITION, 예약이 예정 상태가 아니거나 이미 손님이 있으면 409 INVALID_TRANSITION(reason TARGET_CHANGED).
       parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
       requestBody:
