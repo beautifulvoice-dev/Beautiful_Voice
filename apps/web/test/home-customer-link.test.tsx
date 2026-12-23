@@ -69,8 +69,22 @@ describe('홈 손님 확인 카드', () => {
     await act(async () => { window.dispatchEvent(new Event('focus')); });
     expect(screen.queryByRole('complementary', { name: '손님 확인 카드 상세' })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '다시 확인' }));
-    expect(await screen.findByText(/고객 확인 카드를 닫았어요/)).toBeInTheDocument();
+    expect(await screen.findByText(/고객 연결을 나중으로 미뤘어요/)).toBeInTheDocument();
     expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+  });
+
+  it('나중에를 누르면 상세만 닫히고, 목록에 남은 카드로 이어서 고객을 연결한다', async () => {
+    const send = vi.fn<typeof linkCustomer>(async (_id, request) => success(request));
+    const { user } = setup(card, send, true);
+    const panel = await screen.findByRole('complementary', { name: '손님 확인 카드 상세' });
+    await user.click(within(panel).getByRole('button', { name: '나중에' }));
+    expect(await screen.findByText(/손님 확인 카드는 목록에 남아 있어요/)).toBeInTheDocument();
+    expect(screen.queryByRole('complementary', { name: '손님 확인 카드 상세' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /손님 확인.*합성 손님/ }));
+    await user.click(screen.getByRole('radio', { name: /3210/ }));
+    await user.click(screen.getByRole('button', { name: '선택한 고객 연결' }));
+    expect(await screen.findByText('예약에 고객을 연결했어요.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /손님 확인.*합성 손님/ })).not.toBeInTheDocument();
   });
 
   it('신규 등록을 취소하면 후보 선택으로 돌아간다', async () => {

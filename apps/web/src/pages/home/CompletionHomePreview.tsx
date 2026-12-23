@@ -207,8 +207,8 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
       delete rest[entry.id];
       return next ? { ...rest, [entry.id]: next } : rest;
     });
-    const finish = (text: string, alert?: boolean) => {
-      setHidden((ids) => [...ids, entry.id]);
+    const finish = (text: string, { alert, keep }: { alert?: boolean; keep?: boolean } = {}) => {
+      if (!keep) setHidden((ids) => [...ids, entry.id]);
       select((id) => id === entry.id ? undefined : id);
       notify({ text, alert });
       refreshList();
@@ -217,7 +217,8 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
     try {
       const result = await (sendCustomerLink ?? linkCustomer)(entry.id, entry.body, entry.key);
       put();
-      finish(result.outcome === 'later' ? '고객 확인 카드를 닫았어요. 예약은 그대로 남아요.' : '예약에 고객을 연결했어요.');
+      if (result.outcome === 'later') finish('고객 연결을 나중으로 미뤘어요. 손님 확인 카드는 목록에 남아 있어요.', { keep: true });
+      else finish('예약에 고객을 연결했어요.');
     } catch (error) {
       if (error instanceof NetworkError || (error instanceof HttpError && error.status >= 500)) {
         put({ ...entry, sending: false, unknown: true });
@@ -225,7 +226,7 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
       }
       put();
       if (error instanceof HttpError && (error.code === 'INVALID_TRANSITION' || error.status === 404)) {
-        finish('그사이 예약이 바뀌었거나 이미 처리됐어요. 목록을 다시 불러왔어요.', true);
+        finish('그사이 예약이 바뀌었거나 이미 처리됐어요. 목록을 다시 불러왔어요.', { alert: true });
       } else if (error instanceof HttpError && error.code === 'VERSION_CONFLICT') {
         notify({ text: '그사이 카드 내용이 바뀌었어요. 다시 불러올게요.', alert: true });
         refreshList();
