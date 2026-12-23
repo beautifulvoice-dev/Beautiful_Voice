@@ -25,8 +25,8 @@ const DISMISSED_LOOKBACK_DAYS = 14;
 export const writeCards: RouteJudged = async (client, shopId, judged) => {
   // 판정 작업자가 이미 잡았으면 같은 트랜잭션이라 바로 지나간다. 다른 호출부를 위해 남겨 둔다.
   await lockShopWrites(client, shopId);
-  const { rows: [who] } = await client.query<{ phone: string | null; customer_id: string | null; received_at: Date; timezone: string }>(`
-    SELECT c.counterpart_phone AS phone, c.received_at, s.timezone,
+  const { rows: [who] } = await client.query<{ phone: string | null; customer_id: string | null; timezone: string }>(`
+    SELECT c.counterpart_phone AS phone, s.timezone,
            (SELECT u.id FROM crm.customer u WHERE u.shop_id = c.shop_id AND u.phone = c.counterpart_phone AND u.active ORDER BY u.created_at LIMIT 1) AS customer_id
       FROM crm.inbound_contact c JOIN crm.shop s ON s.id = c.shop_id WHERE c.shop_id = $1 AND c.id = $2`, [shopId, judged.contact.id]);
   if (!who) throw new Error('judged contact disappeared');
@@ -55,14 +55,14 @@ export const writeCards: RouteJudged = async (client, shopId, judged) => {
     dismissedStarts: dismissed.map((d) => new Date(d.start_at)), appointments, menus,
     onCall: judged.contact.channel === 'call', contactText: judged.contactText ?? null,
   });
-  // 화면의 "… 받음"은 연락이 온 때, 만료는 서버가 받은 때부터.
-  const times = { receivedAt: judged.contact.occurredAt.toISOString(), serverReceivedAt: who.received_at };
+  // 화면의 "… 받음"은 연락이 온 때. 만료는 서버가 받은 때부터 센다(expiresAt).
+  const receivedAt = judged.contact.occurredAt.toISOString();
   const ops = await autoApply(client, shopId, judged, plan.ops, phone) ? plan.ops.filter((op) => op.op !== 'create_registration') : plan.ops;
-  for (const op of ops) await apply(client, shopId, judged, op, { phone, customerId: who.customer_id, ...times });
+  for (const op of ops) await apply(client, shopId, judged, op, { phone, customerId: who.customer_id, receivedAt });
   return { status: plan.status, filterReason: plan.filterReason };
 };
 
-interface Party { phone: string | null; customerId: string | null; receivedAt: string; serverReceivedAt: Date }
+interface Party { phone: string | null; customerId: string | null; receivedAt: string }
 
 /**
  * "다녀간 예약"(AC-AGT-23, DEC-217): 통화에서 합의한 시각이 판정하는 지금 이미 지났다(녹음이 늦게 올라옴).
@@ -138,7 +138,7 @@ async function apply(client: PoolClient, shopId: string, judged: JudgedContact, 
         ? { kind: 'inquiry', ...common, askedStartAt: iso(op.askedStartAt) }
         : { kind: 'booking_registration', ...common, durationMin: op.durationMin, ...whenOf(op), ...op.menuId === null && op.menuText === null && !op.consult ? noMenu : menuOf(op),
           ...pastVisitOf(judged, op) };
-      const card = await createHomeCard(client, shopId, { contactId, actionKey: op.actionKey, payload, serverReceivedAt: party.serverReceivedAt });
+      const card = await createHomeCard(client, shopId, { contactId, actionKey: op.actionKey, payload });
       if (card.created) await log(client, shopId, judged, { eventType: 'card.created', resultCode: 'created' }, card.id);
       return;
     }

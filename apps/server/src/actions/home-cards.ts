@@ -34,8 +34,6 @@ export interface NewHomeCard {
   /** 카드를 만든 받은 연락. 원장 명령으로 만든 카드는 없다. */
   contactId: string | null;
   payload: HomeCardPayload;
-  /** 서버가 연락을 받은 때. "받은 뒤 48시간" 만료를 센다. 없으면 payload.receivedAt(연락이 온 때)부터. */
-  serverReceivedAt?: Date;
   /** 한 연락에서 카드가 여럿일 때(시각 후보마다, K-R1) 판정 항목 key. 같은 연락·같은 key의 대기 카드는 한 장. */
   actionKey?: string | null;
 }
@@ -64,13 +62,16 @@ export async function createHomeCard(client: PoolClient, shopId: string, input: 
   }
   const customerId = payload.customerPhone === null ? null : (await client.query<{ id: string }>(
     'SELECT id FROM crm.customer WHERE shop_id = $1 AND phone = $2', [shopId, payload.customerPhone])).rows[0]?.id ?? null;
+  // 만료는 서버가 받은 때부터 — 부르는 쪽이 빠뜨리지 않게 여기서 읽는다(문자·통화·네이버 공통). 연락 없는 카드는 payload.receivedAt.
+  const serverReceivedAt = input.contactId === null ? undefined : (await client.query<{ received_at: Date }>(
+    'SELECT received_at FROM crm.inbound_contact WHERE shop_id = $1 AND id = $2', [shopId, input.contactId])).rows[0]?.received_at;
   const { rows: [inserted] } = await client.query<{ id: string }>(`
     INSERT INTO crm.action_cards (shop_id, customer_id, kind, contact_id, payload, expires_at, priority_rank, available_at)
     VALUES ($1, $2, $3, $4, $5, $6, 0, clock_timestamp())
     ON CONFLICT (shop_id, contact_id, (coalesce(payload->>'actionKey', ''))) WHERE contact_id IS NOT NULL AND status = 'pending'
     DO NOTHING
     RETURNING id`,
-  [shopId, customerId, payload.kind, input.contactId, payload, expiresAt(payload, input.serverReceivedAt)]);
+  [shopId, customerId, payload.kind, input.contactId, payload, expiresAt(payload, serverReceivedAt)]);
   if (inserted) return { id: inserted.id, created: true };
   const { rows: [existing] } = await client.query<{ id: string }>(
     `SELECT id FROM crm.action_cards WHERE shop_id = $1 AND contact_id = $2 AND status = 'pending'
