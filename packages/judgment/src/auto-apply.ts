@@ -40,7 +40,7 @@ export const AUTO_APPLY_MAX_CLOCK_SKEW_MS = 2 * 60_000;
 export const AUTO_APPLY_MIN_TRANSCRIPT_CONFIDENCE = 0.9;
 
 export type AutoApplyBlocker =
-  | 'switch_off' | 'not_call' | 'not_single_booking' | 'not_agreed' | 'change_request'
+  | 'switch_off' | 'not_call' | 'not_single_booking' | 'not_agreed'
   | 'time_check' | 'no_start' | 'not_future' | 'menu_check' | 'customer_not_matched' | 'delayed' | 'clock_skew' | 'low_confidence';
 
 export type AutoApplyDecision = { ok: true; registration: Registration } | { ok: false; blockers: AutoApplyBlocker[] };
@@ -55,7 +55,6 @@ export function decideAutoApply(input: AutoApplyInput): AutoApplyDecision {
   if (input.channel !== 'call') blockers.push('not_call');
   if (registration === null) blockers.push('not_single_booking');
   if (input.agreement !== 'agreed') blockers.push('not_agreed');
-  if (registration?.changeRequest) blockers.push('change_request');
   if (registration && registration.timeCheck !== null) blockers.push('time_check');
   if (registration && registration.startAt === null && registration.timeCheck === null) blockers.push('no_start');
   if (registration?.startAt && registration.startAt.getTime() <= input.now.getTime()) blockers.push('not_future');

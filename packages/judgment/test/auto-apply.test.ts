@@ -6,7 +6,7 @@ import type { CardOp } from '../src/routing.ts';
 // 합성. 기준 시각 2026-12-18 10:00 서울.
 const NOW = new Date('2026-12-18T01:00:00Z');
 const reg = (fields: Partial<Extract<CardOp, { op: 'create_registration' }>> = {}): CardOp => ({
-  op: 'create_registration', actionKey: 'a1', summary: '통화로 내일 3시', nameHint: null, durationMin: null, changeRequest: false,
+  op: 'create_registration', actionKey: 'a1', summary: '통화로 내일 3시', nameHint: null, durationMin: null,
   startAt: new Date('2026-12-19T06:00:00Z'), timeCheck: null, menuId: 'm1', menuText: null, menuCheck: false, ...fields,
 });
 const input = (fields: Partial<AutoApplyInput> = {}): AutoApplyInput => ({
@@ -35,7 +35,6 @@ describe('통화 합의 바로 반영 조건 (#297 4절)', () => {
     assert.deepEqual(blockers({ agreement: 'requested' }), ['not_agreed']);
     assert.deepEqual(blockers({ phoneCustomers: 0 }), ['customer_not_matched']);
     assert.deepEqual(blockers({ phoneCustomers: 2 }), ['customer_not_matched']);
-    assert.deepEqual(blockers({ ops: [reg({ changeRequest: true })] }), ['change_request']);
     assert.deepEqual(blockers({ ops: [reg({ startAt: null, timeCheck: { ruleStartAt: null, modelStartAt: null } })] }), ['time_check']);
     assert.deepEqual(blockers({ ops: [reg({ startAt: null })] }), ['no_start']);
     assert.deepEqual(blockers({ ops: [reg({ startAt: new Date('2026-12-18T00:30:00Z') })] }), ['not_future']);
