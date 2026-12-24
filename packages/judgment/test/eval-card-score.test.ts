@@ -22,14 +22,18 @@ describe('카드 기준 채점', () => {
     for (const item of suite.cases) assert.doesNotThrow(() => expectedShapes(item.expect, caseRouteBase(suite, item)), item.id);
   });
 
-  it('예정 예약이 없을 때 변경과 신규는 원본 칸은 다르지만 같은 등록 카드다', () => {
-    const got = result(action({ kind: 'booking_create', date: '2026-12-22', time: '11:30', agreement: 'agreed' }));
-    assert.deepEqual(scoreText(byId('C12').expect, got), ['[0].kind']);
-    assert.deepEqual(score('C12', got), []);
+  it('예정 예약이 없을 때 변경은 문의 카드라, 신규로 내면 카드도 오답이다(D-146)', () => {
+    const got = { date: '2026-12-22', time: '11:30', agreement: 'agreed' as const };
+    assert.deepEqual(score('C12', result(action({ ...got, kind: 'booking_change' }))), []);
+    assert.deepEqual(scoreText(byId('C12').expect, result(action(got))), ['[0].kind']);
+    assert.deepEqual(score('C12', result(action(got))), ['card:create_inquiry']);
   });
 
-  it('시각이 다르면 카드도 오답이다', () => {
-    assert.deepEqual(score('C12', result(action({ date: '2026-12-22', time: '12:30', agreement: 'agreed' }))), ['card:create_registration']);
+  it('대기 등록 카드를 가리키면 변경과 신규는 원본 칸은 달라도 같은 카드고, 시각이 다르면 카드도 오답이다', () => {
+    const got = { kind: 'booking_change' as const, date: '2026-12-22', time: '14:00', refersTo: 'c1' };
+    assert.deepEqual(scoreText(byId('X03').expect, result(action(got))), ['[0].kind']);
+    assert.deepEqual(score('X03', result(action(got))), []);
+    assert.deepEqual(score('X14', result(action({ date: '2026-12-22', time: '12:30' }))), ['card:create_registration']);
   });
 
   it('답변 보류(카드 없음)를 거절로 읽으면 카드에 거절 참조가 붙어 오답이다', () => {

@@ -5,7 +5,7 @@
 // - 카드에 이 연락을 근거로 붙인다(contact_ids, 붙이기만 됨). 붙은 연락은 말소되지 않는다(058).
 import { changeCancelExpiresAt } from '@bv/scheduling/booking-target-card';
 import { decideAutoApply } from '@bv/judgment/auto-apply';
-import { planRoute, type CardMenu, type CardOp, type CardWhen, type RouteAppointment } from '@bv/judgment/routing';
+import { planRoute, type CardMenu, type CardOp, type CardWhen, type InquiryRequest, type RouteAppointment } from '@bv/judgment/routing';
 import type { PoolClient } from 'pg';
 import { type ChangeCancelPayload } from '../actions/change-cancel-cards';
 import { createHomeCard, DEFAULT_DURATION_MIN, expiresAt, readPayload, type HomeCardPayload } from '../actions/home-cards';
@@ -34,8 +34,8 @@ export const writeCards: RouteJudged = async (client, shopId, judged) => {
 
   // 모델에 보여 준 대기 카드를 잠금 안에서 다시 읽는다. 그 사이 치워졌으면 빠진다.
   const cardIds = Object.entries(judged.request.openItemMap).filter(([key]) => key.startsWith('c')).map(([, id]) => id);
-  const { rows: openCards } = await client.query<{ id: string; kind: 'booking_registration' | 'inquiry' | 'booking_change' | 'booking_cancel'; start_at: string | null }>(`
-    SELECT id, kind, coalesce(payload->>'startAt', payload->>'askedStartAt') AS start_at FROM crm.action_cards
+  const { rows: openCards } = await client.query<{ id: string; kind: 'booking_registration' | 'inquiry' | 'booking_change' | 'booking_cancel'; start_at: string | null; request: InquiryRequest | null }>(`
+    SELECT id, kind, coalesce(payload->>'startAt', payload->>'askedStartAt') AS start_at, payload->>'request' AS request FROM crm.action_cards
      WHERE shop_id = $1 AND id = ANY($2::uuid[]) AND status = 'pending' ORDER BY created_at, id FOR UPDATE`, [shopId, cardIds]);
   const { rows: dismissed } = phone === null ? { rows: [] } : await client.query<{ start_at: string }>(`
     SELECT payload->>'startAt' AS start_at FROM crm.action_cards
@@ -51,7 +51,7 @@ export const writeCards: RouteJudged = async (client, shopId, judged) => {
 
   const plan = planRoute({
     timeZone: who.timezone, receivedAt: judged.contact.occurredAt, knownCustomer: who.customer_id !== null, actions: judged.actions,
-    openCards: openCards.map((c) => ({ id: c.id, kind: c.kind, startAt: c.start_at === null ? null : new Date(c.start_at) })),
+    openCards: openCards.map((c) => ({ id: c.id, kind: c.kind, startAt: c.start_at === null ? null : new Date(c.start_at), request: c.request })),
     dismissedStarts: dismissed.map((d) => new Date(d.start_at)), appointments, menus,
     onCall: judged.contact.channel === 'call', contactText: judged.contactText ?? null,
   });
@@ -135,7 +135,7 @@ async function apply(client: PoolClient, shopId: string, judged: JudgedContact, 
     case 'create_inquiry': {
       const common = { summary: op.summary, receivedAt: party.receivedAt, customerName: op.nameHint, customerPhone: party.phone };
       const payload: HomeCardPayload = op.op === 'create_inquiry'
-        ? { kind: 'inquiry', ...common, askedStartAt: iso(op.askedStartAt) }
+        ? { kind: 'inquiry', ...common, askedStartAt: iso(op.askedStartAt), ...op.request && { request: op.request } }
         : { kind: 'booking_registration', ...common, durationMin: op.durationMin, ...whenOf(op), ...op.menuId === null && op.menuText === null && !op.consult ? noMenu : menuOf(op),
           ...pastVisitOf(judged, op) };
       const card = await createHomeCard(client, shopId, { contactId, actionKey: op.actionKey, payload });

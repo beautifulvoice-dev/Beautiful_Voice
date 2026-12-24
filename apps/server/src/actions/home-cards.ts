@@ -28,6 +28,8 @@ export type HomeCardPayload =
   | {
     kind: 'inquiry'; summary: string; receivedAt: string; customerName: string | null; customerPhone: string | null;
     askedStartAt: string | null;
+    /** 대상 예약을 못 찾은 변경·취소 요청(D-88 예외 판정용, 응답에는 안 나감). 질문 문의면 없음. */
+    request?: 'change' | 'cancel';
   };
 
 export interface NewHomeCard {
@@ -234,7 +236,8 @@ export function readPayload(raw: HomeCardPayload): HomeCardPayload {
   const common = { summary: raw.summary.trim(), receivedAt: canon(raw.receivedAt)!, customerName: name, customerPhone: phone };
   if (raw.kind === 'inquiry') {
     if (!isInstantOrNull(raw.askedStartAt)) throw badCard('askedStartAt');
-    return { kind: 'inquiry', ...common, askedStartAt: canon(raw.askedStartAt) };
+    if (raw.request !== undefined && raw.request !== 'change' && raw.request !== 'cancel') throw badCard('request');
+    return { kind: 'inquiry', ...common, askedStartAt: canon(raw.askedStartAt), ...raw.request && { request: raw.request } };
   }
   if (raw.kind !== 'booking_registration') throw badCard('kind');
   if (!isInstantOrNull(raw.startAt)) throw badCard('startAt');
