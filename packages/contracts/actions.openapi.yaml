@@ -1183,7 +1183,7 @@ components:
           properties:
             kind: { type: string, enum: [inquiry] }
             askedStartAt: { type: string, format: date-time, nullable: true, description: 손님이 말한 날짜·시간 }
-            suggestedReply: { type: string, enum: [available, other_time], description: 서버 겹침 판정으로 고른 답장 종류(M5-R10) }
+            suggestedReply: { type: string, enum: [available, other_time], description: '서버 겹침 판정으로 고른 답장 종류(M5-R10). askedStartAt이 null이면(취소·일반 문의) 화면은 이 값을 쓰지 않고 답장을 고르지 않은 채로 시작합니다' }
     CardTarget:
       type: object
       description: 변경·취소할 예약(A6). 목록을 읽을 때의 지금 예약 값이고 version도 지금 버전입니다(표시용 — 수락 판정은 시각·상태로, /accept 설명)

@@ -205,3 +205,19 @@ it('치우기가 실패하면 카드를 되돌리고 알린다. 결과를 모르
   expect(keys[1]).toBe(keys[0]);
   expect(keys[2]).not.toBe(keys[1]);
 });
+
+it('물어본 시각이 없는 문의(취소 등)는 답장을 미리 고르지 않는다 — 고르기 전에는 초안이 없고 복사·문자 앱 열기를 누를 수 없다', async () => {
+  setTestWidth(375);
+  const { cards, user } = setup();
+  await screen.findByRole('button', { name: /고객N/ });
+  const inquiry = cards.pending().find(({ id }) => id.endsWith('205')) as InquiryCard;
+  act(() => cards.upsert({ ...inquiry, summary: '예약을 취소하고 싶어요', askedStartAt: null, suggestedReply: 'other_time' }));
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  const panel = await openInquiry(/고객N/, user);
+  for (const name of ['됩니다', '다른 시간']) expect(within(panel).getByRole('radio', { name })).not.toBeChecked();
+  expect(within(panel).queryByLabelText('답장 미리 보기')).not.toBeInTheDocument();
+  for (const name of ['복사', '문자 앱 열기']) expect(within(panel).getByRole('button', { name })).toBeDisabled();
+  await user.click(within(panel).getByRole('radio', { name: '다른 시간' }));
+  expect(preview(panel)).toHaveTextContent('죄송합니다, 그 시간은 어렵습니다.');
+  for (const name of ['복사', '문자 앱 열기']) expect(within(panel).getByRole('button', { name })).toBeEnabled();
+});

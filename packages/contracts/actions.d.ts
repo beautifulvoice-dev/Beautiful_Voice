@@ -338,6 +338,7 @@ export interface BookingCard extends CardBase {
 export interface InquiryCard extends CardBase {
   kind: 'inquiry';
   askedStartAt: string | null;
+  /** askedStartAt이 null이면 화면은 쓰지 않는다 — 답장을 고르지 않은 채로 시작한다. */
   suggestedReply: 'available' | 'other_time';
 }
 
