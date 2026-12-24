@@ -6,7 +6,7 @@
 import type { JudgmentAction } from '@bv/contracts/judgment';
 import { matchTargetAppointment } from '@bv/scheduling/target-match';
 import type { ResolvedAction } from './text-judgment.ts';
-import { fromLocal, readWhen } from './when.ts';
+import { fromLocal, localParts, readWhen } from './when.ts';
 
 export interface RouteCard {
   id: string;
@@ -100,9 +100,10 @@ export function planRoute(input: RouteInput): RoutePlan {
     }
     if (action.agreement === 'proposed') continue;
     // ASSUMPTION(O4): 손님이 거절하면 대기 카드에 참조만 더한다. 자동으로 닫지 않는다(원장이 치움).
-    // 단, 예정 예약 취소("목요일 거 취소해 주세요")에 모델이 declined를 붙여도 취소 카드는 만든다 — 지시문이 "취소할게요"를
+    // 단, 예약 취소("목요일 거 취소해 주세요")에 모델이 declined를 붙여도 아래에서 카드로 남긴다 — 지시문이 "취소할게요"를
     // declined 예로 들어 모델이 자주 그렇게 낸다. 건너뛰면 원장이 손님의 취소를 못 본다(합성 평가 X20·Y01).
-    if (action.agreement === 'declined' && !(action.kind === 'booking_cancel' && card === null && cancelsAppointment(action))) {
+    // 취소할 예약을 못 찾아도 같다(문의 카드, D-146·M4-R11 — K01·K02). 원장 제안을 거절한 말은 booking_create + declined로 온다.
+    if (action.agreement === 'declined' && !(action.kind === 'booking_cancel' && card === null)) {
       if (card) refer(card.id, 'declined');
       continue;
     }
@@ -153,7 +154,8 @@ export function planRoute(input: RouteInput): RoutePlan {
         continue;
       }
       // 취소인데 대상이 없다: 대기 등록 카드가 하나면 그 카드에 참조, 아니면 문의 카드(D-146).
-      const registrations = pending('booking_registration');
+      // 손님이 말한 날이 그 카드의 날과 다르면 다른 예약 이야기다 — 엉뚱한 카드에 취소 표시를 붙이지 않는다.
+      const registrations = pending('booking_registration').filter((c) => onHintedDay(action, c));
       if (registrations.length === 1) refer(registrations[0]!.id, 'cancel_requested');
       else ops.push({ op: 'create_inquiry', actionKey: action.key, summary: action.summary, nameHint: action.nameHint, askedStartAt: null });
       continue;
@@ -197,9 +199,10 @@ export function planRoute(input: RouteInput): RoutePlan {
       nameHint: action.nameHint, durationMin: action.durationMin, changeRequest, ...when, ...menu });
   }
 
-  /** 대기 카드가 아닌 예정 예약을 짚은 취소인가(b*를 가리키거나, 대상 단서로 예약을 하나 이상 찾음). */
-  function cancelsAppointment(action: ResolvedAction): boolean {
-    return appointmentOf(action) !== null || matchTargetAppointment(input.appointments, hintOf(action), input.receivedAt, input.timeZone).kind !== 'none';
+  /** 취소·변경 단서의 날짜가 카드 날짜와 맞는가. 어느 한쪽 날짜를 모르면 맞는 것으로 본다. */
+  function onHintedDay(action: ResolvedAction, card: RouteCard): boolean {
+    const { date } = hintOf(action);
+    return date === null || card.startAt === null || localParts(card.startAt, input.timeZone).date === date;
   }
 }
 
