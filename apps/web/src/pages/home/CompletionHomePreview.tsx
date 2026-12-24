@@ -25,6 +25,7 @@ import { CancelSmsInspector, CancelSmsRow } from './CancelSmsInspector';
 import { NaverFollowUpInspector, NaverFollowUpRow } from './NaverFollowUpInspector';
 import { CustomerLinkInspector, CustomerLinkRow, linkCustomer, type PendingLink } from './CustomerLinkInspector';
 import { FollowUpInspector } from './FollowUpInspector';
+import { RelayedInquiryInspector } from './RelayedInquiryInspector';
 import { InquiryInspector } from './InquiryInspector';
 import { RecentBookingsBanner } from './RecentBookings';
 import { UnreadContactsBanner } from './UnreadContacts';
@@ -519,6 +520,7 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
               resolve={(key) => cardsApi!.resolveCancelSms(card.id, card.cardVersion, key)} report={report} onDismiss={() => dismissCard(card)} />
             : card.kind === 'follow_up' ? <NaverFollowUpInspector key={`${card.id}:${card.cardVersion}`} card={card}
               confirm={(key) => cardsApi!.confirmNaverFollowUp(card.id, card.cardVersion, key)} report={report} onDismiss={() => dismissCard(card)} />
+            : card.kind === 'inquiry' && card.relayed ? <RelayedInquiryInspector key={`${card.id}:${card.cardVersion}`} card={card} api={cardsApi!} onDismiss={(reason) => dismissCard(card, reason)} />
             : card.kind === 'inquiry' ? <InquiryInspector key={`${card.id}:${card.cardVersion}`} card={card} api={cardsApi!} onOpened={() => completeInquiry(card)} onDismiss={(reason) => dismissCard(card, reason)} />
             : card.kind === 'customer_link' ? <CustomerLinkInspector key={`${card.id}:${card.cardVersion}`} card={card}
               pending={pendingLinks[card.id]}

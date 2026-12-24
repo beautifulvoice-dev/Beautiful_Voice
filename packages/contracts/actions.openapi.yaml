@@ -1220,9 +1220,14 @@ components:
       allOf:
         - { $ref: '#/components/schemas/CardBase' }
         - type: object
-          required: [kind, askedStartAt, suggestedReply]
+          required: [kind, askedStartAt, suggestedReply, relayed]
           properties:
             kind: { type: string, enum: [inquiry] }
+            relayed:
+              type: boolean
+              description: |
+                true이면 "전달받은 문의" — 매장 문자의 대표 발신번호에서 누군가 손님 말을 옮겨 적어 보낸 문자입니다. 보낸 사람은 손님이 아니므로
+                customer는 모두 비어 있고 askedStartAt도 null입니다. 답장·문자 앱 열기를 두지 말고 원문(/evidence)을 보여 주세요. 원장이 손님을 찾아 직접 처리합니다.
             askedStartAt: { type: string, format: date-time, nullable: true, description: 손님이 말한 날짜·시간 }
             suggestedReply: { type: string, enum: [available, other_time], description: 서버 겹침 판정으로 고른 답장 종류(M5-R10) }
     CardTarget:

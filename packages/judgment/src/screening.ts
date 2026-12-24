@@ -28,6 +28,8 @@ export interface ScreeningInput {
   kakaoGroupChat: boolean | null;
   /** 같은 상대에게 우리 시스템이 최근 보낸 문자 본문(crm.sms_messages). 폰에 다시 잡힌 메아리를 알아보는 데 쓴다. */
   recentSystemSmsBodies: readonly string[];
+  /** 상대가 우리 대표 번호다(D-37). 원장이 거기로 보낸 글은 손님 예약의 근거가 아니다. 없으면 false. */
+  relayNumber?: boolean;
   /** 켜진 메뉴 이름(별칭 포함). 메뉴 이름이 나오면 예약 낱말로 센다. */
   menuNames: readonly string[];
 }
@@ -55,7 +57,7 @@ export function screenContact(input: ScreeningInput): ScreeningResult {
   if (input.recentSystemSmsBodies.some((sent) => sameBody(sent, text))) return close('ignored', 'echo');
   if (input.direction === 'outbound') {
     // 원장이 보낸 글은 날짜·시각 근거가 뚜렷할 때만 판정한다(승인 후보 카드, K-R7). 나머지("네~~")는 맥락.
-    return hasScheduleCue(text) ? { action: 'judge', why: 'owner_schedule' } : close('context', 'outbound_context');
+    return !input.relayNumber && hasScheduleCue(text) ? { action: 'judge', why: 'owner_schedule' } : close('context', 'outbound_context');
   }
   if (input.channel === 'kakao' && input.kakaoGroupChat === true) return close('ignored', 'kakao_group');
 

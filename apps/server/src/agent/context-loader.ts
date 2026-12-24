@@ -19,6 +19,8 @@ export interface LoadedContact {
   /** 번호가 있는 상대인지. 번호 없는 통화는 판정만 하고 카드를 만들지 않는다. */
   hasPhone: boolean;
   direction: 'inbound' | 'outbound';
+  /** 대표 번호(D-37)에서 전해 온 문자. 보낸 사람은 손님이 아니다 — 예약 카드를 만들지 않고 "전달받은 문의"로만 남긴다. */
+  relayed: boolean;
   occurredAt: Date;
   judgeAttempts: number;
   /** 이 판정에 든 연락. 묶음이면 말풍선 모두(대표가 처음), 아니면 자기 하나. */
@@ -41,6 +43,9 @@ const OPEN_KINDS: OpenCardKind[] = ['booking_registration', 'inquiry', 'booking_
  */
 const SENSITIVE = /인증\s*번호|인증\s*코드|verification\s*code|OTP|승인\s*\d|\d+원\s*(?:승인|결제|출금|입금)|(?:출금|입금|잔액)\s*[:：]?\s*[\d,]+원|계좌\s*번호/i;
 
+/** 우리 문자가 나가는 대표 번호(D-37, 12/28까지 하나). 발신 설정과 같은 값을 쓴다. 비어 있으면 전달 문자를 가려내지 못한다. */
+export const relayNumberFromEnv = (env: NodeJS.ProcessEnv = process.env): string | null => env.BV_SOLAPI_SENDER?.replace(/\D/g, '') || null;
+
 /** 판정할 연락 한 건의 맥락. 글·받아쓴 글이 없거나(말소·받아쓰기 전) 음성 기록이면 null. */
 export async function loadContext(client: PoolClient, shopId: string, contactId: string): Promise<LoadedContext | null> {
   const { rows: [row] } = await client.query<{
@@ -58,7 +63,9 @@ export async function loadContext(client: PoolClient, shopId: string, contactId:
   const { rows: bubbles } = row.bundle_id !== row.id ? { rows: [{ id: row.id, raw_text: row.raw_text }] } : await client.query<{ id: string; raw_text: string | null }>(`
     SELECT id, raw_text FROM crm.inbound_contact WHERE shop_id = $1 AND bundle_id = $2 AND erased_at IS NULL ORDER BY occurred_at, id`, [shopId, row.id]);
 
-  const phone = row.counterpart_phone && row.counterpart_phone !== '' ? row.counterpart_phone : null;
+  // 대표 번호와 주고받은 문자는 상대를 정하지 않는다 — 전달한 사람의 고객·예약·카드나 다른 손님의 전달 글이 섞이지 않게.
+  const relay = row.channel === 'sms' && row.counterpart_phone !== null && row.counterpart_phone === relayNumberFromEnv();
+  const phone = !relay && row.counterpart_phone && row.counterpart_phone !== '' ? row.counterpart_phone : null;
   // 번호 없는 카카오만 표시 이름으로 같은 대화를 찾는다. 그 밖에 번호가 없으면 같은 상대를 정하지 않는다.
   const kakaoLabel = phone === null && row.channel === 'kakao' ? row.sender_label : null;
   const sameParty = `(($3::text IS NOT NULL AND x.counterpart_phone = $3) OR ($4::text IS NOT NULL AND x.channel = 'kakao' AND x.counterpart_phone IS NULL AND x.sender_label = $4))`;
@@ -114,6 +121,12 @@ export async function loadContext(client: PoolClient, shopId: string, contactId:
        AND m.scheduled_at <= $3 AND m.scheduled_at > $3::timestamptz - interval '${THREAD_HOURS} hours'
      ORDER BY m.scheduled_at DESC LIMIT 12`, [shopId, phone, row.occurred_at]);
 
+  // 매장이 보낸 안내가 대표 번호에서 그대로 돌아온 것은 문의가 아니다. 누구에게 보냈든 최근 보낸 글과 견준다(번호로는 찾을 수 없다).
+  const { rows: relayEchoes } = !relay ? { rows: [] } : await client.query<{ body: string }>(`
+    SELECT DISTINCT rendered_body AS body FROM crm.sms_messages
+     WHERE shop_id = $1 AND rendered_body IS NOT NULL AND status IN ('sending', 'sent', 'unknown')
+       AND scheduled_at <= $2 AND scheduled_at > $2::timestamptz - interval '${THREAD_HOURS} hours'`, [shopId, row.occurred_at]);
+
   const { rows: menus } = await client.query<{ name: string }>(`
     SELECT name FROM (SELECT name, created_at, id, 0 AS alias FROM crm.menu WHERE shop_id = $1 AND active
                       UNION ALL SELECT unnest(aliases), created_at, id, 1 FROM crm.menu WHERE shop_id = $1 AND active) n
@@ -143,12 +156,13 @@ export async function loadContext(client: PoolClient, shopId: string, contactId:
   const channel = row.channel as LoadedContact['channel'];
 
   return {
-    contact: { id: row.id, traceId: row.trace_id, channel, direction: row.direction, occurredAt: row.occurred_at, judgeAttempts: row.judge_attempts, bundleIds: bubbles.map((b) => b.id), hasPhone: phone !== null },
+    contact: { id: row.id, traceId: row.trace_id, channel, direction: row.direction, occurredAt: row.occurred_at, judgeAttempts: row.judge_attempts, bundleIds: bubbles.map((b) => b.id), hasPhone: phone !== null,
+      relayed: relay && row.direction === 'inbound' },
     screening: channel === 'call' ? null : {
       channel, direction: row.direction, text, senderLabel: row.sender_label,
       sensitiveRedacted: row.filter_reason === 'sensitive_redacted' || SENSITIVE.test(text),
       knownCustomer: customerId !== null, isSavedContact: row.is_saved_contact, hasOpenCard: openCards.length > 0,
-      kakaoGroupChat: null, recentSystemSmsBodies: systemSms.map((m) => m.body), menuNames: menus.map((m) => m.name),
+      kakaoGroupChat: null, recentSystemSmsBodies: [...systemSms, ...relayEchoes].map((m) => m.body), relayNumber: relay, menuNames: menus.map((m) => m.name),
     },
     bundle: {
       timeZone: row.timezone,

@@ -352,6 +352,8 @@ export interface InquiryCard extends CardBase {
   kind: 'inquiry';
   askedStartAt: string | null;
   suggestedReply: 'available' | 'other_time';
+  /** 대표 번호에서 전해 온 문자("전달받은 문의"). 손님이 정해지지 않았다 — 답장·문자 앱 열기를 두지 않는다. */
+  relayed: boolean;
 }
 
 /** A6 변경·취소할 예약. 목록을 읽을 때의 지금 예약 값(version도 지금 버전, 표시용). */

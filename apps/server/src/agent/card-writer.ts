@@ -5,7 +5,7 @@
 // - 카드에 이 연락을 근거로 붙인다(contact_ids, 붙이기만 됨). 붙은 연락은 말소되지 않는다(058).
 import { changeCancelExpiresAt } from '@bv/scheduling/booking-target-card';
 import { decideAutoApply } from '@bv/judgment/auto-apply';
-import { planRoute, type CardMenu, type CardOp, type CardWhen, type InquiryRequest, type RouteAppointment } from '@bv/judgment/routing';
+import { CARD_TEXT_LIMITS, clip, planRoute, type CardMenu, type CardOp, type CardWhen, type InquiryRequest, type RouteAppointment } from '@bv/judgment/routing';
 import type { PoolClient } from 'pg';
 import { type ChangeCancelPayload } from '../actions/change-cancel-cards';
 import { createHomeCard, DEFAULT_DURATION_MIN, expiresAt, readPayload, type HomeCardPayload } from '../actions/home-cards';
@@ -25,6 +25,7 @@ const DISMISSED_LOOKBACK_DAYS = 14;
 export const writeCards: RouteJudged = async (client, shopId, judged) => {
   // 판정 작업자가 이미 잡았으면 같은 트랜잭션이라 바로 지나간다. 다른 호출부를 위해 남겨 둔다.
   await lockShopWrites(client, shopId);
+  if (judged.contact.relayed) return writeRelayed(client, shopId, judged);
   const { rows: [who] } = await client.query<{ phone: string | null; customer_id: string | null; timezone: string }>(`
     SELECT c.counterpart_phone AS phone, s.timezone,
            (SELECT u.id FROM crm.customer u WHERE u.shop_id = c.shop_id AND u.phone = c.counterpart_phone AND u.active ORDER BY u.created_at LIMIT 1) AS customer_id
@@ -61,6 +62,20 @@ export const writeCards: RouteJudged = async (client, shopId, judged) => {
   for (const op of ops) await apply(client, shopId, judged, op, { phone, customerId: who.customer_id, receivedAt });
   return { status: plan.status, filterReason: plan.filterReason };
 };
+
+/**
+ * 대표 번호에서 전해 온 예약 관련 문자(PM 확정 12/24): 손님을 정하지 않은 "전달받은 문의" 한 장. 원문을 본 원장이 손님을 찾아 처리한다.
+ * 연락마다 새 카드다 — 번호가 같아도 다른 손님 일일 수 있어 합치지 않는다. 예약 생성·변경·취소, 바로 반영, 번호 채우기를 하지 않는다.
+ */
+async function writeRelayed(client: PoolClient, shopId: string, judged: JudgedContact): ReturnType<RouteJudged> {
+  if (judged.actions.length === 0) return { status: 'ignored', filterReason: 'judged_non_booking' };
+  const card = await createHomeCard(client, shopId, { contactId: judged.contact.id, payload: {
+    kind: 'inquiry', relayed: true, summary: clip(judged.actions.map((a) => a.summary).join(' / '), CARD_TEXT_LIMITS.summary),
+    receivedAt: judged.contact.occurredAt.toISOString(), customerName: null, customerPhone: null, askedStartAt: null,
+  } });
+  if (card.created) await log(client, shopId, judged, { eventType: 'card.created', resultCode: 'created' }, card.id);
+  return { status: 'structured', filterReason: null };
+}
 
 interface Party { phone: string | null; customerId: string | null; receivedAt: string }
 
