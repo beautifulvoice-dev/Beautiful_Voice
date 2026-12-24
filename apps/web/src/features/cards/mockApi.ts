@@ -92,6 +92,12 @@ export function createMockCards(calendar: () => Pick<CalendarApi, 'createAppoint
       return { kind: 'booking_registration', blanks: remainingBlanks(card, changes), warnings: (moved || card.warnings) as BookingPreview['warnings'],
         confirmationSms: smsPlan(changes.customerPhone ?? card.customer.phone) };
     },
+    // 가짜 원문: 카드 채널로 온 합성 글 한 건. 서버는 카드에 붙은 연락을 모두 내린다.
+    async evidence(cardId) {
+      const card = cards.get(cardId);
+      if (!card || !('channel' in card) || !card.channel) return [];
+      return [{ id: `${cardId}-1`, channel: card.channel, direction: 'inbound', occurredAt: card.receivedAt, text: `안녕하세요 원장님 (가짜 원문)\n${card.summary}` }];
+    },
     menus: async () => (await calendar()?.menus()) ?? [],
     complete: (cardId, cardVersion, key) => close(cardId, cardVersion, key, ['inquiry']),
     dismiss: (cardId, cardVersion, key) => close(cardId, cardVersion, key, ['inquiry', 'booking_registration', 'booking_revert_sms', 'follow_up']),

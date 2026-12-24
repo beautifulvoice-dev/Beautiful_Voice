@@ -13,6 +13,7 @@ import { formatPhone } from '@/features/customers/model';
 import { useIsPhone } from '@/lib/useLayout';
 import { useLoad } from '@/lib/useLoad';
 import type { DismissReason } from '@/features/cards/api';
+import { CardEvidence } from './CardEvidence';
 import { DismissCardButton } from './DismissCardButton';
 import { LoadingState } from '@/components/states/DataState';
 
@@ -92,7 +93,7 @@ export interface PendingAccept {
   unknown?: boolean;
 }
 
-type InspectorApi = Pick<CardsApi, 'preview' | 'menus'>;
+type InspectorApi = Pick<CardsApi, 'preview' | 'menus' | 'evidence'>;
 
 const BLANK_NAME: Record<BlankField, string> = { customerName: '이름', customerPhone: '전화번호', menu: '메뉴' };
 const NO_CALENDAR = { data: { appointments: [], blocks: [], businessHours: null }, startAt: '' };
@@ -221,6 +222,7 @@ export function BookingInspector({ card, pending, api, onAccept, onRetry, onDism
       <div className="space-y-4 p-4">
         <p className="text-sm text-ink-soft">{channelText(card.channel)} · {whenText(card.receivedAt)} 받음</p>
         <p className="text-sm">{card.summary}</p>
+        <CardEvidence cardId={card.id} load={api.evidence} />
         <CustomerDeclinedBadge card={card} />
         {card.pastVisit && <div className="space-y-1">
           {PAST_VISIT}

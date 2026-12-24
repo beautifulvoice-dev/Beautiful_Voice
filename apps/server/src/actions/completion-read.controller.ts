@@ -1,9 +1,11 @@
+import type { CardEvidencePage } from '@bv/contracts';
 import { Body, Controller, Get, Header, HttpCode, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { JsonRepresentation, pageData } from '../common/json-representation';
 import { OwnerSessionGuard, type OwnerSessionRequest } from '../common/owner-shop.guard';
 import { AppointmentM1Service } from '../appointments-m1/appointment-m1.service';
 import { CustomerService } from '../customers/customer.service';
 import { DatabaseService } from '../database.service';
+import { listCardEvidence } from './card-evidence';
 import { listCompletionActions, previewCompletionAction } from './completion-read.service';
 import { HomeCardAcceptService, homeCardKind } from './accept/home-card-accept.service';
 
@@ -22,6 +24,14 @@ export class CompletionReadController {
   list(@Req() request: OwnerSessionRequest, @Query() query: Parameters<typeof listCompletionActions>[2]) {
     const { shopId } = request.ownerSession;
     return this.database.withShopSnapshot(shopId, (client) => listCompletionActions(client, shopId, query));
+  }
+
+  @Get(':id/evidence')
+  @Header('Cache-Control', 'no-store')
+  @JsonRepresentation(({ items }: CardEvidencePage) => ({ evidence: items }))
+  evidence(@Req() request: OwnerSessionRequest, @Param('id') id: string) {
+    const { shopId } = request.ownerSession;
+    return this.database.withShopSnapshot(shopId, (client) => listCardEvidence(client, shopId, id));
   }
 
   @Post(':id/preview')

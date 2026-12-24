@@ -1,10 +1,10 @@
 // 홈의 예약·문의 카드(F01) 화면이 쓰는 모양 — 카드·목록은 S05 계약(@bv/contracts actions) 그대로, 요청·결과는 화면이 쓰는 칸만.
-import type { BlankField, BookingAccepted, CancelSmsCard, BookingAcceptPreview, BookingAcceptPreviewRequest, BookingAcceptRequest as AcceptBody, BookingCard, BookingChanges, BookingChangeCard, BookingCancelCard, BookingChangeAccepted, BookingCancelAccepted, BookingChangePreview, BookingCancelPreview, CardChannel, CardCustomer, ConfirmationSmsPlan, HomeCard as ContractHomeCard, NaverFollowUpCard, Page, PendingActionPage } from '@bv/contracts';
+import type { BlankField, BookingAccepted, CancelSmsCard, BookingAcceptPreview, BookingAcceptPreviewRequest, BookingAcceptRequest as AcceptBody, BookingCard, BookingChanges, BookingChangeCard, BookingCancelCard, BookingChangeAccepted, BookingCancelAccepted, BookingChangePreview, BookingCancelPreview, CardChannel, CardCustomer, CardEvidence, ConfirmationSmsPlan, HomeCard as ContractHomeCard, NaverFollowUpCard, Page, PendingActionPage } from '@bv/contracts';
 import type { DismissRequest } from '@bv/contracts';
 import { formatPhone } from '@/features/customers/model';
 import type { HttpError } from '@/lib/http';
 
-export type { BookingCard, CardCustomer, InquiryCard } from '@bv/contracts';
+export type { BookingCard, CardCustomer, CardEvidence, InquiryCard } from '@bv/contracts';
 
 export type ChangeCancelCard = BookingChangeCard | BookingCancelCard;
 export const isChangeCancel = (card: HomePage['items'][number]): card is ChangeCancelCard =>
@@ -42,6 +42,8 @@ export type DismissReason = NonNullable<DismissRequest['reason']>;
 export interface CardsApi {
   /** 지금 고친 값으로 수락하면 어떻게 되는지 묻는다(S05 preview). 아무것도 저장하지 않는다. */
   preview(id: string, request: BookingAcceptPreviewRequest): Promise<CardPreview>;
+  /** 카드의 근거가 된 연락 원문, 온 순서. 상세를 열 때만 읽는다(목록에는 없다). */
+  evidence(id: string): Promise<CardEvidence[]>;
   /** 빈 메뉴 칸을 [수정]할 때 고를 매장 메뉴. */
   menus(): Promise<{ id: string; name: string }[]>;
   accept(id: string, request: BookingAcceptRequest, key: string): Promise<CardAcceptResult>;

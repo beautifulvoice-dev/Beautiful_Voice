@@ -9,6 +9,7 @@ import { HttpError, isRecord } from '@/lib/http';
 import { useIsPhone } from '@/lib/useLayout';
 import { CustomerDeclinedBadge, MenuPick, whenText, type PendingAccept } from './BookingInspector';
 import type { DismissReason } from '@/features/cards/api';
+import { CardEvidence } from './CardEvidence';
 import { DismissCardButton } from './DismissCardButton';
 
 function conflictTarget(value: unknown): CardTarget | undefined {
@@ -97,6 +98,7 @@ export function ChangeCancelInspector({ card, api, pending, conflict, onAccept, 
       <div className="space-y-4 p-4">
         <p className="text-sm text-ink-soft">{customerText(card.customer)} · {channelText(card.channel)} · {whenText(card.receivedAt)} 받음</p>
         <p className="text-sm">{card.summary}</p>
+        <CardEvidence cardId={card.id} load={api.evidence} />
         <CustomerDeclinedBadge card={card} />
         <fieldset disabled={!!pending} className="space-y-4">
           {card.targetCandidates.length > 0 && (

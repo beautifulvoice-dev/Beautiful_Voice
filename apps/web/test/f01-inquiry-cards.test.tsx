@@ -67,6 +67,25 @@ it('서버가 "다른 시간"을 추천하면 그쪽이 먼저 골라져 있고,
   expect(await within(panel).findByText('답장을 복사했어요.')).toBeInTheDocument();
 });
 
+it('상세에 근거 원문을 온 순서로 보이고, 남은 원문이 없으면 요약이라고 밝힌다. 읽지 못하면 다시 부를 수 있다', async () => {
+  const { cards, user } = setup();
+  const evidence = vi.spyOn(cards, 'evidence').mockRejectedValueOnce(new Error('network')).mockResolvedValue([
+    { id: 'i1', channel: 'sms', direction: 'inbound', occurredAt: '2026-12-08T00:00:00Z', text: '첫 번째 합성 원문' },
+    { id: 'i2', channel: 'sms', direction: 'outbound', occurredAt: '2026-12-08T00:01:00Z', text: '합성 원장 답장' },
+    { id: 'i3', channel: 'call', direction: 'inbound', occurredAt: '2026-12-08T00:02:00Z', text: null },
+  ]);
+  const panel = await openInquiry(/고객N/, user);
+  const source = within(panel).getByRole('region', { name: '받은 원문' });
+  expect(await within(source).findByRole('alert')).toHaveTextContent('원문을 불러오지 못했어요.');
+  await user.click(within(source).getByRole('button', { name: '원문 다시 불러오기' }));
+  const items = await within(source).findAllByRole('listitem');
+  expect(items).toHaveLength(3);
+  expect(items[0]).toHaveTextContent(/문자.*받음.*첫 번째 합성 원문/);
+  expect(items[1]).toHaveTextContent(/문자.*내가 보냄.*합성 원장 답장/);
+  expect(items[2]).toHaveTextContent(/통화.*남아 있는 원문이 없어요\. 위 글은 요약이에요\./);
+  expect(evidence).toHaveBeenCalledTimes(2);
+});
+
 it('번호가 없으면 문자 앱 열기를 끈다', async () => {
   setTestWidth(375);
   const { cards, user } = setup();
