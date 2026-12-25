@@ -37,7 +37,7 @@ const contact = async (values) => {
   return row.id;
 };
 const evidence = (id, shopId = shop) => db.withShopSnapshot(shopId, (tx) => listCardEvidence(tx, shopId, id));
-const notFound = (error) => error.getStatus?.() === 404;
+const notFound = (error) => error.status === 404;
 
 test('카드에 붙은 연락만 온 순서로 — 문자는 원문, 통화는 받아쓴 글, 없으면 null. 목록에는 원문이 없다', async () => {
   const first = await contact({ text: '합성 첫 문자', at: '2026-12-20T01:00:00Z' });
