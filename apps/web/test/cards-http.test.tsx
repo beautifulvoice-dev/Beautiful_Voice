@@ -22,6 +22,8 @@ const clean = { kind: 'booking_registration', blanks: [] as string[], warnings: 
 function serve(handler: (request: Sent) => Response | Error, preview: (request: Sent) => Response | Error = () => ok(clean)) {
   const sent: Sent[] = [];
   const fetcher: Fetcher = async (url, init) => {
+    // 상세를 열 때 읽는 근거 원문은 따로 시험한다 — 다른 시험의 요청 목록에 섞지 않는다.
+    if (url.endsWith('/evidence')) return ok({ evidence: [] });
     const request = { url, method: init.method ?? 'GET', headers: init.headers as Record<string, string>,
       body: init.body ? JSON.parse(init.body as string) : undefined };
     sent.push(request);
@@ -53,6 +55,15 @@ describe('예약·문의 카드 HTTP 어댑터', () => {
     expect(sent[0]!.headers['Idempotency-Key']).toBe('key-1');
     expect(sent[0]!.headers.Accept?.startsWith(ENVELOPE)).toBe(true);
     expect(sent[1]).toEqual(sent[0]);
+  });
+
+  it('근거 원문은 카드 하나의 /evidence에서 읽는다. 목록이 없는 본문은 실패로 본다', async () => {
+    const urls: string[] = [];
+    const items = [{ id: 'i1', channel: 'sms', direction: 'inbound', occurredAt: '2026-12-09T00:00:00Z', text: '합성 원문' }];
+    const http = (data: unknown) => createHttpCardsApi(createHttp(async (url) => { urls.push(url); return ok(data); }));
+    expect(await http({ evidence: items }).evidence('b1')).toEqual(items);
+    expect(urls).toEqual(['/api/actions/b1/evidence']);
+    await expect(http({ items }).evidence('b1')).rejects.toBeInstanceOf(NetworkError);
   });
 
   it('미리 보기는 /preview에 손댄 칸·버전만 키 없이 보낸다. 미리 보기가 아닌 본문은 실패로 본다', async () => {

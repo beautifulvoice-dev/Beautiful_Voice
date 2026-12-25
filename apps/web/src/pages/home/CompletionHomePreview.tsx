@@ -519,7 +519,7 @@ export function CompletionHomePreview({ api: supplied, cards: suppliedCards, con
               resolve={(key) => cardsApi!.resolveCancelSms(card.id, card.cardVersion, key)} report={report} onDismiss={() => dismissCard(card)} />
             : card.kind === 'follow_up' ? <NaverFollowUpInspector key={`${card.id}:${card.cardVersion}`} card={card}
               confirm={(key) => cardsApi!.confirmNaverFollowUp(card.id, card.cardVersion, key)} report={report} onDismiss={() => dismissCard(card)} />
-            : card.kind === 'inquiry' ? <InquiryInspector key={`${card.id}:${card.cardVersion}`} card={card} onOpened={() => completeInquiry(card)} onDismiss={(reason) => dismissCard(card, reason)} />
+            : card.kind === 'inquiry' ? <InquiryInspector key={`${card.id}:${card.cardVersion}`} card={card} api={cardsApi!} onOpened={() => completeInquiry(card)} onDismiss={(reason) => dismissCard(card, reason)} />
             : card.kind === 'customer_link' ? <CustomerLinkInspector key={`${card.id}:${card.cardVersion}`} card={card}
               pending={pendingLinks[card.id]}
               onSubmit={(body, onError) => void sendLink({ id: card.id, label: card.guestName, body, key: randomKey(), sending: false }, onError)}

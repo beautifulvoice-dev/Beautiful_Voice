@@ -3,11 +3,12 @@
 import { ActionButton, AlertDialog, Chip, Field, RadioGroupItemHiddenInput, TextField } from '@seed-design/react';
 import { useEffect, useRef, useState } from 'react';
 import { ConfirmTitle } from '@/components/ConfirmTitle';
-import { channelText, customerText, type InquiryCard } from '@/features/cards/api';
+import { channelText, customerText, type CardsApi, type InquiryCard } from '@/features/cards/api';
 import { shopDate, shopTime } from '@/features/calendar/model';
 import { useIsPhone } from '@/lib/useLayout';
 import { CustomerDeclinedBadge, when } from './BookingInspector';
 import type { DismissReason } from '@/features/cards/api';
+import { CardEvidence } from './CardEvidence';
 import { DismissCardButton } from './DismissCardButton';
 
 type Reply = InquiryCard['suggestedReply'];
@@ -28,8 +29,9 @@ export function replyDateText(iso: string): string {
 
 export const smsHref = (phone: string, body: string) => `sms:${phone}?body=${encodeURIComponent(body)}`;
 
-export function InquiryInspector({ card, onOpened, onDismiss }: {
+export function InquiryInspector({ card, api, onOpened, onDismiss }: {
   card: InquiryCard;
+  api: Pick<CardsApi, 'evidence'>;
   /** 문자 앱을 열기 직전에 부른다 — 완료 요청은 홈이 보낸다. */
   onOpened: () => void;
   onDismiss: (reason?: DismissReason) => void;
@@ -74,6 +76,7 @@ export function InquiryInspector({ card, onOpened, onDismiss }: {
       <div className="space-y-4 p-4">
         <p className="text-sm text-ink-soft">{customerText(card.customer)} · {channelText(card.channel)} · {when.format(new Date(card.receivedAt))} 받음</p>
         <p className="text-sm">{card.summary}</p>
+        <CardEvidence cardId={card.id} load={api.evidence} />
         <CustomerDeclinedBadge card={card} />
         <Chip.RadioRoot aria-label="답장 템플릿" value={reply ?? ''} onValueChange={(value) => setReply(value as Reply)} className="flex gap-2">
           {(Object.keys(REPLY_TEMPLATES) as Reply[]).map((key) => (

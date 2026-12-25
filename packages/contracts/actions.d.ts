@@ -291,6 +291,19 @@ export interface BookingWarningItem {
   relatedIds: string[];
 }
 
+/** 카드의 근거가 된 연락 한 건(GET /api/actions/{id}/evidence). 상세를 열 때만 읽는다 — 목록·폰 알림에는 원문이 없다. */
+export interface CardEvidence {
+  id: string;
+  channel: Exclude<CardChannel, null>;
+  /** outbound = 원장이 보낸 글. */
+  direction: 'inbound' | 'outbound';
+  /** 연락이 실제로 온(보낸) 시각. */
+  occurredAt: string;
+  /** 문자 원문, 통화는 받아쓴 글. null이면 남은 원문이 없다 — 요약을 원문처럼 보이지 않는다. */
+  text: string | null;
+}
+export interface CardEvidencePage { items: CardEvidence[] }
+
 interface CardBase {
   id: string;
   status: 'pending';
