@@ -36,13 +36,14 @@ export function InquiryInspector({ card, onOpened, onDismiss }: {
 }) {
   const panel = useRef<HTMLElement>(null);
   useEffect(() => { panel.current?.focus(); }, []);
-  const [reply, setReply] = useState<Reply>(card.suggestedReply);
+  // 물어본 시각이 없으면(취소·일반 문의) 답장을 미리 고르지 않는다 — "그 시간은 어렵습니다"가 잘못 나가지 않게(PM 확정 12/24).
+  const [reply, setReply] = useState<Reply | null>(card.askedStartAt === null ? null : card.suggestedReply);
   // 손님이 말한 시각은 "됩니다"에만 미리 채운다. "다른 시간"은 원장이 적는다.
   const [slots, setSlots] = useState<Record<Reply, string>>({ available: card.askedStartAt ? replyDateText(card.askedStartAt) : '', other_time: '' });
   const [asking, setAsking] = useState<'copy' | 'open'>();
   const [notice, notify] = useState<string>();
-  const slot = slots[reply].trim();
-  const body = REPLY_TEMPLATES[reply].text.replace(SLOT, slot || SLOT);
+  const slot = reply ? slots[reply].trim() : '';
+  const body = reply ? REPLY_TEMPLATES[reply].text.replace(SLOT, slot || SLOT) : '';
   const phone = card.customer.phone;
   // ASSUMPTION: PC에는 sms: 주소를 열 앱이 없을 수 있다 — 열지 못했는데 완료로 내려가지 않게 [문자 앱 열기]는 휴대폰 폭에서만 둔다.
   // PC는 [복사]만(카드는 남고 [치우기]·후속 예약 대체로 내려간다, D-117).
@@ -74,7 +75,7 @@ export function InquiryInspector({ card, onOpened, onDismiss }: {
         <p className="text-sm text-ink-soft">{customerText(card.customer)} · {channelText(card.channel)} · {when.format(new Date(card.receivedAt))} 받음</p>
         <p className="text-sm">{card.summary}</p>
         <CustomerDeclinedBadge card={card} />
-        <Chip.RadioRoot aria-label="답장 템플릿" value={reply} onValueChange={(value) => setReply(value as Reply)} className="flex gap-2">
+        <Chip.RadioRoot aria-label="답장 템플릿" value={reply ?? ''} onValueChange={(value) => setReply(value as Reply)} className="flex gap-2">
           {(Object.keys(REPLY_TEMPLATES) as Reply[]).map((key) => (
             <Chip.RadioItem key={key} value={key} variant="solid" size="medium">
               <RadioGroupItemHiddenInput /><Chip.Label>{REPLY_TEMPLATES[key].name}</Chip.Label>
@@ -82,18 +83,20 @@ export function InquiryInspector({ card, onOpened, onDismiss }: {
           ))}
         </Chip.RadioRoot>
         {/* "됩니다" 추천은 캘린더 예약만 본 판정이다 — 원장이 그대로 믿지 않게 밝힌다(v2.6.2 AC-WEB-19). */}
-        {card.suggestedReply === 'available' && <p className="text-sm text-ink-soft">캘린더에 등록된 예약만 보고 판단했어요.</p>}
-        <Field.Root>
-          <Field.Header><Field.Label>날짜·시간</Field.Label></Field.Header>
-          <TextField.Root size="large">
-            <TextField.Input value={slots[reply]} placeholder="예: 12월 9일(화) 오후 3시" onChange={(event) => setSlots((s) => ({ ...s, [reply]: event.target.value }))} />
-          </TextField.Root>
-        </Field.Root>
-        <p aria-label="답장 미리 보기" className="whitespace-pre-wrap rounded-lg border border-line bg-neutral-weak px-3 py-2 text-sm leading-relaxed">{body}</p>
+        {card.askedStartAt !== null && card.suggestedReply === 'available' && <p className="text-sm text-ink-soft">캘린더에 등록된 예약만 보고 판단했어요.</p>}
+        {reply ? <>
+          <Field.Root>
+            <Field.Header><Field.Label>날짜·시간</Field.Label></Field.Header>
+            <TextField.Root size="large">
+              <TextField.Input value={slots[reply]} placeholder="예: 12월 9일(화) 오후 3시" onChange={(event) => setSlots((s) => ({ ...s, [reply]: event.target.value }))} />
+            </TextField.Root>
+          </Field.Root>
+          <p aria-label="답장 미리 보기" className="whitespace-pre-wrap rounded-lg border border-line bg-neutral-weak px-3 py-2 text-sm leading-relaxed">{body}</p>
+        </> : <p className="text-sm text-ink-soft">답장을 고르면 문구가 보여요.</p>}
         {notice && <p role="status" className="text-sm">{notice}</p>}
         <div className={canOpenSms ? 'grid grid-cols-2 gap-2' : 'grid'}>
-          <ActionButton variant={canOpenSms ? 'neutralWeak' : 'brandSolid'} size="large" onClick={() => guard('copy')}>복사</ActionButton>
-          {canOpenSms && <ActionButton variant="brandSolid" size="large" disabled={!phone} onClick={() => guard('open')}>문자 앱 열기</ActionButton>}
+          <ActionButton variant={canOpenSms ? 'neutralWeak' : 'brandSolid'} size="large" disabled={!reply} onClick={() => guard('copy')}>복사</ActionButton>
+          {canOpenSms && <ActionButton variant="brandSolid" size="large" disabled={!phone || !reply} onClick={() => guard('open')}>문자 앱 열기</ActionButton>}
         </div>
         {canOpenSms && !phone && <p className="text-sm text-ink-soft">번호가 없어 문자 앱을 열 수 없어요.</p>}
         <DismissCardButton onDismiss={onDismiss} />
