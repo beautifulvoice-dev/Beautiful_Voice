@@ -40,7 +40,7 @@ const booking: BookingCard = { ...base, nameMismatch: null, id: 'b1', kind: 'boo
   customer: { id: null, name: '고객K', phone: '01000000201', hidden: false }, startAt: '2026-12-10T06:00:00Z', durationMin: null,
   menu: { id: 'm1', name: '수분 관리' }, timeCheck: null, warnings: [], quickAcceptable: false, menuCheck: false, menuText: null, pastVisit: false };
 const inquiry: InquiryCard = { ...base, id: 'q1', kind: 'inquiry', cardVersion: 1, summary: '토요일 오후 되나요',
-  customer: { id: null, name: '고객N', phone: '01000000205', hidden: false }, askedStartAt: null, suggestedReply: 'other_time' };
+  customer: { id: null, name: '고객N', phone: '01000000205', hidden: false }, askedStartAt: null, suggestedReply: 'other_time', relayed: false };
 const accepted: BookingAccepted = { kind: 'booking_registration', outcome: 'accepted', result: 'as_is', editedFields: [], appointmentId: 'a1', appointmentVersion: 1, customerId: 'c1',
   startAt: booking.startAt!, warnings: [], confirmationSms: { willSend: true, reason: null, scheduledAt: null } };
 const request = { cardVersion: 2, changes: { customerPhone: '01000000299' } };
@@ -292,6 +292,16 @@ describe('홈 — 실제 API로 읽은 예약·문의 카드', () => {
       expect(screen.getByText('확정 문자는 보내지 않아요.')).toBeInTheDocument();
     }
     expect(server.writes()[0]!.body).toEqual({ cardVersion: 1, changes: {}, acceptSurface: 'web' });
+  });
+
+  it('전달받은 문의는 손님 미지정으로 보이고 답장·복사·문자 앱 열기가 없다', async () => {
+    home(serve(() => ok({ actions: [{ ...inquiry, relayed: true, customer: { id: null, name: null, phone: null, hidden: false } }], nextCursor: null })));
+    const row = await screen.findByRole('button', { name: /전달받은 문의.*손님 미지정/ });
+    await userEvent.setup().click(row);
+    const panel = await screen.findByRole('complementary', { name: '전달받은 문의 카드 상세' });
+    expect(within(panel).getByRole('region', { name: '받은 원문' })).toBeInTheDocument();
+    expect(within(panel).getAllByRole('button').map((b) => b.textContent)).toEqual(['치우기']);
+    expect(within(panel).queryByRole('radio')).not.toBeInTheDocument();
   });
 
   it('취소 카드 목록 줄에 대상 예약의 날짜와 시각을 보이고, 후보가 여럿이면 붙이지 않는다(12/21 사용자 QA)', async () => {

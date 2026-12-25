@@ -62,6 +62,8 @@ describe('원장 발신 — 날짜·시각 근거가 있을 때만 판정, 나�
   it('"토요일 2시 어떠세요?"는 판정한다', () => {
     assert.deepEqual(screenContact(input({ direction: 'outbound', text: '토요일 2시 어떠세요?' })), { action: 'judge', why: 'owner_schedule' });
   });
+  it('대표 번호로 보낸 글은 시각이 있어도 맥락으로만 남는다 — 전달해 준 사람의 예약이 아니다', () =>
+    assert.equal(reason({ direction: 'outbound', text: '토요일 2시로 바꿨다고 전해 주세요', relayNumber: true }), 'context:outbound_context'));
 });
 
 describe('카카오 (AC-AGT-4, I-56)', () => {

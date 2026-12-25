@@ -54,9 +54,9 @@ export function HomeCardRow({ card }: { card: Exclude<HomeCard, { kind: 'booking
     <>
       <span className="flex flex-wrap items-center gap-x-2 text-sm">
         <Badge.Root tone={card.kind === 'inquiry' ? 'neutral' : 'brand'} variant="weak" size="medium">
-          <Badge.Label>{card.kind === 'inquiry' ? '문의' : card.kind === 'booking_change' ? '예약 변경' : card.kind === 'booking_cancel' ? '예약 취소' : '예약'}</Badge.Label>
+          <Badge.Label>{card.kind === 'inquiry' ? (card.relayed ? '전달받은 문의' : '문의') : card.kind === 'booking_change' ? '예약 변경' : card.kind === 'booking_cancel' ? '예약 취소' : '예약'}</Badge.Label>
         </Badge.Root>
-        <strong className="text-base">{customerText(card.customer)}</strong>
+        <strong className="text-base">{card.kind === 'inquiry' && card.relayed ? '손님 미지정' : customerText(card.customer)}</strong>
         {card.kind === 'booking_registration' && card.timeCheck && (
           <Badge.Root tone="warning" variant="weak" size="medium"><Badge.Label>시간 확인</Badge.Label></Badge.Root>
         )}

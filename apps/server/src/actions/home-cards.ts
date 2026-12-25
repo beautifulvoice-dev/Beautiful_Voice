@@ -30,6 +30,8 @@ export type HomeCardPayload =
     askedStartAt: string | null;
     /** 대상 예약을 못 찾은 변경·취소 요청(D-88 예외 판정용, 응답에는 안 나감). 질문 문의면 없음. */
     request?: 'change' | 'cancel';
+    /** 대표 번호에서 전해 온 문자("전달받은 문의"). 손님·번호·물어본 시각은 늘 비어 있다. 없으면 false. */
+    relayed?: true;
   };
 
 export interface NewHomeCard {
@@ -178,7 +180,7 @@ async function toHomeCard(client: PoolClient, shopId: string, row: HomeRow): Pro
     const warnings = payload.askedStartAt === null || Date.parse(payload.askedStartAt) <= Date.now() ? null
       : await slotWarnings(client, shopId, { start: new Date(payload.askedStartAt), durationMin: DEFAULT_DURATION_MIN, staffId: null, cleanupMin: 0 });
     const card: InquiryCard = {
-      ...base, kind: 'inquiry', askedStartAt: payload.askedStartAt,
+      ...base, kind: 'inquiry', askedStartAt: payload.askedStartAt, relayed: payload.relayed === true,
       suggestedReply: warnings !== null && warnings.length === 0 ? 'available' : 'other_time',
     };
     return card;
@@ -237,7 +239,7 @@ export function readPayload(raw: HomeCardPayload): HomeCardPayload {
   if (raw.kind === 'inquiry') {
     if (!isInstantOrNull(raw.askedStartAt)) throw badCard('askedStartAt');
     if (raw.request !== undefined && raw.request !== 'change' && raw.request !== 'cancel') throw badCard('request');
-    return { kind: 'inquiry', ...common, askedStartAt: canon(raw.askedStartAt), ...raw.request && { request: raw.request } };
+    return { kind: 'inquiry', ...common, askedStartAt: canon(raw.askedStartAt), ...raw.request && { request: raw.request }, ...raw.relayed === true && { relayed: true } };
   }
   if (raw.kind !== 'booking_registration') throw badCard('kind');
   if (!isInstantOrNull(raw.startAt)) throw badCard('startAt');

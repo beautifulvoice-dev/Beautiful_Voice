@@ -5,6 +5,7 @@ import { expireCards, HOME_KINDS } from './card-expirer';
 import { writeCards } from './card-writer';
 import { NaverWorker } from './naver-worker';
 import { ChatTranscriber, recordingReaderFromEnv, sttTargetFromEnv } from './chat-transcriber';
+import { relayNumberFromEnv } from './context-loader';
 import { JudgeWorker } from './judge-worker';
 import { LlmClient, llmTargetsFromEnv } from './llm-client';
 import { TranscribeWorker } from './transcribe-worker';
@@ -64,6 +65,7 @@ export class JudgeScheduler implements OnApplicationBootstrap, OnModuleDestroy {
         throw new Error('Enabled agent judging requires BV_LLM_BASE_URL, BV_LLM_API_KEY, BV_LLM_MODEL and DATABASE_SYSTEM_URL');
       }
       this.judgeShops = judgeShopsFromEnv();
+      if (!relayNumberFromEnv()) this.logger.warn('BV_SOLAPI_SENDER is not set: texts relayed from the shop sender number are judged as ordinary customers');
       this.worker = new JudgeWorker(this.db, llm, writeCards);
       // ASSUMPTION: 네이버 알림(모델 안 씀)도 같은 스위치로 켠다. 따로 켜야 하면 스위치를 나눈다.
       this.naver = new NaverWorker(this.db);

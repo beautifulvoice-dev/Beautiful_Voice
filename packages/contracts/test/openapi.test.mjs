@@ -794,7 +794,7 @@ test('S05 예약·문의 카드: 같은 대기 목록에 섞이고, 수락·문�
   assert.ok(!base.includes('quickAcceptable'));
   assert.deepEqual(s.BookingCard.allOf[1].required, ['kind', 'startAt', 'durationMin', 'menu', 'menuCheck', 'menuText', 'timeCheck', 'warnings', 'quickAcceptable', 'pastVisit', 'nameMismatch']);
   // 답장 문구 모양은 서버 구현 때 정한다 — 읽는 곳 없는 replyDraft는 뺐다(#229 리뷰).
-  assert.deepEqual(s.InquiryCard.allOf[1].required, ['kind', 'askedStartAt', 'suggestedReply']);
+  assert.deepEqual(s.InquiryCard.allOf[1].required, ['kind', 'askedStartAt', 'suggestedReply', 'relayed']);
   // 카드 경고는 CRM BookingWarning과 같은 모양(#229 리뷰)
   const crm = load('crm.openapi.yaml').components.schemas.BookingWarning;
   assert.deepEqual(s.BookingWarningItem.required, crm.required);
@@ -892,7 +892,7 @@ test('S05 처음 보는 손님(customer.id null) 카드·미리 보기 응답이
   assert.ok(bookingCard(card), JSON.stringify(bookingCard.errors));
   // 원장 명령으로 생긴 문의 카드는 channel도 null이다(ST-M5-2).
   const inquiryCard = ajv.compile(inline(s.InquiryCard));
-  const inquiry = { ...card, channel: null, kind: 'inquiry', askedStartAt: null, suggestedReply: 'other_time' };
+  const inquiry = { ...card, channel: null, kind: 'inquiry', askedStartAt: null, suggestedReply: 'other_time', relayed: false };
   for (const k of ['startAt', 'durationMin', 'menu', 'menuCheck', 'menuText', 'timeCheck', 'warnings', 'quickAcceptable', 'pastVisit', 'nameMismatch']) delete inquiry[k];
   assert.ok(inquiryCard(inquiry), JSON.stringify(inquiryCard.errors));
   const preview = ajv.compile(inline(s.BookingAcceptPreview));
