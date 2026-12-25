@@ -21,8 +21,8 @@ describe('글 평가 세트 첫판', () => {
   it('지시문 판 이름은 답 형식(32자 이하)을 통과한다 — 넘으면 모든 판정이 형식 오류가 된다', () => {
     assert.match(TEXT_RULE_VERSION, /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/);
   });
-  it('56건, id가 겹치지 않는다', () => {
-    assert.equal(suite.cases.length, 56);
+  it('60건, id가 겹치지 않는다', () => {
+    assert.equal(suite.cases.length, 60);
     assert.equal(new Set(suite.cases.map((c) => c.id)).size, suite.cases.length);
   });
 

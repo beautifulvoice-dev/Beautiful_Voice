@@ -351,6 +351,7 @@ export interface BookingCard extends CardBase {
 export interface InquiryCard extends CardBase {
   kind: 'inquiry';
   askedStartAt: string | null;
+  /** askedStartAt이 null이면 화면은 쓰지 않는다 — 답장을 고르지 않은 채로 시작한다. */
   suggestedReply: 'available' | 'other_time';
   /** 대표 번호에서 전해 온 문자("전달받은 문의"). 손님이 정해지지 않았다 — 답장·문자 앱 열기를 두지 않는다. */
   relayed: boolean;
