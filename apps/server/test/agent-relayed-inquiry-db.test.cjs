@@ -65,7 +65,8 @@ const cards = () => admin.query('SELECT * FROM crm.action_cards WHERE shop_id = 
 
 test('예약·변경·취소를 전해 오면 전달자의 예약이 아니라 손님 미지정 문의 한 장 — 번호도 비운다', async () => {
   const id = await contact('합성 손님이 토요일 2시로 바꾸고 원래 예약은 취소해 달래요');
-  const requests = await run([action({}), action({ key: 'a2', kind: 'booking_cancel', summary: '원래 예약 취소 요청' })]);
+  const requests = await run([action({}), action({ key: 'a2', kind: 'booking_cancel', summary: '원래 예약 취소 요청',
+    whenText: null, date: null, time: null, target: { whenText: null, date: null, time: null } })]);
   assert.deepEqual(requests[0].openItemMap, {}, '전달자의 예약·카드를 모델에 보이지 않는다');
   const all = await cards();
   assert.equal(all.length, 1);
