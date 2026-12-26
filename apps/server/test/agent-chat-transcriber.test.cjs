@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { describe, it } = require('node:test');
-const { ChatTranscriber, audioFormat, sttTargetFromEnv, STT_TIMEOUT_MS, NO_SPEECH } = require('../dist/agent/chat-transcriber.js');
+const { ChatTranscriber, audioFormat, withoutAmrSid, sttTargetFromEnv, STT_TIMEOUT_MS, NO_SPEECH } = require('../dist/agent/chat-transcriber.js');
 const { TranscriberUnavailableError } = require('../dist/agent/transcriber.js');
 
 // A11 받아쓰기 공급자. 실제 공급자·저장소는 부르지 않는다(가짜 fetch·가짜 저장소). 녹음은 합성 바이트다.
@@ -67,6 +67,22 @@ describe('ChatTranscriber', () => {
     for (const mime of ['audio/mpeg', 'audio/mp4', 'audio/mp4; codecs=mp4a.40.2', 'audio/x-m4a', 'audio/aac', 'audio/amr', 'audio/3gpp', null]) {
       assert.equal(audioFormat(mime), 'mp3', String(mime));
     }
+  });
+
+  it('AMR 통화 녹음은 무음 설명(SID) 조각만 빈 조각으로 바꿔 보낸다 — 있으면 공급자가 파일 전체를 거절한다', async () => {
+    const frame = (type, size) => Buffer.concat([Buffer.from([(type << 3) | 4]), Buffer.alloc(size - 1, type + 1)]);
+    const empty = frame(15, 1);
+    for (const [head, speech, sid] of [['#!AMR-WB\n', frame(8, 61), frame(9, 6)], ['#!AMR\n', frame(7, 32), frame(8, 6)]]) {
+      const magic = Buffer.from(head, 'latin1');
+      const recorded = Buffer.concat([magic, speech, sid, empty, speech]);
+      const expected = Buffer.concat([magic, speech, empty, empty, speech]);
+      const { impl, calls } = fakeFetch(answer('여보세요'));
+      await new ChatTranscriber(target, reader({ data: recorded, mimeType: 'audio/amr-wb' }), impl).transcribe(input);
+      assert.equal(calls[0].body.messages[0].content[1].input_audio.data, expected.toString('base64'), head);
+      // 구조가 어긋난 파일(잘린 조각·없는 종류)은 손대지 않는다.
+      for (const broken of [recorded.subarray(0, -1), Buffer.concat([magic, sid, frame(12, 1)])]) assert.equal(withoutAmrSid(broken), broken);
+    }
+    assert.equal(withoutAmrSid(audio), audio);
   });
 
   it('설정: BV_STT_* 셋이 한 묶음, 셋 다 비면 BV_LLM_* 묶음, 일부만 채우면 null(섞지 않음)', () => {

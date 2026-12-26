@@ -70,6 +70,32 @@ export function audioFormat(mimeType: string | null): 'wav' | 'mp3' {
   return WAV.has(mimeType?.split(';')[0]?.trim().toLowerCase() ?? '') ? 'wav' : 'mp3';
 }
 
+/** AMR 파일 앞머리마다 조각(20ms) 종류별 크기와 무음 설명(SID) 번호. 3GPP TS 26.101·26.201, RFC 4867 5절. 15번은 빈 조각(NO_DATA)이다. */
+const AMR = [
+  { magic: Buffer.from('#!AMR-WB\n', 'latin1'), sizes: [18, 24, 33, 37, 41, 47, 51, 59, 61, 6], sid: 9 },
+  { magic: Buffer.from('#!AMR\n', 'latin1'), sizes: [13, 14, 16, 18, 20, 21, 27, 32, 6], sid: 8 },
+];
+const AMR_NO_DATA = Buffer.from([0x7c]);
+
+/**
+ * 폰이 AMR로 녹음한 통화에는 조용한 구간마다 SID 조각이 들어간다. 공급자는 이 조각이 하나라도 있으면 "지원하지 않는 형식"이라며
+ * 파일 전체를 거절한다(12/26 dev 실측). 길이가 같은 빈 조각으로 바꾸면 그대로 받아쓴다. 보낼 때만 바꾸고 저장된 원본은 그대로다.
+ * AMR이 아니거나 구조가 어긋나면 받은 그대로 보낸다.
+ */
+export function withoutAmrSid(data: Buffer): Buffer {
+  const amr = AMR.find(({ magic }) => data.subarray(0, magic.length).equals(magic));
+  if (!amr) return data;
+  const parts: Buffer[] = [amr.magic];
+  for (let at = amr.magic.length; at < data.length;) {
+    const type = (data[at]! >> 3) & 15;
+    const size = type >= 14 ? 1 : amr.sizes[type];
+    if (size === undefined || at + size > data.length) return data;
+    parts.push(type === amr.sid ? AMR_NO_DATA : data.subarray(at, at + size));
+    at += size;
+  }
+  return Buffer.concat(parts);
+}
+
 export class ChatTranscriber implements Transcriber {
   constructor(
     private readonly target: SttTarget | null,
@@ -98,7 +124,7 @@ export class ChatTranscriber implements Transcriber {
           temperature: 0,
           messages: [{ role: 'user', content: [
             { type: 'text', text: PROMPT },
-            { type: 'input_audio', input_audio: { data: recording.data.toString('base64'), format: audioFormat(recording.mimeType) } },
+            { type: 'input_audio', input_audio: { data: withoutAmrSid(recording.data).toString('base64'), format: audioFormat(recording.mimeType) } },
           ] }],
         }),
       });
