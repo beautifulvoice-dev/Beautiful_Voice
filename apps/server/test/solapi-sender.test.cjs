@@ -52,11 +52,15 @@ test('scheduler is opt-in, ticks every minute, and clears its interval on shutdo
   const handle = { unref() { return this; } };
   let tick;
   let transactionCount = 0;
+  let sweeps = [];
   try {
     const scheduler = new SmsDispatchScheduler({
       async withSystem(run) {
         transactionCount++;
-        return run({ query: async () => ({ rows: [] }) });
+        return run({ query: async (sql, params) => {
+          if (/UPDATE crm\.sms_messages/.test(sql)) sweeps.push([params[0], params[2]]);
+          return { rows: [] };
+        } });
       },
     });
     global.setInterval = (run, ms) => {
@@ -80,6 +84,9 @@ test('scheduler is opt-in, ticks every minute, and clears its interval on shutdo
     });
     process.env.BV_SMS_DISPATCH_TEST_RECIPIENT = '02-000-0000';
     assert.throws(() => scheduler.onApplicationBootstrap(), /valid mobile number/);
+    // 비워 두면 제한이 풀리는 게 아니라 켜지지 않는다.
+    process.env.BV_SMS_DISPATCH_TEST_RECIPIENT = '';
+    assert.throws(() => scheduler.onApplicationBootstrap(), /valid mobile number/);
     process.env.BV_SMS_DISPATCH_TEST_RECIPIENT = '+82 10-0000-1111';
     scheduler.onApplicationBootstrap();
     tick();
@@ -91,6 +98,17 @@ test('scheduler is opt-in, ticks every minute, and clears its interval on shutdo
     assert.equal(transactionCount, 4);
     scheduler.onModuleDestroy();
     assert.equal(tick, undefined);
+    const shop = process.env.BV_SMS_DISPATCH_SHOP_ID;
+    assert.deepEqual(sweeps, [[shop, '01000001111'], [shop, '01000001111']]);
+
+    // 'any'는 수신번호만 연다 — 발송하는 매장은 그대로 하나다.
+    sweeps = [];
+    process.env.BV_SMS_DISPATCH_TEST_RECIPIENT = 'any';
+    const open = new SmsDispatchScheduler(scheduler.db);
+    open.onApplicationBootstrap();
+    await new Promise(resolve => setImmediate(resolve));
+    open.onModuleDestroy();
+    assert.deepEqual(sweeps, [[shop, null]]);
   } finally {
     Object.assign(global, { setInterval, clearInterval, fetch });
     for (const [index, name] of names.entries()) {
