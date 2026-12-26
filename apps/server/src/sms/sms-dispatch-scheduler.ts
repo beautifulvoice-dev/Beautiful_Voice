@@ -7,15 +7,17 @@ import { createSolapiSender } from './solapi-sender';
 
 const UUID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 
-// dev 전용: 켜져 있고 테스트 수신번호가 있을 때만, env에 적힌 매장 하나의 문자를 1분마다 발송한다.
-// 수신번호가 테스트 번호와 같은 문자만 보내므로 dev에서 실제 고객에게 나가지 않는다.
+// dev 전용: 켜져 있을 때 env에 적힌 매장 하나의 문자를 1분마다 발송한다. 다른 매장 문자는 나가지 않는다.
+// 수신번호는 테스트 번호 하나로 막는다. 시연처럼 누가 연락할지 모를 때만 'any'로 그 매장의 모든 손님에게 연다.
+// 비워 두면 켜지지 않는다 — 빠뜨려서 제한이 풀리는 일이 없게.
+export const ANY_RECIPIENT = 'any';
 @Injectable()
 export class SmsDispatchScheduler implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(SmsDispatchScheduler.name);
   private timer?: NodeJS.Timeout;
   private running = false;
   private stopping = false;
-  private config?: { shopId: string; testRecipient: string; deliver: Deliver };
+  private config?: { shopId: string; testRecipient: string | null; deliver: Deliver };
 
   constructor(private readonly db: DatabaseService) {}
 
@@ -27,12 +29,18 @@ export class SmsDispatchScheduler implements OnApplicationBootstrap, OnModuleDes
     if (!shopId || !UUID.test(shopId) || !apiKey || !apiSecret || !from || !/^\d{8,11}$/.test(from) || !systemUrl?.trim()) {
       throw new Error('Enabled SMS dispatch requires a dev shop ID, SOLAPI sender and credentials, and DATABASE_SYSTEM_URL');
     }
-    const normalized = recipient ? normalizePhone(recipient) : null;
-    if (!normalized?.ok || normalized.kind !== 'mobile') {
-      throw new Error('Enabled dev SMS dispatch requires BV_SMS_DISPATCH_TEST_RECIPIENT to be a valid mobile number');
+    let testRecipient: string | null = null;
+    if (recipient === ANY_RECIPIENT) {
+      this.logger.warn(`SMS dispatch is open to every customer of shop ${shopId}`);
+    } else {
+      const normalized = recipient ? normalizePhone(recipient) : null;
+      if (!normalized?.ok || normalized.kind !== 'mobile') {
+        throw new Error("Enabled dev SMS dispatch requires BV_SMS_DISPATCH_TEST_RECIPIENT to be a valid mobile number or 'any'");
+      }
+      testRecipient = normalized.phone;
     }
 
-    this.config = { shopId, testRecipient: normalized.phone, deliver: createSolapiSender({ apiKey, apiSecret, from }) };
+    this.config = { shopId, testRecipient, deliver: createSolapiSender({ apiKey, apiSecret, from }) };
     this.timer = setInterval(() => { void this.tick(); }, 60_000).unref();
     void this.tick();
   }
